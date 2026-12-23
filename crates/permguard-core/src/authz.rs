@@ -39,8 +39,8 @@
 //! authorization: one typed [`Principal`], the pair (`iss`, `sub`) for a token's bearer. A
 //! certificate's common name or distinguished name is a label, never a principal.
 
+mod assignments;
 mod claims;
-mod roles;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -49,8 +49,8 @@ use crate::AccessDenial;
 use crate::codes;
 use crate::identifier::{Identifier, Tenant, TenantType};
 
+pub use assignments::{Assignment, AssignmentError, AssignmentReason, resolve};
 pub use claims::TenantClaim;
-pub use roles::{Grantable, Scope, ScopeError, ScopeReason, resolve};
 
 /// The operations this release's routes check, closed: a grant naming another is refused at
 /// issue and ignored at load (owner decision, 2026-10-06). A later package adds the operations
@@ -1294,7 +1294,7 @@ pub enum Confirmation {
 }
 
 /// One element of a token's `authorization_details` of the scope type (RFC 9396, section 9.1),
-/// read: a selector and the operations on it, never a role. A Plane allows an operation only when
+/// read: a selector and the operations on it, never a permission. A Plane allows an operation only when
 /// one element holds both it and a selector that covers the resource. It is written and read as
 /// the contract's element, `permguard_authority_contract::claims::AuthorizationDetail`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1314,10 +1314,11 @@ impl AuthorizationDetail {
     }
 
     /// The one element of the token `/token` gives a person, a service account or an
-    /// application whose entry gives it nothing toward the Authority Plane (`req1-iam-community.md`
-    /// Rights, Its own entry): [`WHOAMI`] on `plane/authority`, on
-    /// `plane/authority/tenant/<tenant>` for a tenant's principal or application.
-    pub fn own_entry(tenant: Option<Tenant>) -> Self {
+    /// application whose assignments give it nothing toward the Authority Plane
+    /// (`req1-iam-community.md` Identities and permissions, Its own identity): [`WHOAMI`] on
+    /// `plane/authority`, on `plane/authority/tenant/<tenant>` for a tenant's principal or
+    /// application.
+    pub fn own_identity(tenant: Option<Tenant>) -> Self {
         let plane = "authority";
         let resource = match tenant {
             Some(tenant) => Resource::plane_tenant(plane, tenant),
@@ -1330,15 +1331,16 @@ impl AuthorizationDetail {
     }
 }
 
-/// What the token of a caller whose entry gives it nothing toward the Authority Plane holds
-/// (`req1-iam-community.md` Rights, Its own entry; Roles, Who reads the role). No operation of the
-/// registry, under the Authority Plane's reserved name: no role or right gives it, no route asks
-/// it, so it allows nothing; the Authority Plane serves such a token the caller's own entry
-/// (`whoami`), which any principal reads without `identities.read`, and nothing else.
+/// What the token of a caller whose assignments give it nothing toward the Authority Plane holds
+/// (`req1-iam-community.md` Identities and permissions, Its own identity). No operation of the
+/// registry, under the Authority Plane's reserved name: no permission or assignment gives it, no
+/// route asks it, so it allows nothing; the Authority Plane serves such a token the caller's own
+/// identity and assignments (`whoami`), which any principal reads without `identities.read`, and
+/// nothing else.
 pub const WHOAMI: &str = "authority.whoami";
 
-/// Whether `details` hold [`WHOAMI`] alone: a token that reads only its bearer's own entry.
-pub fn reads_only_its_own_entry(details: &[AuthorizationDetail]) -> bool {
+/// Whether `details` hold [`WHOAMI`] alone: a token that reads only its bearer's own identity.
+pub fn reads_only_its_own_identity(details: &[AuthorizationDetail]) -> bool {
     !details.is_empty()
         && details
             .iter()
@@ -2213,29 +2215,33 @@ mod tests {
 
     use super::*;
 
-    /// `req1-iam-community.md` Rights, Its own entry: what reads its own entry is no operation of
-    /// the registry, no Plane's own, given by no role or right and fitting no resource, so it
-    /// allows nothing on any route; its element lies inside a tenant's principal's tenant.
+    /// `req1-iam-community.md` Identities and permissions, Its own identity: what reads its own
+    /// identity is no operation of the registry, no Plane's own, given by no permission or
+    /// assignment and fitting no resource, so it allows nothing on any route; its element lies
+    /// inside a tenant's principal's tenant.
     #[test]
     fn whoami_is_no_operation_and_allows_nothing() {
         assert!(!operations::is_registered(WHOAMI));
         assert_eq!(operations::plane_of(WHOAMI), None, "the Authority's name");
-        assert!(Grantable::find(WHOAMI).is_none(), "no right gives it");
+        assert!(
+            Assignment::parse(&format!("{WHOAMI}@plane/authority")).is_err(),
+            "no assignment gives it"
+        );
         let tenant = Tenant::parse("application").expect("a tenant");
-        let element = AuthorizationDetail::own_entry(Some(tenant));
+        let element = AuthorizationDetail::own_identity(Some(tenant));
         assert_eq!(
             element.selector.to_string(),
             "plane/authority/tenant/application"
         );
         assert!(contained(tenant, &element.selector));
         assert!(!operation_fits(WHOAMI, &element.selector));
-        let workload = AuthorizationDetail::own_entry(None);
+        let workload = AuthorizationDetail::own_identity(None);
         assert_eq!(workload.selector.to_string(), "plane/authority");
-        assert!(reads_only_its_own_entry(std::slice::from_ref(&workload)));
+        assert!(reads_only_its_own_identity(std::slice::from_ref(&workload)));
         let mut more = workload;
         more.actions.insert(operations::IDENTITIES_READ.to_owned());
-        assert!(!reads_only_its_own_entry(&[more]));
-        assert!(!reads_only_its_own_entry(&[]));
+        assert!(!reads_only_its_own_identity(&[more]));
+        assert!(!reads_only_its_own_identity(&[]));
     }
 
     /// Where the Authority Plane's keys and lists are fetched (owner decision of 2026-11-15): over

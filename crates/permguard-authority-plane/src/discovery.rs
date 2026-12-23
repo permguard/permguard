@@ -10,11 +10,12 @@
 //! | Kind        | Settings                                                                    |
 //! | ----------- | --------------------------------------------------------------------------- |
 //! | `permguard` | none: Permguard's own credentials, access keys                              |
-//! | `x509`      | `anchor`, the CA certificates; `crl`, where the CRL is read or the CRL      |
+//! | `x509`      | `anchor`, the CA certificates; `crl`, one CRL a CA; `map`, its rules        |
 //! | `spiffe`    | `trust_domain`; `bundle`, its endpoint, or `anchor`, a fixed root; `map`    |
 //!
-//! Each schema is a file beside this module, embedded when the crate is built; the settings a
-//! source states are checked by the Plane when it is written, the schema describes them.
+//! Each schema is a file of the kinds' (`crate::identity_sources::kinds`), embedded when the crate
+//! is built; the settings a source states are checked by the Plane when it is written, the schema
+//! describes them.
 
 use std::sync::LazyLock;
 
@@ -23,33 +24,15 @@ use permguard_authority_contract::discovery::{
 };
 use permguard_authority_contract::token::CLIENT_CREDENTIALS;
 
-use crate::authorities::{SPIFFE, X509};
 use crate::authority::EDITION;
-
-/// The kind of Permguard's own credentials, access keys.
-pub const PERMGUARD: &str = "permguard";
-
-/// Each kind served and its schema as written, in the order discovery lists them.
-const SCHEMAS: [(&str, &str); 3] = [
-    (
-        PERMGUARD,
-        include_str!("identity_source_kinds/permguard.json"),
-    ),
-    (X509, include_str!("identity_source_kinds/x509.json")),
-    (SPIFFE, include_str!("identity_source_kinds/spiffe.json")),
-];
+use crate::identity_sources::kinds;
 
 static KINDS: LazyLock<Vec<IdentitySourceKind>> = LazyLock::new(|| {
-    SCHEMAS
-        .iter()
-        .map(|(kind, schema)| match serde_json::from_str(schema) {
-            Ok(settings_schema) => IdentitySourceKind {
-                kind: (*kind).to_owned(),
-                settings_schema,
-            },
-            // The bytes are fixed when the crate is built, and its tests read them: unreachable
-            // in a build that passed them, and never a kind declared without its schema.
-            Err(error) => panic!("the settings schema of the kind `{kind}` does not read: {error}"),
+    kinds::schemas()
+        .into_iter()
+        .map(|(kind, settings_schema)| IdentitySourceKind {
+            kind: kind.to_owned(),
+            settings_schema: settings_schema.clone(),
         })
         .collect()
 });
@@ -57,6 +40,22 @@ static KINDS: LazyLock<Vec<IdentitySourceKind>> = LazyLock::new(|| {
 /// Every kind of Identity Source this Authority Plane serves, with its settings' schema.
 pub fn identity_source_kinds() -> &'static [IdentitySourceKind] {
     &KINDS
+}
+
+/// Community's kinds, then each kind `added` composes in, with its settings' schema: what the
+/// discovery document of an Authority Plane composed with them declares (`req1-iam-community.md`
+/// An Authority Plane of another product, Discovery).
+pub fn served_kinds(
+    added: &[std::sync::Arc<dyn crate::identity_sources::IdentitySourceKind>],
+) -> Vec<IdentitySourceKind> {
+    identity_source_kinds()
+        .iter()
+        .cloned()
+        .chain(added.iter().map(|kind| IdentitySourceKind {
+            kind: kind.kind().to_owned(),
+            settings_schema: kind.settings_schema().clone(),
+        }))
+        .collect()
 }
 
 /// The discovery document of the Authority Plane `issuer`, in the lifecycle phase `state`: it
@@ -88,6 +87,7 @@ mod tests {
     use permguard_authority_contract::discovery::{JSON_SCHEMA_DIALECT, MANAGEMENT, RUNTIME};
 
     use super::*;
+    use crate::identity_sources::{PERMGUARD, SPIFFE, X509};
 
     const ISSUER: &str = "https://ap.acme.com:8443";
 
@@ -162,7 +162,12 @@ mod tests {
             members
         };
         assert!(members(PERMGUARD).is_empty());
-        assert_eq!(members(X509), ["anchor", "crl"]);
+        assert_eq!(members(X509), ["anchor", "crl", "map"]);
+        assert_eq!(schema(X509)["properties"]["crl"]["type"], "array");
+        assert_eq!(
+            schema(X509)["properties"]["map"]["maxItems"],
+            u64::try_from(permguard_host::rules::MAX_RULES).expect("a count")
+        );
         assert_eq!(schema(X509)["required"], serde_json::json!(["anchor"]));
         assert_eq!(members(SPIFFE), ["anchor", "bundle", "map", "trust_domain"]);
         assert_eq!(
@@ -171,7 +176,7 @@ mod tests {
         );
         assert_eq!(
             schema(SPIFFE)["properties"]["map"]["maxItems"],
-            u64::try_from(permguard_host::spiffe::MAX_RULES).expect("a count")
+            u64::try_from(permguard_host::rules::MAX_RULES).expect("a count")
         );
         assert_eq!(
             schema(SPIFFE)["properties"]["bundle"]["properties"]["profile"]["enum"],

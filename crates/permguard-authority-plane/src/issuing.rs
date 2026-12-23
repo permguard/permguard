@@ -1,9 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The tokens' revision row (`req1-iam-community.md` Rights): every token is issued in a
-//! transaction that first takes it in share mode, then reads the rights, the authorities and the
-//! accounts; every change that can alter what `/token` issues takes it exclusively and raises it.
+//! The tokens' revision row (`req1-iam-community.md` Identities and permissions): every token is
+//! issued in a transaction that first takes it in share mode, then reads the identities, their
+//! assignments and the Identity Sources; every change that can alter what `/token` issues takes it
+//! exclusively and raises it.
 //! So tokens are issued side by side, a change waits for the issues under way and they for it,
 //! and a token is issued before a change, and revoked by it, or after it, under the new state.
 //!
@@ -84,7 +85,7 @@ impl Issuing {
     /// Runs `publish` alone among the replicas: on a database in one serializable transaction
     /// that first takes the row `published` of `permguard_authority_revisions` exclusively, its
     /// stores' reads and writes in it, run again when the database could not serialize it; on a
-    /// volume, whose one writer orders it, as it comes. What the authorities' document is signed
+    /// volume, whose one writer orders it, as it comes. What the Identity Sources' document is signed
     /// under, once for every replica. `Err` when the database did not answer.
     pub fn alone<T, E>(&self, publish: impl Fn() -> Result<T, E>) -> Result<Result<T, E>, String> {
         match self {
@@ -97,6 +98,33 @@ impl Issuing {
                         &[&plane.as_bytes().as_slice()],
                     )?;
                     publish().map_err(Failure::Refused)
+                })
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    /// Runs `change` holding the row exclusively, outside the mutation engine: what the first start
+    /// writes of the built-in `admin`. On a database in one transaction that first raises the row,
+    /// its stores' reads and writes in it, so the instances starting together run it one after
+    /// the other and each reads what the one before it committed; on a volume, whose one writer
+    /// orders it, under the write lock. `Err` when the database did not answer.
+    pub fn changing<T, E>(
+        &self,
+        change: impl Fn() -> Result<T, E>,
+    ) -> Result<Result<T, E>, String> {
+        match self {
+            Self::Volume(lock) => {
+                let _held = lock.write().unwrap_or_else(PoisonError::into_inner);
+                Ok(change())
+            }
+            Self::Database(database, plane) => database
+                .transaction(|unit| {
+                    unit.execute(
+                        "UPDATE permguard_authority_revisions SET revision = revision + 1
+                         WHERE plane_id = $1 AND store = 'issuing'",
+                        &[&plane.as_bytes().as_slice()],
+                    )?;
+                    change().map_err(Failure::Refused)
                 })
                 .map_err(|error| error.to_string()),
         }

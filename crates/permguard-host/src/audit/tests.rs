@@ -107,8 +107,8 @@ fn the_registry_is_well_formed_and_refuses_a_forbidden_fact() {
 fn every_action_the_host_records_is_registered() {
     for (action, root) in [
         (crate::operations::grants::AUDIT_COMMITTED, HOST),
-        ("authority.service_account.created", AUTHORITY),
-        ("authority.access_key.created", AUTHORITY),
+        ("authority.identities.created", AUTHORITY),
+        ("authority.identities.credential_created", AUTHORITY),
         ("authority.token.revoked", AUTHORITY),
     ] {
         let schema = REGISTRY
@@ -338,7 +338,7 @@ fn an_unregistered_action_an_undeclared_fact_or_a_wrong_resource_appends_nothing
 }
 
 #[test]
-fn a_key_made_offline_is_recorded_with_its_access_key() {
+fn a_credential_recovered_offline_is_recorded_with_its_access_key() {
     // BUG-0348: the registry declared no fact, so the start's record was refused and dropped.
     let root = scratch("offline-key");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
@@ -346,8 +346,8 @@ fn a_key_made_offline_is_recorded_with_its_access_key() {
     let engine = open_engine(&volume, time);
     engine
         .append(
-            &AuditEvent::new(AUDIT_ADMIN_KEY_OFFLINE, Subject::System("offline"))
-                .on("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin")
+            &AuditEvent::new(AUDIT_IDENTITY_RECOVERED, Subject::System("offline"))
+                .on("administration/admin")
                 .with_facts(&[("access_key_id", Fact::Text("pgak_ABCDEFGHIJKLMNOPQRST"))]),
             None,
         )
@@ -356,7 +356,7 @@ fn a_key_made_offline_is_recorded_with_its_access_key() {
     let record = trail::read_day(&trail, &trail::days(&trail).expect("listed")[0])
         .expect("read")
         .remove(0);
-    assert_eq!(record.action, AUDIT_ADMIN_KEY_OFFLINE);
+    assert_eq!(record.action, AUDIT_IDENTITY_RECOVERED);
     assert_eq!(
         record.facts["access_key_id"],
         record::FactValue::Text("pgak_ABCDEFGHIJKLMNOPQRST".to_owned())

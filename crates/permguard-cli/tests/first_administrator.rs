@@ -110,8 +110,8 @@ fn json(output: &Output) -> serde_json::Value {
 
 #[test]
 fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret() {
-    use permguard_authority_plane::accounts::AccountStore as _;
-    use permguard_authority_plane::{accounts, admin};
+    use permguard_authority_plane::identities::{self, Identity, admin, local::LocalDirectory};
+    use permguard_authority_plane::ports::IdentityDirectory as _;
 
     let volume = Volume::provisioned("admin-key");
     let out = volume.dir.join("admin.key");
@@ -133,6 +133,12 @@ fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret()
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("claimed");
+        permguard_host::storage::layout::Layout::open(
+            &claimed,
+            permguard_authority_plane::layout::SUBSYSTEM,
+        )
+        .and_then(|layout| layout.declare(permguard_authority_plane::layout::VERSION, 1))
+        .expect("laid out");
         let identifier = permguard_core::identifier::Identifier::parse(
             "permguard://localhost/global/local/authority-plane",
         )
@@ -149,20 +155,32 @@ fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret()
             .path()
             .to_path_buf()
     };
-    let first = {
+    let directory = || {
         let dir = permguard_host::storage::Dir::open(&plane_dir).expect("opens");
-        let (held, _) = accounts::files::FileAccounts::open(
-            &dir,
-            permguard_host::storage::journal::Options::default(),
-        )
-        .expect("the accounts open");
-        admin::ensure(&*held, &plane_dir, permguard_core::time::unix_now())
-            .expect("made")
-            .expect("the first start makes it")
+        let (table, _) =
+            permguard_authority_plane::state::files::FileTable::<Identity>::of_tenants(
+                &dir,
+                identities::DIRECTORY,
+                permguard_host::storage::journal::Options::default(),
+            )
+            .expect("the identities open");
+        LocalDirectory::new(table)
     };
+    let first = admin::ensure(
+        &directory(),
+        &permguard_authority_plane::issuing::Issuing::volume(),
+        &permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/authority-plane",
+        )
+        .expect("an identifier"),
+        &plane_dir,
+        permguard_core::time::unix_now(),
+    )
+    .expect("made")
+    .expect("the first start makes it");
 
     let made = volume.run_on_volume(&["authority", "admin-key", "--secret-out", out_text]);
-    let printed = String::from_utf8_lossy(&made.stdout).into_owned() + &stderr(&made);
+    let printed = String::from_utf8_lossy(&made.stdout).into_owned() + stderr(&made).as_str();
     assert!(!printed.contains("pgsk_"), "never printed: {printed}");
     let answer = json(&made);
     let access_key = answer["access_key"]
@@ -194,22 +212,16 @@ fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret()
         "the next start records it"
     );
     {
-        let dir = permguard_host::storage::Dir::open(&plane_dir).expect("opens");
-        let (held, _) = accounts::files::FileAccounts::open(
-            &dir,
-            permguard_host::storage::journal::Options::default(),
-        )
-        .expect("the accounts open");
-        let keys: Vec<String> = held
-            .get(
-                permguard_core::identifier::Tenant::Administration,
-                accounts::ADMIN,
-            )
-            .expect("the accounts read")
+        let keys: Vec<String> = directory()
+            .get(&identities::IdentityRef {
+                tenant: permguard_core::identifier::Tenant::Administration,
+                name: identities::ADMIN.to_owned(),
+            })
+            .expect("the identities read")
             .expect("admin")
-            .keys
+            .credentials
             .into_iter()
-            .map(|key| key.access_key)
+            .map(|credential| credential.access_key)
             .collect();
         assert!(keys.contains(&access_key), "{keys:?}");
     }

@@ -48,6 +48,19 @@ pub struct Layout {
 impl Layout {
     /// Opens the layout of `subsystem` on `volume`, creating its directory.
     pub fn open(volume: &Volume, subsystem: &str) -> Result<Self> {
+        Self::in_host(volume.host(), subsystem)
+    }
+
+    /// Opens the layout of `subsystem` on the volume at `root`, which this process claimed,
+    /// creating its directory.
+    pub fn at(root: &std::path::Path, subsystem: &str) -> Result<Self> {
+        Self::in_host(
+            &Dir::open(root)?.subdir(super::volume::HOST, false)?,
+            subsystem,
+        )
+    }
+
+    fn in_host(host: &Dir, subsystem: &str) -> Result<Self> {
         if subsystem.is_empty()
             || !subsystem
                 .bytes()
@@ -55,10 +68,7 @@ impl Layout {
         {
             return Err(StorageError::Name(subsystem.to_owned()));
         }
-        let dir = volume
-            .host()
-            .subdir(LAYOUT, true)?
-            .subdir(subsystem, true)?;
+        let dir = host.subdir(LAYOUT, true)?.subdir(subsystem, true)?;
         // A temporary a crashed manifest replacement left is never a manifest.
         dir.sweep_temps()?;
         Ok(Self {

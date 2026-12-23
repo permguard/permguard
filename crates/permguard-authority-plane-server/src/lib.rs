@@ -21,4 +21,4 @@ mod v1 {
 /// The domain the routes serve, under the names the routes were written against.
 use permguard_authority_plane::{COMPONENT, PLANE, authority};
 
-pub use module::{AuthorityPlaneModule, module};
+pub use module::{AuthorityPlaneModule, module, module_with};

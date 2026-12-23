@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Authority Plane's own revocations (`req1-iam-community.md` Revocation): what bars a token
-//! beside the authorities, the rights and the accounts, and how every revocation is recorded.
+//! beside the Identity Sources and the identities, and how every revocation is recorded.
 //!
 //! | Revoked                | No new token                                         | Marked revoked                       |
 //! | ---------------------- | ---------------------------------------------------- | ------------------------------------ |
@@ -13,25 +13,28 @@
 //! (`keys.report`), a registration the Host's identity key and the key itself signed proving it
 //! the Host's: [`Revoked::Reported`].
 //!
-//! A key is denied when its authority's CRL revokes a certificate of it (Certificate revoked): the
+//! A key is denied when a CRL of its source revokes a certificate of it (Certificate revoked): the
 //! certificate is refused at `/token` by the CRL itself, its key by this table, so a new
 //! certificate for a denied key gets no token. The table holds what bars a token; a revoked token
 //! is the tokens' own state, and only its record carries it.
 //!
 //! Every revocation is a security mutation: it takes the space's next `security_seq` and its record,
 //! [`Revocation`], carries it whole in the trail of the tenant it is about, `administration` for
-//! the platform's, so `restore reconcile` replays it. An access key or an account deleted, or an
-//! account suspended or resumed, is a change under `identities.write`, recorded as one
-//! (`crate::accounts::recorded`).
+//! the platform's, so `restore reconcile` replays it. A credential revoked, or an identity
+//! suspended, resumed or deleted, is a change of the identities, recorded as one
+//! (`crate::identities::actions::RECORDED`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::identifier::Identifier;
 use serde::{Deserialize, Serialize};
 
-use crate::authorities::{self, State, Trusted};
-use crate::rights::identifier_text;
-use crate::state::{self, Item};
+use crate::identities::identifier_text;
+use crate::identity_sources::settings::{self, Material, SpiffeSettings, X509Settings};
+use crate::identity_sources::{
+    BUILT_IN, IdentitySource, PERMGUARD, SPIFFE, SourceState, X509, check,
+};
+use crate::state::Item;
 use crate::tokens::IssuedToken;
 use permguard_host::x509;
 
@@ -56,7 +59,7 @@ pub enum Revoked {
     /// A key denied, by its RFC 7638 thumbprint: no token in any certificate or proof of it.
     Key {
         thumbprint: String,
-        /// The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.
+        /// The Identity Source, `<tenant>/<name>`, whose CRL revoked a certificate of the key.
         authority: String,
         /// That certificate's serial number, lower-case hex.
         serial: String,
@@ -95,9 +98,9 @@ impl Item for Revoked {
         }
     }
 
-    /// A Host and a key are the platform's.
-    fn owner(&self) -> String {
-        state::PLATFORM.to_owned()
+    /// The space's own state.
+    fn tenant(&self) -> Option<permguard_core::identifier::Tenant> {
+        None
     }
 
     fn terms(&self) -> Vec<String> {
@@ -173,31 +176,84 @@ impl Revocation {
     }
 }
 
-/// What the state says of the tokens issued: the authorities, the CRLs they hold, the Hosts revoked
-/// and the keys denied. A token it revokes is one a change of that state ends: read in the change's
-/// own transaction, and again at a start, which completes what a crash left undone.
+/// What the state says of the tokens issued: the Identity Sources, the CRLs they hold, the Hosts
+/// revoked and the keys denied. A token it revokes is one a change of that state ends: read in the
+/// change's own transaction, and again at a start, which completes what a crash left undone.
 #[derive(Debug, Clone)]
 pub struct Standing {
-    authorities: Vec<Trusted>,
-    /// The serials each authority's CRL revokes, by the authority's key and the anchor that
-    /// signed it.
-    crls: BTreeMap<(String, String), BTreeSet<String>>,
+    /// Each source, by its key.
+    sources: BTreeMap<String, IdentitySource>,
+    /// The serials each source's CRLs revoke, by the source's key: a CRL signed by one of its
+    /// anchors is verified by it; one of an intermediate, which the source does not hold, is
+    /// taken as the fetcher read it from the source's own address, so it only ever revokes.
+    crls: BTreeMap<String, BTreeSet<String>>,
     hosts: BTreeSet<String>,
     keys: BTreeSet<String>,
 }
 
+/// The serials the CRLs of `source` in force revoke.
+fn revoked_by(source: &IdentitySource) -> BTreeSet<String> {
+    let mut serials = BTreeSet::new();
+    if source.kind != X509 {
+        return serials;
+    }
+    let (Ok(held), Ok(material)) = (
+        settings::read::<X509Settings>(&source.settings),
+        Material::of(source),
+    ) else {
+        return serials;
+    };
+    let anchors = held.anchor.der().unwrap_or_default();
+    for crl in &held.crl {
+        let pem = crl
+            .pem
+            .as_ref()
+            .or_else(|| crl.url.as_ref().and_then(|url| material.crls.get(url)));
+        let Some(der) = pem.and_then(|pem| x509::pem_crl(pem).ok()) else {
+            continue;
+        };
+        let signed_by_anchor = anchors
+            .iter()
+            .find(|anchor| x509::crl_names_issuer(&der, anchor));
+        let listed = match signed_by_anchor {
+            Some(anchor) => x509::revoked_serials(&der, anchor),
+            None => x509::listed_serials(&der),
+        };
+        serials.extend(listed.unwrap_or_default());
+    }
+    serials
+}
+
+/// The roots of `source` in force, by their SHA-256: its anchor, its fixed root, or the roots of
+/// the bundle it holds.
+fn roots_of(source: &IdentitySource) -> BTreeSet<String> {
+    let der = match source.kind.as_str() {
+        X509 => settings::read::<X509Settings>(&source.settings)
+            .ok()
+            .and_then(|held| held.anchor.der().ok()),
+        SPIFFE => settings::read::<SpiffeSettings>(&source.settings)
+            .ok()
+            .and_then(|held| match (held.bundle, held.anchor) {
+                (Some(_), _) => Material::of(source).ok()?.roots_der().ok(),
+                (None, Some(anchor)) => anchor.der().ok(),
+                (None, None) => None,
+            }),
+        _ => None,
+    };
+    der.unwrap_or_default()
+        .iter()
+        .map(|der| x509::sha256_hex(der))
+        .collect()
+}
+
 impl Standing {
-    /// The standing `authorities` and `revoked` give.
-    pub fn of(authorities: &[Trusted], revoked: &[Revoked]) -> Self {
+    /// The standing `sources` and `revoked` give.
+    pub fn of(sources: &[IdentitySource], revoked: &[Revoked]) -> Self {
         let mut crls = BTreeMap::new();
-        for authority in authorities {
-            let Some(crl) = authority.crl_pem().and_then(|pem| x509::pem_crl(pem).ok()) else {
-                continue;
-            };
-            for anchor in authority.roots_der().unwrap_or_default() {
-                if let Some(serials) = x509::revoked_serials(&crl, &anchor) {
-                    crls.insert((authority.key(), x509::sha256_hex(&anchor)), serials);
-                }
+        for source in sources {
+            let serials = revoked_by(source);
+            if !serials.is_empty() {
+                crls.insert(source.reference().key(), serials);
             }
         }
         let mut hosts = BTreeSet::new();
@@ -213,31 +269,31 @@ impl Standing {
             }
         }
         Self {
-            authorities: authorities.to_vec(),
+            sources: sources
+                .iter()
+                .map(|source| (source.reference().key(), source.clone()))
+                .collect(),
             crls,
             hosts,
             keys,
         }
     }
 
-    /// Whether the CRL of the authority that attested `token` revokes its certificate.
+    /// Whether a CRL of the source that proved `token` revokes its certificate.
     fn certificate_revoked(&self, token: &IssuedToken) -> bool {
-        let (Some(authority), Some(anchor), Some(serial)) =
-            (&token.authority, &token.anchor, &token.serial)
-        else {
+        let (Some(source), Some(serial)) = (&token.identity_source, &token.serial) else {
             return false;
         };
         self.crls
-            .get(&(authority.clone(), anchor.clone()))
+            .get(source)
             .is_some_and(|serials| serials.contains(serial))
     }
 
     /// Whether `token` is revoked: its `sub` a Host revoked, its key denied, its certificate
-    /// revoked by its authority's CRL, or the authority that attested it no longer the one, or no
-    /// longer `active`, or the root it chained to no longer among the roots in force, its anchors
-    /// or the bundle the fetcher read, or, for a SPIFFE trust domain's, the SPIFFE ID it was
-    /// issued for no longer mapped to its `sub` by that authority's trust domain and rules
-    /// (Revocation: "a mapping that maps a SPIFFE ID elsewhere").
+    /// revoked by a CRL of its source, or the source that proved it gone or no longer `active`,
+    /// the root it chained to no longer among the roots in force, its anchor or the bundle the
+    /// fetcher read, or the subject it was issued for no longer mapped to its `sub` by that
+    /// source's rules (Revocation: "a rule that maps a subject elsewhere").
     pub fn revokes(&self, token: &IssuedToken) -> bool {
         if self.hosts.contains(&token.subject)
             || token
@@ -248,41 +304,40 @@ impl Standing {
         {
             return true;
         }
-        let Some(was) = &token.authority else {
+        let Some(proved_by) = &token.identity_source else {
             return false;
         };
-        let Ok(identifier) = Identifier::parse(&token.subject) else {
-            return true;
-        };
-        match authorities::attesting(&self.authorities, &identifier) {
-            Some((now, _)) => {
-                now.key() != *was
-                    || now.state != State::Active
-                    || now
-                        .spiffe
-                        .as_ref()
-                        .is_some_and(|spiffe| !still_mapped(spiffe, token))
-                    || !token.anchor.as_ref().is_some_and(|anchor| {
-                        now.roots_der()
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|der| x509::sha256_hex(der) == *anchor)
-                    })
+        let source = match self.sources.get(proved_by) {
+            Some(source) => source.clone(),
+            // A tenant's built-in source is `active` until the state holds it otherwise.
+            None if proved_by.ends_with(&format!("/{BUILT_IN}")) => {
+                return false;
             }
-            None => true,
+            None => return true,
+        };
+        if source.state != SourceState::Active {
+            return true;
         }
+        if source.kind == PERMGUARD {
+            return false;
+        }
+        let anchored = token
+            .anchor
+            .as_ref()
+            .is_some_and(|anchor| roots_of(&source).contains(anchor));
+        !anchored || !still_mapped(&source, token)
     }
 
-    /// The keys to deny at `now`: the key of every token in `tokens` whose certificate its
-    /// authority's CRL revokes, each once, none denied already (Certificate revoked).
+    /// The keys to deny at `now`: the key of every token in `tokens` whose certificate a CRL of its
+    /// source revokes, each once, none denied already (Certificate revoked).
     pub fn crl_denials(&self, tokens: &[IssuedToken], now: u64) -> Vec<Revoked> {
         let mut denied: BTreeMap<String, Revoked> = BTreeMap::new();
         for token in tokens
             .iter()
             .filter(|token| self.certificate_revoked(token))
         {
-            let (Some(key), Some(authority), Some(serial)) =
-                (&token.key, &token.authority, &token.serial)
+            let (Some(key), Some(source), Some(serial)) =
+                (&token.key, &token.identity_source, &token.serial)
             else {
                 continue;
             };
@@ -291,7 +346,7 @@ impl Standing {
             }
             denied.entry(key.clone()).or_insert_with(|| Revoked::Key {
                 thumbprint: key.clone(),
-                authority: authority.clone(),
+                authority: source.clone(),
                 serial: serial.clone(),
                 at: now,
             });
@@ -300,20 +355,30 @@ impl Standing {
     }
 }
 
-/// Whether `spiffe`, a SPIFFE trust domain's authority as it stands, still maps the SPIFFE ID
-/// `token` was issued for to its `sub`: of its trust domain, and exactly one of its rules giving
-/// that identifier. A token of such an authority that names no SPIFFE ID stands under none.
-fn still_mapped(spiffe: &authorities::Spiffe, token: &IssuedToken) -> bool {
-    let Some(id) = token
-        .spiffe_id
-        .as_deref()
-        .and_then(|id| permguard_host::spiffe::SpiffeId::parse(id).ok())
-    else {
+/// Whether `source`, as it stands, still maps the subject `token` was issued for to its `sub`:
+/// exactly one of its rules giving that identifier, or, without rules, the subject the `sub`
+/// itself. A token that names no subject stands under none.
+fn still_mapped(source: &IdentitySource, token: &IssuedToken) -> bool {
+    let Some(subject) = token.spiffe_id.as_deref() else {
         return false;
     };
-    id.trust_domain() == spiffe.trust_domain
-        && permguard_host::spiffe::map(&spiffe.map, &id)
-            .is_ok_and(|mapped| mapped.to_string() == token.subject)
+    let form = if subject.starts_with(permguard_host::spiffe::SCHEME) {
+        crate::identity_sources::SubjectForm::Spiffe
+    } else if subject.contains("://") {
+        crate::identity_sources::SubjectForm::Uri
+    } else {
+        crate::identity_sources::SubjectForm::Dns
+    };
+    let verified = crate::identity_sources::Verified {
+        method: "",
+        subjects: vec![crate::identity_sources::Subject {
+            form,
+            value: subject.to_owned(),
+        }],
+        certificate: None,
+        not_after: None,
+    };
+    check::mapped(source, &verified).is_ok_and(|(_, mapped)| mapped.to_string() == token.subject)
 }
 
 #[cfg(test)]

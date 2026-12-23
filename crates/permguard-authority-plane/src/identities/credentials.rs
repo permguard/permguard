@@ -1,8 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Access keys (`2-security/8` Access keys): an id a log may name, and a secret only its holder
-//! knows, kept by the Authority Plane as an Argon2id hash.
+//! A service account's credentials (`req1-iam-community.md` Service accounts): an access key a log
+//! may name, and a secret only its holder knows, shown once and kept by the Authority Plane as an
+//! Argon2id hash (SEC-051).
 //!
 //! | Part       | Form                                                         |
 //! | ---------- | ------------------------------------------------------------ |

@@ -1,46 +1,55 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The document the Authority Plane publishes of the sources it trusts, signed with its `trust`
-//! key set (`req1-iam-community.md` Who the server is): every Host reads it to verify its peers'
-//! credentials and, proved by an SVID, to map its own SPIFFE ID.
+//! The document the Authority Plane publishes of its Identity Sources, `identity-sources+jwt`,
+//! signed with its `trust` key set (`req1-iam-community.md` Who the server is, Register the CA as
+//! an Identity Source): every Host reads it to verify its peers' credentials and, proved by an
+//! SVID, to map its own SPIFFE ID; the CLI reads it to verify a Plane other than the trust root.
 //!
 //! These are its claims as written; verifying the signature, the digest, the times and the order
 //! against the document held is the reader's.
 
 use serde::{Deserialize, Serialize};
 
-/// One authority as the Authority Plane publishes it: by its owner and `id`, with its state, the
-/// roots in force, its prefixes and, for a SPIFFE trust domain, its mapping.
+/// The path the document is served at, `GET /authority/v1/identity-sources`.
+pub const PATH: &str = "/authority/v1/identity-sources";
+
+/// One Identity Source as the Authority Plane publishes it: by its tenant and name, with its
+/// state, the CA certificates in force, its CRLs, a SPIFFE trust domain's bundle, its rules and
+/// the identities of Hosts and Planes that admit it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PublishedAuthority {
-    /// `platform`, or the tenant.
-    pub owner: String,
-    pub id: String,
-    /// `active`, `disabled` or `retired`: one that is not `active` attests nothing, and what its
-    /// prefixes cover is refused, never attested by a shorter one.
+pub struct PublishedIdentitySource {
+    pub tenant: String,
+    pub name: String,
+    /// `x509` or `spiffe`: the kinds a peer's certificate or SVID is verified under.
+    pub kind: String,
+    /// `active`, `disabled` or `retired`: a source that is not `active` proves nothing, and what
+    /// only it proved is refused, never proved by another.
     pub state: String,
-    /// `x509` or `spiffe`.
-    pub format: String,
-    /// The CA certificates in force, PEM: an `x509` authority's anchors; a `spiffe` one's fixed
+    /// The CA certificates in force, PEM: an `x509` source's anchors; a `spiffe` one's fixed
     /// root, or the roots of the bundle it last read from its endpoint.
     pub anchors: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crl: Option<PublishedCrl>,
-    pub prefixes: Vec<String>,
-    /// A `spiffe` authority's trust domain: the one an SVID it attests names.
+    /// An `x509` source's CRLs, one a CA of its chains.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crls: Vec<PublishedCrl>,
+    /// A `spiffe` source's trust domain: the one an SVID it proves names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_domain: Option<String>,
-    /// A `spiffe` authority's bundle endpoint, and the bundle it holds.
+    /// A `spiffe` source's bundle endpoint, and the bundle it holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<PublishedBundle>,
-    /// A `spiffe` authority's rules, mapping each SPIFFE ID to its identifier.
+    /// Its rules, from a subject to a Permguard ID: an `x509` source without any takes a
+    /// certificate's one SAN URI as the Permguard ID.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub map: Vec<MapRule>,
+    /// The identities of Hosts and Planes that admit it, each a Permguard ID or a prefix ending
+    /// with `/`: the servers it may vouch for, the longest that covers a peer applying alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<String>,
 }
 
-/// An authority's CRL, as it is held: where the fetcher reads it, the CRL itself, or both once
+/// One CRL of a source, as it is held: where the fetcher reads it, the CRL itself, or both once
 /// the fetcher has read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,8 +60,8 @@ pub struct PublishedCrl {
     pub pem: Option<String>,
 }
 
-/// A `spiffe` authority's bundle endpoint and the bundle held from it: its roots are the
-/// authority's `anchors`.
+/// A `spiffe` source's bundle endpoint and the bundle held from it: its roots are the source's
+/// `anchors`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishedBundle {
@@ -60,37 +69,65 @@ pub struct PublishedBundle {
     /// The `spiffe_sequence` of the bundle held; none before the first one is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<u64>,
-    /// Past it, without a fresh bundle, the authority attests nothing: `bundle.max_age` after the
+    /// Past it, without a fresh bundle, the source proves nothing: `bundle.max_age` after the
     /// bundle held was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_until: Option<u64>,
 }
 
-/// One rule of an authority's mapping, as its file writes it: a SPIFFE ID pattern and the
-/// identifier it maps to.
+/// What a rule maps: a SPIFFE ID, a SAN URI or a SAN DNS name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuleForm {
+    Spiffe,
+    Uri,
+    Dns,
+}
+
+/// One rule of a source's `map`, as its file writes it: exactly one pattern, `spiffe`, `uri` or
+/// `dns`, and the Permguard ID it maps to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapRule {
     /// `spiffe://<trust domain>/…`, each segment a literal or a `{name}`.
-    pub spiffe: String,
-    /// `permguard://<org>/<partition>/…`, the names of `spiffe` as whole segments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spiffe: Option<String>,
+    /// `scheme://host/…`, each path segment a literal or a `{name}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// Labels, each a literal or a `{name}`: the `{name}` labels first, at least two literal
+    /// labels last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<String>,
+    /// `permguard://<org>/<partition>/…`, the names of its pattern as whole segments.
     pub permguard: String,
 }
 
-/// The authorities' document, its claims: what the Authority Plane signs with `trust`.
+impl MapRule {
+    /// Its one pattern and the form it maps; `None` when it states none, or more than one.
+    pub fn pattern(&self) -> Option<(RuleForm, &str)> {
+        match (&self.spiffe, &self.uri, &self.dns) {
+            (Some(pattern), None, None) => Some((RuleForm::Spiffe, pattern)),
+            (None, Some(pattern), None) => Some((RuleForm::Uri, pattern)),
+            (None, None, Some(pattern)) => Some((RuleForm::Dns, pattern)),
+            _ => None,
+        }
+    }
+}
+
+/// The Identity Sources' document, its claims: what the Authority Plane signs with `trust`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Authorities {
+pub struct IdentitySources {
     /// The Authority Plane's identifier.
     pub authority_plane: String,
-    /// The authorities' revision.
+    /// The Identity Sources' revision.
     pub revision: u64,
     pub issued_at: u64,
     /// One hour after `issued_at`.
     pub expires_at: u64,
-    /// Every authority, by owner and `id`.
-    pub authorities: Vec<PublishedAuthority>,
-    /// `sha256:<hex>` of the canonical authorities alone (RFC 8785).
+    /// Every source, by tenant and name.
+    pub identity_sources: Vec<PublishedIdentitySource>,
+    /// `sha256:<hex>` of the canonical sources alone (RFC 8785).
     pub digest: String,
 }
 
@@ -102,19 +139,18 @@ mod tests {
 
     #[test]
     fn a_document_round_trips_and_refuses_a_member_it_does_not_define() {
-        let document = Authorities {
+        let document = IdentitySources {
             authority_plane: "permguard://acme.com/global/eu-west-1/authority-plane".to_owned(),
             revision: 3,
             issued_at: 100,
             expires_at: 3_700,
-            authorities: vec![PublishedAuthority {
-                owner: "platform".to_owned(),
-                id: "acme-spire".to_owned(),
+            identity_sources: vec![PublishedIdentitySource {
+                tenant: "administration".to_owned(),
+                name: "acme-spire".to_owned(),
+                kind: "spiffe".to_owned(),
                 state: "active".to_owned(),
-                format: "spiffe".to_owned(),
                 anchors: vec![],
-                crl: None,
-                prefixes: vec!["permguard://acme.com/global/eu-west-1/".to_owned()],
+                crls: vec![],
                 trust_domain: Some("acme.com".to_owned()),
                 bundle: Some(PublishedBundle {
                     url: "https://spire.acme.com:8443".to_owned(),
@@ -122,18 +158,53 @@ mod tests {
                     fresh_until: Some(86_500),
                 }),
                 map: vec![MapRule {
-                    spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
+                    spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                    uri: None,
+                    dns: None,
                     permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
                 }],
+                identities: vec!["permguard://acme.com/global/eu-west-1/host/".to_owned()],
             }],
             digest: "sha256:00".to_owned(),
         };
         let mut written = serde_json::to_value(&document).expect("written");
         assert_eq!(
-            serde_json::from_value::<Authorities>(written.clone()).expect("read"),
+            serde_json::from_value::<IdentitySources>(written.clone()).expect("read"),
             document
         );
-        written["authorities"][0]["key"] = serde_json::json!("never");
-        assert!(serde_json::from_value::<Authorities>(written).is_err());
+        written["identity_sources"][0]["prefixes"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<IdentitySources>(written).is_err());
+    }
+
+    /// `req1-iam-community.md` An external PKI: a rule states exactly one pattern, `spiffe`,
+    /// `uri` or `dns`.
+    #[test]
+    fn a_rule_states_exactly_one_pattern() {
+        let rule = |spiffe: Option<&str>, uri: Option<&str>, dns: Option<&str>| MapRule {
+            spiffe: spiffe.map(str::to_owned),
+            uri: uri.map(str::to_owned),
+            dns: dns.map(str::to_owned),
+            permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
+        };
+        assert_eq!(
+            rule(None, None, Some("{name}.dp.acme.internal")).pattern(),
+            Some((RuleForm::Dns, "{name}.dp.acme.internal"))
+        );
+        assert_eq!(
+            rule(None, Some("https://id.acme.internal/{name}"), None)
+                .pattern()
+                .map(|(form, _)| form),
+            Some(RuleForm::Uri)
+        );
+        assert_eq!(rule(None, None, None).pattern(), None);
+        assert_eq!(
+            rule(
+                Some("spiffe://acme.com/{name}"),
+                None,
+                Some("{name}.acme.com")
+            )
+            .pattern(),
+            None
+        );
     }
 }

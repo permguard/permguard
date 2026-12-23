@@ -1,13 +1,14 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Roles (`req1-iam-community.md` Permissions): named sets of operations, the permissions of the
-//! contract's catalogue, built in and fixed in Community; the scopes of the rights table,
-//! `<roles>@<selector>`; and their resolution into the token's elements, one per selector, with no
-//! role in them. The catalogue is read from `permguard-authority-contract`, and held nowhere else.
+//! Assignments (`req1-iam-community.md` Permissions, Identities and permissions): a permission of
+//! the contract's catalogue, or a registered operation standing for itself, given on one selector,
+//! `<permission>@<selector>`; and their resolution into the token's elements, one per selector,
+//! with no permission in them. The catalogue is read from `permguard-authority-contract`, and held
+//! nowhere else.
 //!
-//! A role lives in the rights table and stops at the Authority Plane: a Plane reads only the
-//! operations of an element, so it checks a person, a workload and a member the same way.
+//! A permission stops at the Authority Plane: a Plane reads only the operations of an element, so
+//! it checks a person, a workload and a member the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -18,182 +19,183 @@ use super::operations as op;
 use super::{AuthorizationDetail, ParseError, Selector};
 use crate::codes;
 
-/// What a scope gives on its selector: a built-in role, or a registered operation standing for a
-/// role that holds only it. A role's name never holds a `.` and an operation's always does, so the
-/// two never clash.
+/// What an assignment gives: a permission of the catalogue, or a registered operation standing for
+/// a permission that holds only it. A permission's name never holds a `.` and an operation's
+/// always does, so the two never clash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Grantable {
-    Role(&'static Permission),
+enum Given {
+    Permission(&'static Permission),
     Operation(&'static str),
 }
 
-impl Grantable {
-    /// The role or the operation named `name`; `None` for a name Community does not define.
-    pub fn find(name: &str) -> Option<Self> {
+impl Given {
+    /// The permission or the operation named `name`; `None` for a name Community does not define.
+    fn find(name: &str) -> Option<Self> {
         if name.contains('.') {
             op::ALL
                 .iter()
                 .find(|operation| **operation == name)
                 .map(|operation| Self::Operation(operation))
         } else {
-            catalogue().find(name).map(Self::Role)
+            catalogue().find(name).map(Self::Permission)
         }
     }
 
-    pub fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
-            Self::Role(role) => &role.name,
+            Self::Permission(permission) => &permission.name,
             Self::Operation(operation) => operation,
         }
     }
 
-    /// The operations it gives.
-    pub fn operations(self) -> impl Iterator<Item = &'static str> {
-        let (role, operation) = match self {
-            Self::Role(role) => (&role.operations[..], None),
+    fn operations(self) -> impl Iterator<Item = &'static str> {
+        let (permission, operation) = match self {
+            Self::Permission(permission) => (&permission.operations[..], None),
             Self::Operation(operation) => (&[][..], Some(operation)),
         };
-        role.iter().map(String::as_str).chain(operation)
+        permission.iter().map(String::as_str).chain(operation)
     }
 }
 
-/// A scope of the rights table, `<roles>@<selector>`: roles and operations, comma separated, on one
-/// selector. Read for the rights table only: a token carries its resolution, never a role.
+/// One assignment, `<permission>@<selector>`: one permission of the catalogue, or one operation
+/// standing for itself, on one selector. Several permissions on one selector are several
+/// assignments; a token carries their resolution, never a permission.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scope {
-    grants: Vec<Grantable>,
+pub struct Assignment {
+    given: Given,
     selector: Selector,
 }
 
-impl Scope {
-    /// Reads a scope in its one spelling: one `@`, at least one role or operation before it, each
-    /// defined and named once, and a selector after it.
-    pub fn parse(text: &str) -> Result<Self, ScopeError> {
-        let refused = |reason| ScopeError {
+impl Assignment {
+    /// Reads an assignment in its one spelling: one `@`, one permission or operation before it,
+    /// defined, and a selector after it.
+    pub fn parse(text: &str) -> Result<Self, AssignmentError> {
+        let refused = |reason| AssignmentError {
             text: text.to_owned(),
             reason,
         };
-        let (names, selector) = text.split_once('@').ok_or(refused(ScopeReason::Form))?;
-        let selector =
-            Selector::parse(selector).map_err(|error| refused(ScopeReason::Selector(error)))?;
-        let mut grants: Vec<Grantable> = Vec::new();
-        for name in names.split(',') {
-            if name.is_empty() {
-                return Err(refused(ScopeReason::Form));
-            }
-            let grant = Grantable::find(name)
-                .ok_or_else(|| refused(ScopeReason::Unknown(name.to_owned())))?;
-            if grants.contains(&grant) {
-                return Err(refused(ScopeReason::Form));
-            }
-            grants.push(grant);
+        let (name, selector) = text
+            .split_once('@')
+            .ok_or(refused(AssignmentReason::Form))?;
+        if name.is_empty() || name.contains(',') {
+            return Err(refused(AssignmentReason::Form));
         }
-        Ok(Self { grants, selector })
+        let selector = Selector::parse(selector)
+            .map_err(|error| refused(AssignmentReason::Selector(error)))?;
+        let given =
+            Given::find(name).ok_or_else(|| refused(AssignmentReason::Unknown(name.to_owned())))?;
+        Ok(Self { given, selector })
     }
 
-    /// The roles and operations it gives, as written.
-    pub fn grants(&self) -> &[Grantable] {
-        &self.grants
+    /// The permission it gives, or the operation that stands for itself.
+    pub fn permission(&self) -> &'static str {
+        self.given.name()
+    }
+
+    /// Whether it gives an operation standing for itself rather than a permission.
+    pub fn is_operation(&self) -> bool {
+        matches!(self.given, Given::Operation(_))
     }
 
     pub fn selector(&self) -> &Selector {
         &self.selector
     }
 
-    /// The operations it gives on its selector: the union of its roles' and operations'.
+    /// The operations it gives on its selector.
     pub fn operations(&self) -> BTreeSet<&'static str> {
-        self.grants
-            .iter()
-            .flat_map(|grant| grant.operations())
-            .collect()
+        self.given.operations().collect()
     }
 }
 
-impl fmt::Display for Scope {
+impl fmt::Display for Assignment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = self.grants.iter().map(|grant| grant.name()).collect();
-        write!(f, "{}@{}", names.join(","), self.selector)
+        write!(f, "{}@{}", self.given.name(), self.selector)
     }
 }
 
-/// Why a scope did not read.
+/// Why an assignment did not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScopeReason {
-    /// Not `<roles>@<selector>`: no `@`, an empty name, or one named twice.
+pub enum AssignmentReason {
+    /// Not `<permission>@<selector>`: no `@`, no permission, or several.
     Form,
-    /// A role or an operation the Authority Plane does not define.
+    /// A permission or an operation the Authority Plane does not define.
     Unknown(String),
     /// The selector does not read.
     Selector(ParseError),
 }
 
-/// A text refused as a scope.
+/// A text refused as an assignment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScopeError {
+pub struct AssignmentError {
     text: String,
-    reason: ScopeReason,
+    reason: AssignmentReason,
 }
 
-impl ScopeError {
-    pub fn reason(&self) -> &ScopeReason {
+impl AssignmentError {
+    pub fn reason(&self) -> &AssignmentReason {
         &self.reason
     }
 
-    /// The stable code of the refusal: `permission_unknown` for a role or an operation not defined,
-    /// `invalid_selector` for a selector that does not read, `invalid_argument` for the form.
+    /// The stable code of the refusal: `permission_unknown` for a permission or an operation not
+    /// defined, `invalid_selector` for a selector that does not read, `invalid_argument` for the
+    /// form.
     pub fn code(&self) -> &'static str {
         match &self.reason {
-            ScopeReason::Form => codes::common::INVALID_ARGUMENT,
-            ScopeReason::Unknown(_) => codes::iam::PERMISSION_UNKNOWN,
-            ScopeReason::Selector(error) => error.code(),
+            AssignmentReason::Form => codes::common::INVALID_ARGUMENT,
+            AssignmentReason::Unknown(_) => codes::iam::PERMISSION_UNKNOWN,
+            AssignmentReason::Selector(error) => error.code(),
         }
     }
 }
 
-impl fmt::Display for ScopeError {
+impl fmt::Display for AssignmentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.reason {
-            ScopeReason::Form => write!(
+            AssignmentReason::Form => write!(
                 f,
-                "`{}` is not a scope: `<roles>@<selector>`, the roles comma separated, each named once",
+                "`{}` is not an assignment: `<permission>@<selector>`, one permission each",
                 self.text
             ),
-            ScopeReason::Unknown(name) => write!(
+            AssignmentReason::Unknown(name) => write!(
                 f,
-                "`{name}` in `{}` is neither a built-in role nor a registered operation",
+                "`{name}` in `{}` is neither a permission of the catalogue nor a registered \
+                 operation",
                 self.text
             ),
-            ScopeReason::Selector(error) => write!(f, "in the scope `{}`: {error}", self.text),
+            AssignmentReason::Selector(error) => {
+                write!(f, "in the assignment `{}`: {error}", self.text)
+            }
         }
     }
 }
 
-impl std::error::Error for ScopeError {}
+impl std::error::Error for AssignmentError {}
 
-/// The elements `scopes` give, one per selector (Rights, Effective details): each role resolved
-/// into its operations, two scopes on one selector one element with the union of their
-/// operations, two selectors two elements, never merged. `keep` narrows each (selector, operation)
-/// as the token asks it, the role policy, the destination and the request; an element left with no
-/// operation is not given. Deriving only narrows: no element holds a selector no scope named.
+/// The elements `assignments` give, one per selector (Identities and permissions, Effective
+/// details): each permission resolved into its operations, two assignments on one selector one
+/// element with the union of their operations, two selectors two elements, never merged. `keep`
+/// narrows each (selector, operation) as the token asks it, the permission policy, the destination
+/// and the request; an element left with no operation is not given. Deriving only narrows: no
+/// element holds a selector no assignment named.
 pub fn resolve<'a>(
-    scopes: impl IntoIterator<Item = &'a Scope>,
+    assignments: impl IntoIterator<Item = &'a Assignment>,
     keep: impl Fn(&Selector, &str) -> bool,
 ) -> Vec<AuthorizationDetail> {
     let mut elements: BTreeMap<String, AuthorizationDetail> = BTreeMap::new();
-    for scope in scopes {
-        let actions: BTreeSet<String> = scope
+    for assignment in assignments {
+        let actions: BTreeSet<String> = assignment
             .operations()
             .into_iter()
-            .filter(|operation| keep(&scope.selector, operation))
+            .filter(|operation| keep(&assignment.selector, operation))
             .map(str::to_owned)
             .collect();
         if actions.is_empty() {
             continue;
         }
         elements
-            .entry(scope.selector.to_string())
+            .entry(assignment.selector.to_string())
             .or_insert_with(|| AuthorizationDetail {
-                selector: scope.selector.clone(),
+                selector: assignment.selector.clone(),
                 actions: BTreeSet::new(),
             })
             .actions
@@ -209,14 +211,14 @@ mod tests {
     use super::*;
     use crate::authz::operations::Reach;
 
-    fn scope(text: &str) -> Scope {
-        Scope::parse(text).expect("a scope")
+    fn assignment(text: &str) -> Assignment {
+        Assignment::parse(text).expect("an assignment")
     }
 
-    /// The table of Permissions, whole, as the contract's catalogue holds it: each role's exact
-    /// operations, every one registered, and its class, the one its operations give.
+    /// The table of Permissions, whole, as the contract's catalogue holds it: each permission's
+    /// exact operations, every one registered, and its class, the one its operations give.
     #[test]
-    fn the_built_in_roles_are_the_table_of_roles() {
+    fn the_catalogue_is_the_table_of_permissions() {
         const ZONE_MANAGER: &[&str] = &["zones.write", "tenants.fence", "catalog.read"];
         const MEMBERSHIP_MANAGER: &[&str] = &["members.grant", "members.approve", "members.revoke"];
         const AUTHORITY_ADMIN: &[&str] = &[
@@ -304,40 +306,40 @@ mod tests {
             ("platform-admin", &platform_admin, Reach::Platform),
         ];
         for (name, operations, class) in table {
-            let role = catalogue().find(name).expect(name);
-            let held: BTreeSet<&str> = role.operations.iter().map(String::as_str).collect();
+            let permission = catalogue().find(name).expect(name);
+            let held: BTreeSet<&str> = permission.operations.iter().map(String::as_str).collect();
             let specified: BTreeSet<&str> = operations.iter().copied().collect();
             assert_eq!(held, specified, "{name}: its operations are the table's");
             assert_eq!(
-                role.operations.len(),
+                permission.operations.len(),
                 operations.len(),
                 "{name}: no operation twice"
             );
-            assert_eq!(role.class.as_str(), class.as_str(), "{name}");
+            assert_eq!(permission.class.as_str(), class.as_str(), "{name}");
             assert_eq!(
-                role.class.as_str(),
-                class_of(&role.operations).as_str(),
+                permission.class.as_str(),
+                class_of(&permission.operations).as_str(),
                 "{name}: its class is its operations'"
             );
-            assert!(!role.name.contains('.'), "{name}");
-            for operation in &role.operations {
+            assert!(!permission.name.contains('.'), "{name}");
+            for operation in &permission.operations {
                 assert!(op::is_registered(operation), "{name}: {operation}");
             }
         }
         let names: BTreeSet<&str> = catalogue()
             .permissions
             .iter()
-            .map(|role| role.name.as_str())
+            .map(|permission| permission.name.as_str())
             .collect();
         let specified: BTreeSet<&str> = table.iter().map(|(name, _, _)| *name).collect();
         assert_eq!(
             names, specified,
-            "the built-in roles are the table's, and no other"
+            "the catalogue is the table's, and no other"
         );
         assert_eq!(catalogue().permissions.len(), 17);
     }
 
-    /// A role's class, its operations': zone when every one is a zone operation, member when every
+    /// A permission's class, its operations': zone when every one is a zone operation, member when every
     /// one is a member operation, platform otherwise.
     fn class_of(operations: &[String]) -> Reach {
         let every = |reach| {
@@ -354,32 +356,34 @@ mod tests {
         }
     }
 
-    /// One form: roles comma separated, an operation standing for itself, then a selector.
+    /// One form: one permission or one operation standing for itself, then a selector; several
+    /// permissions on one selector are several assignments.
     #[test]
-    fn a_scope_reads_roles_and_operations_on_one_selector() {
-        let given =
-            scope("ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*");
+    fn an_assignment_reads_one_permission_on_one_selector() {
+        let given = assignment("ledger-manager@plane/control/tenant/application/profile/native/*");
         assert_eq!(
             given.to_string(),
-            "ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*"
+            "ledger-manager@plane/control/tenant/application/profile/native/*"
         );
+        assert_eq!(given.permission(), "ledger-manager");
+        assert!(!given.is_operation());
         assert_eq!(
             given.operations(),
-            BTreeSet::from([op::CATALOG_READ, op::CATALOG_WRITE, op::POLICY_PUSH]),
-            "roles add up"
+            BTreeSet::from([op::CATALOG_READ, op::CATALOG_WRITE])
         );
-        let alone = scope("hosts.enroll@plane/control/*");
-        assert_eq!(alone.grants(), &[Grantable::Operation(op::HOSTS_ENROLL)]);
+        let alone = assignment("hosts.enroll@plane/control/*");
+        assert_eq!(alone.permission(), op::HOSTS_ENROLL);
+        assert!(alone.is_operation());
         assert_eq!(alone.operations(), BTreeSet::from([op::HOSTS_ENROLL]));
         for (text, code) in [
             ("ledger-reader", codes::common::INVALID_ARGUMENT),
             ("@plane/control/*", codes::common::INVALID_ARGUMENT),
             (
-                "ledger-reader,@plane/control/*",
+                "ledger-manager,ledger-pusher@plane/control/*",
                 codes::common::INVALID_ARGUMENT,
             ),
             (
-                "ledger-reader,ledger-reader@plane/control/*",
+                "ledger-reader,@plane/control/*",
                 codes::common::INVALID_ARGUMENT,
             ),
             (
@@ -391,6 +395,10 @@ mod tests {
                 codes::iam::PERMISSION_UNKNOWN,
             ),
             (
+                "authority.whoami@plane/authority",
+                codes::iam::PERMISSION_UNKNOWN,
+            ),
+            (
                 "ledger-reader@plane/control/zone/z/*",
                 codes::host::INVALID_SELECTOR,
             ),
@@ -399,20 +407,28 @@ mod tests {
                 codes::host::INVALID_SELECTOR,
             ),
         ] {
-            assert_eq!(Scope::parse(text).expect_err(text).code(), code, "{text}");
+            assert_eq!(
+                Assignment::parse(text).expect_err(text).code(),
+                code,
+                "{text}"
+            );
         }
+        let refused =
+            Assignment::parse("ledger-manager,ledger-pusher@plane/control/*").expect_err("a list");
+        assert_eq!(refused.reason(), &AssignmentReason::Form);
+        assert!(refused.to_string().contains("one permission each"));
     }
 
-    /// Effective details: one element per selector, the union of its operations, never a role, and
-    /// `keep` only narrows.
+    /// Effective details: one element per selector, the union of its operations, never a
+    /// permission, and `keep` only narrows.
     #[test]
-    fn resolving_gives_one_element_per_selector_and_no_role() {
-        let scopes = [
-            scope("ledger-manager@plane/control/tenant/application/profile/native/*"),
-            scope("ledger-pusher@plane/control/tenant/application/profile/native/*"),
-            scope("auditor@plane/audit/tenant/application/*"),
+    fn resolving_gives_one_element_per_selector_and_no_permission() {
+        let assignments = [
+            assignment("ledger-manager@plane/control/tenant/application/profile/native/*"),
+            assignment("ledger-pusher@plane/control/tenant/application/profile/native/*"),
+            assignment("auditor@plane/audit/tenant/application/*"),
         ];
-        let elements = resolve(&scopes, |_, _| true);
+        let elements = resolve(&assignments, |_, _| true);
         assert_eq!(elements.len(), 2, "two selectors, two elements");
         let native = elements
             .iter()
@@ -431,7 +447,7 @@ mod tests {
                 .all(|action| op::is_registered(action) && catalogue().find(action).is_none())
         }));
 
-        let narrowed = resolve(&scopes, |_, operation| operation == op::POLICY_PUSH);
+        let narrowed = resolve(&assignments, |_, operation| operation == op::POLICY_PUSH);
         assert_eq!(
             narrowed.len(),
             1,

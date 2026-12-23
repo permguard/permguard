@@ -1,0 +1,722 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! An Authority Plane of another product (`req1-iam-community.md` An Authority Plane of another
+//! product; ARCH-012): this crate, apart from the Authority Plane's, brings backends of its own for
+//! the three ports and an Identity Source kind of its own, and composes them with
+//! `module_with(Backends)` in a server of the Permguard Host, as such a product does.
+//!
+//! | Here               | What it is                                                              |
+//! | ------------------ | ----------------------------------------------------------------------- |
+//! | [`Memory`]         | the identities and the sources, in memory, at one revision each         |
+//! | [`Catalogue`]      | Permguard's permission catalogue, as the contract's document holds it   |
+//! | [`Example`]        | a kind of source of this crate: `example`, its settings an `issuer`     |
+//!
+//! The composition serves, declares its kind in discovery with the schema of its settings, and
+//! issues at `/token` a token to an identity of its own directory proved by a source of its own
+//! kind, refusing one whose identity does not admit that source; a kind it names twice,
+//! Community's included, refuses the start.
+
+#![allow(clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use permguard_authority_contract::permissions::{Permission, catalogue};
+use permguard_authority_plane::identities::{Identity, IdentityRef, IdentityState};
+use permguard_authority_plane::identity_sources::{
+    IdentitySource, IdentitySourceKind, Settings, SourceRef, SourceState, Subject, SubjectForm,
+    Verified,
+};
+use permguard_authority_plane::key::Key;
+use permguard_authority_plane::ports::{
+    BackendError, Backends, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
+    PermissionCatalog, SourcesChange,
+};
+use permguard_core::extension::{Presented, Unproved};
+use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::{ProductIdentity, brand, build};
+use permguard_host::operations::journal::OperationId;
+use permguard_host::operations::mutation::Applying;
+use permguard_server::plane::{PlaneServer, addresses_for_plane, build_settings};
+
+/// What one backend holds: its items by key, its revision, each tenant's, and the revision each
+/// operation produced.
+struct Held<T> {
+    items: BTreeMap<(Tenant, String), T>,
+    revision: u64,
+    tenants: BTreeMap<Tenant, u64>,
+    operations: BTreeMap<OperationId, (u64, String)>,
+}
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Self {
+            items: BTreeMap::new(),
+            revision: 0,
+            tenants: BTreeMap::new(),
+            operations: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: Clone> Held<T> {
+    /// Writes `written` and removes `removed` in one change, raising the revision and each
+    /// tenant's it touches.
+    fn change(
+        &mut self,
+        applying: Option<&Applying<'_>>,
+        written: Vec<((Tenant, String), T)>,
+        removed: Vec<(Tenant, String)>,
+    ) -> u64 {
+        let mut touched: Vec<Tenant> = written
+            .iter()
+            .map(|((tenant, _), _)| *tenant)
+            .chain(removed.iter().map(|(tenant, _)| *tenant))
+            .collect();
+        touched.sort();
+        touched.dedup();
+        let named = written
+            .first()
+            .map(|((tenant, name), _)| format!("{tenant}/{name}"))
+            .or_else(|| {
+                removed
+                    .first()
+                    .map(|(tenant, name)| format!("{tenant}/{name}"))
+            })
+            .unwrap_or_default();
+        for (key, item) in written {
+            self.items.insert(key, item);
+        }
+        for key in removed {
+            self.items.remove(&key);
+        }
+        self.revision += 1;
+        for tenant in touched {
+            *self.tenants.entry(tenant).or_default() += 1;
+        }
+        if let Some(applying) = applying {
+            self.operations
+                .insert(applying.operation_id(), (self.revision, named));
+        }
+        self.revision
+    }
+}
+
+/// The identities and the sources of a product of its own, in memory.
+#[derive(Default)]
+struct Memory {
+    identities: Mutex<Held<Identity>>,
+    sources: Mutex<Held<IdentitySource>>,
+}
+
+impl Memory {
+    fn identities(&self) -> std::sync::MutexGuard<'_, Held<Identity>> {
+        self.identities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sources(&self) -> std::sync::MutexGuard<'_, Held<IdentitySource>> {
+        self.sources.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl IdentityDirectory for Memory {
+    fn revision(&self) -> Result<u64, BackendError> {
+        Ok(self.identities().revision)
+    }
+
+    fn tenant_revision(&self, tenant: Tenant) -> Result<u64, BackendError> {
+        Ok(self.identities().tenants.get(&tenant).copied().unwrap_or(0))
+    }
+
+    fn all(&self) -> Result<Vec<Identity>, BackendError> {
+        Ok(self.identities().items.values().cloned().collect())
+    }
+
+    fn of_tenant(&self, tenant: Tenant) -> Result<Vec<Identity>, BackendError> {
+        Ok(self
+            .identities()
+            .items
+            .iter()
+            .filter(|((of, _), _)| *of == tenant)
+            .map(|(_, identity)| identity.clone())
+            .collect())
+    }
+
+    fn get(&self, identity: &IdentityRef) -> Result<Option<Identity>, BackendError> {
+        Ok(self
+            .identities()
+            .items
+            .get(&(identity.tenant, identity.name.clone()))
+            .cloned())
+    }
+
+    fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError> {
+        Ok(self
+            .identities()
+            .items
+            .values()
+            .filter(|identity| identity.identifier.covers(identifier))
+            .cloned()
+            .collect())
+    }
+
+    fn holding(&self, access_key: &str) -> Result<Option<Identity>, BackendError> {
+        Ok(self
+            .identities()
+            .items
+            .values()
+            .find(|identity| {
+                identity
+                    .credentials
+                    .iter()
+                    .any(|credential| credential.access_key == access_key)
+            })
+            .cloned())
+    }
+
+    fn change(
+        &self,
+        applying: Option<&Applying<'_>>,
+        change: IdentitiesChange,
+        _by: &str,
+        _now: u64,
+    ) -> Result<u64, BackendError> {
+        Ok(self.identities().change(
+            applying,
+            change
+                .written
+                .into_iter()
+                .map(|identity| ((identity.tenant, identity.name.clone()), identity))
+                .collect(),
+            change
+                .removed
+                .into_iter()
+                .map(|identity| (identity.tenant, identity.name))
+                .collect(),
+        ))
+    }
+
+    fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError> {
+        Ok(self.identities().operations.get(operation_id).cloned())
+    }
+
+    fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError> {
+        self.identities().items.retain(|(of, _), _| *of != tenant);
+        Ok(())
+    }
+}
+
+impl IdentitySourceRegistry for Memory {
+    fn revision(&self) -> Result<u64, BackendError> {
+        Ok(self.sources().revision)
+    }
+
+    fn tenant_revision(&self, tenant: Tenant) -> Result<u64, BackendError> {
+        Ok(self.sources().tenants.get(&tenant).copied().unwrap_or(0))
+    }
+
+    fn all(&self) -> Result<Vec<IdentitySource>, BackendError> {
+        Ok(self.sources().items.values().cloned().collect())
+    }
+
+    fn of_tenant(&self, tenant: Tenant) -> Result<Vec<IdentitySource>, BackendError> {
+        Ok(self
+            .sources()
+            .items
+            .iter()
+            .filter(|((of, _), _)| *of == tenant)
+            .map(|(_, source)| source.clone())
+            .collect())
+    }
+
+    fn get(&self, source: &SourceRef) -> Result<Option<IdentitySource>, BackendError> {
+        Ok(self
+            .sources()
+            .items
+            .get(&(source.tenant, source.name.clone()))
+            .cloned())
+    }
+
+    fn change(
+        &self,
+        applying: Option<&Applying<'_>>,
+        change: SourcesChange,
+        _by: &str,
+        _now: u64,
+    ) -> Result<u64, BackendError> {
+        Ok(self.sources().change(
+            applying,
+            change
+                .written
+                .into_iter()
+                .map(|source| ((source.tenant, source.name.clone()), source))
+                .collect(),
+            change
+                .removed
+                .into_iter()
+                .map(|source| (source.tenant, source.name))
+                .collect(),
+        ))
+    }
+
+    fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError> {
+        Ok(self.sources().operations.get(operation_id).cloned())
+    }
+
+    fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError> {
+        self.sources().items.retain(|(of, _), _| *of != tenant);
+        Ok(())
+    }
+}
+
+/// Permguard's permission catalogue, read-only, as the contract's document holds it.
+struct Catalogue;
+
+impl PermissionCatalog for Catalogue {
+    fn version(&self) -> Result<String, BackendError> {
+        Ok(catalogue().version.clone())
+    }
+
+    fn permissions(&self) -> Result<Vec<Permission>, BackendError> {
+        Ok(catalogue().permissions.clone())
+    }
+
+    fn permission(&self, name: &str) -> Result<Option<Permission>, BackendError> {
+        Ok(catalogue()
+            .permissions
+            .iter()
+            .find(|permission| permission.name == name)
+            .cloned())
+    }
+}
+
+/// A kind of Identity Source of this crate: its sources name the `issuer` they trust, and map the
+/// subjects it proves by their rules. It reads a client `example:<name>` with the issuer's one
+/// secret, [`SECRET`], and proves the subject `example://idp/<name>`.
+struct Example {
+    name: &'static str,
+    schema: serde_json::Value,
+}
+
+/// The one secret the `example` issuer gives its clients.
+const SECRET: &str = "the issuer's secret";
+
+impl Example {
+    fn named(name: &'static str) -> Self {
+        Self {
+            name,
+            schema: serde_json::json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "issuer": { "type": "string", "format": "uri" },
+                    "map": { "type": "array" }
+                },
+                "required": ["issuer"],
+                "additionalProperties": false
+            }),
+        }
+    }
+}
+
+impl IdentitySourceKind for Example {
+    fn kind(&self) -> &'static str {
+        self.name
+    }
+
+    fn settings_schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["private_key_jwt"]
+    }
+
+    fn check(&self, settings: &Settings) -> Result<(), String> {
+        match settings.get("issuer") {
+            Some(serde_json::Value::String(issuer)) if issuer.starts_with("https://") => Ok(()),
+            _ => Err("an `example` source names its `issuer`, an https URL".to_owned()),
+        }
+    }
+
+    fn reads(&self, credential: &Presented<'_>) -> bool {
+        credential.client_id.starts_with("example:") && !credential.secret.is_empty()
+    }
+
+    fn precheck(&self, credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
+        (credential.secret == SECRET)
+            .then_some(())
+            .ok_or(Unproved::InvalidClient)
+    }
+
+    fn verify(
+        &self,
+        source: &IdentitySource,
+        credential: &Presented<'_>,
+        _now: u64,
+    ) -> Result<Verified, Unproved> {
+        if source.state != SourceState::Active || credential.secret != SECRET {
+            return Err(Unproved::InvalidClient);
+        }
+        let name = credential
+            .client_id
+            .strip_prefix("example:")
+            .ok_or(Unproved::InvalidClient)?;
+        Ok(Verified {
+            method: "private_key_jwt",
+            subjects: vec![Subject {
+                form: SubjectForm::Uri,
+                value: format!("example://idp/{name}"),
+            }],
+            certificate: None,
+            not_after: None,
+        })
+    }
+}
+
+/// The development Authority Plane the composition runs as.
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+
+/// The source of this crate's kind its backend holds, of `administration`: its rule maps
+/// `example://idp/<name>` to a person of the tenant `application`.
+fn example_source() -> IdentitySource {
+    let serde_json::Value::Object(settings) = serde_json::json!({
+        "issuer": "https://idp.example",
+        "map": [{
+            "uri": "example://idp/{name}",
+            "permguard": format!("{AUTHORITY_PLANE}/tenants/application/identity/{{name}}"),
+        }],
+    }) else {
+        unreachable!("an object")
+    };
+    IdentitySource {
+        tenant: Tenant::Administration,
+        name: "example-idp".to_owned(),
+        kind: "example".to_owned(),
+        state: SourceState::Active,
+        settings,
+        material: None,
+    }
+}
+
+/// A person of `application`, exact, its subject `example://idp/<name>`, admitting `source`.
+fn person(name: &str, source: &str) -> Identity {
+    Identity {
+        tenant: Tenant::Application,
+        name: name.to_owned(),
+        identifier: Key::parse(&format!(
+            "{AUTHORITY_PLANE}/tenants/application/identity/{name}"
+        ))
+        .expect("a key"),
+        subject: Some(format!("example://idp/{name}")),
+        sources: vec![SourceRef {
+            tenant: Tenant::Administration,
+            name: source.to_owned(),
+        }],
+        state: IdentityState::Active,
+        description: String::new(),
+        credentials: Vec::new(),
+        assignments: Vec::new(),
+        created_at: 1,
+        updated_at: 1,
+    }
+}
+
+/// The backends of this crate, with `kinds` beside Community's: the source of this crate's kind,
+/// lucia admitting it, and mario admitting another.
+fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>) -> Backends {
+    let memory = Arc::new(Memory::default());
+    let source = example_source();
+    memory.sources().change(
+        None,
+        vec![((source.tenant, source.name.clone()), source)],
+        Vec::new(),
+    );
+    memory.identities().change(
+        None,
+        ["lucia", "mario"]
+            .into_iter()
+            .map(|name| {
+                let identity = person(
+                    name,
+                    if name == "lucia" {
+                        "example-idp"
+                    } else {
+                        "other-idp"
+                    },
+                );
+                ((identity.tenant, identity.name.clone()), identity)
+            })
+            .collect(),
+        Vec::new(),
+    );
+    Backends {
+        identities: memory.clone(),
+        identity_sources: memory,
+        permissions: Arc::new(Catalogue),
+        kinds,
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .expect("a free port")
+}
+
+/// A development Authority Plane alone in `dir`, its listener on `port`, as the binary's tests
+/// configure it.
+fn configure(dir: &std::path::Path, port: u16) -> std::path::PathBuf {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).expect("the scratch directory is created");
+    permguard_host::platform::testing::record(&format!("https://localhost:{port}"))
+        .and_then(|record| permguard_host::platform::testing::keep(dir, &record))
+        .expect("the platform record");
+    let path = dir.join("config.yml");
+    std::fs::write(
+        &path,
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             working_dir: {}\n\
+             host:\n  addr: 127.0.0.1:{}\n\
+             runtime:\n  planes: [authority]\n\
+             platform:\n  url: https://localhost:{}\n  \
+             identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
+             authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
+             public_url: \"https://localhost:{port}\", \
+             tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
+            dir.display(),
+            free_port(),
+            free_port(),
+        ),
+    )
+    .expect("the config writes");
+    path
+}
+
+/// Serves the Authority Plane composed over `backends` until `stop` is sent, in a server of the
+/// Permguard Host as a product's own binary composes it.
+async fn serve(
+    path: &std::path::Path,
+    backends: Backends,
+    stop: tokio::sync::oneshot::Receiver<()>,
+) -> anyhow::Result<()> {
+    let app = PlaneServer::new(
+        ProductIdentity::new(
+            "example-authority-plane",
+            "Example Authority Plane",
+            brand::PERMGUARD_TAGLINE,
+            "An Authority Plane composed of backends of its own",
+            brand::PERMGUARD_ART,
+        ),
+        build_settings(build::VERSION),
+    )
+    .with_plane(
+        permguard_authority_plane_server::module_with(backends),
+        addresses_for_plane("authority").expect("authority plane addresses are known"),
+    )
+    .compose()
+    // Every Host reads the Platform Plane's document, and the Authority Plane's keys, with it.
+    .with_authority_client();
+    let config = app.config(path)?;
+    app.serve_until(&config, path, async move {
+        let _ = stop.await;
+    })
+    .await
+}
+
+/// The discovery document the listener on `port` answers, over the TLS of the volume in `dir`.
+async fn discovery(dir: &std::path::Path, port: u16) -> Option<serde_json::Value> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let ca = dir.join("tls").join("ca.pem");
+        let answered = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("curl")
+                .args([
+                    "-sS",
+                    "--max-time",
+                    "5",
+                    "--ssl-revoke-best-effort",
+                    "--cacert",
+                ])
+                .arg(ca)
+                .arg(format!(
+                    "https://localhost:{port}/.well-known/server-configuration"
+                ))
+                .output()
+                .expect("curl runs")
+        })
+        .await
+        .expect("curl's task");
+        if let Ok(document) = serde_json::from_slice::<serde_json::Value>(&answered.stdout)
+            && document["state"] == "serving"
+        {
+            return Some(document);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    None
+}
+
+/// What `/token` on `port` answers the client `example:<name>` with `secret`: its status and body.
+async fn token(
+    dir: &std::path::Path,
+    port: u16,
+    name: &str,
+    secret: &str,
+) -> (u16, serde_json::Value) {
+    let ca = dir.join("tls").join("ca.pem");
+    let (client, secret) = (
+        format!("client_id=example:{name}"),
+        format!("client_secret={secret}"),
+    );
+    let answered = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "10",
+                "--ssl-revoke-best-effort",
+                "--cacert",
+            ])
+            .arg(ca)
+            .args([
+                "-w",
+                "\n%{http_code}",
+                "-d",
+                "grant_type=client_credentials",
+                "-d",
+            ])
+            .arg(client)
+            .arg("--data-urlencode")
+            .arg(secret)
+            .arg(format!("https://localhost:{port}/authority/v1/token"))
+            .output()
+            .expect("curl runs")
+    })
+    .await
+    .expect("curl's task");
+    let text = String::from_utf8(answered.stdout).expect("text");
+    let (body, status) = text.rsplit_once('\n').expect("a status after the body");
+    (
+        status.trim().parse().expect("a status"),
+        serde_json::from_str(body).expect("a JSON body"),
+    )
+}
+
+/// The claims of a JWT, its payload decoded.
+fn claims(jwt: &str) -> serde_json::Value {
+    use base64::Engine as _;
+    let payload = jwt.split('.').nth(1).expect("a payload");
+    serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .expect("base64url"),
+    )
+    .expect("JSON claims")
+}
+
+/// ARCH-012: an Authority Plane composed with `module_with(Backends)`, backends of this crate for
+/// the three ports and a kind of source of this crate, serves; its discovery document declares
+/// Community's kinds and this crate's, with the schema of its settings; `/token` issues a token to
+/// lucia, an identity of this crate's directory proved by a source of this crate's kind, and refuses
+/// mario, whose identity does not admit that source (SEC-053), and a wrong secret, both
+/// `invalid_client`.
+#[tokio::test(flavor = "multi_thread")]
+async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-authority-composition-{}",
+        std::process::id()
+    ));
+    let port = free_port();
+    let path = configure(&dir, port);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (ended, (document, lucia, mario, wrong)) = tokio::join!(
+        serve(
+            &path,
+            backends(vec![Arc::new(Example::named("example"))]),
+            stopped,
+        ),
+        async {
+            let document = discovery(&dir, port).await;
+            let lucia = token(&dir, port, "lucia", SECRET).await;
+            let mario = token(&dir, port, "mario", SECRET).await;
+            let wrong = token(&dir, port, "lucia", "another").await;
+            let _ = stop.send(());
+            (document, lucia, mario, wrong)
+        }
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let document = document.expect("the composition serves its discovery document");
+    ended.expect("the composition stops cleanly");
+    let (status, answer) = lucia;
+    assert_eq!(status, 200, "{answer}");
+    let issued = claims(answer["access_token"].as_str().expect("a token"));
+    assert_eq!(
+        issued["sub"],
+        format!("{AUTHORITY_PLANE}/tenants/application/identity/lucia")
+    );
+    assert_eq!(issued["aud"], AUTHORITY_PLANE);
+    assert_eq!(
+        issued["permguard_identity_source"],
+        serde_json::json!({
+            "name": "example-idp",
+            "tenant": "administration",
+            "method": "private_key_jwt",
+            "subject": "example://idp/lucia",
+        })
+    );
+    assert_eq!(
+        issued["permguard_tenant"],
+        serde_json::json!({"id": "application", "type": "application"})
+    );
+    for (status, answer) in [mario, wrong] {
+        assert_eq!(status, 401, "{answer}");
+        assert_eq!(answer["error"], "invalid_client", "{answer}");
+    }
+    let kinds: Vec<&str> = document["identity_source_kinds"]
+        .as_array()
+        .expect("kinds")
+        .iter()
+        .map(|kind| kind["kind"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(kinds, ["permguard", "x509", "spiffe", "example"]);
+    assert_eq!(
+        document["identity_source_kinds"][3]["settings_schema"]["required"],
+        serde_json::json!(["issuer"])
+    );
+}
+
+/// A composition that serves a kind twice, here one named as Community's `x509`, refuses the
+/// start and names the kind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kind_served_twice_refuses_the_start() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-authority-composition-twice-{}",
+        std::process::id()
+    ));
+    let port = free_port();
+    let path = configure(&dir, port);
+    let (_stop, stopped) = tokio::sync::oneshot::channel();
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        serve(
+            &path,
+            backends(vec![Arc::new(Example::named("x509"))]),
+            stopped,
+        ),
+    )
+    .await
+    .expect("the start ends")
+    .expect_err("refused");
+    let _ = std::fs::remove_dir_all(&dir);
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("the Identity Source kind `x509` is served twice"),
+        "{said}"
+    );
+}

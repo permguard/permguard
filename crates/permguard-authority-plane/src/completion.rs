@@ -3,40 +3,36 @@
 
 //! What a start completes of the tokens (`2-security/8` Stores).
 //!
-//! A change of an account that also changes its tokens writes the account first and the tokens
-//! second, in two stores. A crash between the two leaves the account changed and its tokens as
+//! A change of an identity that also changes its tokens writes the identity first and the tokens
+//! second, in two stores. A crash between the two leaves the identity changed and its tokens as
 //! they were, and recovery of the mutation journal finds the change applied. What the tokens
-//! must be follows from the accounts alone, so a start reads the accounts and completes it,
-//! before the Authority Plane serves:
+//! must be follows from the identities alone, so a start reads the identities and completes it,
+//! before the Authority Plane serves: a token stands only while the identity of the longest
+//! match for its `sub` is `active`, admits the source that proved it, holds the credential it was
+//! obtained with, and gives toward its `aud` every element it carries (Identities and
+//! permissions, Revocation); any other is made `INVALID`.
 //!
-//! | The accounts say, of a token an access key obtained      | It is       |
-//! | -------------------------------------------------------- | ----------- |
-//! | no account holds the access key it was obtained with     | `INVALID`   |
-//! | its account is suspended, and the token is `VALID`       | `SUSPENDED` |
-//! | its account is active, and the token is `SUSPENDED`      | `INVALID`   |
+//! The Identity Sources' changes and the revocations end their tokens in their own change, and a
+//! start completes what a crash between the change and its tokens left, from the state alone
+//! ([`complete_revocations`]): every token whose Host is revoked, whose key is denied, whose
+//! certificate a CRL of its source revokes, or whose source no longer proves it as it did,
+//! `INVALID` (`req1-iam-community.md` When the Authority Plane is unreachable).
 //!
-//! A token a credential obtained rests on no account: the authorities' changes and the
-//! revocations end it in their own change, and a start completes what a crash between the change
-//! and its tokens left, from the state alone ([`complete_revocations`]): every token whose Host is
-//! revoked, whose key is denied, whose certificate its authority's CRL revokes, or whose authority
-//! no longer attests it as it did, `INVALID` (`req1-iam-community.md` When the Authority Plane is
-//! unreachable).
-//!
-//! Each row is what the change itself writes, so on tokens that are as their accounts say the
+//! Each row is what the change itself writes, so on tokens that are as their identities say the
 //! pass changes nothing, and running it twice is running it once.
 //!
-//! One change reaches its tokens only here: `authority admin-key`, run with the server stopped,
-//! removes `admin`'s oldest key to make room and opens the accounts alone, so the tokens that
-//! key obtained end at the next start (decision E18 of iteration 03).
+//! One change reaches its tokens only here: `authority recover`, run with the server stopped,
+//! removes `admin`'s oldest credential to make room and opens the identities alone, so the tokens
+//! that credential obtained end at the next start (decision E18 of iteration 03).
 //!
-//! The pass reads the accounts, then writes the tokens: it is right while nothing else changes
-//! either, which is so at a start, before the plane serves. It is not run while the plane
-//! serves, where an account made or a key added after its read would look gone to it.
+//! The pass reads the identities, then writes the tokens: it is right while nothing else changes
+//! either, which is so at a start, before the plane serves.
 
-use std::collections::BTreeMap;
+use permguard_core::authz::{AuthorizationDetail, reads_only_its_own_identity};
+use permguard_core::identifier::Identifier;
 
-use crate::accounts::{Account, AccountStore, Status};
-use crate::authorities::Trusted;
+use crate::identities::{self, Identity, IdentityState};
+use crate::ports::{IdentityDirectory, IdentitySourceRegistry};
 use crate::revocations::{Revoked, Standing};
 use crate::state::Table;
 use crate::tokens::{IssuedToken, TokenStore, status};
@@ -49,77 +45,87 @@ pub const BY: &str = "authority";
 pub struct Completed {
     /// The tokens made `INVALID`.
     pub invalidated: usize,
-    /// The tokens made `SUSPENDED`.
-    pub suspended: usize,
 }
 
 impl Completed {
     /// Whether anything was left to complete.
     pub fn is_empty(&self) -> bool {
-        self.invalidated == 0 && self.suspended == 0
+        self.invalidated == 0
     }
 }
 
-/// Completes the tokens from the accounts at `now`. A store that does not answer completes
+/// Whether `token` stands on `identities`: the identity of the longest match for its `sub` is
+/// `active`, admits the source that proved it, holds the credential it was obtained with, and
+/// gives toward its `aud` every element it carries, but the one that reads the caller's own
+/// identity.
+fn stands(identities: &[Identity], token: &IssuedToken) -> bool {
+    let Ok(subject) = Identifier::parse(&token.subject) else {
+        return false;
+    };
+    let Some(identity) = identities::applying_among(identities, &subject) else {
+        return false;
+    };
+    if identity.state != IdentityState::Active
+        || (!token.access_key.is_empty() && identity.credential(&token.access_key).is_none())
+        || token.identity_source.as_ref().is_some_and(|source| {
+            !identity
+                .sources
+                .iter()
+                .any(|held| held.to_string() == *source)
+        })
+    {
+        return false;
+    }
+    if reads_only_its_own_identity(&token.details) {
+        return true;
+    }
+    let Ok(audience) = Identifier::parse(&token.audience) else {
+        return false;
+    };
+    let Some((_, assignments)) = identity.destination(&audience) else {
+        return false;
+    };
+    let given = identities::effective(assignments, audience.kind(), |_, _| true);
+    let covered = |detail: &AuthorizationDetail| {
+        detail.actions.iter().all(|operation| {
+            given.iter().any(|held| {
+                held.actions.contains(operation) && held.selector.covers(&detail.selector)
+            })
+        })
+    };
+    token.details.iter().all(covered)
+}
+
+/// Completes the tokens from the identities at `now`. A store that does not answer completes
 /// nothing, and the caller does not serve.
 pub fn complete_tokens(
-    accounts: &dyn AccountStore,
+    identities: &dyn IdentityDirectory,
     tokens: &dyn TokenStore,
     now: u64,
 ) -> Result<Completed, String> {
-    // Every access key, with the account that holds it, tenant by tenant.
-    let mut every = Vec::new();
-    for tenant in accounts.tenants().map_err(|error| error.to_string())? {
-        every.extend(accounts.list(tenant).map_err(|error| error.to_string())?);
-    }
-    let held: BTreeMap<String, Account> = every
-        .into_iter()
-        .flat_map(|account| {
-            account
-                .keys
-                .iter()
-                .map(|key| (key.access_key.clone(), account.clone()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let revoked = |token: &IssuedToken| {
-        !token.access_key.is_empty()
-            && match held.get(&token.access_key) {
-                None => true,
-                Some(account) => {
-                    account.status == Status::Active && token.status == status::SUSPENDED
-                }
-            }
-    };
+    let held = identities.all().map_err(|error| error.to_string())?;
     let invalidated = tokens
-        .set_status(None, &revoked, status::INVALID, BY, now)
+        .set_status(
+            None,
+            &|token: &IssuedToken| token.status != status::INVALID && !stands(&held, token),
+            status::INVALID,
+            BY,
+            now,
+        )
         .map_err(|error| error.to_string())?;
-    let suspended = |token: &IssuedToken| {
-        token.status == status::VALID
-            && !token.access_key.is_empty()
-            && held
-                .get(&token.access_key)
-                .is_some_and(|account| account.status == Status::Suspended)
-    };
-    let suspended = tokens
-        .set_status(None, &suspended, status::SUSPENDED, BY, now)
-        .map_err(|error| error.to_string())?;
-    Ok(Completed {
-        invalidated,
-        suspended,
-    })
+    Ok(Completed { invalidated })
 }
 
-/// Completes the tokens from the authorities and the revocations at `now`: every token the state
-/// revokes `INVALID`. Answers how many changed; running it twice is running it once.
+/// Completes the tokens from the Identity Sources and the revocations at `now`: every token the
+/// state revokes `INVALID`. Answers how many changed; running it twice is running it once.
 pub fn complete_revocations(
     tokens: &dyn TokenStore,
-    authorities: &dyn Table<Trusted>,
+    sources: &dyn IdentitySourceRegistry,
     revocations: &dyn Table<Revoked>,
     now: u64,
 ) -> Result<usize, String> {
     let standing = Standing::of(
-        &authorities.all().map_err(|error| error.to_string())?,
+        &sources.all().map_err(|error| error.to_string())?,
         &revocations.all().map_err(|error| error.to_string())?,
     );
     tokens
@@ -139,22 +145,29 @@ mod tests {
 
     use std::sync::Arc;
 
-    use permguard_core::authz::{AuthorizationDetail, Selector};
+    use permguard_core::authz::Selector;
     use permguard_core::identifier::Tenant;
     use permguard_host::storage::Dir;
     use permguard_host::storage::journal::Options;
 
     use super::*;
-    use crate::accounts::AccessKey;
-    use crate::accounts::files::FileAccounts;
+    use crate::identities::local::LocalDirectory;
+    use crate::identities::{Assignment, Credential};
+    use crate::identity_sources::SourceRef;
+    use crate::key::Key;
+    use crate::ports::IdentitiesChange;
     use crate::tokens::TokenDraft;
     use crate::tokens::files::FileTokens;
 
     const NOW: u64 = 1_800_000_000;
     const FIRST: &str = "pgak_AAAAAAAAAAAAAAAAAAAA";
     const SECOND: &str = "pgak_BBBBBBBBBBBBBBBBBBBB";
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    const ZONE: &str =
+        "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
 
-    fn stores(tag: &str) -> (Arc<FileAccounts>, Arc<FileTokens>) {
+    fn stores(tag: &str) -> (LocalDirectory, Arc<FileTokens>) {
         let root = std::env::temp_dir().join(format!(
             "pg-authority-completion-{tag}-{}",
             std::process::id()
@@ -162,20 +175,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
         let dir = Dir::open(&root).expect("a directory");
-        let (accounts, _) = FileAccounts::open(&dir, Options::default()).expect("opens");
+        let (table, _) = crate::state::files::FileTable::of_tenants(
+            &dir,
+            crate::identities::DIRECTORY,
+            Options::default(),
+        )
+        .expect("opens");
         let (tokens, _) = FileTokens::open(&dir, Options::default()).expect("opens");
-        (accounts, tokens)
+        (LocalDirectory::new(table), tokens)
     }
 
-    fn scope(operation: &str, selector: &str) -> AuthorizationDetail {
-        AuthorizationDetail {
-            actions: std::iter::once(operation.to_owned()).collect(),
-            selector: Selector::parse(selector).expect("a selector"),
-        }
-    }
-
-    fn key(id: &str) -> AccessKey {
-        AccessKey {
+    fn credential(id: &str) -> Credential {
+        Credential {
             access_key: id.to_owned(),
             secret_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
             created_at: NOW,
@@ -183,35 +194,64 @@ mod tests {
         }
     }
 
-    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    fn billing() -> Identity {
+        Identity {
+            tenant: Tenant::Application,
+            name: "billing".to_owned(),
+            identifier: Key::parse(BILLING).expect("a key"),
+            subject: None,
+            sources: vec![SourceRef {
+                tenant: Tenant::Application,
+                name: crate::identity_sources::BUILT_IN.to_owned(),
+            }],
+            state: IdentityState::Active,
+            description: String::new(),
+            credentials: vec![credential(FIRST), credential(SECOND)],
+            assignments: vec![Assignment {
+                id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
+                resource: Key::parse("permguard://acme.com/global/eu-west-1/data-plane/")
+                    .expect("a destination"),
+                permission: "evaluator".to_owned(),
+                selector: ZONE.to_owned(),
+            }],
+            created_at: NOW,
+            updated_at: NOW,
+        }
+    }
 
-    /// A token `access_key` obtained.
-    fn issue(tokens: &FileTokens, subject: &str, access_key: &str) -> IssuedToken {
+    fn write(directory: &LocalDirectory, identity: Identity) {
+        directory
+            .change(
+                None,
+                IdentitiesChange {
+                    written: vec![identity],
+                    removed: Vec::new(),
+                },
+                "t",
+                NOW,
+            )
+            .expect("written");
+    }
+
+    /// A token `access_key` obtained for the service account `billing`, toward a Data Plane.
+    fn issue(tokens: &FileTokens, access_key: &str) -> IssuedToken {
         tokens
             .issue(
                 TokenDraft {
-                    subject: subject.to_owned(),
+                    subject: BILLING.to_owned(),
                     access_key: access_key.to_owned(),
-                    audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
-                        .to_owned(),
-                    details: vec![scope("decision.evaluate", "plane/data/*")],
+                    audience: DP.to_owned(),
+                    details: vec![AuthorizationDetail {
+                        actions: std::iter::once("decision.evaluate".to_owned()).collect(),
+                        selector: Selector::parse(ZONE).expect("a selector"),
+                    }],
+                    identity_source: Some("application/permguard".to_owned()),
                     expires_at: NOW + 3_600,
                     ..TokenDraft::default()
                 },
                 NOW,
             )
             .expect("issued")
-    }
-
-    /// An account with two keys, and one token of each key.
-    fn billing(accounts: &FileAccounts, tokens: &FileTokens) -> (IssuedToken, IssuedToken) {
-        let mut account = Account::new(Tenant::Application, "billing", "", NOW);
-        account.keys = vec![key(FIRST), key(SECOND)];
-        accounts.create(None, account, "t", NOW).expect("written");
-        (
-            issue(tokens, BILLING, FIRST),
-            issue(tokens, BILLING, SECOND),
-        )
     }
 
     fn status_of(tokens: &FileTokens, token: &IssuedToken) -> u8 {
@@ -222,176 +262,116 @@ mod tests {
             .status
     }
 
-    fn change(accounts: &FileAccounts, change: &dyn Fn(&mut Account)) {
-        accounts
-            .update(
-                None,
-                Tenant::Application,
-                "billing",
-                &|held| {
-                    let mut changed = held.clone();
-                    change(&mut changed);
-                    Ok(changed)
-                },
-                "t",
-                NOW + 1,
-            )
-            .expect("changed");
-    }
-
     #[test]
-    fn tokens_that_are_as_their_accounts_say_are_left() {
-        let (accounts, tokens) = stores("clean");
-        let (first, second) = billing(&accounts, &tokens);
-        let before = tokens.revision().expect("read");
-        let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
-        assert!(completed.is_empty(), "{completed:?}");
-        assert_eq!(tokens.revision().expect("read"), before);
+    fn tokens_that_are_as_their_identities_say_are_left() {
+        let (directory, tokens) = stores("clean");
+        write(&directory, billing());
+        let (first, second) = (issue(&tokens, FIRST), issue(&tokens, SECOND));
+        let completed = complete_tokens(&directory, &*tokens, NOW + 2).expect("completed");
+        assert!(completed.is_empty());
         assert_eq!(status_of(&tokens, &first), status::VALID);
         assert_eq!(status_of(&tokens, &second), status::VALID);
     }
 
-    /// The account was deleted and the process died before its tokens were revoked.
+    /// What a crash between an identity's change and its tokens left: a credential removed, an
+    /// identity suspended, an assignment detached, a source taken away, an identity deleted; each
+    /// ends the tokens it reaches, and no other, once.
     #[test]
-    fn a_deleted_accounts_tokens_are_invalid() {
-        let (accounts, tokens) = stores("deleted");
-        let (first, second) = billing(&accounts, &tokens);
-        accounts
-            .delete(
-                None,
-                Tenant::Application,
-                "billing",
-                &|_| Ok(()),
-                "t",
-                NOW + 1,
-            )
-            .expect("deleted");
-        let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
+    fn a_change_an_identity_made_reaches_its_tokens_at_the_next_start() {
+        let (directory, tokens) = stores("changes");
+        write(&directory, billing());
+        let (first, second) = (issue(&tokens, FIRST), issue(&tokens, SECOND));
+        let mut changed = billing();
+        changed.credentials.retain(|held| held.access_key != FIRST);
+        write(&directory, changed.clone());
         assert_eq!(
-            completed,
-            Completed {
-                invalidated: 2,
-                suspended: 0
-            }
-        );
-        assert_eq!(status_of(&tokens, &first), status::INVALID);
-        assert_eq!(status_of(&tokens, &second), status::INVALID);
-        // Once is enough.
-        assert!(
-            complete_tokens(&*accounts, &*tokens, NOW + 3)
-                .expect("completed")
-                .is_empty()
-        );
-    }
-
-    /// The account was suspended, then resumed, each time without its tokens following.
-    #[test]
-    fn a_suspension_and_a_resumption_reach_the_tokens() {
-        let (accounts, tokens) = stores("suspended");
-        let (first, second) = billing(&accounts, &tokens);
-        change(&accounts, &|account| account.status = Status::Suspended);
-        let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
-        assert_eq!(
-            completed,
-            Completed {
-                invalidated: 0,
-                suspended: 2
-            }
-        );
-        assert_eq!(status_of(&tokens, &first), status::SUSPENDED);
-        assert_eq!(status_of(&tokens, &second), status::SUSPENDED);
-
-        // A resumed account obtains new tokens; those it held when suspended end for good.
-        change(&accounts, &|account| account.status = Status::Active);
-        let completed = complete_tokens(&*accounts, &*tokens, NOW + 3).expect("completed");
-        assert_eq!(
-            completed,
-            Completed {
-                invalidated: 2,
-                suspended: 0
-            }
-        );
-        assert_eq!(status_of(&tokens, &first), status::INVALID);
-        assert_eq!(status_of(&tokens, &second), status::INVALID);
-    }
-
-    /// A key was deleted: the tokens it obtained end, the other key's stay.
-    #[test]
-    fn a_deleted_keys_tokens_are_invalid_and_no_others() {
-        let (accounts, tokens) = stores("key");
-        let (first, second) = billing(&accounts, &tokens);
-        change(&accounts, &|account| {
-            account.keys.retain(|key| key.access_key != FIRST);
-        });
-        let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
-        assert_eq!(
-            completed,
-            Completed {
-                invalidated: 1,
-                suspended: 0
-            }
+            complete_tokens(&directory, &*tokens, NOW + 2).expect("completed"),
+            Completed { invalidated: 1 }
         );
         assert_eq!(status_of(&tokens, &first), status::INVALID);
         assert_eq!(status_of(&tokens, &second), status::VALID);
-    }
-
-    /// A token a credential obtained rests on no account: a start leaves it.
-    #[test]
-    fn an_attested_token_rests_on_no_account() {
-        let (accounts, tokens) = stores("attested");
-        let attested = issue(
-            &tokens,
-            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
-            "",
-        );
         assert!(
-            complete_tokens(&*accounts, &*tokens, NOW + 2)
+            complete_tokens(&directory, &*tokens, NOW + 3)
                 .expect("completed")
-                .is_empty()
+                .is_empty(),
+            "running it twice is running it once"
         );
-        assert_eq!(status_of(&tokens, &attested), status::VALID);
+        for change in [
+            &(|identity: &mut Identity| identity.state = IdentityState::Suspended)
+                as &dyn Fn(&mut Identity),
+            &|identity: &mut Identity| identity.assignments.clear(),
+            &|identity: &mut Identity| {
+                identity.sources = vec![SourceRef {
+                    tenant: Tenant::Administration,
+                    name: "acme-ca".to_owned(),
+                }];
+            },
+        ] {
+            write(&directory, changed.clone());
+            let token = issue(&tokens, SECOND);
+            let mut after = changed.clone();
+            change(&mut after);
+            write(&directory, after);
+            complete_tokens(&directory, &*tokens, NOW + 4).expect("completed");
+            assert_eq!(status_of(&tokens, &token), status::INVALID);
+        }
+        write(&directory, changed.clone());
+        let token = issue(&tokens, SECOND);
+        directory
+            .change(
+                None,
+                IdentitiesChange {
+                    written: Vec::new(),
+                    removed: vec![changed.reference()],
+                },
+                "t",
+                NOW + 5,
+            )
+            .expect("removed");
+        complete_tokens(&directory, &*tokens, NOW + 6).expect("completed");
+        assert_eq!(status_of(&tokens, &token), status::INVALID);
     }
 
-    /// `authority admin-key` removed `admin`'s oldest key offline, the tokens untouched: the
-    /// next start ends the tokens that key obtained (decision E18).
+    /// `authority recover` removed `admin`'s oldest credential offline, the tokens untouched: the
+    /// next start ends the tokens that credential obtained (decision E18).
     #[test]
-    fn a_key_removed_offline_ends_its_tokens_at_the_next_start() {
-        let (accounts, tokens) = stores("offline");
-        let mut admin = Account::new(Tenant::Administration, crate::accounts::ADMIN, "", NOW);
-        admin.keys = vec![key(FIRST), key(SECOND)];
-        accounts.create(None, admin, "t", NOW).expect("written");
-        let subject = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin";
-        let (oldest, kept) = (
-            issue(&tokens, subject, FIRST),
-            issue(&tokens, subject, SECOND),
-        );
+    fn a_credential_removed_offline_ends_its_tokens_at_the_next_start() {
+        let (directory, tokens) = stores("offline");
+        let own = Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
+            .expect("an identifier");
+        let mut admin = identities::admin(&own, NOW).expect("admin");
+        admin.credentials = vec![credential(FIRST), credential(SECOND)];
+        write(&directory, admin.clone());
+        let subject = identities::admin_identifier(&own).to_string();
+        let draft = |access_key: &str| TokenDraft {
+            subject: subject.clone(),
+            access_key: access_key.to_owned(),
+            audience: own.to_string(),
+            details: vec![AuthorizationDetail {
+                actions: std::iter::once("identities.read".to_owned()).collect(),
+                selector: Selector::parse("plane/authority").expect("a selector"),
+            }],
+            identity_source: Some("administration/permguard".to_owned()),
+            expires_at: NOW + 3_600,
+            ..TokenDraft::default()
+        };
+        let oldest = tokens.issue(draft(FIRST), NOW).expect("issued");
+        let kept = tokens.issue(draft(SECOND), NOW).expect("issued");
         let root = std::env::temp_dir().join(format!(
             "pg-authority-completion-offline-out-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
-        crate::admin::offline_key(&*accounts, &root, &root.join("new.key"), NOW + 1)
-            .expect("a key made offline");
-        let held = accounts
-            .get(Tenant::Administration, crate::accounts::ADMIN)
-            .expect("read")
-            .expect("held");
-        assert!(held.key(FIRST).is_none(), "the oldest key went");
+        crate::identities::admin::recover(&directory, &root, &root.join("new.key"), NOW + 1)
+            .expect("a credential made offline");
         assert_eq!(
             status_of(&tokens, &oldest),
             status::VALID,
             "untouched offline"
         );
-
-        let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
-        assert_eq!(
-            completed,
-            Completed {
-                invalidated: 1,
-                suspended: 0
-            }
-        );
+        let completed = complete_tokens(&directory, &*tokens, NOW + 2).expect("completed");
+        assert_eq!(completed, Completed { invalidated: 1 });
         assert_eq!(status_of(&tokens, &oldest), status::INVALID);
         assert_eq!(status_of(&tokens, &kept), status::VALID);
     }

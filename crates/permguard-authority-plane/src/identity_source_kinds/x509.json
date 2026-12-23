@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "x509",
-  "description": "A CA: the certificates it issued are verified under its anchor, and checked against its CRL.",
+  "description": "A CA, private or of an external PKI: a certificate is verified under its anchor, through at most four intermediates it sends, against the CRL of every CA of its chain, and one of its names is mapped to a Permguard ID by the rules, or, without rules, its one SAN URI is the Permguard ID.",
   "type": "object",
   "properties": {
     "anchor": {
@@ -14,28 +14,85 @@
           "minLength": 1
         }
       },
-      "required": ["pem"],
+      "required": [
+        "pem"
+      ],
       "additionalProperties": false
     },
     "crl": {
-      "description": "The CRL a certificate is checked against: where it is read, the CRL itself, or both.",
-      "type": "object",
-      "properties": {
-        "url": {
-          "description": "Where the CRL is read: https, or http in development only.",
-          "type": "string",
-          "format": "uri"
+      "description": "One full CRL per CA of the source's chains, each where it is read or the CRL itself; with any, a chain through a CA whose CRL the source does not hold is refused.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "description": "Where the CRL is read: https, or http in development only.",
+            "type": "string",
+            "format": "uri"
+          },
+          "pem": {
+            "description": "The CRL, PEM.",
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "pem": {
-          "description": "The CRL, PEM.",
-          "type": "string",
-          "minLength": 1
-        }
+        "oneOf": [
+          {
+            "required": [
+              "url"
+            ]
+          },
+          {
+            "required": [
+              "pem"
+            ]
+          }
+        ],
+        "additionalProperties": false
+      }
+    },
+    "map": {
+      "description": "The rules that map a certificate's SAN URI or DNS name to its Permguard ID: exactly one of its names is mapped, by exactly one rule.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "uri": {
+            "description": "`scheme://host/path`, each path segment a literal or a `{name}`.",
+            "type": "string"
+          },
+          "dns": {
+            "description": "Labels, each a literal or a `{name}`: the `{name}` labels first, at least two literal labels last.",
+            "type": "string"
+          },
+          "permguard": {
+            "description": "The Permguard ID it gives, the names of its pattern as whole segments.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permguard"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "uri"
+            ]
+          },
+          {
+            "required": [
+              "dns"
+            ]
+          }
+        ],
+        "additionalProperties": false
       },
-      "minProperties": 1,
-      "additionalProperties": false
+      "minItems": 1,
+      "maxItems": 64
     }
   },
-  "required": ["anchor"],
+  "required": [
+    "anchor"
+  ],
   "additionalProperties": false
 }

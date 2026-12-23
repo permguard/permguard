@@ -1096,10 +1096,10 @@ pub const BARRIER_OPERATIONS: [&str; 3] = ["backup.prepare", "backup.finalize", 
 /// finalized: the snapshot may not hold it.
 pub const CUT_OFF_OPERATIONS: [&str; 5] = [
     "authority.tokens.revoke",
-    "authority.keys.delete",
-    "authority.accounts.suspend",
-    "authority.accounts.delete",
-    "authority.accounts.scopes",
+    "authority.identities.credentials.revoke",
+    "authority.identities.suspend",
+    "authority.identities.delete",
+    "authority.identities.permissions.detach",
 ];
 
 /// An operation admitted past the barrier; dropping it lets a waiting barrier go on.

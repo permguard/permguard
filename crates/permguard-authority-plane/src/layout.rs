@@ -7,24 +7,38 @@
 //! ```text
 //! host/layout/authority/MANIFEST                  the layout, at version 1
 //! spaces/<plane_id>/data/lists/                   the space's own state: the status lists
-//! spaces/<plane_id>/data/trust/                   the published document, revocations, plans
+//! spaces/<plane_id>/data/trust/                   the published document, revocations, plans, and
+//!                                                 the commits of each table of the tenants' data
 //! spaces/<plane_id>/data/tenants/<tenant>/
 //!     identity-sources/                           the tenant's Identity Sources
-//!     identities/                                 its identities
-//!     credentials/                                its service accounts' credentials
-//!     assignments/                                the permissions attached to its identities
+//!     identities/                                 its identities, each with its credentials and
+//!                                                 its assignments
 //!     tokens/                                     the tokens issued to its identities
 //! ```
 //!
-//! | Backend    | Version 1                                                                                                 |
-//! | ---------- | --------------------------------------------------------------------------------------------------------- |
-//! | A volume   | the tree above, and the manifest through the Host's `storage::layout`                                     |
-//! | S3         | the same names under `…/<plane_id>/tenants/<tenant>/`; the manifest read before any object                |
-//! | PostgreSQL | migration `0001` ([`crate::database`]), the tables of [`tables`]; the manifest in the Host's shared state |
+//! | Backend    | Version 1                                                                                                   |
+//! | ---------- | ----------------------------------------------------------------------------------------------------------- |
+//! | A volume   | the tree above, and the manifest through the Host's `storage::layout`                                       |
+//! | S3         | the same names under `…/<plane_id>/tenants/<tenant>/`; the manifest below the Host's prefix, read first     |
+//! | PostgreSQL | migration `0001` ([`crate::database`]), the tables of [`tables`]; on `postgresql-s3`, the bucket's manifest |
 //!
 //! The Authority Plane serves a store only when it holds this layout, or nothing of the Authority
 //! Plane at all, in which case its first start writes the manifest before anything else; any other
 //! store is refused at start and never read (SEC-055).
+//!
+//! | Store holds                              | At start                                   |
+//! | ---------------------------------------- | ------------------------------------------ |
+//! | the manifest at [`VERSION`]              | served                                     |
+//! | nothing of the Authority Plane           | the manifest written first, then served    |
+//! | the manifest at another version          | refused, [`REFUSED`]                       |
+//! | anything without the manifest            | refused, [`REFUSED`]                       |
+//! | on PostgreSQL, `0001` of another release | refused by `permguard-database`, `Changed` |
+//!
+//! The refusal says to recreate the store and names nothing it found there: nothing converts such
+//! a store, and nothing reads it as a fallback.
+
+use permguard_host::storage::Dir;
+use permguard_host::storage::layout::Layout;
 
 /// The subsystem the layout manifest names, `host/layout/authority/MANIFEST`.
 pub const SUBSYSTEM: &str = "authority";
@@ -33,8 +47,8 @@ pub const VERSION: u16 = 1;
 
 /// The space's status lists, below `spaces/<plane_id>/data/`.
 pub const LISTS: &str = "lists";
-/// The space's published document, revocations, plans and successions, below
-/// `spaces/<plane_id>/data/`.
+/// The space's published document, revocations, plans and successions, and the commits of each
+/// table of the tenants' data, below `spaces/<plane_id>/data/`.
 pub const TRUST: &str = "trust";
 /// One directory a tenant, below `spaces/<plane_id>/data/`.
 pub const TENANTS: &str = "tenants";
@@ -43,10 +57,6 @@ pub const TENANTS: &str = "tenants";
 pub const IDENTITY_SOURCES: &str = "identity-sources";
 /// A tenant's identities, below `data/tenants/<tenant>/`.
 pub const IDENTITIES: &str = "identities";
-/// A tenant's credentials, below `data/tenants/<tenant>/`.
-pub const CREDENTIALS: &str = "credentials";
-/// A tenant's assignments, below `data/tenants/<tenant>/`.
-pub const ASSIGNMENTS: &str = "assignments";
 /// A tenant's tokens, below `data/tenants/<tenant>/`.
 pub const TOKENS: &str = "tokens";
 
@@ -55,7 +65,151 @@ pub const TOKENS: &str = "tokens";
 pub mod tables {
     pub const IDENTITY_SOURCES: &str = "permguard_authority_identity_sources";
     pub const IDENTITIES: &str = "permguard_authority_identities";
-    pub const CREDENTIALS: &str = "permguard_authority_credentials";
-    pub const ASSIGNMENTS: &str = "permguard_authority_assignments";
     pub const TOKENS: &str = "permguard_authority_tokens";
+}
+
+/// What the start answers a store another release laid out (SEC-055): it says to recreate the
+/// store, and names no directory or table of it.
+pub const REFUSED: &str = "the Authority Plane's store was laid out by another release, and this \
+                           build never reads or converts it: recreate the store, empty, and start \
+                           again";
+
+/// Why the Authority Plane does not serve its store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unserved {
+    /// The store holds another layout, or something without this build's manifest (SEC-055).
+    Refused,
+    /// The store did not answer, or what it holds does not read.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for Unserved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused => f.write_str(REFUSED),
+            Self::Unavailable(detail) => f.write_str(detail),
+        }
+    }
+}
+
+impl std::error::Error for Unserved {}
+
+impl From<permguard_host::storage::StorageError> for Unserved {
+    fn from(error: permguard_host::storage::StorageError) -> Self {
+        Self::Unavailable(error.to_string())
+    }
+}
+
+/// The rule every backend keeps, given the version of the manifest the store holds and whether it
+/// holds anything else of the Authority Plane: `Ok(true)` when the manifest is to be written
+/// first, the store holding nothing yet; `Ok(false)` when the store is served as it is.
+pub fn judge(manifest: Option<u16>, holds_anything: bool) -> Result<bool, Unserved> {
+    match manifest {
+        Some(VERSION) => Ok(false),
+        Some(_) => Err(Unserved::Refused),
+        None if holds_anything => Err(Unserved::Refused),
+        None => Ok(true),
+    }
+}
+
+/// Serves the Authority Plane's store on a volume, `layout` its manifest and `data` its space's
+/// `spaces/<plane_id>/data/`, before anything of it is opened: an empty one is laid out, its
+/// manifest written first, and any other refused.
+pub fn on_volume(layout: &Layout, data: &Dir, now: u64) -> Result<(), Unserved> {
+    let manifest = layout.manifest()?.map(|manifest| manifest.version);
+    let holds_anything = !data.subdirs()?.is_empty() || !data.names()?.is_empty();
+    if judge(manifest, holds_anything)? {
+        layout.declare(VERSION, now)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::assurance::AssuranceProfile;
+    use permguard_host::storage::volume::Volume;
+
+    use super::*;
+
+    fn volume(tag: &str) -> (std::path::PathBuf, Volume) {
+        let root =
+            std::env::temp_dir().join(format!("pg-authority-layout-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        (root, volume)
+    }
+
+    fn data(root: &std::path::Path) -> Dir {
+        Dir::create_root(&root.join("spaces/0198f2aa-0000-7000-8000-000000000004/data"))
+            .expect("the space's data")
+    }
+
+    /// An empty store is laid out at its first start, the manifest first, and served after it.
+    #[test]
+    fn an_empty_store_is_laid_out_at_version_1() {
+        let (root, volume) = volume("empty");
+        let layout = Layout::open(&volume, SUBSYSTEM).expect("opens");
+        on_volume(&layout, &data(&root), 7).expect("served");
+        let manifest = layout.manifest().expect("reads").expect("written");
+        assert_eq!(
+            (manifest.subsystem.as_str(), manifest.version),
+            ("authority", 1)
+        );
+        assert!(root.join("host/layout/authority/MANIFEST").is_file());
+        std::fs::create_dir_all(
+            root.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/trust"),
+        )
+        .expect("a store");
+        on_volume(&layout, &data(&root), 8).expect("served again");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// SEC-055: a store of v0.4.0, its state below the space's `data/` and no manifest, is refused
+    /// and left as it was; the refusal says to recreate it and names nothing it found.
+    #[test]
+    fn sec_055_a_volume_of_another_release_is_refused() {
+        let (root, volume) = volume("before");
+        let space = root.join("spaces/0198f2aa-0000-7000-8000-000000000004/data");
+        std::fs::create_dir_all(space.join("rights/journal")).expect("a store of before");
+        std::fs::create_dir_all(space.join("tenants/application/accounts/journal"))
+            .expect("a store of before");
+        let layout = Layout::open(&volume, SUBSYSTEM).expect("opens");
+        let refused = on_volume(&layout, &data(&root), 7).expect_err("refused");
+        assert_eq!(refused, Unserved::Refused);
+        let said = refused.to_string();
+        assert_eq!(said, REFUSED);
+        assert!(said.contains("recreate the store"), "{said}");
+        for found in ["rights", "accounts", "tenants", "journal", "data"] {
+            assert!(!said.contains(found), "{found}: {said}");
+        }
+        assert!(
+            layout.manifest().expect("reads").is_none(),
+            "nothing written"
+        );
+        assert!(space.join("rights/journal").is_dir(), "nothing removed");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// SEC-055: a manifest at another version is refused, whatever the store holds.
+    #[test]
+    fn sec_055_another_version_is_refused() {
+        let (root, volume) = volume("version");
+        let layout = Layout::open(&volume, SUBSYSTEM).expect("opens");
+        layout.declare(VERSION + 1, 7).expect("declared");
+        assert_eq!(on_volume(&layout, &data(&root), 8), Err(Unserved::Refused));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_rule_serves_this_version_lays_out_nothing_and_refuses_the_rest() {
+        assert_eq!(judge(Some(VERSION), true), Ok(false));
+        assert_eq!(judge(Some(VERSION), false), Ok(false));
+        assert_eq!(judge(None, false), Ok(true));
+        assert_eq!(judge(None, true), Err(Unserved::Refused));
+        assert_eq!(judge(Some(0), false), Err(Unserved::Refused));
+        assert_eq!(judge(Some(2), true), Err(Unserved::Refused));
+    }
 }

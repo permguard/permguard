@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The token endpoint (`req1-iam-community.md` Exchange a credential for a token): a credential
-//! gives an identity here only, and the rights table says what a token for one destination
-//! carries.
+//! gives an identity here only, and the identity's assignments say what a token for one
+//! destination carries.
 //!
 //! | Step | Check                                                                              |
 //! | ---: | ---------------------------------------------------------------------------------- |
-//! | 1-4  | the credential, proved by the one verifier that reads it (`super::credentials`, Community's, and any Enterprise composes beside them), in the token's transaction: an access key and its secret; a certificate chaining to the one `active` authority whose prefix is the longest for its URI SAN, which equals `client_id` and becomes `sub`; an X.509-SVID mapped to its identifier |
-//! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector; toward the Authority Plane, when the entry gives nothing there and the request asks nothing, the one element that reads the caller's own entry ([`AuthorizationDetail::own_entry`]); no entry, `invalid_target` |
-//! | 7    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
-//! | 8    | the tenant held by the directory, every element admitted by the role policy and inside the tenant |
+//! | 1-4  | who: the credential, proved by the Identity Source that vouches for it, in the token's transaction, into [`Proved`]: its source, the Permguard ID its subject maps to, the method |
+//! | 5    | admission (SEC-053): the identity of the longest match for that Permguard ID admits the source, both `active`, and, exact, names the subject proved; otherwise `invalid_client`, naming no source, said in the log, and no shorter identity tried |
+//! | 6-7  | what: `resource`, the Authority Plane when left out, is a destination of that identity, the longest destination applying alone; its permissions resolved, one element per selector; toward the Authority Plane, when its assignments give nothing there and the request asks nothing, the one element that reads the caller's own identity ([`AuthorizationDetail::own_identity`]); no destination, `invalid_target` |
+//! | 8    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
+//! | 9    | the tenant held by the directory, every element admitted by `PermissionPolicy` and inside the tenant; `permguard_identity_source` names the source, the method and the subject |
 //!
 //! No token is issued to a Host revoked, or for a key denied, whatever certificate or proof
 //! carries it (Revocation). Every read runs under the tokens' revision row in share mode, so the
@@ -18,16 +19,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use permguard_authority_contract::claims::{ATTESTATION, AUTHORIZATION_DETAILS, TENANT};
+use permguard_authority_contract::claims::{
+    AUTHORIZATION_DETAILS, IDENTITY_SOURCE, IdentitySourceClaim, TENANT,
+};
 use permguard_authority_contract::dpop::{BEARER, ConfirmationClaim, DPOP};
 use permguard_authority_contract::status::StatusClaim;
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::TenantClaim;
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
-use permguard_core::extension::{
-    AdmissionRequest, Attested, AuthorityRef, Presented, TenantState, Unproved,
-};
+use permguard_core::extension::{AdmissionRequest, Presented, TenantState, Unproved};
 use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
 use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
@@ -36,8 +37,8 @@ use super::{
     Authority, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenRefusal, TokenRequest,
     max_lifetime, source_key,
 };
-use crate::authorities;
-use crate::rights;
+use crate::identities::{self, Identity, IdentityState, check::privileged};
+use crate::identity_sources::{BUILT_IN, Proved, SPIFFE, SourceState, built_in};
 use crate::tokens::{IssuedToken, TokenDraft, status};
 
 /// A workload's token: ten minutes, never past its credential's `notAfter`.
@@ -45,7 +46,7 @@ pub const WORKLOAD_LIFETIME: u64 = 600;
 /// A person's or the CLI's token, as today.
 pub const DEFAULT_LIFETIME: u64 = 3_600;
 
-/// The refusal a verifier's answer is.
+/// The refusal the first step's answer is.
 fn refusal(unproved: Unproved) -> TokenRefusal {
     match unproved {
         Unproved::InvalidClient => TokenRefusal::InvalidClient,
@@ -69,7 +70,7 @@ fn destination(own: &Identifier, resource: Option<&str>) -> Result<Identifier, T
             "`{resource}` is outside this Authority Plane's trust domain and partition"
         )));
     }
-    let destination = rights::plane_of(identifier.kind()).is_some()
+    let destination = identities::plane_of(identifier.kind()).is_some()
         && (identifier.kind() != Kind::AuthorityPlane || identifier == *own);
     if !destination {
         return Err(TokenRefusal::InvalidTarget(format!(
@@ -96,7 +97,7 @@ fn asked(
             .any(|detail| detail.actions.contains(**operation))
     }) {
         return Err(TokenRefusal::InvalidScope(format!(
-            "the rights give no `{missing}` toward this destination"
+            "the assignments give no `{missing}` toward this destination"
         )));
     }
     let narrowed: Vec<AuthorizationDetail> = granted
@@ -140,7 +141,7 @@ fn asked(
         });
         if !inside {
             return Err(TokenRefusal::InvalidAuthorizationDetails(format!(
-                "the rights give no `{}` on `{}` toward this destination",
+                "the assignments give no `{}` on `{}` toward this destination",
                 element
                     .actions
                     .iter()
@@ -211,20 +212,15 @@ impl Authority {
                 ),
             ));
         }
-        // The one verifier that reads the credential proves it; none reads it, no client.
+        // The one kind that reads the credential proves it; none reads it, no client.
         let presented = Presented {
             client_id: &request.client_id,
             secret: &request.client_secret,
             basic: request.basic,
             chain: &request.chain,
         };
-        let verifier = self
-            .credentials
-            .iter()
-            .find(|verifier| verifier.reads(&presented))
-            .ok_or(TokenRefusal::InvalidClient)?;
         // What costs, a secret's hash, is checked before the row is taken, once.
-        verifier.precheck(&presented, now).map_err(refusal)?;
+        self.precheck(&presented, now).map_err(refusal)?;
         if by_key {
             // Only a request that proved its secret counts against its client (BUG-0334).
             self.limiter
@@ -263,9 +259,12 @@ impl Authority {
         let issued = self
             .issuing
             .share(|| {
-                let attested = verifier.verify(&presented, now).map_err(refusal)?;
+                let proved = self.prove(&presented, now).map_err(refusal)?;
+                let (proved, identity, tenant) = self.admit(proved)?;
                 self.record_token(
-                    &attested,
+                    &proved,
+                    &identity,
+                    tenant,
                     jkt.as_deref(),
                     &resource,
                     request,
@@ -274,7 +273,7 @@ impl Authority {
                 )
             })
             .map_err(TokenRefusal::Unavailable)??;
-        let (token, tenant, proved_method, attested, subject) = issued;
+        let (token, tenant, identity_source) = issued;
         let mut claims = serde_json::json!({
             "iss": self.issuer,
             "sub": token.subject,
@@ -288,15 +287,8 @@ impl Authority {
             "jti": token.jti_text(),
             "status": StatusClaim::new(token.index, self.list_uri(&token.list_id)),
         });
-        let mut attestation = serde_json::json!({ "method": proved_method });
-        if let Some(authority) = &attested {
-            attestation["authority"] = serde_json::json!(authority.id);
-            attestation["owner"] = serde_json::json!(authorities::owner_name(authority.owner));
-        }
-        if let Some(subject) = &subject {
-            attestation["subject"] = serde_json::json!(subject);
-        }
-        claims[ATTESTATION] = attestation;
+        claims[IDENTITY_SOURCE] = serde_json::to_value(identity_source)
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
         if let Some(tenant) = tenant {
             claims[TENANT] = serde_json::to_value(tenant)
                 .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
@@ -402,27 +394,20 @@ impl Authority {
         Ok(accepted.jkt)
     }
 
-    /// Steps 5 to 8 and the record, in the token's transaction, on what the credential proved,
-    /// whichever verifier proved it.
-    #[allow(clippy::type_complexity)]
+    /// Steps 6 to 9 and the record, in the token's transaction, on what the credential proved and
+    /// the identity that admitted it.
+    #[allow(clippy::too_many_arguments)]
     fn record_token(
         &self,
-        proved: &Attested,
+        proved: &Proved,
+        identity: &Identity,
+        tenant: Option<TenantClaim>,
         jkt: Option<&str>,
         resource: &Identifier,
         request: &TokenRequest,
         requested_lifetime: Option<u64>,
         now: u64,
-    ) -> Result<
-        (
-            IssuedToken,
-            Option<TenantClaim>,
-            &'static str,
-            Option<AuthorityRef>,
-            Option<String>,
-        ),
-        TokenRefusal,
-    > {
+    ) -> Result<(IssuedToken, Option<TenantClaim>, IdentitySourceClaim), TokenRefusal> {
         let identifier = &proved.identifier;
         // A Host revoked, and a key denied, get no token, whatever certificate or proof carries
         // them (Revocation).
@@ -445,47 +430,23 @@ impl Authority {
             );
             return Err(TokenRefusal::InvalidClient);
         }
-        let tenant = match identifier.tenant() {
-            None => None,
-            Some(tenant) => {
-                let entry = self.directory.tenant(tenant).ok_or_else(|| {
-                    TokenRefusal::TenantUnknown(format!("`{tenant}` is no tenant"))
-                })?;
-                // Community's directory holds every tenant active; a directory Enterprise composes
-                // suspends one, and no token is issued for its principals (Extension points for
-                // Enterprise, `TenantDirectory`, Suspension).
-                if entry.state != TenantState::Active {
-                    return Err(TokenRefusal::TenantFenced);
-                }
-                Some(TenantClaim {
-                    id: tenant,
-                    r#type: entry.tenant_type,
-                })
-            }
-        };
-        let entry = self
-            .rights
-            .applying(identifier)
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
-            .ok_or_else(|| {
-                TokenRefusal::InvalidTarget(format!("no rights entry for {identifier}"))
-            })?;
-        // A tenant's identifiers take their rights only from entries under its own branch.
+        // A tenant's identifiers take their permissions only from identities under its own
+        // branch.
         if let Some(claim) = tenant
-            && entry.owner() != Some(claim.id)
+            && identity.tenant != claim.id
         {
             return Err(TokenRefusal::TenantForbidden(format!(
-                "the entry {} that applies to {identifier} lies outside its tenant",
-                entry.identifier
+                "the identity {} that applies to {identifier} lies outside its tenant",
+                identity.identifier
             )));
         }
         // Toward the Authority Plane, a request that asks nothing gets a token that reads the
-        // caller's own entry when the entry gives nothing there (Rights, Its own entry): a
-        // person's, a service account's or an application's, never a Host's or a Plane's, whose
-        // credential reaches nothing outside its memberships.
+        // caller's own identity when its assignments give nothing there (Identities and
+        // permissions, Its own identity): a person's, a service account's or an application's,
+        // never a Host's or a Plane's, whose credential reaches nothing outside its memberships.
         let reads_itself = identifier.kind() == Kind::Application
             || (identifier.kind() == Kind::AuthorityPlane && identifier.principal().is_some());
-        let own_entry_only = reads_itself
+        let own_identity_only = reads_itself
             && *resource == self.own
             && request
                 .scope
@@ -495,24 +456,25 @@ impl Authority {
                 .authorization_details
                 .as_deref()
                 .is_none_or(|text| text.trim().is_empty());
-        let details = match entry.destination(resource) {
-            Some(grant) => {
-                // In `production` no access key holds a privileged operation, through any role,
-                // `admin` included (Configure): its token carries what is left.
+        let details = match identity.destination(resource) {
+            Some((_, assignments)) => {
+                // In `production` no access key holds a privileged operation, through any
+                // permission, `admin` included (Configure): its token carries what is left.
                 let keyless = proved.access_key.is_some()
                     && self
                         .profile
                         .at_least(permguard_core::assurance::AssuranceProfile::Production);
-                let granted = rights::effective(&grant.scopes, resource.kind(), |_, operation| {
-                    !(keyless && rights::check::privileged(operation))
-                });
+                let granted =
+                    identities::effective(assignments, resource.kind(), |_, operation| {
+                        !(keyless && privileged(operation))
+                    });
                 asked(
                     granted,
                     request.scope.as_deref(),
                     request.authorization_details.as_deref(),
                 )?
             }
-            None if own_entry_only => Vec::new(),
+            None if own_identity_only => Vec::new(),
             None => {
                 return Err(TokenRefusal::InvalidTarget(format!(
                     "not a destination of {identifier}"
@@ -524,12 +486,16 @@ impl Authority {
                 self.within_tenant(claim, &details)?;
             }
             details
-        } else if own_entry_only {
-            // No right of the entry: the one element no route asks, inside the caller's tenant.
-            vec![AuthorizationDetail::own_entry(tenant.map(|claim| claim.id))]
+        } else if own_identity_only {
+            // No assignment of the identity there: the one element no route asks, inside the
+            // caller's tenant.
+            vec![AuthorizationDetail::own_identity(
+                tenant.map(|claim| claim.id),
+            )]
         } else {
             return Err(TokenRefusal::InvalidScope(
-                "the rights give nothing toward this destination: a token would allow nothing"
+                "the assignments give nothing toward this destination: a token would allow \
+                 nothing"
                     .to_owned(),
             ));
         };
@@ -595,7 +561,7 @@ impl Authority {
                     access_key: proved.access_key.clone().unwrap_or_default(),
                     audience: resource.to_string(),
                     details,
-                    authority: proved.authority.as_ref().map(authorities::key_of),
+                    identity_source: Some(proved.source.key()),
                     anchor: certificate.map(|certificate| certificate.anchor.clone()),
                     certificate: certificate.map(|certificate| certificate.thumbprint.clone()),
                     // The key's thumbprint whichever confirmation the token carries: a revocation
@@ -610,17 +576,124 @@ impl Authority {
                 now,
             )
             .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+        // The subject the source's rules mapped, when it is not `sub`.
+        let subject = proved
+            .subject
+            .clone()
+            .filter(|subject| *subject != token.subject);
         Ok((
             token,
             tenant,
-            proved.method,
-            proved.authority.clone(),
-            proved.subject.clone(),
+            IdentitySourceClaim {
+                name: proved.source.name.clone(),
+                tenant: proved.source.tenant.to_string(),
+                method: proved.method.to_owned(),
+                subject,
+            },
         ))
     }
 
+    /// Step 5 over what the first step proved: of the sources that proved the credential, its
+    /// identity's tenant's own first, the first one the identity of its longest match admits
+    /// ([`Self::admitting`]), with the tenant the directory holds for it, which is checked first;
+    /// none, and it is `invalid_client`.
+    #[allow(clippy::type_complexity)]
+    fn admit(
+        &self,
+        proved: Vec<Proved>,
+    ) -> Result<(Proved, Identity, Option<TenantClaim>), TokenRefusal> {
+        for candidate in proved {
+            let tenant = self.tenant_claim(&candidate.identifier)?;
+            match self.admitting(&candidate) {
+                Ok(identity) => return Ok((candidate, identity, tenant)),
+                Err(TokenRefusal::InvalidClient) => continue,
+                Err(other) => return Err(other),
+            }
+        }
+        Err(TokenRefusal::InvalidClient)
+    }
+
+    /// The tenant of `identifier` the directory holds, for a `sub` under a tenant's branch, and
+    /// its type: none for any other workload; `tenant_unknown` when the directory does not hold
+    /// it, `tenant_fenced` when it holds it suspended.
+    fn tenant_claim(&self, identifier: &Identifier) -> Result<Option<TenantClaim>, TokenRefusal> {
+        let Some(tenant) = identifier.tenant() else {
+            return Ok(None);
+        };
+        let entry = self
+            .directory
+            .tenant(tenant)
+            .ok_or_else(|| TokenRefusal::TenantUnknown(format!("`{tenant}` is no tenant")))?;
+        // Community's directory holds every tenant active; a directory Enterprise composes
+        // suspends one, and no token is issued for its principals (Extension points for
+        // Enterprise, `TenantDirectory`, Suspension).
+        if entry.state != TenantState::Active {
+            return Err(TokenRefusal::TenantFenced);
+        }
+        Ok(Some(TenantClaim {
+            id: tenant,
+            r#type: entry.tenant_type,
+        }))
+    }
+
+    /// Admission (`req1-iam-community.md` Exchange a credential for a token, SEC-053): the identity
+    /// of the longest match for the Permguard ID the credential proved, which admits the source
+    /// that proved it, both `active`, and, exact, names the subject the source vouched for. Any
+    /// other is `invalid_client`, which names no source, and no shorter identity is tried in its
+    /// place; the reason is said in the log.
+    fn admitting(&self, proved: &Proved) -> Result<Identity, TokenRefusal> {
+        let refused = |reason: &'static str| {
+            tracing::info!(
+                event.name = "authority.credential_refused",
+                component = crate::COMPONENT,
+                reason = reason,
+                "a credential its identity does not admit was refused at the token endpoint"
+            );
+            TokenRefusal::InvalidClient
+        };
+        let covering = self
+            .identities
+            .covering(&proved.identifier)
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+        let identity = identities::applying_among(&covering, &proved.identifier)
+            .cloned()
+            .ok_or_else(|| refused("no identity covers the Permguard ID it proves"))?;
+        if identity.state != IdentityState::Active {
+            return Err(refused("the identity of its longest match is suspended"));
+        }
+        if !identity.admits(&proved.source) {
+            return Err(refused(
+                "the identity of its longest match does not admit the source that proved it",
+            ));
+        }
+        // The built-in `permguard` source of a tenant is `active` until the state holds it
+        // otherwise.
+        let source = self
+            .identity_sources
+            .get(&proved.source)
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
+            .or_else(|| (proved.source.name == BUILT_IN).then(|| built_in(proved.source.tenant)));
+        let Some(source) = source.filter(|source| source.state == SourceState::Active) else {
+            return Err(refused("the source that proved it is not active"));
+        };
+        // An SVID never proves a person, whatever identity covers the Permguard ID.
+        if source.kind == SPIFFE
+            && proved.identifier.principal()
+                == Some(permguard_core::identifier::Principal::Identity)
+        {
+            return Err(refused("an SVID never proves a person"));
+        }
+        if !identity.is_prefix()
+            && let Some(subject) = &identity.subject
+            && proved.subject.as_ref() != Some(subject)
+        {
+            return Err(refused("the exact identity names another subject"));
+        }
+        Ok(identity)
+    }
+
     /// Tenant containment at `/token` (Authority Plane, Important): every element of a token of a
-    /// tenant's principal or application is admitted by the role policy and lies inside its
+    /// tenant's principal or application is admitted by `PermissionPolicy` and lies inside its
     /// tenant; one outside refuses the token, never narrows it, since it means the stored state
     /// broke the rule.
     fn within_tenant(
@@ -635,7 +708,7 @@ impl Authority {
                     .admits(claim.id, claim.r#type, operation, &detail.selector)
                 {
                     return Err(TokenRefusal::TenantForbidden(format!(
-                        "`{operation}` on `{}` is not a role the tenant `{}` may hold",
+                        "`{operation}` on `{}` is not a permission the tenant `{}` may hold",
                         detail.selector, claim.id
                     )));
                 }

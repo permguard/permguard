@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The trust fetcher's rules and pacing: the egress rules every address and URL passes, when an
-//! authority's material is read again, and a failure that waits on its own authority only. The
+//! The trust fetcher's rules and pacing: the egress rules every address and URL passes, when a
+//! source's material is read again, and a failure that waits on its own source only. The
 //! network itself is the server package's, tested there against real TLS endpoints.
 
 #![allow(clippy::expect_used, clippy::panic)]
@@ -99,33 +99,50 @@ fn sec_034_the_egress_rules_refuse_what_the_specification_names() {
         .expect("http in development");
 }
 
-/// SEC-034, the pacing: an authority whose endpoint fails waits, with a wait that grows, while
-/// another's is read; one fetch at a time an authority; a bundle is read again on its hint, never
+/// The source `name`, of `kind`, with `settings` and `material`.
+fn source(name: &str, kind: &str, settings: serde_json::Value, material: Held) -> IdentitySource {
+    let serde_json::Value::Object(settings) = settings else {
+        panic!("settings are an object")
+    };
+    IdentitySource {
+        tenant: permguard_core::identifier::Tenant::Administration,
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+        state: crate::identity_sources::SourceState::Active,
+        settings,
+        material: material.kept().expect("kept"),
+    }
+}
+
+/// The one fetch a source asks.
+fn one(source: &IdentitySource) -> Due {
+    let mut due = Due::of(source).expect("its fetches");
+    assert_eq!(due.len(), 1, "one address");
+    due.remove(0)
+}
+
+/// SEC-034, the pacing: a source whose endpoint fails waits, with a wait that grows, while
+/// another's is read; one fetch at a time an address; a bundle is read again on its hint, never
 /// sooner than `MIN_REFRESH`, a CRL halfway to its `nextUpdate`.
 #[tokio::test]
-async fn sec_034_a_failing_endpoint_waits_on_its_own_authority_only() {
+async fn sec_034_a_failing_endpoint_waits_on_its_own_source_only() {
     let ca = Ca::new("acme SPIRE", None);
-    let authority = |id: &str| Trusted {
-        owner: crate::state::PLATFORM.to_owned(),
-        id: id.to_owned(),
-        state: crate::authorities::State::Active,
-        format: crate::authorities::SPIFFE.to_owned(),
-        anchors: Vec::new(),
-        crl: None,
-        prefixes: Vec::new(),
-        spiffe: Some(crate::authorities::Spiffe {
-            trust_domain: format!("{id}.example"),
-            bundle: Some(crate::authorities::BundleEndpoint {
-                url: format!("https://{id}.example/bundle"),
-                profile: Profile::HttpsWeb,
-                endpoint_spiffe_id: None,
-                max_age: None,
+    let spiffe = |name: &str, material: Held| {
+        source(
+            name,
+            SPIFFE,
+            serde_json::json!({
+                "trust_domain": format!("{name}.example"),
+                "bundle": { "url": format!("https://{name}.example/bundle") },
+                "map": [],
             }),
-            map: Vec::new(),
-        }),
-        fetched: None,
+            material,
+        )
     };
-    let (broken, working) = (authority("broken"), authority("working"));
+    let (broken, working) = (
+        one(&spiffe("broken", Held::default())),
+        one(&spiffe("working", Held::default())),
+    );
     let mut answers = Answers::default();
     answers.0.insert(
         "https://broken.example/bundle".to_owned(),
@@ -138,17 +155,16 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_authority_only() {
     let schedule = Schedule::default();
     let now = 1_000;
     assert!(schedule.due(&broken, now) && schedule.due(&working, now));
-    for held in [&broken, &working] {
-        assert!(schedule.start(&held.key()));
-        assert!(!schedule.start(&held.key()), "one fetch at a time");
-        let due = Due::of(held).expect("a fetch").expect("an endpoint");
+    for due in [&broken, &working] {
+        assert!(schedule.start(&due.key()));
+        assert!(!schedule.start(&due.key()), "one fetch at a time");
         match due.read(&answers).await {
             Ok(Read::Bundle(bundle)) => {
                 assert_eq!(bundle.sequence, 3);
-                schedule.read(&held.key(), now);
+                schedule.read(&due.key(), now);
             }
             Ok(Read::Crl(_)) => panic!("a bundle was asked"),
-            Err(_) => schedule.failed(&held.key(), now),
+            Err(_) => schedule.failed(&due.key(), now),
         }
     }
     assert!(
@@ -160,80 +176,80 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_authority_only() {
         "and tries again"
     );
     // The working one, once its bundle is held, is read again on its hint.
-    let mut read = working.clone();
-    read.fetched = Some(crate::authorities::Fetched {
-        at: now,
+    let held = |hint: u64| Held {
+        bundle_at: Some(now),
         roots: vec![ca.pem()],
         sequence: Some(3),
-        refresh_hint: Some(300),
-        crl: None,
-    });
+        refresh_hint: Some(hint),
+        ..Held::default()
+    };
+    let read = one(&spiffe("working", held(300)));
     assert!(!schedule.due(&read, now + 299));
     assert!(schedule.due(&read, now + 300));
-    if let Some(fetched) = &mut read.fetched {
-        fetched.refresh_hint = Some(0);
-    }
-    assert_eq!(next_read(&read, None), now + MIN_REFRESH);
-    // A CRL is read again halfway to its `nextUpdate`.
-    let mut revoking = authority("crl");
-    revoking.format = crate::authorities::X509.to_owned();
-    revoking.spiffe = None;
-    revoking.anchors = vec![ca.pem()];
-    revoking.crl = Some(crate::authorities::Crl {
-        url: Some("https://pki.acme.com/acme.crl".to_owned()),
-        pem: None,
-    });
-    assert_eq!(next_read(&revoking, None), 0, "none read yet");
+    assert_eq!(
+        next_read(&one(&spiffe("working", held(0))), None),
+        now + MIN_REFRESH
+    );
+    // A CRL is read again halfway to its `nextUpdate`, each of a source's CRLs a fetch of its own.
+    let url = "https://pki.acme.com/acme.crl";
+    let x509 = |material: Held| {
+        source(
+            "crl",
+            X509,
+            serde_json::json!({
+                "anchor": { "pem": ca.pem() },
+                "crl": [{ "url": url }, { "url": "https://pki.acme.com/issuing.crl" }],
+            }),
+            material,
+        )
+    };
+    let fetches = Due::of(&x509(Held::default())).expect("its fetches");
+    assert_eq!(fetches.len(), 2, "one fetch a CRL");
+    assert_eq!(next_read(&fetches[0], None), 0, "none read yet");
     let crl = ca.crl_pem_between(&[], 2020, 2040);
-    let issued =
+    let (issued, next_update) =
         permguard_host::x509::crl_times(&permguard_host::x509::pem_crl(&crl).expect("a CRL"))
             .expect("its dates");
-    let read_at = issued.0;
-    revoking.fetched = Some(crate::authorities::Fetched {
-        at: read_at,
-        roots: Vec::new(),
-        sequence: None,
-        refresh_hint: None,
-        crl: Some(crl),
-    });
-    let next_update = issued.1.expect("a nextUpdate");
+    let mut material = Held::default();
+    material.crls.insert(url.to_owned(), crl);
+    let fetches = Due::of(&x509(material)).expect("its fetches");
+    let next_update = next_update.expect("a nextUpdate");
     assert_eq!(
-        next_read(&revoking, None),
-        read_at + (next_update - read_at) / 2
+        next_read(&fetches[0], None),
+        issued + (next_update - issued) / 2
     );
+    assert_eq!(next_read(&fetches[1], None), 0, "the other still to read");
 }
 
-/// SEC-034, the Refresh's concurrency: four fetches at a time an owner, the platform or a tenant,
-/// and 32 at a time an Authority Plane; a fetch that ends gives its room back.
+/// SEC-034, the Refresh's concurrency: four fetches at a time a tenant and 32 at a time an
+/// Authority Plane; a fetch that ends gives its room back.
 #[test]
-fn sec_034_four_fetches_an_owner_and_thirty_two_an_authority_plane() {
-    assert_eq!((PER_OWNER, PER_PLANE), (4, 32));
+fn sec_034_four_fetches_a_tenant_and_thirty_two_an_authority_plane() {
+    assert_eq!((PER_TENANT, PER_PLANE), (4, 32));
     let mut limits = Limits::default();
-    let platform: Vec<Permits> = (0..PER_OWNER)
-        .map(|_| limits.admit(crate::state::PLATFORM).expect("room"))
+    let administration: Vec<Permits> = (0..PER_TENANT)
+        .map(|_| limits.admit("administration").expect("room"))
         .collect();
     assert_eq!(
-        limits.admit(crate::state::PLATFORM).err(),
-        Some(Full::Owner),
-        "a fifth of one owner waits"
+        limits.admit("administration").err(),
+        Some(Full::Tenant),
+        "a fifth of one tenant waits"
     );
-    // Other owners take what is left of the Plane's 32, four each.
+    // Other tenants take what is left of the Plane's 32, four each.
     let tenants: Vec<String> = (0..7).map(|tenant| format!("tenant-{tenant}")).collect();
     let mut running: Vec<Permits> = Vec::new();
     for tenant in &tenants {
-        for _ in 0..PER_OWNER {
+        for _ in 0..PER_TENANT {
             running.push(limits.admit(tenant).expect("room"));
         }
     }
-    assert_eq!(platform.len() + running.len(), PER_PLANE);
+    assert_eq!(administration.len() + running.len(), PER_PLANE);
     assert_eq!(
         limits.admit("another").err(),
         Some(Full::Plane),
-        "the 33rd fetch of the Authority Plane waits, whatever its owner"
+        "the 33rd fetch of the Authority Plane waits, whatever its tenant"
     );
-    // One ends: its owner, and the Plane, have room again.
-    drop(platform.into_iter().next());
-    let _again = limits
-        .admit(crate::state::PLATFORM)
-        .expect("room given back");
+    // One ends: its tenant, and the Plane, have room again.
+    drop(administration.into_iter().next());
+    let _again = limits.admit("administration").expect("room given back");
 }

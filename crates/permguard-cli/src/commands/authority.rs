@@ -204,7 +204,7 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
         &WhoamiReport {
             subject: claims["sub"].clone(),
             tenant: claims[permguard_authority_contract::claims::TENANT].clone(),
-            attestation: claims[permguard_authority_contract::claims::ATTESTATION].clone(),
+            attestation: claims[permguard_authority_contract::claims::IDENTITY_SOURCE].clone(),
             client_id: claims["client_id"].clone(),
             resource: claims["aud"].clone(),
             authorization_details: details.clone(),
@@ -697,11 +697,24 @@ fn authority_space(
             volume.display()
         ))
     })
+    .and_then(|found| {
+        // A store of another layout is never read, offline as at a start (SEC-055).
+        let manifest = permguard_host::storage::layout::Layout::open(
+            held,
+            permguard_authority_plane::layout::SUBSYSTEM,
+        )
+        .and_then(|layout| layout.manifest())
+        .map_err(|error| Failure::unavailable(format!("{}: {error}", volume.display())))?;
+        permguard_authority_plane::layout::judge(manifest.map(|manifest| manifest.version), true)
+            .map_err(|refused| Failure::usage(refused.to_string()))?;
+        Ok(found)
+    })
 }
 
-/// `authority admin-key --volume <dir>`: a new key for `admin`, the server stopped.
+/// `authority admin-key --volume <dir>`: a new credential for `admin`, the server stopped.
 fn admin_key(globals: &Globals, secret_out: &Path, trace: &Trace) -> Result<ExitCode, Failure> {
-    use permguard_authority_plane::{accounts::files::FileAccounts, admin};
+    use permguard_authority_plane::identities::{self, Identity, admin, local::LocalDirectory};
+    use permguard_authority_plane::state::files::FileTable;
     use permguard_host::storage::Dir;
 
     let volume = volume_of(globals)?;
@@ -710,11 +723,11 @@ fn admin_key(globals: &Globals, secret_out: &Path, trace: &Trace) -> Result<Exit
     let dir = Dir::open(&plane_dir)
         .map_err(|error| Failure::unavailable(format!("{}: {error}", plane_dir.display())))?;
     let options = held.journal_options(permguard_host::storage::journal::Options::default());
-    let (accounts, _) = FileAccounts::open(&dir, options)
-        .map_err(|error| Failure::unavailable(format!("opening the accounts: {error}")))?;
+    let (table, _) = FileTable::<Identity>::of_tenants(&dir, identities::DIRECTORY, options)
+        .map_err(|error| Failure::unavailable(format!("opening the identities: {error}")))?;
     let out = rooted_file(globals, secret_out);
-    let access_key = admin::offline_key(
-        &*accounts,
+    let access_key = admin::recover(
+        &LocalDirectory::new(table),
         &plane_dir,
         &out,
         permguard_core::time::unix_now(),
@@ -723,7 +736,7 @@ fn admin_key(globals: &Globals, secret_out: &Path, trace: &Trace) -> Result<Exit
     drop(held);
     render_json(
         &serde_json::json!({
-            "account": "admin",
+            "identity": "admin",
             "access_key": access_key,
             "secret_file": out.display().to_string(),
         }),
@@ -1183,48 +1196,91 @@ fn bootstrap(
     authority_path: Option<&Path>,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    use permguard_authority_plane::authorities::{self, State};
-    use permguard_authority_plane::authority::{AnchorBody, AuthorityBody};
-    use permguard_authority_plane::bootstrap::{self, Stores};
+    use permguard_authority_plane::authority::{DestinationDocument, IdentityDocument, SourceBody};
+    use permguard_authority_plane::bootstrap::{self, Bundle, Stores};
+    use permguard_authority_plane::identities::local::LocalDirectory;
+    use permguard_authority_plane::identity_sources::{self, local::LocalSources};
+    use permguard_core::identifier::{Identifier, Kind, SCHEME};
 
-    let asked = permguard_core::identifier::Identifier::parse(identifier.trim())
+    let asked = Identifier::parse(identifier.trim())
         .map_err(|error| Failure::usage(format!("--identifier: {error}")))?;
-    let own = bootstrap::authority_plane_of(&asked).map_err(Failure::usage)?;
+    if asked.kind() != Kind::AuthorityPlane || asked.principal().is_none() {
+        return Err(Failure::usage(format!(
+            "{asked} is not a principal of an Authority Plane: bootstrap gives the permissions of \
+             the Authority Plane to an identity of `administration`"
+        )));
+    }
+    let own = Identifier::parse(&format!(
+        "{SCHEME}{}/{}/{}/{}",
+        asked.org(),
+        asked.partition(),
+        asked.region(),
+        Kind::AuthorityPlane.as_str()
+    ))
+    .map_err(|error| Failure::usage(error.to_string()))?;
     let trusted = match authority_path {
         None => None,
         Some(path) => {
             let file = authority_file(globals, path)?;
-            if file.format != authorities::X509 {
+            if file.format != identity_sources::X509 {
                 return Err(Failure::usage(format!(
-                    "{}: `authority rights bootstrap` sets the authority that attests a person, an \
-                     `x509` one: SPIFFE attests workloads only",
+                    "{}: `authority rights bootstrap` sets the source that proves a person, an \
+                     `x509` one: an SVID never proves a person",
                     path.display()
                 )));
             }
-            let body = AuthorityBody {
-                id: file.id,
-                owner: None,
+            let mut settings = identity_sources::Settings::new();
+            if let Some(anchor) = file.anchor {
+                settings.insert(
+                    "anchor".to_owned(),
+                    serde_json::json!({ "pem": anchor.pem }),
+                );
+            }
+            if let Some(crl) = file.crl {
+                settings.insert(
+                    "crl".to_owned(),
+                    serde_json::json!([{ "url": crl.url, "pem": crl.pem }]),
+                );
+                if let Some(serde_json::Value::Array(crls)) = settings.get_mut("crl")
+                    && let Some(serde_json::Value::Object(entry)) = crls.first_mut()
+                {
+                    entry.retain(|_, value| !value.is_null());
+                }
+            }
+            Some(SourceBody {
+                name: file.id,
+                kind: file.format,
                 state: None,
-                format: file.format,
-                anchor: file.anchor.map(|anchor| AnchorBody { pem: anchor.pem }),
-                crl: file.crl.map(|crl| authorities::Crl {
-                    url: crl.url,
-                    pem: crl.pem,
-                }),
-                prefixes: file.prefixes,
-                trust_domain: None,
-                bundle: None,
-                map: Vec::new(),
-            };
-            Some(
-                body.read(
-                    permguard_authority_plane::state::PLATFORM,
-                    State::Active,
-                    permguard_core::time::unix_now(),
-                )
-                .map_err(|refusal| Failure::usage(refused_text(&refusal)))?,
-            )
+                settings,
+            })
         }
+    };
+    // The bootstrap bundle: the administrator, proved by the source the file names.
+    let Some(source) = trusted else {
+        return Err(Failure::usage(
+            "bootstrap gives an administrator with the Identity Source that proves them: name it \
+             with --authority <file>",
+        ));
+    };
+    let bundle = Bundle {
+        version: 1,
+        tenant: "administration".to_owned(),
+        identities: vec![IdentityDocument {
+            name: asked
+                .name()
+                .map(|name| name.as_str().to_owned())
+                .unwrap_or_default(),
+            identifier: asked.to_string(),
+            subject: Some(asked.to_string()),
+            sources: vec![source.name.clone()],
+            state: None,
+            description: None,
+            permissions: vec![DestinationDocument {
+                resource: own.to_string(),
+                assignments: vec!["authority-admin@plane/authority".to_owned()],
+            }],
+        }],
+        identity_sources: vec![source],
     };
     let shared = server_config.is_some()
         && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
@@ -1288,15 +1344,14 @@ fn bootstrap(
         );
         let mutations = permguard_host::composition::MutationHandle::over(
             engine,
-            permguard_authority_plane::accounts::DOMAIN,
+            permguard_authority_plane::identities::DOMAIN,
         );
         bootstrap::run(
             Stores {
-                accounts: stores.accounts,
                 tokens: stores.tokens,
-                rights: stores.rights,
+                identities: std::sync::Arc::new(LocalDirectory::new(stores.identities)),
+                identity_sources: std::sync::Arc::new(LocalSources::new(stores.identity_sources)),
                 moves: stores.moves,
-                authorities: stores.authorities,
                 security,
                 plans: stores.plans,
                 revocations: stores.revocations,
@@ -1304,8 +1359,7 @@ fn bootstrap(
             },
             mutations,
             own,
-            identifier,
-            trusted,
+            bundle,
         )
     } else {
         use permguard_authority_plane::state::files::FileTable;
@@ -1342,25 +1396,25 @@ fn bootstrap(
         let opened = |what: &str, error: &dyn std::fmt::Display| {
             Failure::unavailable(format!("opening the {what}: {error}"))
         };
-        let accounts =
-            permguard_authority_plane::accounts::files::FileAccounts::open(&dir, options)
-                .map_err(|error| opened("accounts", &error))?
-                .0;
         let tokens = permguard_authority_plane::tokens::files::FileTokens::open(&dir, options)
             .map_err(|error| opened("tokens", &error))?
             .0;
-        let rights = FileTable::open(&dir, permguard_authority_plane::rights::DIRECTORY, options)
-            .map_err(|error| opened("rights", &error))?
-            .0;
+        let identities = FileTable::of_tenants(
+            &dir,
+            permguard_authority_plane::identities::DIRECTORY,
+            options,
+        )
+        .map_err(|error| opened("identities", &error))?
+        .0;
         let moves = FileTable::open(
             &dir,
-            permguard_authority_plane::rights::MOVES_DIRECTORY,
+            permguard_authority_plane::identities::MOVES_DIRECTORY,
             options,
         )
         .map_err(|error| opened("moves", &error))?
         .0;
-        let authorities = FileTable::open(&dir, authorities::DIRECTORY, options)
-            .map_err(|error| opened("authorities", &error))?
+        let sources = FileTable::of_tenants(&dir, identity_sources::STORE, options)
+            .map_err(|error| opened("Identity Sources", &error))?
             .0;
         let plans = FileTable::open(
             &dir,
@@ -1396,15 +1450,14 @@ fn bootstrap(
         );
         let mutations = permguard_host::composition::MutationHandle::new(
             engine,
-            permguard_authority_plane::accounts::DOMAIN,
+            permguard_authority_plane::identities::DOMAIN,
         );
         let result = bootstrap::run(
             Stores {
-                accounts,
                 tokens,
-                rights,
+                identities: std::sync::Arc::new(LocalDirectory::new(identities)),
+                identity_sources: std::sync::Arc::new(LocalSources::new(sources)),
                 moves,
-                authorities,
                 security,
                 plans,
                 revocations,
@@ -1412,8 +1465,7 @@ fn bootstrap(
             },
             mutations,
             own,
-            identifier,
-            trusted,
+            bundle,
         );
         drop(held);
         result

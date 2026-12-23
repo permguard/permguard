@@ -13,7 +13,7 @@
 //! | -------------------- | ------------------------ | --------------------------------- |
 //! | Identity Source      | [`identity_sources`]     | [`ports::IdentitySourceRegistry`] |
 //! | Identity             | [`identities`]           | [`ports::IdentityDirectory`]      |
-//! | Permission           | the contract's catalogue | [`ports::PermissionCatalog`]      |
+//! | Permission           | [`permissions`]          | [`ports::PermissionCatalog`]      |
 //! | The store, version 1 | [`layout`], [`database`] | the local backend of each port    |
 //!
 //! Enterprise composes it with its own tenant directory, permission policy and admission, and an
@@ -24,10 +24,6 @@
 //! and gRPC, its module for the composition and its binary are `permguard-authority-plane-server`'s
 //! (the crate boundaries refactoring, RD-1).
 
-pub mod access_keys;
-pub mod accounts;
-pub mod admin;
-pub mod authorities;
 pub mod authority;
 #[cfg(test)]
 mod bench;
@@ -49,11 +45,11 @@ pub mod key;
 pub mod layout;
 pub mod listener;
 pub mod marks;
+pub mod permissions;
 pub mod plane;
 pub mod ports;
 pub mod replay;
 pub mod revocations;
-pub mod rights;
 pub mod security;
 pub mod state;
 pub mod successions;

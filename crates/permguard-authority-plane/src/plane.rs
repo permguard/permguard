@@ -9,10 +9,10 @@
 //! | ---------------------------------- | -------------------------------- | --------------------------- |
 //! | signs `AccessTokenV1`              | `Signer<AccessTokenV1>`          | the token endpoint, the keys |
 //! | signs `StatusListTokenV1`          | `Signer<StatusListTokenV1>`      | the status lists            |
-//! | signs `AuthoritiesV1`              | `Signer<AuthoritiesV1>`          | the published authorities   |
+//! | signs `IdentitySourcesV1`              | `Signer<IdentitySourcesV1>`          | the published Identity Sources |
 //! | presents `authority.tokens`, `authority.trust` | `RingPresentation`   | the key sets it publishes   |
 //! | audit schema [`AuthorityAudit`]    | `AuditHandle<AuthorityAudit>`    | tokens issued and refused   |
-//! | mutates `authority.accounts`, `authority.tokens`, `authority.authorities` | `MutationHandle` | every change |
+//! | mutates `authority.identities`, `authority.tokens`, `authority.identity-sources` | `MutationHandle` | every change |
 //! | feeds the token trust              | `AuthorityTrust`                 | this Host's verification    |
 //!
 //! The Authority Plane knows who it is from its own credential, `authorityPlane.credential`:
@@ -28,15 +28,18 @@ use permguard_core::planes::discovery::{PlaneId, plane_http_base};
 use permguard_core::planes::settings::SETTING_AUTHORITY_GRPC_ADDR;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{
-    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, StatusListTokenV1,
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, IdentitySourcesV1,
+    StatusListTokenV1,
 };
 
-use crate::authorities::{self, Trusted};
 use crate::authority::{Authority, AuthorityAudit, Parts};
+use crate::identities::local::LocalDirectory;
+use crate::identities::{self, Identity, admin};
+use crate::identity_sources::{self, IdentitySource, IdentitySourceKind, local::LocalSources};
 use crate::issuing::Issuing;
-use crate::rights::{self, Entry};
+use crate::ports::{Backends, IdentityDirectory};
 use crate::state::{self, Table};
-use crate::{accounts, admin, tokens};
+use crate::tokens;
 
 /// The Authority Plane's own identifier: the one URI SAN of its credential's certificate, of the
 /// kind `authority-plane` (`permguard_host::credential`). Refused, naming the setting, when there
@@ -59,13 +62,86 @@ const RETIRE_JOB: &str = "authority/retire-lists";
 #[derive(Default)]
 pub struct Composition {
     authority: OnceLock<Option<Arc<Authority>>>,
+    /// Why the composition is refused, which fails the start with it: a store of another layout
+    /// (SEC-055), or an Identity Source kind served twice.
+    refused: OnceLock<String>,
+    /// What `module_with` composes the Authority Plane over (`req1-iam-community.md` An Authority
+    /// Plane of another product); `None` for Permguard's own, over its local store.
+    backends: Option<Backends>,
 }
 
 impl Composition {
+    /// The Authority Plane over `backends`: the three ports' backends a build gives, and the
+    /// Identity Source kinds it serves beside Community's.
+    pub fn with(backends: Backends) -> Self {
+        Self {
+            backends: Some(backends),
+            ..Self::default()
+        }
+    }
+
     /// The facade under `context`, composed at the first call.
     pub fn authority(&self, context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
-        self.authority.get_or_init(|| compose(context)).clone()
+        self.authority
+            .get_or_init(|| match served_kinds(self.kinds()) {
+                Ok(()) => compose(context, &self.refused, self.backends.as_ref()),
+                Err(refusal) => {
+                    tracing::error!(
+                        event.name = "authority.unserved",
+                        component = crate::COMPONENT,
+                        error = %refusal,
+                        "the Authority Plane serves nothing: its composition is refused"
+                    );
+                    let _ = self.refused.set(refusal);
+                    None
+                }
+            })
+            .clone()
     }
+
+    /// Why the composition was refused, when it was: the start fails with it.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.get().map(String::as_str)
+    }
+
+    /// The Identity Source kinds this composition serves beside Community's: what discovery
+    /// declares with their settings' schemas.
+    pub fn kinds(&self) -> &[Arc<dyn IdentitySourceKind>] {
+        self.backends
+            .as_ref()
+            .map_or(&[], |backends| backends.kinds.as_slice())
+    }
+}
+
+/// Refuses a composition that serves a kind twice, Community's three included, or a kind whose
+/// name is not `[a-z0-9-]`: a source's `kind` names one kind, and discovery declares each once.
+fn served_kinds(added: &[Arc<dyn IdentitySourceKind>]) -> Result<(), String> {
+    let mut served: Vec<&str> = vec![
+        crate::identity_sources::PERMGUARD,
+        crate::identity_sources::X509,
+        crate::identity_sources::SPIFFE,
+    ];
+    for kind in added {
+        let name = kind.kind();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(format!(
+                "the Identity Source kind `{name}` is not named `[a-z0-9-]`: a source names its \
+                 kind so"
+            ));
+        }
+        if served.contains(&name) {
+            return Err(format!(
+                "the Identity Source kind `{name}` is served twice: a composition serves each \
+                 kind once"
+            ));
+        }
+        served.push(name);
+    }
+    Ok(())
 }
 
 /// The issuer the Authority Plane signs as: where its HTTP listener is reached, its `public_url`,
@@ -86,19 +162,24 @@ fn listening(config: &permguard_core::Config) -> bool {
 }
 
 /// What opens a space's stores on the shared backend, by its plane id: built by the composition
-/// root, which names the concrete stores.
-pub type OpenSpace =
-    Box<dyn Fn(permguard_host::spaces::PlaneId) -> Result<SpaceStores, String> + Send + Sync>;
+/// root, which names the concrete stores, and which serves them only at this build's layout
+/// ([`crate::layout`]).
+pub type OpenSpace = Box<
+    dyn Fn(permguard_host::spaces::PlaneId) -> Result<SpaceStores, crate::layout::Unserved>
+        + Send
+        + Sync,
+>;
 
 /// The Authority Plane's state on a backend that is not a volume (iteration 03, WP-28.1): what
 /// the composition hands it among the context's extensions, each store opened for the space the
 /// Plane runs in, by its plane id, as a volume keeps them under `spaces/<plane_id>/data/`
 /// (`req1-iam-community.md` Tenants on the volume).
 pub struct AuthorityStores {
-    /// Opens the stores of a space, its revision rows made where it has none yet.
+    /// Opens the stores of a space, its layout manifest read first and its revision rows made
+    /// where it has none yet.
     pub space: OpenSpace,
     /// The database the stores are kept in: what a start completes of the tokens reads the
-    /// accounts and writes the tokens in one of its units, so an instance that changes them
+    /// identities and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
     pub database: permguard_postgres::Database,
     /// Whether the backend does not answer: no token is issued while it does not (BUG-0383).
@@ -107,13 +188,13 @@ pub struct AuthorityStores {
 
 /// The stores of one Authority Plane's space.
 pub struct SpaceStores {
-    pub accounts: Arc<dyn accounts::AccountStore>,
     pub tokens: Arc<dyn tokens::TokenStore>,
     pub marks: Arc<dyn crate::marks::MarkStore>,
-    pub rights: Arc<dyn Table<Entry>>,
-    pub moves: Arc<dyn Table<crate::rights::Move>>,
-    pub authorities: Arc<dyn Table<Trusted>>,
-    /// The authorities' document every replica serves.
+    /// The identities, each with its credentials and its assignments.
+    pub identities: Arc<dyn Table<Identity>>,
+    pub identity_sources: Arc<dyn Table<IdentitySource>>,
+    pub moves: Arc<dyn Table<identities::Move>>,
+    /// The Identity Sources' document every replica serves.
     pub published: Arc<dyn Table<crate::authority::Published>>,
     /// The plans of the changes under `operations.dual_control`.
     pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
@@ -122,7 +203,13 @@ pub struct SpaceStores {
     pub successions: Arc<dyn Table<crate::successions::Held>>,
 }
 
-fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
+/// The facade under `context`: over `backends` when a build gives them, else over the Authority
+/// Plane's own store, the identities and the Identity Sources each a table of it.
+fn compose(
+    context: &PlaneContext<'_>,
+    refused: &OnceLock<String>,
+    backends: Option<&Backends>,
+) -> Option<Arc<Authority>> {
     let config = context.config();
     if !listening(config) {
         tracing::info!(
@@ -176,6 +263,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             }
             Some(space) => match (stores.space)(space) {
                 Ok(opened) => Some(opened),
+                Err(crate::layout::Unserved::Refused) => {
+                    let _ = refused.set(crate::layout::REFUSED.to_owned());
+                    fail("its store is of another layout", &crate::layout::REFUSED);
+                    return None;
+                }
                 Err(error) => {
                     fail("its state does not open", &error);
                     return None;
@@ -203,9 +295,36 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             return None;
         }
     };
-    // One subsystem: an account's change and the tokens it ends are one step (decision E26).
-    let accounts_mutations = registration
-        .mutations(accounts::DOMAIN)
+    // On a volume the manifest is read before anything of the store, and written first into an
+    // empty one: a store of another layout is never opened (SEC-055).
+    if shared.is_none() {
+        let served = registration
+            .layout(crate::layout::SUBSYSTEM)
+            .map_err(crate::layout::Unserved::from)
+            .and_then(|layout| match layout {
+                Some(layout) => {
+                    crate::layout::on_volume(&layout, &dir, permguard_core::time::unix_now())
+                }
+                None => Err(crate::layout::Unserved::Unavailable(
+                    "the Host composes no volume".to_owned(),
+                )),
+            });
+        match served {
+            Ok(()) => {}
+            Err(crate::layout::Unserved::Refused) => {
+                let _ = refused.set(crate::layout::REFUSED.to_owned());
+                fail("its store is of another layout", &crate::layout::REFUSED);
+                return None;
+            }
+            Err(error) => {
+                fail("its layout does not read", &error);
+                return None;
+            }
+        }
+    }
+    // One subsystem: an identity's change and the tokens it ends are one step (decision E26).
+    let identities_mutations = registration
+        .mutations(identities::DOMAIN)
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
@@ -214,13 +333,8 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
-    let authority_mutations = registration
-        .mutations(authorities::DOMAIN)
-        .ok()
-        .flatten()
-        .map(|handle| handle.in_subsystem(crate::PLANE));
-    let rights_mutations = registration
-        .mutations(rights::DOMAIN)
+    let source_mutations = registration
+        .mutations(identity_sources::DOMAIN)
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
@@ -240,11 +354,10 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
     type Stores = (
-        Arc<dyn accounts::AccountStore>,
         Arc<dyn tokens::TokenStore>,
-        Arc<dyn Table<Entry>>,
-        Arc<dyn Table<Trusted>>,
-        Arc<dyn Table<crate::rights::Move>>,
+        Arc<dyn Table<Identity>>,
+        Arc<dyn Table<IdentitySource>>,
+        Arc<dyn Table<identities::Move>>,
         crate::security::Counter,
         Arc<dyn Table<crate::authority::Published>>,
         Arc<dyn Table<crate::authority::HeldPlan>>,
@@ -260,10 +373,9 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         return None;
     };
     let (
-        accounts,
         registry,
-        rights_table,
-        trusted,
+        identities_table,
+        sources,
         moves,
         security,
         published,
@@ -272,10 +384,9 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         successions,
     ): Stores = match &shared {
         Some(stores) => (
-            Arc::clone(&stores.accounts),
             Arc::clone(&stores.tokens),
-            Arc::clone(&stores.rights),
-            Arc::clone(&stores.authorities),
+            Arc::clone(&stores.identities),
+            Arc::clone(&stores.identity_sources),
             Arc::clone(&stores.moves),
             security.clone(),
             Arc::clone(&stores.published),
@@ -285,23 +396,26 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         ),
         None => {
             let opened = (|| {
-                let accounts = accounts::files::FileAccounts::open(&dir, options)
-                    .map_err(|error| format!("its accounts do not open: {error}"))?
-                    .0;
                 let registry = tokens::files::FileTokens::open(&dir, options)
                     .map_err(|error| format!("its tokens do not open: {error}"))?
                     .0;
-                let rights =
-                    state::files::FileTable::<Entry>::open(&dir, rights::DIRECTORY, options)
-                        .map_err(|error| format!("its rights do not open: {error}"))?
-                        .0;
-                let trusted =
-                    state::files::FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, options)
-                        .map_err(|error| format!("its authorities do not open: {error}"))?
-                        .0;
-                let moves = state::files::FileTable::<crate::rights::Move>::open(
+                let identities = state::files::FileTable::<Identity>::of_tenants(
                     &dir,
-                    rights::MOVES_DIRECTORY,
+                    identities::DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its identities do not open: {error}"))?
+                .0;
+                let sources = state::files::FileTable::<IdentitySource>::of_tenants(
+                    &dir,
+                    identity_sources::STORE,
+                    options,
+                )
+                .map_err(|error| format!("its Identity Sources do not open: {error}"))?
+                .0;
+                let moves = state::files::FileTable::<identities::Move>::open(
+                    &dir,
+                    identities::MOVES_DIRECTORY,
                     options,
                 )
                 .map_err(|error| format!("its moves do not open: {error}"))?
@@ -311,7 +425,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                     crate::authority::PUBLISHED_DIRECTORY,
                     options,
                 )
-                .map_err(|error| format!("its published authorities do not open: {error}"))?
+                .map_err(|error| format!("its published Identity Sources do not open: {error}"))?
                 .0;
                 let plans = state::files::FileTable::<crate::authority::HeldPlan>::open(
                     &dir,
@@ -335,10 +449,9 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 .map_err(|error| format!("its successions do not open: {error}"))?
                 .0;
                 Ok::<Stores, String>((
-                    accounts as _,
                     registry as _,
-                    rights as _,
-                    trusted as _,
+                    identities as _,
+                    sources as _,
                     moves as _,
                     security.clone(),
                     published as _,
@@ -356,12 +469,24 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             }
         }
     };
+    // The three ports: a build's own backends, or the local store's.
+    let backends = match backends {
+        Some(backends) => backends.clone(),
+        None => Backends {
+            identities: Arc::new(LocalDirectory::new(identities_table)),
+            identity_sources: Arc::new(LocalSources::new(sources)),
+            permissions: Arc::new(crate::permissions::Catalogue),
+            kinds: Vec::new(),
+        },
+    };
+    let directory = Arc::clone(&backends.identities);
+    let sources = Arc::clone(&backends.identity_sources);
     // A change a crash left open is committed or failed before anything reads the state.
-    if let Some(handle) = &accounts_mutations
-        && let Err(error) = handle.recover(&accounts::Recovering(&*accounts))
+    if let Some(handle) = &identities_mutations
+        && let Err(error) = handle.recover(&identities::Recovering(&*directory))
     {
         fail(
-            "the account changes a crash left open do not resolve",
+            "the identities' changes a crash left open do not resolve",
             &error,
         );
         return None;
@@ -375,26 +500,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         );
         return None;
     }
-    if let Some(handle) = &authority_mutations
-        && let Err(error) = handle.recover(&state::Recovering {
-            domain: authorities::DOMAIN,
-            table: &*trusted,
-        })
+    if let Some(handle) = &source_mutations
+        && let Err(error) = handle.recover(&identity_sources::Recovering(&*sources))
     {
         fail(
-            "the authorities' changes a crash left open do not resolve",
-            &error,
-        );
-        return None;
-    }
-    if let Some(handle) = &rights_mutations
-        && let Err(error) = handle.recover(&state::Recovering {
-            domain: rights::DOMAIN,
-            table: &*rights_table,
-        })
-    {
-        fail(
-            "the rights' changes a crash left open do not resolve",
+            "the Identity Sources' changes a crash left open do not resolve",
             &error,
         );
         return None;
@@ -429,19 +539,19 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         config.time_max_clock_skew(),
     ));
-    // A development Authority Plane, attested by the local CA provisioning made, registers that CA
-    // as `local` at its first start and gives the two people it attests their rights.
-    if let Err(error) = seed_development(config, &own, &rights_table, &*trusted, time.now_secs()) {
+    // A development Authority Plane, proved by the local CA provisioning made, registers that CA
+    // as the source `local` at its first start and makes the identities it proves.
+    if let Err(error) = seed_development(config, &own, &directory, &*sources, time.now_secs()) {
         fail("its development identities are not seeded", &error);
         return None;
     }
-    // What a change of an account, of the authorities or a revocation left to do of its tokens
+    // What a change of an identity, of the Identity Sources or a revocation left to do of its tokens
     // is done before anything is served.
     let now = time.now_secs();
     let completing = || {
-        let mut completed = crate::completion::complete_tokens(&*accounts, &*registry, now)?;
+        let mut completed = crate::completion::complete_tokens(&*directory, &*registry, now)?;
         completed.invalidated +=
-            crate::completion::complete_revocations(&*registry, &*trusted, &*revocations, now)?;
+            crate::completion::complete_revocations(&*registry, &*sources, &*revocations, now)?;
         Ok::<_, String>(completed)
     };
     let completion = match &backend {
@@ -466,27 +576,31 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 event.name = "authority.tokens_completed",
                 component = crate::COMPONENT,
                 invalidated = completed.invalidated,
-                suspended = completed.suspended,
-                "tokens a change of their account had left as they were now are as it says"
+                "tokens a change of their identity had left as they were now are as it says"
             );
             Some(completed)
         }
         Err(error) => {
             fail(
-                "the tokens a change of their account left to revoke are not completed",
+                "the tokens a change of their identity left to revoke are not completed",
                 &error,
             );
             return None;
         }
     };
-    match admin::ensure(&*accounts, dir.path(), time.now_secs()) {
+    // The space's row of the issuing revision on the shared backend.
+    let issuing = match (&backend, space) {
+        (Some(stores), Some(space)) => Issuing::Database(stores.database.clone(), space),
+        _ => Issuing::volume(),
+    };
+    match admin::ensure(&*directory, &issuing, &own, dir.path(), time.now_secs()) {
         Ok(Some(access_key)) => tracing::warn!(
             event.name = "authority.admin_created",
             component = crate::COMPONENT,
             access_key = %access_key,
             file = %dir.path().join(admin::KEY_FILE).display(),
-            "the administrator `admin` is made: its first secret key is in the file named, \
-             readable by its owner alone; move it somewhere safe and delete the file"
+            "the administrator `admin` is made: its first credential's secret is in the file \
+             named, readable by its owner alone; move it somewhere safe and delete the file"
         ),
         Ok(None) => {}
         Err(error) => {
@@ -526,11 +640,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         signer("token");
     }
     let list_signer = registration.signer::<StatusListTokenV1>().ok().flatten();
-    // The key sets and the authorities are published with the `trust` ring and the Host's
+    // The key sets and the Identity Sources are published with the `trust` ring and the Host's
     // presentation of both sets: without either, nothing is published, and no Plane elsewhere
     // takes a key set.
     let publishing = match (
-        registration.signer::<AuthoritiesV1>().ok().flatten(),
+        registration.signer::<IdentitySourcesV1>().ok().flatten(),
         registration
             .ring_presentation(AUTHORITY_TOKENS)
             .ok()
@@ -551,24 +665,20 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 event.name = "authority.unpublished",
                 component = crate::COMPONENT,
                 "no authority.trust ring, or no Host identity presenting the key sets, is \
-                 composed: the Authority Plane publishes neither its key sets nor its authorities"
+                 composed: the Authority Plane publishes neither its key sets nor its Identity Sources"
             );
             None
         }
     };
     let audit = registration.audit::<AuthorityAudit>().ok().flatten();
-    // The space's row of the issuing revision on the shared backend.
-    let issuing = match (&backend, space) {
-        (Some(stores), Some(space)) => Issuing::Database(stores.database.clone(), space),
-        _ => Issuing::volume(),
-    };
+
     let authority = match Authority::new(Parts {
         own,
-        accounts,
         registry,
-        rights: rights_table,
+        identities: directory,
+        identity_sources: sources,
+        permissions: backends.permissions,
         moves,
-        authorities: trusted,
         security,
         plans,
         revocations,
@@ -586,7 +696,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         issuer: issuer.clone(),
         profile: config.assurance().profile(),
         authorization: registration.authorization(),
-        mutations: accounts_mutations,
+        mutations: identities_mutations,
         audit: audit.clone(),
         trust: registration.authority_trust(),
         time,
@@ -605,7 +715,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         directory: Arc::new(permguard_core::extension::FixedTenants),
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
-        credentials: Vec::new(),
+        kinds: backends.kinds,
         // The platform record its Host holds, and the restore its volume records.
         platform: context.extension::<permguard_host::platform::HeldPlatform>(),
         successions: Some(successions),
@@ -636,8 +746,8 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         }
     };
     authority.feed_trust();
-    // Its token listener asks a client certificate of the authorities it holds from the start.
-    authority.follow_authorities();
+    // Its token listener asks a client certificate under the sources it holds from the start.
+    authority.follow_identity_sources();
     // A deleted tenant's credentials, revoked and removed under `gc.manage` on
     // `plane/authority/tenant/<tenant>` (Tenants on the volume, deleting a tenant; D-885).
     if let Err(error) = registration.provide_gc_job(
@@ -676,16 +786,10 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     // What the start changed of the tokens is in the trail, beside the log line.
     if let (Some(completed), Some(audit)) = (completed, audit.clone()) {
         tokio::spawn(async move {
-            let facts = [
-                (
-                    "invalidated",
-                    permguard_core::Fact::Uint(completed.invalidated as u64),
-                ),
-                (
-                    "suspended",
-                    permguard_core::Fact::Uint(completed.suspended as u64),
-                ),
-            ];
+            let facts = [(
+                "invalidated",
+                permguard_core::Fact::Uint(completed.invalidated as u64),
+            )];
             let event = permguard_core::AuditEvent::new(
                 permguard_host::audit::AUDIT_TOKENS_COMPLETED,
                 permguard_core::Subject::System(crate::completion::BY),
@@ -700,7 +804,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         tokio::spawn(async move {
             let facts = [("access_key_id", permguard_core::Fact::Text(&access_key))];
             let event = permguard_core::AuditEvent::new(
-                permguard_host::audit::AUDIT_ADMIN_KEY_OFFLINE,
+                identities::actions::RECOVERED,
                 permguard_core::Subject::System("offline"),
             )
             .on("administration/admin")
@@ -711,21 +815,21 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 Ok(()) => {
                     if let Err(error) = admin::clear_offline_mark(&plane_dir) {
                         tracing::warn!(
-                            event.name = "authority.admin_key.offline_mark_kept",
+                            event.name = "authority.admin.recovered_mark_kept",
                             component = crate::COMPONENT,
                             error = %error,
-                            "the offline key is recorded and its mark could not be removed: the \
-                             next start records it again"
+                            "the credential `recover` made is recorded and its mark could not be \
+                             removed: the next start records it again"
                         );
                     }
                 }
                 Err(refused) => tracing::warn!(
-                    event.name = "authority.admin_key.offline_unrecorded",
+                    event.name = "authority.admin.recovered_unrecorded",
                     component = crate::COMPONENT,
                     access_key = %access_key,
                     error = %refused,
-                    "the key made offline for `admin` could not be recorded in the audit trail: \
-                     the next start tries again"
+                    "the credential `recover` made for `admin` could not be recorded in the audit \
+                     trail: the next start tries again"
                 ),
             }
         });
@@ -734,22 +838,22 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         event.name = "authority.serving",
         component = crate::COMPONENT,
         issuer = %issuer,
-        accounts = authority.accounts().count().unwrap_or_default(),
+        identities = authority.identities().all().map(|held| held.len()).unwrap_or_default(),
         "the Authority Plane issues tokens"
     );
     Some(authority)
 }
 
-/// Seeds the local authority and the two development identities (`req1-iam-community.md` What
-/// goes away), when this Authority Plane is development's: `autogenerate` under the `development`
+/// Seeds the local source and the two development identities (`req1-iam-community.md` What goes
+/// away), when this Authority Plane is development's: `autogenerate` under the `development`
 /// profile, its credential the one provisioning made, naming the development identifier the two
 /// people are under, the local CA on the volume. Any other Authority Plane seeds nothing: its
-/// authorities and rights come from its API and `authority rights bootstrap`.
+/// sources and identities come from its API and `authority bootstrap`.
 fn seed_development(
     config: &permguard_core::Config,
     own: &Identifier,
-    rights: &Arc<dyn Table<Entry>>,
-    authorities: &dyn Table<Trusted>,
+    directory: &Arc<dyn IdentityDirectory>,
+    sources: &dyn crate::ports::IdentitySourceRegistry,
     now: u64,
 ) -> Result<(), String> {
     use permguard_core::planes::settings::{PlaneSettingKeys, plane_credential};
@@ -773,18 +877,18 @@ fn seed_development(
             .map_err(|error| format!("reading {}: {error}", path.display()))
     };
     let seeded =
-        crate::development::seed(own, rights, authorities, &read(&anchor)?, &read(&crl)?, now)
+        crate::development::seed(own, directory, sources, &read(&anchor)?, &read(&crl)?, now)
             .map_err(|error| error.to_string())?;
     if seeded == crate::development::Seeded::Now {
         let [administrator, developer] = crate::development::identities();
         tracing::warn!(
             event.name = "authority.development_seeded",
             component = crate::COMPONENT,
-            authority = crate::development::LOCAL,
+            identity_source = crate::development::LOCAL,
             administrator = %administrator,
             developer = %developer,
-            "the local CA is the authority `local`, attesting the development administrator and \
-             developer: a development volume only"
+            "the local CA is the Identity Source `local`, proving the development administrator \
+             and developer: a development volume only"
         );
     }
     Ok(())
@@ -797,19 +901,19 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
     Declaration::new(crate::PLANE)
         .signs::<AccessTokenV1>()
         .signs::<StatusListTokenV1>()
-        .signs::<AuthoritiesV1>()
+        .signs::<IdentitySourcesV1>()
         .presents_ring(AUTHORITY_TOKENS)
         .presents_ring(AUTHORITY_TRUST)
         .audits::<AuthorityAudit>()
-        .mutates(accounts::DOMAIN)
+        .mutates(identities::DOMAIN)
         .mutates(tokens::DOMAIN)
-        .mutates(authorities::DOMAIN)
-        .mutates(rights::DOMAIN)
+        .mutates(identity_sources::DOMAIN)
         .mutates(crate::authority::PLANS_DOMAIN)
         .mutates(crate::revocations::DOMAIN)
         .mutates(crate::successions::DOMAIN)
         .provides_gc_job(permguard_host::gc::TENANT)
         .feeds_token_trust()
+        .lays_out(crate::layout::SUBSYSTEM, crate::layout::VERSION)
 }
 
 /// Whether the Authority Plane, though selected, has nothing to serve under `config`.
@@ -918,7 +1022,7 @@ pub fn services(composition: &Arc<Composition>, fetch: FetchOf) -> Vec<Box<dyn P
 }
 
 /// The trust fetcher (`req1-iam-community.md` The bundle: an endpoint or a fixed root): reads the
-/// bundles and CRLs of the authorities from their addresses, under `authorityPlane.egress.allow`.
+/// bundles and CRLs of the Identity Sources from their addresses, under `authorityPlane.egress.allow`.
 struct FetcherService {
     composition: Arc<Composition>,
     fetch: FetchOf,
@@ -975,6 +1079,10 @@ impl PlaneTask for ListsService {
     fn start<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let Some(authority) = self.composition.authority(context) else {
+                // A store of another layout, or a kind served twice, is refused at start.
+                if let Some(refused) = self.composition.refused() {
+                    anyhow::bail!("{refused}");
+                }
                 return Ok(());
             };
             // The retirement of expired lists is one instance's at a time (WP-28.2); what every
@@ -1018,7 +1126,7 @@ impl PlaneTask for ListsService {
                         }
                         feeding.feed_trust();
                         // A change another replica made reaches this one's token listener too.
-                        feeding.follow_authorities();
+                        feeding.follow_identity_sources();
                     })
                     .await;
                 }

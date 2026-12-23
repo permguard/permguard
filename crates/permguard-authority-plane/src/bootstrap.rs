@@ -1,78 +1,73 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard authority rights bootstrap` (`req1-iam-community.md` Manage the rights, `bootstrap`):
-//! offline, every replica stopped, as `authority admin-key` is: the first administrator, or the
-//! way back when every administrator is lost, given `authority-admin@plane/authority` toward the
-//! Authority Plane, and with `--authority` the platform's authority that attests it. The change
-//! is one security mutation of the rights, through the mutation engine of the stopped server's
-//! state, recorded in its trail.
+//! `permguard authority bootstrap` (`req1-iam-community.md` Manage identities and permissions,
+//! `bootstrap`; The contract of an Authority Plane): offline, every replica stopped, as `authority
+//! recover` is, the bootstrap bundle in one change: the Identity Sources and the identities a
+//! cluster needs itself, the first administrator and the source that proves them among them; run
+//! again with only an administrator and its source, the way back when every administrator is
+//! lost. The change is one security mutation of the identities, through the mutation engine of
+//! the stopped server's state, recorded in its trail.
 
 use std::sync::Arc;
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::identifier::{Identifier, Kind, SCHEME};
+use permguard_core::identifier::Identifier;
 use permguard_host::authz::Authorization;
 use permguard_host::composition::MutationHandle;
 use permguard_host::time::TimeGuard;
+use serde::{Deserialize, Serialize};
 
-use crate::accounts::AccountStore;
-use crate::authorities::Trusted;
-use crate::authority::{Authority, Bootstrapped, Parts, Refusal};
+use crate::authority::{Authority, Bootstrapped, IdentityDocument, Parts, Refusal, SourceBody};
+use crate::identities::Move;
 use crate::issuing::Issuing;
+use crate::ports::{IdentityDirectory, IdentitySourceRegistry};
 use crate::revocations::Revoked;
-use crate::rights::{Entry, Move};
 use crate::security::Counter;
 use crate::state::Table;
 use crate::tokens::TokenStore;
 
+/// The bootstrap bundle (`req1-iam-community.md` The contract of an Authority Plane), one YAML or
+/// JSON file in the format `identity-sources apply` and `identities apply` read, without
+/// `revision`: `version: 1`, the tenant `administration`, its Identity Sources and its identities
+/// with their assignments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bundle {
+    pub version: u32,
+    pub tenant: String,
+    /// Each in the form `identity-sources apply` reads.
+    #[serde(default)]
+    pub identity_sources: Vec<SourceBody>,
+    pub identities: Vec<IdentityDocument>,
+}
+
 /// The stopped Authority Plane's state, as a volume or the shared backend holds it.
 pub struct Stores {
-    pub accounts: Arc<dyn AccountStore>,
     pub tokens: Arc<dyn TokenStore>,
-    pub rights: Arc<dyn Table<Entry>>,
+    pub identities: Arc<dyn IdentityDirectory>,
+    pub identity_sources: Arc<dyn IdentitySourceRegistry>,
     pub moves: Arc<dyn Table<Move>>,
-    pub authorities: Arc<dyn Table<Trusted>>,
     pub security: Counter,
     pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
     pub revocations: Arc<dyn Table<Revoked>>,
     pub issuing: Issuing,
 }
 
-/// The Authority Plane whose principal `identifier` names: the identifier up to its kind.
-pub fn authority_plane_of(identifier: &Identifier) -> Result<Identifier, String> {
-    if identifier.kind() != Kind::AuthorityPlane || identifier.principal().is_none() {
-        return Err(format!(
-            "{identifier} is not a principal of an Authority Plane: bootstrap gives the rights of \
-             the Authority Plane to an identity of `administration`"
-        ));
-    }
-    Identifier::parse(&format!(
-        "{SCHEME}{}/{}/{}/{}",
-        identifier.org(),
-        identifier.partition(),
-        identifier.region(),
-        Kind::AuthorityPlane.as_str()
-    ))
-    .map_err(|error| error.to_string())
-}
-
-/// Gives `identifier` the rights of the Authority Plane `own`, with `authority` set beside them
-/// when given, in one mutation run by `mutations`.
+/// Applies `bundle` to the Authority Plane `own`, in one mutation run by `mutations`.
 pub fn run(
     stores: Stores,
     mutations: MutationHandle,
     own: Identifier,
-    identifier: &str,
-    authority: Option<Trusted>,
+    bundle: Bundle,
 ) -> Result<Bootstrapped, Refusal> {
     let facade = Authority::new(Parts {
         own,
-        accounts: stores.accounts,
         registry: stores.tokens,
-        rights: stores.rights,
+        identities: stores.identities,
+        identity_sources: stores.identity_sources,
+        permissions: Arc::new(crate::permissions::Catalogue),
         moves: stores.moves,
-        authorities: stores.authorities,
         security: stores.security,
         plans: stores.plans,
         revocations: stores.revocations,
@@ -85,7 +80,7 @@ pub fn run(
         issuing: stores.issuing,
         tokens: None,
         lists: None,
-        // Offline: the runtime publishes the authorities once it starts on this state.
+        // Offline: the runtime publishes the Identity Sources once it starts on this state.
         publishing: None,
         issuer: String::new(),
         // Bootstrap gives an identity, never an access key: no profile narrows it.
@@ -100,7 +95,7 @@ pub fn run(
         directory: Arc::new(permguard_core::extension::FixedTenants),
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
-        credentials: Vec::new(),
+        kinds: Vec::new(),
         platform: None,
         successions: None,
         restored: None,
@@ -109,5 +104,5 @@ pub fn run(
         dual_control: false,
     })
     .map_err(|error| crate::authority::unavailable_refusal(error.to_string()))?;
-    facade.bootstrap(identifier, authority)
+    facade.bootstrap(bundle)
 }

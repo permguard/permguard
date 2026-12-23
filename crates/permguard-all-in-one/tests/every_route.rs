@@ -66,7 +66,7 @@ const PROBES: &[&str] = &["/health", "/healthz", "/livez", "/readyz"];
 /// it holds a token.
 const AUTHORITY_READABLE: &[&str] = &[
     "/authority/v1/keys",
-    "/authority/v1/authorities",
+    "/authority/v1/identity-sources",
     "/authority/v1/status-lists",
 ];
 

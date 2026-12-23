@@ -27,4 +27,10 @@ fuzz_target!(|data: &[u8]| {
     let _ = x509::verify_svid(&chain, &[data.to_vec()], now);
     let _ = x509::verify_svid_server(&chain, &[data.to_vec()], now);
     let _ = x509::crl_of(data);
+    // An external PKI's chain, its names unread, checked against the CRL of each CA.
+    let crls = [data.to_vec()];
+    let _ = x509::verify_named(&chain, &[data.to_vec()], None, now);
+    let _ = x509::verify_named(&chain, &[data.to_vec()], Some(&crls[..]), now);
+    let _ = x509::verify_server_crls(&chain, &[data.to_vec()], &crls, now);
+    let _ = x509::check_full_crl(data);
 });

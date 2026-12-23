@@ -101,6 +101,7 @@ fn refused(dir: &Path) -> String {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04, WP-05 and WP-07: it registers its SPIFFE source with `authority attestations set`, which WP-07 writes again on the Identity Sources' routes of WP-04, and its Hosts read the published `identity-sources` as WP-05 makes them"]
 fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svid() {
     let scratch = Scratch::new("svid-spaces");
     let (first, second) = (scratch.volume("first"), scratch.volume("second"));

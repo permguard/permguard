@@ -25,10 +25,32 @@
 //!
 //! A kind of another crate is composed in at build time, never loaded at run time, and the
 //! discovery document declares it with the schema of its settings.
+//!
+//! | Part          | What                                                                                          |
+//! | ------------- | --------------------------------------------------------------------------------------------- |
+//! | [`kinds`]     | Community's kinds, [`kinds::PermguardKind`], [`kinds::X509Kind`], [`kinds::SpiffeKind`]       |
+//! | [`settings`]  | the settings of `x509` and `spiffe` and the material the fetcher reads                        |
+//! | [`check`]     | what a source must be to be written, its rules inside its tenant; the subject mapped          |
+//! | [`local`]     | the local backend of [`crate::ports::IdentitySourceRegistry`], over the state layer           |
+//! | [`published`] | the `identity-sources` document every Host reads                                              |
 
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{Identifier, Tenant};
 use serde::{Deserialize, Serialize};
+
+pub mod check;
+pub mod kinds;
+pub mod local;
+pub mod published;
+pub mod settings;
+
+/// The table the sources live in, among the Authority Plane's state.
+pub const STORE: &str = crate::layout::IDENTITY_SOURCES;
+
+/// The built-in `x509` source of `administration` made from `platform.anchor`: the trust root's,
+/// when its CA is not among `infrastructure.sources`, admitted only by the trust root's exact
+/// identities (`req1-iam-community.md` The infrastructure's sources, The trust root).
+pub const ANCHOR: &str = "anchor";
 
 /// The built-in kind of every tenant's `permguard` source: the credentials Permguard gives its
 /// service accounts.
@@ -64,7 +86,7 @@ pub mod actions {
     pub const FETCHED: &str = "authority.identity_sources.fetched";
     /// The whole source after a change, its certificates whole, with its `security_seq`: what
     /// `restore reconcile` replays.
-    pub const RECORDED: &str = "authority.identity_sources.recorded";
+    pub const RECORDED: &str = permguard_host::audit::AUDIT_IDENTITY_SOURCE_RECORDED;
 }
 
 /// A source's settings: every member of it but `name`, `kind` and `state`, as the schema its kind
@@ -78,6 +100,13 @@ pub type Settings = serde_json::Map<String, serde_json::Value>;
 pub struct SourceRef {
     pub tenant: Tenant,
     pub name: String,
+}
+
+impl SourceRef {
+    /// The key the state holds the source under, `<tenant>/<name>`.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.tenant, self.name)
+    }
 }
 
 impl std::fmt::Display for SourceRef {
@@ -114,6 +143,180 @@ pub struct IdentitySource {
     /// What the fetcher last read for it, a CRL or a bundle, in its kind's form: its material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<serde_json::Value>,
+}
+
+impl SourceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Disabled => "disabled",
+            Self::Retired => "retired",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "active" => Some(Self::Active),
+            "disabled" => Some(Self::Disabled),
+            "retired" => Some(Self::Retired),
+            _ => None,
+        }
+    }
+}
+
+impl IdentitySource {
+    /// The source, by its tenant and its name.
+    pub fn reference(&self) -> SourceRef {
+        SourceRef {
+            tenant: self.tenant,
+            name: self.name.clone(),
+        }
+    }
+
+    /// Whether `other` states the same source: what its tenant states, never what the fetcher
+    /// read for it.
+    pub fn same(&self, other: &IdentitySource) -> bool {
+        self.tenant == other.tenant
+            && self.name == other.name
+            && self.kind == other.kind
+            && self.state == other.state
+            && self.settings == other.settings
+    }
+
+    /// The source as its tenant states it now, keeping of `held`, the one it replaces, what the
+    /// fetcher read from the same addresses: a bundle from the same endpoint, each CRL from the
+    /// same `url`.
+    pub fn carried_from(mut self, held: Option<&IdentitySource>) -> Self {
+        let Some(held) = held else {
+            return self;
+        };
+        if self.material.is_some() || held.material.is_none() {
+            return self;
+        }
+        // Where the material was read from: a bundle's endpoint and how it is trusted, each CRL's
+        // `url`; never how long a bundle serves.
+        let addresses = |source: &IdentitySource| {
+            let endpoint = source.settings.get("bundle").map(|bundle| {
+                (
+                    bundle.get("url").cloned(),
+                    bundle
+                        .get("profile")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("https_web")
+                        .to_owned(),
+                    bundle.get("endpoint_spiffe_id").cloned(),
+                )
+            });
+            (endpoint, source.settings.get("crl").cloned())
+        };
+        if addresses(&self) == addresses(held) {
+            self.material = held.material.clone();
+        }
+        self
+    }
+}
+
+/// Every tenant's built-in source, `permguard`, `active`: it proves the tenant's service accounts
+/// by the credentials Permguard gives them. The state holds it only once its state changed.
+pub fn built_in(tenant: Tenant) -> IdentitySource {
+    IdentitySource {
+        tenant,
+        name: BUILT_IN.to_owned(),
+        kind: PERMGUARD.to_owned(),
+        state: SourceState::Active,
+        settings: Settings::new(),
+        material: None,
+    }
+}
+
+/// `source` as its security record carries it, whole: every certificate and CRL, its own and what
+/// the fetcher read, its PEM armour taken off, since the trail refuses a fact shaped like a key or
+/// a certificate's armour; [`from_recorded`] puts the armour back.
+pub fn recorded(source: &IdentitySource) -> Result<String, serde_json::Error> {
+    let mut value = serde_json::to_value(source)?;
+    armour_walk(&mut value, &|text| {
+        let blocks: Vec<String> = text
+            .split("-----END ")
+            .filter_map(|block| {
+                let (head, body) = block.split_once("-----BEGIN ")?.1.split_once("-----")?;
+                let der: String = body
+                    .lines()
+                    .filter(|line| !line.starts_with("-----"))
+                    .collect();
+                Some(format!("{head}:{der}"))
+            })
+            .collect();
+        format!("{ARMOURLESS}{}", blocks.join(";"))
+    });
+    serde_json::to_string(&value)
+}
+
+/// A source as [`recorded`] wrote it, its armour put back.
+pub fn from_recorded(text: &[u8]) -> Result<IdentitySource, String> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(text).map_err(|error| error.to_string())?;
+    armour_walk(&mut value, &|text| {
+        text.split(';')
+            .filter_map(|block| block.split_once(':'))
+            .map(|(label, der)| {
+                let lines: Vec<String> = der
+                    .as_bytes()
+                    .chunks(64)
+                    .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+                    .collect();
+                format!(
+                    "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+                    lines.join("\n")
+                )
+            })
+            .collect()
+    });
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+/// What marks a value [`recorded`] took the armour off.
+const ARMOURLESS: &str = "armourless:";
+
+/// Replaces each text of `value` that holds PEM, writing, or of the armourless form, reading, by
+/// what `change` makes of it.
+fn armour_walk(value: &mut serde_json::Value, change: &dyn Fn(&str) -> String) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some(rest) = text.strip_prefix(ARMOURLESS) {
+                *text = change(rest);
+            } else if text.contains("-----BEGIN ") {
+                *text = change(text);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                armour_walk(item, change);
+            }
+        }
+        serde_json::Value::Object(members) => {
+            for member in members.values_mut() {
+                armour_walk(member, change);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl crate::state::Item for IdentitySource {
+    fn key(&self) -> String {
+        self.reference().key()
+    }
+
+    /// Its tenant: a source is filed under it and never moves to another.
+    fn tenant(&self) -> Option<Tenant> {
+        Some(self.tenant)
+    }
+
+    /// Its kind, and what one source of a tenant holds alone: each anchor's fingerprint, its trust
+    /// domain.
+    fn terms(&self) -> Vec<String> {
+        check::terms(self)
+    }
 }
 
 /// What a subject is, and so how a source's rules map it.
@@ -212,4 +415,31 @@ pub struct Proved {
     pub access_key: Option<String>,
     pub certificate: Option<CertificateProof>,
     pub not_after: Option<u64>,
+}
+
+/// The Identity Sources, as recovery of the mutation journal sees them: a change a crash left
+/// open is committed when the registry holds its operation, failed otherwise.
+pub struct Recovering<'a>(pub &'a dyn crate::ports::IdentitySourceRegistry);
+
+impl permguard_host::operations::mutation::Domain for Recovering<'_> {
+    fn name(&self) -> &'static str {
+        DOMAIN
+    }
+
+    fn observe(
+        &self,
+        operation_id: &permguard_host::operations::journal::OperationId,
+        _target: Option<&str>,
+    ) -> Result<Option<permguard_host::operations::mutation::Observed>, String> {
+        Ok(self
+            .0
+            .operation(operation_id)
+            .map_err(|error| error.to_string())?
+            .map(
+                |(revision, named)| permguard_host::operations::mutation::Observed {
+                    revision,
+                    target: Some(named),
+                },
+            ))
+    }
 }

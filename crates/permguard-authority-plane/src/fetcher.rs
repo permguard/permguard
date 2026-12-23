@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The trust fetcher (`req1-iam-community.md` The bundle: an endpoint or a fixed root): the one
-//! component of the Authority Plane that reads trust material over the network, a SPIFFE trust
-//! domain's bundle from its endpoint and an `x509` authority's CRL from its `url`. Those addresses
-//! may come from a customer, so an authority is never a way into the operator's network.
+//! component of the Authority Plane that reads trust material over the network, a `spiffe`
+//! Identity Source's bundle from its endpoint and each CRL of an `x509` one from its `url`. Those
+//! addresses may come from a customer, so a source is never a way into the operator's network.
 //!
 //! | Control     | Rule                                                                             |
 //! | ----------- | -------------------------------------------------------------------------------- |
@@ -13,14 +13,14 @@
 //! | DNS         | resolved once, every address checked, and the connection made to the address checked |
 //! | Redirects   | refused                                                                          |
 //! | Limits      | [`FETCH_TIMEOUT`] a fetch, [`MAX_ANSWER_BYTES`] an answer, 100 certificates or keys a bundle |
-//! | Refresh     | on the bundle's hint or before the CRL's `nextUpdate`, with backoff and jitter; one fetch at a time an authority, [`PER_OWNER`] an owner, [`PER_PLANE`] an Authority Plane ([`run`]) |
+//! | Refresh     | on the bundle's hint or before the CRL's `nextUpdate`, with backoff and jitter; one fetch at a time a source, [`PER_TENANT`] a tenant, [`PER_PLANE`] an Authority Plane ([`run`]) |
 //! | Credentials | none sent: no client certificate, no token, no cookie                           |
-//! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the authorities (`Authority::keep_fetched`) |
-//! | Failure     | touches its own authority only: its last good material serves until `bundle.max_age` or the CRL's `nextUpdate` |
+//! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
+//! | Failure     | touches its own source only: its last good material serves until `bundle.max_age` or the CRL's `nextUpdate` |
 //!
 //! A bundle endpoint is trusted by its profile: `https_web`, a public TLS certificate under the
 //! platform's roots; `https_spiffe`, an SVID of its own trust domain, `endpoint_spiffe_id`, under
-//! the bundle the authority holds.
+//! the bundle the source holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -31,15 +31,17 @@ use permguard_core::network::Network;
 use permguard_host::spiffe::{self, SpiffeId};
 use permguard_host::x509;
 
-use crate::authorities::{BUNDLE_MAX_AGE, Profile, Trusted};
-use crate::state::Item;
+use crate::identity_sources::settings::{
+    self, Material as Held, Profile, SpiffeSettings, X509Settings,
+};
+use crate::identity_sources::{IdentitySource, SPIFFE, X509};
 
 /// How long one fetch takes at most, the resolution, the connection and the answer together.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest answer read.
 pub const MAX_ANSWER_BYTES: usize = 1 << 20;
-/// How many fetches run at once for one owner: the platform, or a tenant.
-pub const PER_OWNER: usize = 4;
+/// How many fetches run at once for one tenant.
+pub const PER_TENANT: usize = 4;
 /// How many fetches run at once on one Authority Plane.
 pub const PER_PLANE: usize = 32;
 /// How often a bundle is read again when it hints no refresh.
@@ -49,7 +51,7 @@ pub const DEFAULT_REFRESH: u64 = 300;
 pub const MIN_REFRESH: u64 = 30;
 /// The longest wait after failures, before jitter.
 const MAX_BACKOFF: u64 = 3_600;
-/// How often the authorities are looked at for material due.
+/// How often the sources are looked at for material due.
 const TICK: Duration = Duration::from_secs(1);
 
 /// Why a fetch read nothing.
@@ -208,12 +210,12 @@ pub trait Fetch: Send + Sync {
     ) -> permguard_core::BoxFuture<'a, Result<Vec<u8>, Refused>>;
 }
 
-/// What one authority's fetch reads, from where, and how its endpoint is trusted: taken from the
-/// authority as it stood, so what is kept is refused when the authority changed meanwhile.
+/// What one source's fetch reads, from where, and how its endpoint is trusted: taken from the
+/// source as it stood, so what is kept is refused when the source changed meanwhile.
 #[derive(Debug, Clone)]
 pub struct Due {
-    /// The authority, as it stood when the fetch was planned.
-    pub authority: Trusted,
+    /// The source, as it stood when the fetch was planned.
+    pub source: IdentitySource,
     pub url: String,
     pub kind: Material,
     pub endpoint: Endpoint,
@@ -245,34 +247,52 @@ pub enum Read {
 }
 
 impl Due {
-    /// The fetch `authority` asks, when it reads material from an address: a bundle endpoint, or
-    /// a CRL's `url`.
-    pub fn of(authority: &Trusted) -> Result<Option<Self>, String> {
-        if let Some(bundle) = authority.bundle() {
-            let endpoint = match bundle.profile {
-                Profile::HttpsWeb => Endpoint::Web,
-                Profile::HttpsSpiffe => Endpoint::Spiffe {
-                    id: SpiffeId::parse(bundle.endpoint_spiffe_id.as_deref().unwrap_or_default())?,
-                    roots: authority.roots_der()?,
-                },
-            };
-            return Ok(Some(Self {
-                authority: authority.clone(),
-                url: bundle.url.clone(),
-                kind: Material::Bundle,
-                endpoint,
-            }));
+    /// The fetches `source` asks, each of its material read from an address: a `spiffe` source's
+    /// bundle endpoint, each CRL of an `x509` one given by its `url`.
+    pub fn of(source: &IdentitySource) -> Result<Vec<Self>, String> {
+        match source.kind.as_str() {
+            SPIFFE => {
+                let held: SpiffeSettings = settings::read(&source.settings)?;
+                let Some(bundle) = held.bundle else {
+                    return Ok(Vec::new());
+                };
+                let endpoint = match bundle.profile {
+                    Profile::HttpsWeb => Endpoint::Web,
+                    Profile::HttpsSpiffe => Endpoint::Spiffe {
+                        id: SpiffeId::parse(
+                            bundle.endpoint_spiffe_id.as_deref().unwrap_or_default(),
+                        )?,
+                        roots: Held::of(source)?.roots_der()?,
+                    },
+                };
+                Ok(vec![Self {
+                    source: source.clone(),
+                    url: bundle.url,
+                    kind: Material::Bundle,
+                    endpoint,
+                }])
+            }
+            X509 => {
+                let held: X509Settings = settings::read(&source.settings)?;
+                Ok(held
+                    .crl
+                    .into_iter()
+                    .filter_map(|crl| crl.url)
+                    .map(|url| Self {
+                        source: source.clone(),
+                        url,
+                        kind: Material::Crl,
+                        endpoint: Endpoint::Web,
+                    })
+                    .collect())
+            }
+            _ => Ok(Vec::new()),
         }
-        Ok(authority
-            .crl
-            .as_ref()
-            .and_then(|crl| crl.url.clone())
-            .map(|url| Self {
-                authority: authority.clone(),
-                url,
-                kind: Material::Crl,
-                endpoint: Endpoint::Web,
-            }))
+    }
+
+    /// What the schedule knows this fetch by: its source and its address.
+    pub fn key(&self) -> String {
+        format!("{} {}", self.source.reference().key(), self.url)
     }
 
     /// Reads it through `fetcher`, and parses what it read.
@@ -291,39 +311,47 @@ impl Due {
     }
 }
 
-/// When `authority`'s material is next read, given the last time this replica read it: at once
-/// when it holds none; a bundle on its hint, between [`MIN_REFRESH`] and half its `max_age`; a
+/// When `due`'s material is next read, given the last time this replica read it: at once when
+/// its source holds none; a bundle on its hint, between [`MIN_REFRESH`] and half its `max_age`; a
 /// CRL halfway to its `nextUpdate`, at least [`MIN_REFRESH`] on.
-pub fn next_read(authority: &Trusted, last_read: Option<u64>) -> u64 {
-    let Some(fetched) = &authority.fetched else {
+pub fn next_read(due: &Due, last_read: Option<u64>) -> u64 {
+    let Ok(held) = Held::of(&due.source) else {
         return 0;
     };
-    let last = last_read.unwrap_or(0).max(fetched.at);
-    if let Some(bundle) = authority.bundle() {
-        if fetched.roots.is_empty() {
-            return 0;
+    match due.kind {
+        Material::Bundle => {
+            let (Some(at), false) = (held.bundle_at, held.roots.is_empty()) else {
+                return 0;
+            };
+            let max_age = settings::read::<SpiffeSettings>(&due.source.settings)
+                .ok()
+                .and_then(|settings| settings.bundle)
+                .map_or(settings::BUNDLE_MAX_AGE, |bundle| bundle.max_age());
+            let last = last_read.unwrap_or(0).max(at);
+            let ceiling = (max_age / 2).max(MIN_REFRESH);
+            let hint = held
+                .refresh_hint
+                .unwrap_or(DEFAULT_REFRESH)
+                .clamp(MIN_REFRESH, ceiling);
+            last.saturating_add(hint)
         }
-        let ceiling = (bundle.max_age.unwrap_or(BUNDLE_MAX_AGE) / 2).max(MIN_REFRESH);
-        let hint = fetched
-            .refresh_hint
-            .unwrap_or(DEFAULT_REFRESH)
-            .clamp(MIN_REFRESH, ceiling);
-        return last.saturating_add(hint);
+        Material::Crl => {
+            let Some((issued, Some(next_update))) = held
+                .crls
+                .get(&due.url)
+                .and_then(|pem| x509::pem_crl(pem).ok())
+                .and_then(|der| x509::crl_times(&der))
+            else {
+                return 0;
+            };
+            let last = last_read.unwrap_or(0).max(issued);
+            last.saturating_add((next_update.saturating_sub(last) / 2).max(MIN_REFRESH))
+        }
     }
-    let Some(next_update) = fetched
-        .crl
-        .as_deref()
-        .and_then(|pem| x509::pem_crl(pem).ok())
-        .and_then(|der| x509::crl_times(&der))
-        .and_then(|(_, next)| next)
-    else {
-        return 0;
-    };
-    last.saturating_add((next_update.saturating_sub(last) / 2).max(MIN_REFRESH))
 }
 
-/// What this replica knows of each authority's fetches: when it last read its material, and its
-/// failures since.
+/// What this replica knows of each fetch, by its source and its address: when it last read its
+/// material, and its failures since.
 #[derive(Debug, Default)]
 pub struct Schedule {
     held: Mutex<BTreeMap<String, Attempts>>,
@@ -338,17 +366,17 @@ struct Attempts {
 }
 
 impl Schedule {
-    /// Whether `authority` is to be read at `now`, and none of its fetches runs.
-    pub fn due(&self, authority: &Trusted, now: u64) -> bool {
-        let key = authority.key();
+    /// Whether `due` is to be read at `now`, and it does not run already.
+    pub fn due(&self, due: &Due, now: u64) -> bool {
+        let key = due.key();
         if self.lock_running().contains(&key) {
             return false;
         }
         let attempts = self.lock_held().get(&key).copied().unwrap_or_default();
-        now >= attempts.retry_at && now >= next_read(authority, attempts.read_at)
+        now >= attempts.retry_at && now >= next_read(due, attempts.read_at)
     }
 
-    /// Marks `key` running: `false` when it already is, so one fetch at a time an authority.
+    /// Marks `key` running: `false` when it already is, so one fetch at a time an address.
     fn start(&self, key: &str) -> bool {
         self.lock_running().insert(key.to_owned())
     }
@@ -367,7 +395,7 @@ impl Schedule {
     }
 
     /// `key` failed at `now`: tried again after a wait that doubles with each failure, up to an
-    /// hour, give or take a fifth, so authorities that fail together do not retry together.
+    /// hour, give or take a fifth, so sources that fail together do not retry together.
     fn failed(&self, key: &str, now: u64) {
         self.lock_running().remove(key);
         let mut held = self.lock_held();
@@ -397,15 +425,15 @@ fn jittered(wait: u64) -> u64 {
     wait - fifth + (fifth * 2 * u64::from(byte[0])) / 255
 }
 
-/// How many fetches run at once: [`PER_OWNER`] an owner, [`PER_PLANE`] in all. A fetch runs only
+/// How many fetches run at once: [`PER_TENANT`] a tenant, [`PER_PLANE`] in all. A fetch runs only
 /// while it holds both permits, given back when it ends.
 #[derive(Debug)]
 pub(crate) struct Limits {
     plane: Arc<tokio::sync::Semaphore>,
-    owners: BTreeMap<String, Arc<tokio::sync::Semaphore>>,
+    tenants: BTreeMap<String, Arc<tokio::sync::Semaphore>>,
 }
 
-/// What one fetch holds while it runs: its share of the Authority Plane and of its owner.
+/// What one fetch holds while it runs: its share of the Authority Plane and of its tenant.
 pub(crate) type Permits = (
     tokio::sync::OwnedSemaphorePermit,
     tokio::sync::OwnedSemaphorePermit,
@@ -416,39 +444,39 @@ pub(crate) type Permits = (
 pub(crate) enum Full {
     /// The Authority Plane runs [`PER_PLANE`] already: no other fetch starts this tick.
     Plane,
-    /// This owner runs [`PER_OWNER`] already: another owner's may start.
-    Owner,
+    /// This tenant runs [`PER_TENANT`] already: another tenant's may start.
+    Tenant,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             plane: Arc::new(tokio::sync::Semaphore::new(PER_PLANE)),
-            owners: BTreeMap::new(),
+            tenants: BTreeMap::new(),
         }
     }
 }
 
 impl Limits {
-    /// The permits of one more fetch of an authority of `owner`, when both limits leave room.
-    pub(crate) fn admit(&mut self, owner: &str) -> Result<Permits, Full> {
+    /// The permits of one more fetch of a source of `tenant`, when both limits leave room.
+    pub(crate) fn admit(&mut self, tenant: &str) -> Result<Permits, Full> {
         let plane = Arc::clone(&self.plane)
             .try_acquire_owned()
             .map_err(|_| Full::Plane)?;
-        let owner = self
-            .owners
-            .entry(owner.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(PER_OWNER)));
-        let owner = Arc::clone(owner)
+        let tenant = self
+            .tenants
+            .entry(tenant.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(PER_TENANT)));
+        let tenant = Arc::clone(tenant)
             .try_acquire_owned()
-            .map_err(|_| Full::Owner)?;
-        Ok((plane, owner))
+            .map_err(|_| Full::Tenant)?;
+        Ok((plane, tenant))
     }
 }
 
-/// The fetcher's loop: every second, the material due of every `active` authority is read, one
-/// fetch at a time an authority, [`PER_OWNER`] an owner and [`PER_PLANE`] in all; what is read is
-/// stored as a change of the authorities, and a failure touches its own authority only.
+/// The fetcher's loop: every second, the material due of every `active` source is read, one fetch
+/// at a time an address, [`PER_TENANT`] a tenant and [`PER_PLANE`] in all; what is read is stored
+/// as a change of the sources, and a failure touches its own source only.
 pub async fn run<A>(authority: A, fetcher: Arc<dyn Fetch>)
 where
     A: AsRef<crate::authority::Authority> + Clone + Send + Sync + 'static,
@@ -465,7 +493,7 @@ where
                     event.name = "authority.fetch_unplanned",
                     component = crate::COMPONENT,
                     error = %error,
-                    "the authorities could not be read for the material to fetch"
+                    "the Identity Sources could not be read for the material to fetch"
                 );
                 continue;
             }
@@ -473,14 +501,14 @@ where
         };
         let now = permguard_core::time::unix_now();
         for due in due {
-            let key = due.authority.key();
-            if !schedule.due(&due.authority, now) {
+            let key = due.key();
+            if !schedule.due(&due, now) {
                 continue;
             }
-            let permits = match limits.admit(&due.authority.owner) {
+            let permits = match limits.admit(&due.source.tenant.to_string()) {
                 Ok(permits) => permits,
                 Err(Full::Plane) => break,
-                Err(Full::Owner) => continue,
+                Err(Full::Tenant) => continue,
             };
             if !schedule.start(&key) {
                 continue;
@@ -494,7 +522,7 @@ where
                 let _permits = permits;
                 let outcome = match due.read(fetcher.as_ref()).await {
                     Ok(read) => tokio::task::spawn_blocking(move || {
-                        authority.as_ref().keep_fetched(&due.authority, read)
+                        authority.as_ref().keep_fetched(&due.source, &due.url, read)
                     })
                     .await
                     .map_err(|error| error.to_string())
@@ -508,10 +536,10 @@ where
                         tracing::warn!(
                             event.name = "authority.fetch_failed",
                             component = crate::COMPONENT,
-                            authority = %key,
+                            fetch = %key,
                             error = %error,
-                            "the trust material of an authority was not read: its last good \
-                             material serves until its bound, then no token is issued under it"
+                            "the trust material of an Identity Source was not read: its last \
+                             good material serves until its bound, then no token is issued under it"
                         );
                         schedule.failed(&key, now);
                     }

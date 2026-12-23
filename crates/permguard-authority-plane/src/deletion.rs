@@ -9,11 +9,12 @@
 //! | The run                        | Refused unless                                                  |
 //! | ------------------------------ | --------------------------------------------------------------- |
 //! | revokes and deletes            | `invalid_argument`: the tenant is not a fixed one               |
-//! | the tenant's credentials       | `deletion_incomplete`: no rights entry names the tenant any more, its grants and memberships revoked before |
+//! | the tenant's identities        | `deletion_incomplete`: no assignment names the tenant any more, its grants and memberships revoked before, and every Identity Source of it retired |
 //!
-//! It runs after the Control Planes' `gc tenant`: the administrator removes every entry that names
-//! the tenant (steps 1 and 5) once its grants and memberships are revoked, last; this job then
-//! revokes the tenant's tokens, deletes its service accounts and removes their data.
+//! It runs after the Control Planes' `gc tenant`: the administrator detaches every assignment that
+//! names the tenant and retires its Identity Sources (steps 1 and 5) once its grants and
+//! memberships are revoked, last; this job then revokes the tenant's tokens and deletes its
+//! identities with their credentials (D-089).
 
 use std::sync::Arc;
 
@@ -39,7 +40,7 @@ fn failed(refusal: crate::authority::Refusal) -> GcError {
 }
 
 impl TenantJob {
-    /// The tenant, once no entry of the rights table names it.
+    /// The tenant, once nothing names it any more.
     fn deletable(&self, scope: &Resource) -> Result<Tenant, GcError> {
         let tenant = tenant_of(scope)?;
         if let Some(why) = self
@@ -59,11 +60,11 @@ impl TenantJob {
 impl GcJob for TenantJob {
     fn plan(&self, scope: &Resource) -> Result<Report, GcError> {
         let tenant = self.deletable(scope)?;
-        let (accounts, tokens) = self.authority.tenant_holds(tenant).map_err(failed)?;
+        let (identities, tokens) = self.authority.tenant_holds(tenant).map_err(failed)?;
         Ok(Report {
             entries: vec![Entry {
                 resource: scope.to_string(),
-                candidates: (accounts + tokens) as u64,
+                candidates: (identities + tokens) as u64,
                 ..Entry::default()
             }],
             ..Report::default()
@@ -76,7 +77,7 @@ impl GcJob for TenantJob {
             .authority
             .delete_tenant(tenant, &format!("gc.tenant {plan_id}"))
             .map_err(failed)?;
-        let gone = removed.accounts + removed.tokens_forgotten;
+        let gone = removed.identities + removed.tokens_forgotten;
         Ok(Report {
             entries: vec![Entry {
                 resource: scope.to_string(),

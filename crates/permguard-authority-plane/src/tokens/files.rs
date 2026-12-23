@@ -28,7 +28,7 @@
 //! | 12    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`                  |
 //! | 13    | `status`       | uint          | `token.status`: 0 valid, 1 invalid, 2 suspended |
 //! | 14    | `audience`     | text          | `token.issue`: its `aud`                    |
-//! | 15    | `authority`    | text, optional | `token.issue`: `<owner>/<id>` of the authority that attested it |
+//! | 15    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it |
 //! | 16    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to |
 //! | 17    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
 //! | 18    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
@@ -116,7 +116,7 @@ pub struct TokenTransition {
     pub expires_at: Option<u64>,
     pub status: Option<u64>,
     pub audience: Option<String>,
-    pub authority: Option<String>,
+    pub identity_source: Option<String>,
     pub anchor: Option<String>,
     pub certificate: Option<String>,
     pub key: Option<String>,
@@ -174,7 +174,7 @@ impl TokenTransition {
             (12, self.expires_at.map(cbor::uint).transpose()?),
             (13, self.status.map(cbor::uint).transpose()?),
             (14, self.audience.clone().map(Value::Text)),
-            (15, self.authority.clone().map(Value::Text)),
+            (15, self.identity_source.clone().map(Value::Text)),
             (16, self.anchor.clone().map(Value::Text)),
             (17, self.certificate.clone().map(Value::Text)),
             (18, self.key.clone().map(Value::Text)),
@@ -203,7 +203,7 @@ impl TokenTransition {
             expires_at: read.optional_uint(12)?,
             status: read.optional_uint(13)?,
             audience: read.optional_text(14)?,
-            authority: read.optional_text(15)?,
+            identity_source: read.optional_text(15)?,
             anchor: read.optional_text(16)?,
             certificate: read.optional_text(17)?,
             key: read.optional_text(18)?,
@@ -423,7 +423,7 @@ impl TokenStore for FileTokens {
         issued.access_key = Some(draft.access_key);
         issued.audience = Some(draft.audience);
         issued.details = Some(draft.details);
-        issued.authority = draft.authority;
+        issued.identity_source = draft.identity_source;
         issued.anchor = draft.anchor;
         issued.certificate = draft.certificate;
         issued.key = draft.key;
@@ -825,7 +825,7 @@ fn issue_of(
             .details
             .clone()
             .ok_or_else(|| missing("element"))?,
-        authority: transition.authority.clone(),
+        identity_source: transition.identity_source.clone(),
         anchor: transition.anchor.clone(),
         certificate: transition.certificate.clone(),
         key: transition.key.clone(),
@@ -1081,7 +1081,7 @@ mod tests {
         transition.access_key = Some("pgak_AAAAAAAAAAAAAAAAAAAA".to_owned());
         transition.details = Some(draft("billing").details);
         transition.audience = Some("permguard://acme.com/global/eu-west-1/data-plane/x".to_owned());
-        transition.authority = Some("platform/acme-ca".to_owned());
+        transition.identity_source = Some("administration/acme-ca".to_owned());
         transition.certificate = Some("x5t".to_owned());
         transition.key = Some("jkt".to_owned());
         transition.serial = Some("0a1b".to_owned());

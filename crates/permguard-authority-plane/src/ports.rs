@@ -117,6 +117,11 @@ pub trait IdentityDirectory: Send + Sync {
     /// The revision `operation_id` produced and what it named, when the backend holds it: what
     /// recovery of the mutation journal reads.
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError>;
+
+    /// Removes what the backend keeps of `tenant` at rest, once a deletion of the tenant has
+    /// removed every identity of it (`req1-iam-community.md` Tenants on the volume, deleting a
+    /// tenant): no credential outlives its tenant. No revision goes back.
+    fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError>;
 }
 
 /// The Identity Sources of every tenant (`req1-iam-community.md` Register the CA as an Identity
@@ -151,6 +156,11 @@ pub trait IdentitySourceRegistry: Send + Sync {
     /// The revision `operation_id` produced and what it named, when the backend holds it: what
     /// recovery of the mutation journal reads.
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError>;
+
+    /// Removes what the backend keeps of `tenant` at rest, its retired sources with it, once a
+    /// deletion of the tenant has retired every source of it (`req1-iam-community.md` Tenants on
+    /// the volume, deleting a tenant). No revision goes back.
+    fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError>;
 }
 
 /// The permission catalogue (`req1-iam-community.md` Permissions): Permguard's, the contract's

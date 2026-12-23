@@ -85,7 +85,7 @@ pub fn volume(
     host(volume, connected, &sealer, &mut imported)?;
     host_state(volume, database, &mut imported)?;
     control_plane(config, connected, &sealer, &mut imported)?;
-    authority_plane(volume, database, &mut imported)?;
+    authority_plane(volume, connected, &mut imported)?;
     streams(volume, connected, &mut imported)?;
     if !permguard_host_postgres::deployment::complete_import(database, &id)
         .context("completing the deployment")?
@@ -638,16 +638,14 @@ fn control_plane(
     Ok(())
 }
 
-/// The Authority Plane's accounts, tokens, marks, rights and authorities, from its directory of
-/// the volume. The
-/// administrator's first secret and an offline mark stay where they are: files of the instance,
-/// beside its configuration (decision X105).
-fn authority_plane(
-    volume: &Volume,
-    database: &pg::Database,
-    imported: &mut Imported,
-) -> Result<()> {
+/// The Authority Plane's identities, tokens, marks and Identity Sources, from its directory of
+/// the volume, which is read only at this build's layout: the backend is laid out first, its
+/// manifest written before any store (SEC-055). The administrator's first secret and an offline
+/// mark stay where they are: files of the instance, beside its configuration (decision X105).
+fn authority_plane(volume: &Volume, connected: &Connected, imported: &mut Imported) -> Result<()> {
     use permguard_authority_plane::marks::MarkStore as _;
+
+    let database = &connected.database;
 
     let directory = permguard_host::spaces::state_at(
         volume.root(),
@@ -656,10 +654,9 @@ fn authority_plane(
     .map_err(anyhow::Error::msg)?
     .unwrap_or_default();
     if !directory.is_dir() {
-        imported.carried("service accounts", 0);
+        imported.carried("identities", 0);
         imported.carried("tokens", 0);
-        imported.carried("rights entries", 0);
-        imported.carried("authorities", 0);
+        imported.carried("identity sources", 0);
         return Ok(());
     }
     // The space the volume's registry gives the Authority Plane: its stores are kept under its
@@ -680,20 +677,18 @@ fn authority_plane(
                 "the volume keeps an Authority Plane's state and its registry no space of it",
             )?
     };
+    // A volume of another layout is never read, here as at a start.
+    let layout = permguard_host::storage::layout::Layout::open(
+        volume,
+        permguard_authority_plane::layout::SUBSYSTEM,
+    )?;
+    let manifest = layout.manifest()?.map(|manifest| manifest.version);
+    permguard_authority_plane::layout::judge(manifest, true)?;
+    crate::backend::authority_layout(connected, space, permguard_core::time::unix_now())?;
     permguard_authority_plane::state::postgres::open_space(database, &space)
         .context("making the revision rows of the Authority Plane's space")?;
     let dir = Dir::open(&directory)?;
     let options = volume.journal_options(permguard_host::storage::journal::Options::default());
-    let (accounts, _) =
-        permguard_authority_plane::accounts::files::FileAccounts::open(&dir, options)
-            .map_err(said)
-            .context("opening the service accounts")?;
-    let accounts = accounts.export().map_err(said)?;
-    permguard_authority_plane::accounts::postgres::PostgresAccounts::new(database.clone(), space)
-        .import(&accounts)
-        .map_err(said)
-        .context("importing the service accounts")?;
-    imported.carried("service accounts", accounts.accounts.len());
     let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(&dir, options)
         .map_err(said)
         .context("opening the tokens")?;
@@ -710,36 +705,39 @@ fn authority_plane(
         .context("importing the status lists' marks")?;
     imported.carried("status list marks", marks.len());
     let dir = Dir::open(&directory)?;
-    table::<permguard_authority_plane::rights::Entry>(
+    table::<permguard_authority_plane::identities::Identity>(
         &dir,
         options,
         database,
         space,
         (
-            permguard_authority_plane::rights::DIRECTORY,
-            permguard_authority_plane::rights::STORE,
+            permguard_authority_plane::identities::DIRECTORY,
+            permguard_authority_plane::identities::STORE,
+            Some(permguard_authority_plane::layout::tables::IDENTITIES),
         ),
-        ("rights entries", imported),
+        ("identities", imported),
     )?;
-    table::<permguard_authority_plane::authorities::Trusted>(
+    table::<permguard_authority_plane::identity_sources::IdentitySource>(
         &dir,
         options,
         database,
         space,
         (
-            permguard_authority_plane::authorities::DIRECTORY,
-            permguard_authority_plane::authorities::STORE,
+            permguard_authority_plane::identity_sources::STORE,
+            permguard_authority_plane::identity_sources::STORE,
+            Some(permguard_authority_plane::layout::tables::IDENTITY_SOURCES),
         ),
-        ("authorities", imported),
+        ("identity sources", imported),
     )?;
-    table::<permguard_authority_plane::rights::Move>(
+    table::<permguard_authority_plane::identities::Move>(
         &dir,
         options,
         database,
         space,
         (
-            permguard_authority_plane::rights::MOVES_DIRECTORY,
-            permguard_authority_plane::rights::MOVES,
+            permguard_authority_plane::identities::MOVES_DIRECTORY,
+            permguard_authority_plane::identities::MOVES,
+            None,
         ),
         ("moves", imported),
     )?;
@@ -751,6 +749,7 @@ fn authority_plane(
         (
             permguard_authority_plane::successions::DIRECTORY,
             permguard_authority_plane::successions::STORE,
+            None,
         ),
         ("successions", imported),
     )?;
@@ -762,6 +761,7 @@ fn authority_plane(
         (
             permguard_authority_plane::revocations::DIRECTORY,
             permguard_authority_plane::revocations::STORE,
+            None,
         ),
         ("revocations", imported),
     )?;
@@ -769,23 +769,34 @@ fn authority_plane(
 }
 
 /// One table of the Authority Plane's state, from its directory `names.0` of the volume into its
-/// store `names.1` of the space `space`, counted as `counted.0`.
+/// store `names.1` of the space `space`, counted as `counted.0`: a table of the tenants' data when
+/// `names.2` names its table of `0001`, of the space's own state otherwise.
 fn table<T: permguard_authority_plane::state::Item>(
     dir: &Dir,
     options: permguard_host::storage::journal::Options,
     database: &pg::Database,
     space: permguard_host::spaces::PlaneId,
-    names: (&str, &'static str),
+    names: (&'static str, &'static str, Option<&'static str>),
     counted: (&'static str, &mut Imported),
 ) -> Result<()> {
     use permguard_authority_plane::state::files::FileTable;
     use permguard_authority_plane::state::postgres::PostgresTable;
 
-    let (held, _) = FileTable::<T>::open(dir, names.0, options)
+    let opened = match names.2 {
+        Some(_) => FileTable::<T>::of_tenants(dir, names.0, options),
+        None => FileTable::<T>::open(dir, names.0, options),
+    };
+    let (held, _) = opened
         .map_err(said)
         .with_context(|| format!("opening the {}", counted.0))?;
     let held = held.export();
-    PostgresTable::<T>::new(database.clone(), space, names.1)
+    let target = match names.2 {
+        Some(rows) => {
+            PostgresTable::<T>::of_tenants(database.clone(), space, names.1, rows).map_err(said)?
+        }
+        None => PostgresTable::<T>::new(database.clone(), space, names.1),
+    };
+    target
         .import(&held)
         .map_err(said)
         .with_context(|| format!("importing the {}", counted.0))?;

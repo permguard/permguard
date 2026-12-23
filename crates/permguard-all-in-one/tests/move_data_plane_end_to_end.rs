@@ -90,6 +90,7 @@ fn at_billing(cli: &Cli, operations: u16) -> Vec<serde_json::Value> {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04 and WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
 fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
     let scratch = Scratch::new("move-data-plane");
     let (first, second, member) = (

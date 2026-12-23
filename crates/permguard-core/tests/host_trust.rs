@@ -95,6 +95,37 @@ fn sec_049_a_federated_host_never_states_a_namespace() {
     assert!(said.contains("credential"), "{said}");
 }
 
+/// The three refusals of `host.trust` read as written, one space between each word: no line of
+/// their text carries the indentation of the source it was written in.
+#[test]
+fn the_refusals_of_the_trust_read_whole() {
+    let federated = refused(&format!(
+        "{PLATFORM_BLOCK}host:\n  trust: federated\n  namespace: {NAMESPACE}\n"
+    ));
+    let naming = refused(&unfederated(PLATFORM_BLOCK));
+    let nameless = refused("host:\n  trust: unfederated\n");
+    for (said, sentence) in [
+        (
+            &federated,
+            "is set on a federated Host: its org, partition and region come from its credential; \
+             only `host.trust: unfederated` states a namespace",
+        ),
+        (
+            &naming,
+            "names `platform`: it reads no Platform Plane, holds no credential and serves neither \
+             the Operations API nor the Peer API; remove them, or make the Host federated",
+        ),
+        (
+            &nameless,
+            "(`host.namespace`): the org, partition and region it runs in, \
+             `permguard://<org>/<partition>/<region>/`",
+        ),
+    ] {
+        assert!(said.contains(sentence), "{said}");
+        assert!(!said.contains("  "), "{said}");
+    }
+}
+
 #[test]
 fn a_trust_or_a_namespace_that_cannot_be_read_is_refused_by_its_setting() {
     let said = refused("host:\n  trust: sovereign\n");

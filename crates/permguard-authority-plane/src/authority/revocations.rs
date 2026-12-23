@@ -6,7 +6,7 @@
 //! | Part                 | Rule                                                                       |
 //! | -------------------- | -------------------------------------------------------------------------- |
 //! | A Host revoked       | `POST /authority/v1/revocations/hosts`, under `tokens.revoke` on `plane/authority`: its tokens marked revoked, and no token for it again |
-//! | A key denied         | by its authority's CRL, in the change that brings the CRL: no token for it in any certificate or proof |
+//! | A key denied         | by a CRL of its source, in the change that brings the CRL: no token for it in any certificate or proof |
 //! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's credential keys, each proved the Host's by a registration its identity key and the key itself signed |
 //! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked alone to the Inventory Plane the platform record names, on a token bound to its credential |
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
@@ -21,9 +21,9 @@ use permguard_core::{ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
-use super::attestations::{ManagementAnswer, state_failure};
+use super::answers::{ManagementAnswer, state_failure};
 use super::{Authority, Refusal, RevokedTokens, actions, invalid, resource, unavailable};
-use crate::accounts::AccountsError;
+use crate::authority::ChangeError;
 use crate::revocations::{self, Revocation, Revoked};
 use crate::state::{Item, Written};
 use crate::tokens::{IssuedToken, status};
@@ -131,9 +131,9 @@ impl Authority {
         taken: SecuritySeq,
         part: u64,
         parts: u64,
-    ) -> Result<(), Failure<AccountsError>> {
+    ) -> Result<(), Failure<ChangeError>> {
         let after = serde_json::to_string(revocation).map_err(|error| {
-            Failure::Refused(AccountsError::Invalid(format!(
+            Failure::Refused(ChangeError::Invalid(format!(
                 "the revocation did not encode: {error}"
             )))
         })?;
@@ -163,7 +163,7 @@ impl Authority {
         principal: &str,
         tenant: Tenant,
         revocation: &Revocation,
-    ) -> Result<(), Failure<AccountsError>> {
+    ) -> Result<(), Failure<ChangeError>> {
         let taken = self.counter.next(applying).map_err(state_failure)?;
         self.record_revocation(applying, principal, tenant, revocation, taken, 1, 1)?;
         Ok(())
@@ -183,7 +183,7 @@ impl Authority {
     /// `tokens.read`; under `keys.report`, what a coordinator that holds registrations reads to
     /// refuse a revoked Host and report its keys, and to revoke the registration of a key denied
     /// (D-WP21-6, Revocation: Key of a replica revoked): the Hosts revoked and the keys denied,
-    /// never an authority's other revocations; and to the Inventory Plane the platform record
+    /// never a source's other revocations; and to the Inventory Plane the platform record
     /// names, on a token bound to its credential, the Hosts revoked alone, which it refuses.
     pub fn list_revocations(
         &self,
@@ -289,10 +289,10 @@ impl Authority {
                 if self
                     .revocations
                     .get(&key)
-                    .map_err(|error| AccountsError::Unavailable(error.to_string()))?
+                    .map_err(|error| ChangeError::Unavailable(error.to_string()))?
                     .is_some()
                 {
-                    return Err(AccountsError::Refused(permguard_core::ApiError::new(
+                    return Err(ChangeError::Refused(permguard_core::ApiError::new(
                         ErrorClass::Conflict,
                         codes::common::CONFLICT,
                         format!("the Host `{identifier}` is revoked already"),
@@ -392,10 +392,10 @@ impl Authority {
             || match self
                 .revocations
                 .get(&host_key)
-                .map_err(|error| AccountsError::Unavailable(error.to_string()))?
+                .map_err(|error| ChangeError::Unavailable(error.to_string()))?
             {
                 Some(Revoked::Host { .. }) => Ok(()),
-                _ => Err(AccountsError::Refused(permguard_core::ApiError::new(
+                _ => Err(ChangeError::Refused(permguard_core::ApiError::new(
                     ErrorClass::Conflict,
                     codes::common::CONFLICT,
                     format!(

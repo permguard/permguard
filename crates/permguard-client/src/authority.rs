@@ -1451,7 +1451,9 @@ fn authority_in(authority: Option<proto::Authority>) -> Result<TrustedAuthority,
             .mappings
             .into_iter()
             .map(|rule| MapRule {
-                spiffe: rule.spiffe,
+                spiffe: Some(rule.spiffe),
+                uri: None,
+                dns: None,
                 permguard: rule.permguard,
             })
             .collect(),
@@ -1491,7 +1493,7 @@ fn authority_out(authority: &TrustedAuthority) -> proto::Authority {
             .map
             .iter()
             .map(|rule| proto::SpiffeMapping {
-                spiffe: rule.spiffe.clone(),
+                spiffe: rule.spiffe.clone().unwrap_or_default(),
                 permguard: rule.permguard.clone(),
             })
             .collect(),

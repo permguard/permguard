@@ -11,7 +11,10 @@
 //! | [`TenantDirectory`]    | [`FixedTenants`]: `administration` and `application`                |
 //! | [`PermissionPolicy`]   | [`TenantBound`]: type `application`, zone permissions in its tenant |
 //! | [`Admission`]          | [`AdmitAll`]: every management write and `/token` call              |
-//! | [`CredentialVerifier`] | X.509, SPIFFE and access keys, at the Authority Plane               |
+//!
+//! A credential at `/token` is verified by a kind of Identity Source, the Authority Plane's own
+//! extension point (`permguard_authority_plane::identity_sources::IdentitySourceKind`), which
+//! reads the [`Presented`] credential and answers a [`CertificateProof`] or an [`Unproved`].
 //!
 //! The registry of security mutation types, the fifth extension point, is
 //! [`crate::security::MutationRegistry`].
@@ -19,7 +22,7 @@
 use crate::ApiError;
 use crate::authz::operations::{self, Reach};
 use crate::authz::{Principal, Selector, contained};
-use crate::identifier::{Identifier, Tenant, TenantType};
+use crate::identifier::{Tenant, TenantType};
 
 /// A tenant's state in a directory: in Community every tenant the directory holds is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,21 +159,7 @@ impl Admission for AdmitAll {
     }
 }
 
-/// Who an authority belongs to: the platform, or one tenant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Owner {
-    Platform,
-    Tenant(Tenant),
-}
-
-/// An authority, by its owner and its `id`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthorityRef {
-    pub owner: Owner,
-    pub id: String,
-}
-
-/// A credential as the token endpoint received it, what each verifier reads: the client the request
+/// A credential as the token endpoint received it, what each kind of source reads: the client the request
 /// names, the secret it sent, and the certificate chain its TLS handshake proved.
 #[derive(Clone, Copy)]
 pub struct Presented<'a> {
@@ -210,61 +199,14 @@ pub struct CertificateProof {
     pub serial: String,
 }
 
-/// What a credential proved at `/token`, read by its steps 5 to 8 whichever verifier proved it:
-/// the canonical identifier, how it was proved and by which authority, and what bounds and binds
-/// the token issued on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Attested {
-    pub identifier: Identifier,
-    /// The method that proved the caller, as `permguard_attestation.method` names it.
-    pub method: &'static str,
-    /// The authority that attested it; none for an access key, the Authority Plane's own.
-    pub authority: Option<AuthorityRef>,
-    /// The credential's own subject when it differs from the identifier: a SPIFFE ID.
-    pub subject: Option<String>,
-    /// The access key that proved the caller: in `production` it holds no privileged operation,
-    /// and its tokens are bound only to a key a DPoP proof proves.
-    pub access_key: Option<String>,
-    /// The certificate that proved the caller, when one did.
-    pub certificate: Option<CertificateProof>,
-    /// When the credential ends, seconds since the epoch: no token outlives it.
-    pub not_after: Option<u64>,
-}
-
 /// Why a credential gives no identity at `/token`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unproved {
-    /// No verifier reads it, or the one that reads it refuses it: `invalid_client`, which names no
-    /// authority, account or key.
+    /// No kind of source reads it, or none that reads it proves it: `invalid_client`, which names
+    /// no source, account or key.
     InvalidClient,
     /// The request does not carry what the credential needs: `invalid_request`.
     InvalidRequest(String),
     /// The state it is checked against could not be read: answered `503`, said in the log.
     Unavailable(String),
-}
-
-/// Proves who a caller is from one kind of credential at the token endpoint, the only place a
-/// credential gives an identity, and resolves it to its canonical identifier. Community verifies
-/// access keys, X.509 certificates and SPIFFE SVIDs; Enterprise adds its own beside them, OIDC or
-/// SAML, resolving a federated identity by its provider and subject, never by an address. The
-/// token endpoint asks the verifiers in turn: the first that reads a credential alone decides, and
-/// one that none reads is `invalid_client`.
-pub trait CredentialVerifier: Send + Sync {
-    /// The methods it proves a caller by, as the token endpoint's metadata lists them
-    /// (`token_endpoint_auth_methods_supported`).
-    fn methods(&self) -> &'static [&'static str];
-
-    /// Whether `credential` is of the form this verifier reads.
-    fn reads(&self, credential: &Presented<'_>) -> bool;
-
-    /// What can be checked before the token's transaction, once a request: the slow part, a
-    /// secret's hash, which a transaction run again must not repeat. Nothing by default.
-    fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
-        Ok(())
-    }
-
-    /// What `credential` proves, in the token's transaction, under the authorities, accounts and
-    /// keys read there: a credential they no longer accept gives no token, whatever connection
-    /// carried it.
-    fn verify(&self, credential: &Presented<'_>, now: u64) -> Result<Attested, Unproved>;
 }

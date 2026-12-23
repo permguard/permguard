@@ -189,7 +189,7 @@
     "subject.HOST_V1_PREFIX": "urn:permguard:host:v1:",
     "jwt.ACCESS_TOKEN": "at+jwt",
     "jwt.STATUS_LIST_TOKEN": "statuslist+jwt",
-    "jwt.AUTHORITIES": "authorities+jwt"
+    "jwt.IDENTITY_SOURCES": "identity-sources+jwt"
   },
   "codes": {
     "catalog.CATALOG_FAILED": "catalog_failed",

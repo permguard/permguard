@@ -97,7 +97,7 @@ fn tokens(
 ) -> Result<Vec<IssuedToken>, Failure<TokenError>> {
     let rows = unit.query(
         &format!(
-            "SELECT t.jti, t.list_id, t.entry, t.subject, t.access_key, t.audience, t.authority,
+            "SELECT t.jti, t.list_id, t.entry, t.subject, t.access_key, t.audience, t.identity_source,
                     t.anchor, t.certificate, t.key, t.issued_at, t.expires_at, t.status,
                     d.actions, d.selector, t.serial, t.spiffe_id
              FROM permguard_authority_tokens t
@@ -117,7 +117,7 @@ fn tokens(
                 access_key: row.get(4),
                 audience: row.get(5),
                 details: Vec::new(),
-                authority: row.get(6),
+                identity_source: row.get(6),
                 anchor: row.get(7),
                 certificate: row.get(8),
                 key: row.get(9),
@@ -157,7 +157,7 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
     let tenant = super::tenant_of(&token.subject).to_string();
     unit.execute(
         "INSERT INTO permguard_authority_tokens
-             (jti, list_id, entry, subject, access_key, audience, authority, anchor,
+             (jti, list_id, entry, subject, access_key, audience, identity_source, anchor,
               certificate, key, issued_at, expires_at, status, serial, plane_id, tenant,
               spiffe_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
@@ -168,7 +168,7 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
             &token.subject,
             &token.access_key,
             &token.audience,
-            &token.authority,
+            &token.identity_source,
             &token.anchor,
             &token.certificate,
             &token.key,
@@ -700,11 +700,11 @@ mod tests {
     }
 
     /// SEC-044 between instances: a token is issued in a transaction that takes the issuing row
-    /// in share mode, the account read and the token recorded in it, and a suspension raises the
-    /// row in its own operation, which ends the account's tokens. Whichever instance each
-    /// reached and however they met, no token of a suspended account is left valid.
+    /// in share mode, the identity read and the token recorded in it, and a suspension raises the
+    /// row in its own operation, which ends the identity's tokens. Whichever instance each
+    /// reached and however they met, no token of a suspended identity is left valid.
     #[test]
-    fn sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql() {
+    fn sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql() {
         use std::sync::Barrier;
 
         use permguard_core::authz::{Selector, operations};
@@ -714,11 +714,15 @@ mod tests {
         use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
         use permguard_host_postgres::testing::{config, scratch_for};
 
-        use crate::accounts::postgres::PostgresAccounts;
-        use crate::accounts::{Account, AccountStore as _, Status};
+        use crate::identities::local::LocalDirectory;
+        use crate::identities::{Identity, IdentityRef, IdentityState};
+        use crate::identity_sources::{BUILT_IN, SourceRef};
         use crate::issuing::Issuing;
+        use crate::key::Key;
+        use crate::ports::{IdentitiesChange, IdentityDirectory as _};
+        use crate::state::postgres::PostgresTable;
 
-        let test = "sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql";
+        let test = "sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql";
         let Some(server) = server(test) else {
             return;
         };
@@ -729,11 +733,19 @@ mod tests {
             let database = Database::connect(config(&server, Some(case.schema.clone()), 4))
                 .expect("an instance connects");
             (
-                PostgresAccounts::new(database.clone(), crate::state::postgres::space(&database)),
+                LocalDirectory::new(Arc::new(
+                    PostgresTable::<Identity>::of_tenants(
+                        database.clone(),
+                        crate::state::postgres::space(&database),
+                        crate::identities::STORE,
+                        crate::layout::tables::IDENTITIES,
+                    )
+                    .expect("a table of the tenants' data"),
+                )),
                 PostgresTokens::new(database.clone(), crate::state::postgres::space(&database)),
                 MutationHandle::over(
                     Arc::new(permguard_host_postgres::testing::engine(database.clone())),
-                    crate::accounts::DOMAIN,
+                    crate::identities::DOMAIN,
                 )
                 .in_subsystem(crate::PLANE),
                 Issuing::Database(database.clone(), crate::state::postgres::space(&database)),
@@ -748,31 +760,57 @@ mod tests {
         const NOW: u64 = 1_800_000_000;
         for round in 0..ROUNDS {
             let name = format!("billing-{round}");
+            let reference = IdentityRef {
+                tenant: Tenant::Application,
+                name: name.clone(),
+            };
+            let identity = Identity {
+                tenant: Tenant::Application,
+                name: name.clone(),
+                identifier: Key::parse(&format!(
+                    "permguard://acme.com/global/x/authority-plane/tenants/application/service-account/{name}"
+                ))
+                .expect("a key"),
+                subject: None,
+                sources: vec![SourceRef {
+                    tenant: Tenant::Application,
+                    name: BUILT_IN.to_owned(),
+                }],
+                state: IdentityState::Active,
+                description: String::new(),
+                credentials: Vec::new(),
+                assignments: Vec::new(),
+                created_at: NOW,
+                updated_at: NOW,
+            };
             issuer
                 .0
-                .create(
+                .change(
                     None,
-                    Account::new(Tenant::Application, &name, "", NOW),
+                    IdentitiesChange {
+                        written: vec![identity.clone()],
+                        removed: Vec::new(),
+                    },
                     "t",
                     NOW,
                 )
-                .expect("an account");
+                .expect("an identity");
             let barrier = Barrier::new(2);
             std::thread::scope(|threads| {
-                // One instance issues a token, the account read and the token recorded in one
+                // One instance issues a token, the identity read and the token recorded in one
                 // transaction holding the row in share mode.
                 threads.spawn(|| {
                     barrier.wait();
-                    let (accounts, tokens, _, issuing) = &issuer;
+                    let (identities, tokens, _, issuing) = &issuer;
                     let _ = issuing.share(|| {
-                        let account = accounts
-                            .get(Tenant::Application, &name)
+                        let held = identities
+                            .get(&reference)
                             .map_err(|error| error.to_string())?;
-                        let account = account.ok_or("gone")?;
+                        let held = held.ok_or("gone")?;
                         // Long enough for the suspension to end between the read and the
                         // issue, were the row not held from the one to the other.
                         std::thread::sleep(std::time::Duration::from_millis(40));
-                        if account.status == Status::Active {
+                        if held.state == IdentityState::Active {
                             tokens
                                 .issue(
                                     TokenDraft {
@@ -791,17 +829,17 @@ mod tests {
                         Ok::<(), String>(())
                     });
                 });
-                // The other suspends the account and ends its tokens, in one operation that
+                // The other suspends the identity and ends its tokens, in one operation that
                 // raises the row, run again while the database could not serialize it.
                 threads.spawn(|| {
                     barrier.wait();
-                    let (accounts, tokens, handle, issuing) = &suspender;
+                    let (identities, tokens, handle, issuing) = &suspender;
                     loop {
                         let ended = handle.run_checked::<(), String>(
                             Begin {
-                                domain: crate::accounts::DOMAIN,
-                                operation: "authority.account.suspend",
-                                action: "authority.account.suspended",
+                                domain: crate::identities::DOMAIN,
+                                operation: "authority.identities.suspend",
+                                action: crate::identities::actions::SUSPENDED,
                                 initiator: Initiator::System("test".to_owned()),
                                 request: None,
                                 target: None,
@@ -809,16 +847,15 @@ mod tests {
                             || Ok(()),
                             |applying| {
                                 issuing.raise().map_err(Failure::Indeterminate)?;
-                                accounts
-                                    .update(
+                                identities
+                                    .change(
                                         Some(applying),
-                                        Tenant::Application,
-                                        &name,
-                                        &|held| {
-                                            Ok(Account {
-                                                status: Status::Suspended,
-                                                ..held.clone()
-                                            })
+                                        IdentitiesChange {
+                                            written: vec![Identity {
+                                                state: IdentityState::Suspended,
+                                                ..identity.clone()
+                                            }],
+                                            removed: Vec::new(),
                                         },
                                         "t",
                                         NOW,
@@ -853,12 +890,8 @@ mod tests {
                     }
                 });
             });
-            let account = issuer
-                .0
-                .get(Tenant::Application, &name)
-                .expect("read")
-                .expect("held");
-            assert_eq!(account.status, Status::Suspended, "round {round}");
+            let held = issuer.0.get(&reference).expect("read").expect("held");
+            assert_eq!(held.state, IdentityState::Suspended, "round {round}");
             let left: Vec<_> = issuer
                 .1
                 .live_tokens(NOW)
@@ -868,7 +901,7 @@ mod tests {
                 .collect();
             assert!(
                 left.is_empty(),
-                "round {round}: a token of a suspended account is still valid: {left:?}"
+                "round {round}: a token of a suspended identity is still valid: {left:?}"
             );
         }
     }
@@ -971,7 +1004,7 @@ mod tests {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
             }],
-            authority: Some("platform/acme-ca".to_owned()),
+            identity_source: Some("administration/acme-ca".to_owned()),
             expires_at: NOW + 3_600,
             ..TokenDraft::default()
         };

@@ -1,9 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! An identifier or a prefix, as the rights table keys its entries and destinations and as an
-//! authority names what it attests (`req1-iam-community.md` Rights, Trust the CA at the Authority
-//! Plane): without a trailing `/` one identifier, with it everything below it, compared segment by
+//! An identifier or a prefix, as an identity names who it is and its destinations name where its
+//! assignments apply (`req1-iam-community.md` Identities and permissions): without a trailing `/` one identifier, with it everything below it, compared segment by
 //! segment on the typed parts, never as text.
 
 use std::fmt;
@@ -144,7 +143,7 @@ impl Key {
         }
     }
 
-    /// Whether it names, or lies above, a Host or a Plane: what holds only member roles.
+    /// Whether it names, or lies above, a Host or a Plane: what holds only member permissions.
     pub fn reaches_host_or_plane(&self) -> bool {
         Kind::ALL
             .into_iter()
@@ -154,7 +153,7 @@ impl Key {
 
     /// Whether it is a prefix above a tenant's branch, covering identifiers of a tenant from
     /// outside `…/authority-plane/tenants/<t>/` and `…/application/tenants/<t>/`: such as
-    /// `…/application/` or `…/authority-plane/` (Manage the rights, Tenant branches).
+    /// `…/application/` or `…/authority-plane/` (Manage identities and permissions, Tenant branches).
     pub fn above_tenants(&self) -> bool {
         if matches!(self, Self::Identifier(_)) || self.tenant().is_some() {
             return false;

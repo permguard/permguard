@@ -3,7 +3,7 @@
 
 //! A whole Authority in a test: its stores on a scratch volume, the mutation engine, its two
 //! rings bound to a Host identity that presents them, a CA whose credentials it may trust, and
-//! its rights table seeded through the store, as bootstrap seeds it (iteration 03, decision E30).
+//! its identities seeded through the store, as bootstrap seeds them (iteration 03, decision E30).
 //!
 //! What it proves is what no store proves alone: the token endpoint end to end, from the
 //! credential to the claims, and that a change of what `/token` issues and the tokens it ends are
@@ -14,9 +14,9 @@
 #[cfg(test)]
 mod committed;
 #[cfg(test)]
-mod revocations;
+mod identities_api;
 #[cfg(test)]
-mod rights_api;
+mod revocations;
 #[cfg(test)]
 mod spiffe;
 #[cfg(test)]
@@ -28,7 +28,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use permguard_authority_contract::token::CLIENT_CREDENTIALS;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{
-    Actor, ActorContext, AuthorizationDetail, Confirmation, Credential, Principal, Scope, Selector,
+    Actor, ActorContext, AuthorizationDetail, Confirmation, Credential, Principal, Selector,
     TokenGrant,
 };
 use permguard_core::codes;
@@ -37,8 +37,8 @@ use permguard_host::authz::Authorization;
 use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::MutationHandle;
 use permguard_host::composition::{
-    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, Host, Presenter,
-    StatusListTokenV1,
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, Host, IdentitySourcesV1,
+    Presenter, StatusListTokenV1,
 };
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Failure, Mutations};
@@ -48,22 +48,28 @@ use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
 use zeroize::Zeroizing;
 
-use crate::accounts::files::FileAccounts;
-use crate::accounts::{self, AccessKey, Account, AccountStore, Status};
-use crate::authorities::{self, State, Trusted};
+use crate::PLANE;
 use crate::authority::{
-    AnchorBody, ApplyAuthorities, AuthoritiesDocument, Authority, AuthorityBody, Change, Parts,
-    Publishing, Refusal, RetireAuthority, SetAuthority, StateChange, TokenRefusal, TokenRequest,
+    ApplySources, Authority, IdentityChange, Parts, Publishing, Refusal, SourceAction, SourceBody,
+    SourcesDocument, TokenRefusal, TokenRequest, WriteSource,
 };
 use crate::completion::complete_tokens;
+use crate::identities::local::LocalDirectory;
+use crate::identities::{
+    self, Assignment, Credential as SecretCredential, Identity, IdentityRef, IdentityState,
+    credentials,
+};
+use crate::identity_sources::local::LocalSources;
+use crate::identity_sources::{BUILT_IN, IdentitySource, Settings, SourceRef, SourceState};
 use crate::issuing::Issuing;
 use crate::key::Key;
-use crate::rights::{self, Entry, Grant, Written};
+use crate::ports::{
+    BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry, SourcesChange,
+};
 use crate::state::files::FileTable;
 use crate::state::{self, Table};
 use crate::tokens::files::FileTokens;
 use crate::tokens::{TokenStore, status};
-use crate::{PLANE, access_keys};
 use permguard_host::x509::testing::Ca;
 
 type Ring = Arc<dyn permguard_core::KeyManager>;
@@ -81,12 +87,11 @@ const MARIO: &str =
     "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
 const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
 
-/// The accounts as the Authority reads them, with one read a test may hold: the read a token's
-/// issue makes of its account under the tokens' revision row, so a test places a change of the
-/// account exactly between that read and the token written from it.
-#[derive(Debug)]
+/// The identities as the Authority reads them, with one read a test may hold: the read a token's
+/// issue makes of the identity holding its access key under the tokens' revision row, so a test
+/// places a change of the identity exactly between that read and the token written from it.
 struct Pausing {
-    inner: Arc<dyn AccountStore>,
+    inner: Arc<dyn IdentityDirectory>,
     /// How many reads by access key go on before the one held; none held at zero.
     armed: AtomicUsize,
     /// Set once the held read was made.
@@ -100,7 +105,7 @@ impl Pausing {
     /// change that would let it go waits for the issue, so the issue goes on alone.
     const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(400);
 
-    fn new(inner: Arc<dyn AccountStore>) -> Self {
+    fn new(inner: Arc<dyn IdentityDirectory>) -> Self {
         Self {
             inner,
             armed: AtomicUsize::new(0),
@@ -132,36 +137,33 @@ impl Pausing {
     }
 }
 
-impl AccountStore for Pausing {
-    fn revision(&self) -> Result<u64, accounts::AccountsError> {
+impl IdentityDirectory for Pausing {
+    fn revision(&self) -> Result<u64, BackendError> {
         self.inner.revision()
     }
 
-    fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, accounts::AccountsError> {
-        self.inner.get(tenant, name)
+    fn tenant_revision(&self, tenant: Tenant) -> Result<u64, BackendError> {
+        self.inner.tenant_revision(tenant)
     }
 
-    fn tenants(&self) -> Result<Vec<Tenant>, accounts::AccountsError> {
-        self.inner.tenants()
+    fn all(&self) -> Result<Vec<Identity>, BackendError> {
+        self.inner.all()
     }
 
-    fn remove_tenant(&self, tenant: Tenant) -> Result<usize, accounts::AccountsError> {
-        self.inner.remove_tenant(tenant)
+    fn of_tenant(&self, tenant: Tenant) -> Result<Vec<Identity>, BackendError> {
+        self.inner.of_tenant(tenant)
     }
 
-    fn list(&self, tenant: Tenant) -> Result<Vec<Account>, accounts::AccountsError> {
-        self.inner.list(tenant)
+    fn get(&self, identity: &IdentityRef) -> Result<Option<Identity>, BackendError> {
+        self.inner.get(identity)
     }
 
-    fn count(&self) -> Result<usize, accounts::AccountsError> {
-        self.inner.count()
+    fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError> {
+        self.inner.covering(identifier)
     }
 
-    fn by_access_key(
-        &self,
-        access_key: &str,
-    ) -> Result<Option<(Account, AccessKey)>, accounts::AccountsError> {
-        let read = self.inner.by_access_key(access_key);
+    fn holding(&self, access_key: &str) -> Result<Option<Identity>, BackendError> {
+        let read = self.inner.holding(access_key);
         let held = self
             .armed
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
@@ -183,45 +185,25 @@ impl AccountStore for Pausing {
         read
     }
 
+    fn change(
+        &self,
+        applying: Option<&Applying<'_>>,
+        change: IdentitiesChange,
+        by: &str,
+        now: u64,
+    ) -> Result<u64, BackendError> {
+        self.inner.change(applying, change, by, now)
+    }
+
     fn operation(
         &self,
         operation_id: &permguard_host::operations::journal::OperationId,
-    ) -> Result<Option<(u64, String)>, accounts::AccountsError> {
+    ) -> Result<Option<(u64, String)>, BackendError> {
         self.inner.operation(operation_id)
     }
 
-    fn create(
-        &self,
-        applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-        account: Account,
-        by: &str,
-        now: u64,
-    ) -> Result<Account, accounts::AccountsError> {
-        self.inner.create(applying, account, by, now)
-    }
-
-    fn update(
-        &self,
-        applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-        tenant: Tenant,
-        name: &str,
-        change: &dyn Fn(&Account) -> Result<Account, accounts::AccountsError>,
-        by: &str,
-        now: u64,
-    ) -> Result<Account, accounts::AccountsError> {
-        self.inner.update(applying, tenant, name, change, by, now)
-    }
-
-    fn delete(
-        &self,
-        applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-        tenant: Tenant,
-        name: &str,
-        allow: &dyn Fn(&Account) -> Result<(), accounts::AccountsError>,
-        by: &str,
-        now: u64,
-    ) -> Result<(), accounts::AccountsError> {
-        self.inner.delete(applying, tenant, name, allow, by, now)
+    fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError> {
+        self.inner.remove_tenant(tenant)
     }
 }
 
@@ -259,7 +241,7 @@ impl Operating {
                 Begin {
                     domain,
                     operation: "suite.operation",
-                    action: crate::authority::actions::UPDATED,
+                    action: crate::identities::actions::UPDATED,
                     initiator: Initiator::System("suite".to_owned()),
                     request: None,
                     target: Some(format!("suite-{at}")),
@@ -286,7 +268,7 @@ impl Drop for Operating {
 /// The Authority and what a test reads behind it.
 pub(crate) struct Bench {
     authority: Authority,
-    accounts: Arc<Pausing>,
+    identities: Arc<Pausing>,
     tokens: Arc<dyn TokenStore>,
     /// The token store the Authority Plane writes through: its changes fail to commit while told
     /// so (SEC-006).
@@ -314,7 +296,7 @@ thread_local! {
 }
 
 /// Runs the test `body` with every bench it opens on PostgreSQL (SEC-042: every security test on
-/// a volume and on `postgresql-s3` alike): its accounts, tokens, lists, tables, the tokens'
+/// a volume and on `postgresql-s3` alike): its identities, tokens, lists, tables, the tokens'
 /// revision row, the space's `security_seq`, the mutation engine and the trails a test reads back
 /// are that backend's, each bench in a schema of its own, reopened on the same one. Nothing, with a
 /// line saying so, when the run names no server.
@@ -384,12 +366,7 @@ fn bench_at(
         time,
         backend,
     );
-    bench.trust(&trusted(
-        "platform",
-        "acme-ca",
-        &bench.ca,
-        &["permguard://acme.com/global/eu-west-1/"],
-    ));
+    bench.trust(&x509_source(Tenant::Administration, "acme-ca", &bench.ca));
     bench
 }
 
@@ -398,7 +375,7 @@ pub(crate) struct Extensions {
     pub directory: Arc<dyn permguard_core::extension::TenantDirectory>,
     pub policy: Arc<dyn permguard_core::extension::PermissionPolicy>,
     pub admission: Arc<dyn permguard_core::extension::Admission>,
-    pub credentials: Vec<Arc<dyn permguard_core::extension::CredentialVerifier>>,
+    pub kinds: Vec<Arc<dyn crate::identity_sources::IdentitySourceKind>>,
 }
 
 impl Extensions {
@@ -407,7 +384,7 @@ impl Extensions {
             directory: Arc::new(permguard_core::extension::FixedTenants),
             policy: Arc::new(permguard_core::extension::TenantBound),
             admission: Arc::new(permguard_core::extension::AdmitAll),
-            credentials: Vec::new(),
+            kinds: Vec::new(),
         }
     }
 }
@@ -417,11 +394,10 @@ struct Stores {
     trail: Arc<permguard_host::audit::Engine>,
     mutations: MutationHandle,
     security: crate::security::Counter,
-    accounts: Arc<dyn AccountStore>,
     tokens: Arc<dyn TokenStore>,
-    rights: Arc<dyn Table<Entry>>,
-    authorities: Arc<dyn Table<Trusted>>,
-    moves: Arc<dyn Table<rights::Move>>,
+    identities: Arc<dyn Table<Identity>>,
+    identity_sources: Arc<dyn Table<IdentitySource>>,
+    moves: Arc<dyn Table<identities::Move>>,
     plans: Arc<dyn Table<crate::authority::HeldPlan>>,
     revocations: Arc<dyn Table<crate::revocations::Revoked>>,
     successions: Arc<dyn Table<crate::successions::Held>>,
@@ -439,25 +415,38 @@ fn postgres_stores(database: &permguard_postgres::Database) -> Stores {
         Arc::new(permguard_host_postgres::testing::engine(database.clone()));
     Stores {
         trail: permguard_host_postgres::testing::audit(database),
-        mutations: MutationHandle::over(Arc::clone(&engine), accounts::DOMAIN).in_subsystem(PLANE),
+        mutations: MutationHandle::over(Arc::clone(&engine), identities::DOMAIN)
+            .in_subsystem(PLANE),
         security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
             engine, space,
-        )),
-        accounts: Arc::new(crate::accounts::postgres::PostgresAccounts::new(
-            database.clone(),
-            space,
         )),
         tokens: Arc::new(crate::tokens::postgres::PostgresTokens::new(
             database.clone(),
             space,
         )),
-        rights: Arc::new(PostgresTable::new(database.clone(), space, rights::STORE)),
-        authorities: Arc::new(PostgresTable::new(
+        identities: Arc::new(
+            PostgresTable::of_tenants(
+                database.clone(),
+                space,
+                identities::STORE,
+                crate::layout::tables::IDENTITIES,
+            )
+            .expect("a table of the tenants' data"),
+        ),
+        identity_sources: Arc::new(
+            PostgresTable::of_tenants(
+                database.clone(),
+                space,
+                crate::identity_sources::STORE,
+                crate::layout::tables::IDENTITY_SOURCES,
+            )
+            .expect("a table of the tenants' data"),
+        ),
+        moves: Arc::new(PostgresTable::new(
             database.clone(),
             space,
-            authorities::STORE,
+            identities::MOVES,
         )),
-        moves: Arc::new(PostgresTable::new(database.clone(), space, rights::MOVES)),
         plans: Arc::new(PostgresTable::new(
             database.clone(),
             space,
@@ -543,15 +532,18 @@ fn file_stores(root: &std::path::Path, time: &Arc<TimeGuard>) -> Stores {
     let plane = root.join("plane");
     std::fs::create_dir_all(&plane).expect("the plane's directory");
     let dir = Dir::open(&plane).expect("a directory");
-    let (accounts, _) = FileAccounts::open(&dir, Options::default()).expect("accounts open");
     let (tokens, _) = FileTokens::open(&dir, Options::default()).expect("tokens open");
-    let (rights, _) =
-        FileTable::<Entry>::open(&dir, rights::DIRECTORY, Options::default()).expect("rights");
-    let (authorities, _) =
-        FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, Options::default())
-            .expect("authorities");
+    let (identities, _) =
+        FileTable::<Identity>::of_tenants(&dir, identities::DIRECTORY, Options::default())
+            .expect("identities");
+    let (identity_sources, _) = FileTable::<IdentitySource>::of_tenants(
+        &dir,
+        crate::identity_sources::STORE,
+        Options::default(),
+    )
+    .expect("identity sources");
     let (moves, _) =
-        FileTable::<rights::Move>::open(&dir, rights::MOVES_DIRECTORY, Options::default())
+        FileTable::<identities::Move>::open(&dir, identities::MOVES_DIRECTORY, Options::default())
             .expect("moves");
     let (plans, _) = FileTable::<crate::authority::HeldPlan>::open(
         &dir,
@@ -579,16 +571,15 @@ fn file_stores(root: &std::path::Path, time: &Arc<TimeGuard>) -> Stores {
     .expect("published");
     Stores {
         trail,
-        mutations: MutationHandle::new(Arc::clone(&engine), accounts::DOMAIN).in_subsystem(PLANE),
+        mutations: MutationHandle::new(Arc::clone(&engine), identities::DOMAIN).in_subsystem(PLANE),
         // The space's `security_seq`: the Host's row, raised by the engine in each operation.
         security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
             engine as Arc<dyn permguard_host::operations::mutation::Engine>,
             permguard_host::spaces::PlaneId::from_bytes([4; 16]),
         )),
-        accounts,
         tokens,
-        rights,
-        authorities,
+        identities,
+        identity_sources,
         moves,
         plans,
         revocations,
@@ -613,7 +604,9 @@ fn build_bench(
     stores: Stores,
 ) -> Bench {
     let trail = stores.trail;
-    let accounts = Arc::new(Pausing::new(stores.accounts));
+    let directory = Arc::new(Pausing::new(Arc::new(LocalDirectory::new(
+        stores.identities,
+    ))));
     let tokens = stores.tokens;
 
     // The Authority Plane runs in the space whose sets the rings are.
@@ -641,7 +634,7 @@ fn build_bench(
             Declaration::new(PLANE)
                 .signs::<AccessTokenV1>()
                 .signs::<StatusListTokenV1>()
-                .signs::<AuthoritiesV1>()
+                .signs::<IdentitySourcesV1>()
                 .presents_ring(AUTHORITY_TOKENS)
                 .presents_ring(AUTHORITY_TRUST)
                 .audits::<crate::authority::AuthorityAudit>(),
@@ -665,7 +658,7 @@ fn build_bench(
     let publishing = Publishing {
         published: stores.published,
         signer: registration
-            .signer::<AuthoritiesV1>()
+            .signer::<IdentitySourcesV1>()
             .expect("a signer")
             .expect("the trust ring is composed"),
         tokens: registration
@@ -680,11 +673,11 @@ fn build_bench(
 
     let authority = Authority::new(Parts {
         own: identifier(AP),
-        accounts: Arc::clone(&accounts) as Arc<dyn AccountStore>,
         registry: Arc::clone(&commits) as Arc<dyn TokenStore>,
-        rights: stores.rights,
+        identities: Arc::clone(&directory) as Arc<dyn IdentityDirectory>,
+        identity_sources: Arc::new(LocalSources::new(stores.identity_sources)),
+        permissions: Arc::new(crate::permissions::Catalogue),
         moves: stores.moves,
-        authorities: stores.authorities,
         security: stores.security,
         plans: stores.plans,
         revocations: stores.revocations,
@@ -709,7 +702,7 @@ fn build_bench(
         directory: extensions.directory,
         policy: extensions.policy,
         admission: extensions.admission,
-        credentials: extensions.credentials,
+        kinds: extensions.kinds,
         platform: None,
         successions: Some(stores.successions),
         restored: None,
@@ -721,7 +714,7 @@ fn build_bench(
     let outage = permguard_host::backend::Outage::default();
     Bench {
         authority: authority.with_outage(outage.clone()),
-        accounts,
+        identities: directory,
         tokens,
         commits,
         trail,
@@ -742,38 +735,107 @@ fn now() -> u64 {
     permguard_core::time::unix_now()
 }
 
-/// An authority of `owner` holding `ca`, with `prefixes`.
-fn trusted(owner: &str, id: &str, ca: &Ca, prefixes: &[&str]) -> Trusted {
-    Trusted {
-        owner: owner.to_owned(),
-        id: id.to_owned(),
-        state: State::Active,
-        format: authorities::X509.to_owned(),
-        anchors: vec![ca.pem()],
-        crl: None,
-        prefixes: prefixes
-            .iter()
-            .map(|prefix| Key::parse(prefix).expect("a prefix"))
-            .collect(),
-        spiffe: None,
-        fetched: None,
+/// The settings `json` writes, an object.
+fn settings(json: serde_json::Value) -> Settings {
+    match json {
+        serde_json::Value::Object(settings) => settings,
+        _ => panic!("settings are an object"),
     }
 }
 
-/// An entry of the rights table, `(destination, scopes)` each.
-fn entry(key: &str, grants: &[(&str, &[&str])]) -> Entry {
-    Entry {
-        identifier: Key::parse(key).expect("a key"),
-        grants: grants
-            .iter()
-            .map(|(resource, scopes)| Grant {
-                resource: Key::parse(resource).expect("a destination"),
-                scopes: scopes
-                    .iter()
-                    .map(|scope| Written(Scope::parse(scope).expect("a scope")))
-                    .collect(),
+/// An `x509` source of `tenant` holding `ca`, mapping by no rule: its certificates' one SAN URI is
+/// the Permguard ID.
+pub(crate) fn x509_source(tenant: Tenant, name: &str, ca: &Ca) -> IdentitySource {
+    IdentitySource {
+        tenant,
+        name: name.to_owned(),
+        kind: crate::identity_sources::X509.to_owned(),
+        state: SourceState::Active,
+        settings: settings(serde_json::json!({ "anchor": { "pem": ca.pem() } })),
+        material: None,
+    }
+}
+
+/// The name the bench gives the identity of `key`: a service account's the last segment of its
+/// identifier, any other's every segment after the partition.
+pub(crate) fn name_of(key: &Key) -> String {
+    let text = key.to_string();
+    let path: Vec<&str> = text
+        .trim_end_matches('/')
+        .splitn(5, '/')
+        .nth(4)
+        .unwrap_or("partition")
+        .split('/')
+        .collect();
+    if key.reaches_service_accounts() && matches!(key, Key::Identifier(_)) {
+        return path.last().copied().unwrap_or_default().to_owned();
+    }
+    let joined = path.join("-");
+    joined[joined.len().saturating_sub(63)..]
+        .trim_start_matches('-')
+        .to_owned()
+}
+
+/// The identity of `key` the bench seeds, its assignments `(destination, written)` each, a
+/// written one with several permissions before its `@` several assignments: a service account
+/// admitting its tenant's `permguard`, any other the platform's `acme-ca`.
+pub(crate) fn entry(key: &str, grants: &[(&str, &[&str])]) -> Identity {
+    entry_admitting(key, "acme-ca", grants)
+}
+
+/// [`entry`], an identity that is no service account admitting the platform's `source`.
+pub(crate) fn entry_admitting(key: &str, source: &str, grants: &[(&str, &[&str])]) -> Identity {
+    let identifier = Key::parse(key).expect("a key");
+    let tenant = identities::owner_of(&identifier);
+    let service_account = matches!(&identifier, Key::Identifier(exact)
+        if exact.principal() == Some(permguard_core::identifier::Principal::ServiceAccount));
+    let mut at = 0;
+    let assignments = grants
+        .iter()
+        .flat_map(|(resource, written)| {
+            written.iter().flat_map(move |text| {
+                let (names, selector) = text.split_once('@').expect("an assignment");
+                names
+                    .split(',')
+                    .map(move |name| (*resource, name.to_owned(), selector.to_owned()))
+                    .collect::<Vec<_>>()
             })
-            .collect(),
+        })
+        .map(|(resource, permission, selector)| {
+            at += 1;
+            Assignment {
+                id: format!("0198f2b1-0000-7000-8000-{at:012}"),
+                resource: Key::parse(resource).expect("a destination"),
+                permission,
+                selector,
+            }
+        })
+        .collect();
+    Identity {
+        tenant,
+        name: name_of(&identifier),
+        subject: match (&identifier, service_account) {
+            (Key::Identifier(exact), false) => Some(exact.to_string()),
+            _ => None,
+        },
+        sources: vec![if service_account {
+            SourceRef {
+                tenant,
+                name: BUILT_IN.to_owned(),
+            }
+        } else {
+            SourceRef {
+                tenant: Tenant::Administration,
+                name: source.to_owned(),
+            }
+        }],
+        identifier,
+        state: IdentityState::Active,
+        description: String::new(),
+        credentials: Vec::new(),
+        assignments,
+        created_at: 1,
+        updated_at: 1,
     }
 }
 
@@ -799,25 +861,76 @@ impl Bench {
         )
     }
 
-    /// Seeds `entry` in the rights table, as bootstrap does.
-    fn seed(&self, entry: Entry) {
-        self.authority
-            .rights()
-            .seed(entry, "bench", now())
-            .expect("seeded");
-    }
-
-    /// Writes `authority` in the state, as bootstrap does.
-    fn trust(&self, authority: &Trusted) {
-        self.authority
-            .authorities()
+    /// Seeds `identity` in the identities, as bootstrap does: an identity of its identifier held
+    /// already keeps its name, its sources and its credentials, and takes its assignments.
+    fn seed(&self, identity: Identity) {
+        let held = self
+            .identities
+            .all()
+            .expect("read")
+            .into_iter()
+            .find(|held| held.identifier == identity.identifier);
+        let written = match held {
+            Some(held) => Identity {
+                assignments: identity.assignments,
+                ..held
+            },
+            None => identity,
+        };
+        self.identities
             .change(
                 None,
-                vec![state::Written::put(authority.clone())],
+                IdentitiesChange {
+                    written: vec![written],
+                    removed: Vec::new(),
+                },
                 "bench",
                 now(),
             )
-            .expect("trusted");
+            .expect("seeded");
+    }
+
+    /// The built-in `admin` as a caller with `identities.read`, `identities.write` and
+    /// `permissions.read` on `plane/authority`, its identity seeded: the platform's root, whatever
+    /// it gives.
+    fn administrator(&self) -> Actor {
+        let admin = identities::admin(&identifier(AP), 1).expect("admin");
+        let subject = admin.identifier.to_string();
+        if self
+            .identities
+            .get(&admin.reference())
+            .expect("read")
+            .is_none()
+        {
+            self.seed(admin);
+        }
+        bearer(
+            &subject,
+            &[(
+                &[
+                    permguard_core::authz::operations::IDENTITIES_READ,
+                    permguard_core::authz::operations::IDENTITIES_WRITE,
+                    permguard_core::authz::operations::PERMISSIONS_READ,
+                ],
+                "plane/authority",
+            )],
+        )
+    }
+
+    /// Writes `source` in the state, as bootstrap does.
+    fn trust(&self, source: &IdentitySource) {
+        self.authority
+            .identity_sources()
+            .change(
+                None,
+                SourcesChange {
+                    written: vec![source.clone()],
+                    removed: Vec::new(),
+                },
+                "bench",
+                now(),
+            )
+            .expect("written");
     }
 
     /// A token request with a credential `ca` signed for `uri`, toward `resource`.
@@ -896,26 +1009,39 @@ pub(crate) fn bearer(subject: &str, details: &[(&[&str], &str)]) -> Actor {
     ))
 }
 
-/// An account of `tenant` with one key, and the key's secret.
+/// A service account of `tenant` with one credential, and its secret: added to the one held.
 fn account_with_key(
     bench: &Bench,
     tenant: Tenant,
     name: &str,
     now: u64,
 ) -> (String, Zeroizing<String>) {
-    let access_key = access_keys::draw_access_key().expect("an access key");
-    let secret = access_keys::draw_secret_key().expect("a secret");
-    let mut account = Account::new(tenant, name, "", now);
-    account.keys = vec![AccessKey {
+    let access_key = credentials::draw_access_key().expect("an access key");
+    let secret = credentials::draw_secret_key().expect("a secret");
+    let credential = SecretCredential {
         access_key: access_key.clone(),
-        secret_hash: access_keys::hash(&secret).expect("hashed"),
+        secret_hash: credentials::hash(&secret).expect("hashed"),
         created_at: now,
         expires_at: None,
-    }];
+    };
+    let identifier = identities::service_account(&identifier(AP), tenant, name).expect("canonical");
+    let mut account = entry(&identifier.to_string(), &[]);
+    if let Some(held) = bench.identities.get(&account.reference()).expect("read") {
+        account = held;
+    }
+    account.credentials.push(credential);
     bench
-        .accounts
-        .create(None, account, "bench", now)
-        .expect("the account is written");
+        .identities
+        .change(
+            None,
+            IdentitiesChange {
+                written: vec![account],
+                removed: Vec::new(),
+            },
+            "bench",
+            now,
+        )
+        .expect("the service account is written");
     (access_key, secret)
 }
 
@@ -928,10 +1054,11 @@ fn request(access_key: &str, secret: &Zeroizing<String>) -> TokenRequest {
     }
 }
 
-fn change(at: usize) -> Change {
-    Change {
+fn change(at: usize) -> IdentityChange {
+    IdentityChange {
         idempotency: permguard_core::idempotency::Idempotency::keyed(format!("bench-{at}")),
         expected_revision: None,
+        allow_widen: false,
     }
 }
 
@@ -946,8 +1073,8 @@ fn valid_tokens(bench: &Bench, subject: &str) -> usize {
         .count()
 }
 
-/// The billing account's entry: `evaluator` on one zone, toward every Data Plane.
-fn billing_entry() -> Entry {
+/// The billing service account's identity: `evaluator` on one zone, toward every Data Plane.
+fn billing_entry() -> Identity {
     entry(
         BILLING,
         &[(
@@ -981,8 +1108,9 @@ fn a_service_account_gets_a_token_of_its_identifier_for_one_destination() {
         serde_json::json!({"id": "application", "type": "application"})
     );
     assert_eq!(
-        token["permguard_attestation"],
-        serde_json::json!({"method": "client_secret_post"})
+        token["permguard_identity_source"],
+        serde_json::json!({"name": "permguard", "tenant": "application", "method": "client_secret_post"}),
+        "the built-in source of its tenant, and no subject for an access key"
     );
     assert_eq!(
         token["authorization_details"],
@@ -1035,18 +1163,26 @@ fn a_service_account_gets_a_token_of_its_identifier_for_one_destination() {
 #[test]
 fn admin_gets_platform_admin_toward_the_plane_it_asks() {
     let bench = bench("admin");
-    let mut admin = Account::new(Tenant::Administration, accounts::ADMIN, "", 1);
-    let secret = access_keys::draw_secret_key().expect("a secret");
-    let access_key = access_keys::draw_access_key().expect("an access key");
-    admin.keys = vec![AccessKey {
+    let mut admin = identities::admin(&identifier(AP), 1).expect("admin");
+    let secret = credentials::draw_secret_key().expect("a secret");
+    let access_key = credentials::draw_access_key().expect("an access key");
+    admin.credentials = vec![SecretCredential {
         access_key: access_key.clone(),
-        secret_hash: access_keys::hash(&secret).expect("hashed"),
+        secret_hash: credentials::hash(&secret).expect("hashed"),
         created_at: 1,
         expires_at: None,
     }];
     bench
-        .accounts
-        .create(None, admin, "bench", 1)
+        .identities
+        .change(
+            None,
+            IdentitiesChange {
+                written: vec![admin],
+                removed: Vec::new(),
+            },
+            "bench",
+            1,
+        )
         .expect("written");
     let token = bench.issue(&request(&access_key, &secret)).expect("issued");
     assert_eq!(token["aud"], AP);
@@ -1069,7 +1205,7 @@ fn admin_gets_platform_admin_toward_the_plane_it_asks() {
 }
 
 /// A workload's credential at `/token` (RFC 8705): its URI SAN its `sub`, ten minutes, bound to
-/// its certificate, the authority that attested it named by owner and `id`, no tenant.
+/// its certificate, the source that proved it named by tenant and name, no tenant claim.
 #[test]
 fn a_workload_gets_a_token_bound_to_its_certificate() {
     let bench = bench("workload");
@@ -1092,8 +1228,9 @@ fn a_workload_gets_a_token_bound_to_its_certificate() {
         "a workload's carries none"
     );
     assert_eq!(
-        token["permguard_attestation"],
-        serde_json::json!({"authority": "acme-ca", "owner": "platform", "method": "tls_client_auth"})
+        token["permguard_identity_source"],
+        serde_json::json!({"name": "acme-ca", "tenant": "administration", "method": "tls_client_auth"}),
+        "no subject: the one the source mapped is `sub`"
     );
     let x5t = {
         use base64::Engine as _;
@@ -1108,7 +1245,10 @@ fn a_workload_gets_a_token_bound_to_its_certificate() {
     );
     let recorded = bench.tokens.live_tokens(0).expect("read");
     let recorded = recorded.first().expect("recorded");
-    assert_eq!(recorded.authority.as_deref(), Some("platform/acme-ca"));
+    assert_eq!(
+        recorded.identity_source.as_deref(),
+        Some("administration/acme-ca")
+    );
     assert_eq!(
         recorded.anchor.as_deref(),
         Some(permguard_host::x509::sha256_hex(&bench.ca.der()).as_str())
@@ -1123,49 +1263,50 @@ fn a_workload_gets_a_token_bound_to_its_certificate() {
     ));
 }
 
-/// SEC-030: an identifier is attested only by the authority whose prefix is the longest that
-/// covers it, never a shorter one when it is disabled; a service account, an automated operator
-/// proved by its certificate (D-962, which amends SEC-030's "never a service account"), only while
-/// its tenant holds it active.
+/// `req1-iam-community.md` Register the CA as an Identity Source (States, Checked at `/token`): a
+/// certificate is proved by an `active` source of its kind whose anchor it chains to; a disabled
+/// source proves nothing and no other source stands in for it; a service account, an automated
+/// operator proved by its certificate (D-962), only while its tenant holds it active.
 #[test]
-fn sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held() {
-    let bench = bench("sec-030");
-    let spire_ca = Ca::new("acme spire", None);
+fn a_certificate_is_proved_by_an_active_source_and_a_service_account_only_while_it_is_held() {
+    let bench = bench("source-states");
+    let payments_ca = Ca::new("payments CA", None);
     let payments = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
-    bench.trust(&trusted("platform", "acme-spire", &spire_ca, &[payments]));
-    bench.seed(entry(
+    bench.trust(&x509_source(
+        Tenant::Administration,
+        "payments-ca",
+        &payments_ca,
+    ));
+    let mut data_planes = entry(
         "permguard://acme.com/global/eu-west-1/data-plane/",
         &[(
             "permguard://acme.com/global/eu-west-1/control-plane/",
             &["data-plane-member@plane/control/*"],
         )],
-    ));
-    let asked = |ca: &Ca, uri: &str| Bench::attested(ca, uri, Some(CP));
-    bench
-        .issue(&asked(&spire_ca, payments))
-        .expect("its longest prefix's authority");
-    assert!(
-        matches!(
-            bench.issue(&asked(&bench.ca, payments)),
-            Err(TokenRefusal::InvalidClient)
-        ),
-        "a certificate of the shorter authority is refused"
     );
+    data_planes.sources.push(SourceRef {
+        tenant: Tenant::Administration,
+        name: "payments-ca".to_owned(),
+    });
+    bench.seed(data_planes);
+    let asked = |ca: &Ca, uri: &str| Bench::attested(ca, uri, Some(CP));
+    let token = bench
+        .issue(&asked(&payments_ca, payments))
+        .expect("proved by the source whose anchor it chains to");
+    assert_eq!(token["permguard_identity_source"]["name"], "payments-ca");
     bench
         .issue(&asked(&bench.ca, DP))
-        .expect("the shorter one attests the rest");
-    let mut disabled = trusted("platform", "acme-spire", &spire_ca, &[payments]);
-    disabled.state = State::Disabled;
+        .expect("the other source proves its own certificates");
+    let mut disabled = x509_source(Tenant::Administration, "payments-ca", &payments_ca);
+    disabled.state = SourceState::Disabled;
     bench.trust(&disabled);
-    for ca in [&spire_ca, &bench.ca] {
-        assert!(
-            matches!(
-                bench.issue(&asked(ca, payments)),
-                Err(TokenRefusal::InvalidClient)
-            ),
-            "a disabled authority's prefix attests nothing, and passes nothing to a shorter one"
-        );
-    }
+    assert!(
+        matches!(
+            bench.issue(&asked(&payments_ca, payments)),
+            Err(TokenRefusal::InvalidClient)
+        ),
+        "a disabled source proves nothing, and no other stands in for it"
+    );
     bench.seed(entry(
         BILLING,
         &[(AP, &["identities.read@plane/authority/tenant/application"])],
@@ -1175,7 +1316,7 @@ fn sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_i
             bench.issue(&Bench::attested(&bench.ca, BILLING, None)),
             Err(TokenRefusal::InvalidClient)
         ),
-        "no certificate attests a service account its tenant does not hold"
+        "no certificate proves a service account its tenant does not hold"
     );
     account_with_key(&bench, Tenant::Application, "billing", now());
     bench.seed(entry(
@@ -1185,21 +1326,44 @@ fn sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_i
             &["ledger-reader@plane/control/tenant/application/profile/native/*"],
         )],
     ));
+    assert!(
+        matches!(
+            bench.issue(&Bench::attested(&bench.ca, BILLING, Some(CP))),
+            Err(TokenRefusal::InvalidClient)
+        ),
+        "a service account admits its source `permguard` alone: no certificate proves it (D-047)"
+    );
+    // An automated operator is an identity under `…/service-account/` of a certificate source,
+    // with no access key (D-016): its certificate proves it.
+    let reclaim = BILLING.replace("/billing", "/reclaim");
+    let mut operator = entry(
+        &reclaim,
+        &[(
+            CP,
+            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+        )],
+    );
+    operator.sources = vec![SourceRef {
+        tenant: Tenant::Administration,
+        name: "acme-ca".to_owned(),
+    }];
+    operator.subject = Some(reclaim.clone());
+    bench.seed(operator);
     let token = bench
-        .issue(&Bench::attested(&bench.ca, BILLING, Some(CP)))
+        .issue(&Bench::attested(&bench.ca, &reclaim, Some(CP)))
         .expect("an automated operator, by its certificate");
-    assert_eq!(token["sub"], BILLING);
+    assert_eq!(token["sub"], reclaim);
     assert_eq!(
-        token["permguard_attestation"]["method"], "tls_client_auth",
+        token["permguard_identity_source"]["method"], "tls_client_auth",
         "{token}"
     );
 }
 
-/// SEC-032: the credential is verified again in the token's transaction, against the
-/// authorities in force there: an anchor taken out, or a CRL that revokes it, refuses it,
-/// whatever connection carried it.
+/// SEC-032, `req1-iam-community.md` Register the CA as an Identity Source (Checked at `/token`):
+/// the credential is verified again in the token's transaction, against the sources in force
+/// there: an anchor taken out, or a CRL still to read, refuses it, whatever connection carried it.
 #[test]
-fn sec_032_no_token_on_a_credential_the_authorities_in_force_refuse() {
+fn sec_032_no_token_on_a_credential_the_sources_in_force_refuse() {
     let bench = bench("sec-032");
     bench.seed(entry(
         "permguard://acme.com/global/eu-west-1/data-plane/",
@@ -1208,27 +1372,17 @@ fn sec_032_no_token_on_a_credential_the_authorities_in_force_refuse() {
     let asked = Bench::attested(&bench.ca, DP, Some(CP));
     bench.issue(&asked).expect("issued under acme-ca");
     let rotated = Ca::new("acme CA, next", None);
-    bench.trust(&trusted(
-        "platform",
-        "acme-ca",
-        &rotated,
-        &["permguard://acme.com/global/eu-west-1/"],
-    ));
+    bench.trust(&x509_source(Tenant::Administration, "acme-ca", &rotated));
     assert!(
         matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
-        "an anchor taken out attests nothing"
+        "an anchor taken out proves nothing"
     );
     // A CRL to fetch that no fetcher has read: nothing under it.
-    let mut fetched = trusted(
-        "platform",
-        "acme-ca",
-        &bench.ca,
-        &["permguard://acme.com/global/eu-west-1/"],
+    let mut fetched = x509_source(Tenant::Administration, "acme-ca", &bench.ca);
+    fetched.settings.insert(
+        "crl".to_owned(),
+        serde_json::json!([{ "url": "https://pki.acme.com/acme-ca.crl" }]),
     );
-    fetched.crl = Some(authorities::Crl {
-        url: Some("https://pki.acme.com/acme-ca.crl".to_owned()),
-        pem: None,
-    });
     bench.trust(&fetched);
     assert!(matches!(
         bench.issue(&asked),
@@ -1236,103 +1390,34 @@ fn sec_032_no_token_on_a_credential_the_authorities_in_force_refuse() {
     ));
 }
 
-/// SEC-033 and SEC-030: disabling, retiring or narrowing an authority never lets a shorter one
-/// attest what it covered without `allow_widen`, by a caller who may manage the shorter one.
-#[test]
-fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen() {
-    let bench = bench("sec-033");
-    let narrow = Ca::new("payments CA", None);
-    let payments = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
-    let set = |prefixes: &[&str], allow_widen: bool| SetAuthority {
-        authority: AuthorityBody {
-            id: "payments".to_owned(),
-            owner: None,
-            state: None,
-            format: "x509".to_owned(),
-            anchor: Some(AnchorBody { pem: narrow.pem() }),
-            crl: None,
-            prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
-            trust_domain: None,
-            bundle: None,
-            map: Vec::new(),
-        },
-        tenant: None,
-        expected_revision: None,
-        allow_widen,
-        idempotency: permguard_core::idempotency::Idempotency::none(),
-        plan: None,
-    };
-    bench
-        .authority
-        .set_authority(
-            &operator(),
-            "payments",
-            set(
-                &[payments, "permguard://acme.com/global/eu-west-1/host/"],
-                false,
-            ),
-        )
-        .expect("set");
-    let refused = bench
-        .authority
-        .set_authority(&operator(), "payments", set(&[payments], false))
-        .expect_err("narrowing passes a prefix to acme-ca");
-    assert!(
-        format!("{refused:?}").contains(codes::iam::TRUST_WIDENING),
-        "{refused:?}"
-    );
-    let answer = bench
-        .authority
-        .set_authority(&operator(), "payments", set(&[payments], true))
-        .expect("allowed");
-    assert_eq!(answer.prefixes.len(), 1);
-    assert_eq!(answer.prefixes[0].after, "platform/acme-ca");
-    // Disabling widens nothing: its prefixes stay and refuse.
-    bench
-        .authority
-        .set_authority_state(&operator(), "payments", false, StateChange::default())
-        .expect("disabled");
-    let refused = bench
-        .authority
-        .retire_authority(
-            &operator(),
-            "payments",
-            RetireAuthority {
-                release: true,
-                ..RetireAuthority::default()
-            },
-        )
-        .expect_err("releasing passes its prefixes on");
-    assert!(
-        format!("{refused:?}").contains(codes::iam::TRUST_WIDENING),
-        "{refused:?}"
-    );
-    bench
-        .authority
-        .retire_authority(&operator(), "payments", RetireAuthority::default())
-        .expect("retired, its prefixes kept");
-    assert!(
-        bench
-            .authority
-            .set_authority_state(&operator(), "payments", true, StateChange::default())
-            .is_err(),
-        "a retired authority is never enabled again"
-    );
-    assert!(
-        bench
-            .authority
-            .set_authority(&operator(), "payments", set(&[payments], true))
-            .is_err(),
-        "nor its id used again"
-    );
+/// A body of the source `name`, of `kind`, with `settings`.
+fn source_body(name: &str, kind: &str, settings: serde_json::Value) -> SourceBody {
+    SourceBody {
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+        state: None,
+        settings: self::settings(settings),
+    }
 }
 
-/// SEC-031 and SEC-037: a tenant manages only its own authorities, each inside its tenant; it
-/// never reads, changes, replaces or removes the platform's.
+/// A write of `body`.
+fn write(body: SourceBody) -> WriteSource {
+    WriteSource {
+        identity_source: body,
+        expected_revision: None,
+        plan: None,
+        idempotency: permguard_core::idempotency::Idempotency::none(),
+    }
+}
+
+/// SEC-046 and `req1-iam-community.md` Register the CA as an Identity Source (What a tenant's
+/// source proves, Who): a tenant manages only its own sources, each inside its tenant: a rule that
+/// maps outside it is refused `identity_source_forbidden`, a certificate its source maps outside
+/// it proves nothing; it never reads, changes or retires `administration`'s.
 #[test]
-fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant() {
+fn sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant() {
     let bench = bench_with(
-        "sec-031",
+        "sec-046-sources",
         AssuranceProfile::Development,
         Authorization::closed(),
     );
@@ -1344,50 +1429,39 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
         )],
     );
     let corporate = Ca::new("corporate CA", None);
-    let body = |prefixes: &[&str]| AuthorityBody {
-        id: "corporate-ca".to_owned(),
-        owner: None,
-        state: None,
-        format: "x509".to_owned(),
-        anchor: Some(AnchorBody {
-            pem: corporate.pem(),
-        }),
-        crl: None,
-        prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
-        trust_domain: None,
-        bundle: None,
-        map: Vec::new(),
-    };
-    let set = |tenant: Option<&str>, prefixes: &[&str]| SetAuthority {
-        authority: body(prefixes),
-        tenant: tenant.map(str::to_owned),
-        expected_revision: None,
-        allow_widen: false,
-        idempotency: permguard_core::idempotency::Idempotency::none(),
-        plan: None,
-    };
-    let inside =
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/";
+    let anchor = serde_json::json!({ "pem": corporate.pem() });
     bench
         .authority
-        .set_authority(
+        .create_identity_source(
             &tenant_admin,
-            "corporate-ca",
-            set(Some("application"), &[inside]),
+            "application",
+            write(source_body(
+                "corporate-ca",
+                "x509",
+                serde_json::json!({ "anchor": anchor }),
+            )),
         )
-        .expect("its own, inside its tenant");
+        .expect("its own, mapping no rule");
     for outside in [
-        "permguard://acme.com/global/eu-west-1/data-plane/",
-        "permguard://acme.com/global/eu-west-1/host/",
-        "permguard://acme.com/global/eu-west-1/application/orders",
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/",
+        "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+        "permguard://acme.com/global/eu-west-1/host/{name}",
+        "permguard://acme.com/global/eu-west-1/application/{name}",
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/{name}",
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{name}/identity/x",
     ] {
         let refused = bench
             .authority
-            .set_authority(
+            .create_identity_source(
                 &tenant_admin,
-                "corporate-ca",
-                set(Some("application"), &[inside, outside]),
+                "application",
+                write(source_body(
+                    "corporate-pki",
+                    "x509",
+                    serde_json::json!({
+                        "anchor": { "pem": Ca::new("pki", None).pem() },
+                        "map": [{ "dns": "{name}.corp.acme.internal", "permguard": outside }],
+                    }),
+                )),
             )
             .expect_err("outside its tenant");
         let Refusal::Denied(denial) = refused else {
@@ -1402,57 +1476,105 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
     for refused in [
         bench
             .authority
-            .get_authority(&tenant_admin, "acme-ca", None)
+            .get_identity_source(&tenant_admin, "administration", "acme-ca")
             .map(|_| ()),
         bench
             .authority
-            .list_authorities(&tenant_admin, None, None, None)
+            .list_identity_sources(&tenant_admin, None, None, None)
             .map(|_| ()),
         bench
             .authority
-            .export_authorities(&tenant_admin, None)
+            .export_identity_sources(&tenant_admin, "administration")
             .map(|_| ()),
         bench
             .authority
-            .set_authority_state(&tenant_admin, "acme-ca", false, StateChange::default())
+            .set_identity_source_state(
+                &tenant_admin,
+                "administration",
+                "acme-ca",
+                false,
+                SourceAction::default(),
+            )
             .map(|_| ()),
         bench
             .authority
-            .retire_authority(&tenant_admin, "acme-ca", RetireAuthority::default())
+            .retire_identity_source(
+                &tenant_admin,
+                "administration",
+                "acme-ca",
+                SourceAction::default(),
+            )
             .map(|_| ()),
         bench
             .authority
-            .set_authority(&tenant_admin, "corporate-ca", set(None, &[inside]))
+            .create_identity_source(
+                &tenant_admin,
+                "administration",
+                write(source_body(
+                    "corporate-ca",
+                    "x509",
+                    serde_json::json!({ "anchor": anchor }),
+                )),
+            )
             .map(|_| ()),
     ] {
         assert!(matches!(refused, Err(Refusal::Denied(_))), "{refused:?}");
     }
     let listed = bench
         .authority
-        .list_authorities(&tenant_admin, Some("application"), None, None)
+        .list_identity_sources(&tenant_admin, Some("application"), None, None)
         .expect("its own");
-    assert_eq!(listed.authorities.len(), 1);
-    assert_eq!(listed.authorities[0].owner.as_deref(), Some("application"));
-    // A person of the tenant, attested by its own authority.
-    bench.seed(entry(
-        LUCIA,
-        &[(
-            CP,
-            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
-        )],
-    ));
+    let names: Vec<&str> = listed
+        .identity_sources
+        .iter()
+        .map(|source| source.identity_source.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["corporate-ca", "permguard"],
+        "with its built-in source"
+    );
+    assert!(
+        listed
+            .identity_sources
+            .iter()
+            .all(|source| source.tenant == "application")
+    );
+    // A person of the tenant, proved by its own source; a Data Plane its source maps outside the
+    // tenant, never.
+    bench.seed(Identity {
+        sources: vec![SourceRef {
+            tenant: Tenant::Application,
+            name: "corporate-ca".to_owned(),
+        }],
+        ..entry(
+            LUCIA,
+            &[(
+                CP,
+                &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+            )],
+        )
+    });
     let token = bench
         .issue(&Bench::attested(&corporate, LUCIA, Some(CP)))
         .expect("issued");
     assert_eq!(
-        token["permguard_attestation"],
-        serde_json::json!({"authority": "corporate-ca", "owner": "application", "method": "tls_client_auth"})
+        token["permguard_identity_source"],
+        serde_json::json!({"name": "corporate-ca", "tenant": "application", "method": "tls_client_auth"})
     );
     assert_eq!(
         token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat"),
         3_600,
         "a person's token: an hour"
     );
+    bench.seed(entry(
+        "permguard://acme.com/global/eu-west-1/data-plane/",
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    assert!(matches!(
+        bench.issue(&Bench::attested(&corporate, DP, Some(CP))),
+        Err(TokenRefusal::InvalidClient)
+    ));
 }
 
 /// SEC-046: an element outside the caller's tenant refuses the token, never narrows it, and the
@@ -1513,7 +1635,8 @@ fn sec_046_an_element_outside_the_tenant_refuses_the_token() {
         bench.issue(&Bench::attested(&bench.ca, stranger, Some(CP))),
         Err(TokenRefusal::TenantUnknown(_))
     ));
-    // A tenant's application takes its rights only from an entry under its tenant's branch.
+    // A tenant's application takes its permissions only from an identity under its tenant's
+    // branch.
     let invoices = "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices";
     bench.seed(entry(
         "permguard://acme.com/global/eu-west-1/application/",
@@ -1762,11 +1885,11 @@ fn arch_008_and_sec_048_no_role_travels_and_elements_are_native() {
     assert_eq!(token["scope"], "policy.mirror");
 }
 
-/// ARCH-005 and SEC-011: an authority changes through the API and takes effect at once, with no
-/// file and no restart; its tokens are revoked, and a restart over the same state gives nothing
-/// back.
+/// ARCH-005 and SEC-011, `req1-iam-community.md` Register the CA as an Identity Source (States,
+/// Revocation): a source changes through the API and takes effect at once, with no file and no
+/// restart; its tokens are revoked, and a restart over the same state gives nothing back.
 #[test]
-fn arch_005_and_sec_011_an_authority_changes_at_runtime_and_stays_changed() {
+fn arch_005_and_sec_011_a_source_changes_at_runtime_and_stays_changed() {
     let bench = bench("arch-005");
     bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
     bench
@@ -1775,129 +1898,211 @@ fn arch_005_and_sec_011_an_authority_changes_at_runtime_and_stays_changed() {
     assert_eq!(valid_tokens(&bench, DP), 1);
     let answer = bench
         .authority
-        .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
+        .set_identity_source_state(
+            &operator(),
+            "administration",
+            "acme-ca",
+            false,
+            SourceAction::default(),
+        )
         .expect("disabled");
     assert_eq!(answer.answer.tokens_revoked, 1, "its tokens revoked");
     assert_eq!(answer.answer.propagation, "bounded");
     assert!(answer.answer.bounded_at.is_some());
+    assert_eq!(answer.identity_source.state.as_deref(), Some("disabled"));
     assert_eq!(valid_tokens(&bench, DP), 0);
     assert!(matches!(
         bench.issue(&Bench::attested(&bench.ca, DP, Some(CP))),
         Err(TokenRefusal::InvalidClient)
     ));
-    let revision = bench.authority.authorities().revision().expect("read");
-    // The state again, as a restart reads it: the authority stays disabled.
+    let revision = bench.authority.identity_sources().revision().expect("read");
+    // The state again, as a restart reads it: the source stays disabled.
     let dir = Dir::open(&bench.root.join("plane")).expect("the plane's directory");
-    let (reopened, _) =
-        FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, Options::default())
-            .expect("reopened");
+    let (reopened, _) = FileTable::<IdentitySource>::of_tenants(
+        &dir,
+        crate::identity_sources::STORE,
+        Options::default(),
+    )
+    .expect("reopened");
+    let reopened = LocalSources::new(reopened);
     assert_eq!(reopened.revision().expect("read"), revision);
     assert_eq!(
         reopened
-            .get("platform/acme-ca")
+            .get(&crate::identity_sources::SourceRef {
+                tenant: Tenant::Administration,
+                name: "acme-ca".to_owned(),
+            })
             .expect("read")
             .expect("held")
             .state,
-        State::Disabled
+        SourceState::Disabled
     );
+    // Its record carries it whole, as `restore reconcile` replays it.
+    let records = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::identity_sources::actions::RECORDED,
+    );
+    assert!(!records.is_empty(), "the change is a security mutation");
 }
 
-/// SEC-013 for the authorities: their revision only rises, and an apply exported at an older
-/// revision of its owner is refused; export and apply round trip.
+/// An apply of `document`.
+fn apply(document: SourcesDocument, prune: bool) -> ApplySources {
+    ApplySources {
+        document,
+        prune,
+        dry_run: false,
+        idempotency: permguard_core::idempotency::Idempotency::none(),
+        plan: None,
+    }
+}
+
+/// SEC-013 for the sources, `req1-iam-community.md` Register the CA as an Identity Source
+/// (Revision, Tenant's scope): their revision only rises, and an apply exported at an older
+/// revision of its tenant is refused; export leaves the built-in `permguard` out; export and apply
+/// round trip; a file of another tenant is never applied, nor one that changes the built-in.
 #[test]
-fn sec_013_authorities_never_go_back_to_an_older_revision() {
+fn sec_013_sources_never_go_back_to_an_older_revision() {
     let bench = bench("sec-013");
     let exported = bench
         .authority
-        .export_authorities(&operator(), None)
+        .export_identity_sources(&operator(), "administration")
         .expect("exported");
     assert_eq!(exported.version, 1);
-    assert_eq!(exported.owner, "platform");
-    let before = bench.authority.authorities().revision().expect("read");
+    assert_eq!(exported.tenant, "administration");
+    let names: Vec<&str> = exported
+        .identity_sources
+        .iter()
+        .map(|source| source.name.as_str())
+        .collect();
+    assert_eq!(names, ["acme-ca"], "the built-in `permguard` left out");
+    let before = bench.authority.identity_sources().revision().expect("read");
     let answer = bench
         .authority
-        .apply_authorities(
+        .apply_identity_sources(
             &operator(),
-            ApplyAuthorities {
-                document: exported.clone(),
-                tenant: None,
-                prune: false,
-                dry_run: false,
-                allow_widen: false,
-                idempotency: permguard_core::idempotency::Idempotency::none(),
-                plan: None,
-            },
+            "administration",
+            apply(exported.clone(), false),
         )
         .expect("the same document changes nothing");
     assert!(answer.changes.is_empty());
     let mut changed = exported.clone();
-    changed.authorities[0].state = Some("disabled".to_owned());
+    changed.identity_sources[0].state = Some("disabled".to_owned());
     bench
         .authority
-        .apply_authorities(
-            &operator(),
-            ApplyAuthorities {
-                document: changed.clone(),
-                tenant: None,
-                prune: false,
-                dry_run: false,
-                allow_widen: false,
-                idempotency: permguard_core::idempotency::Idempotency::none(),
-                plan: None,
-            },
-        )
+        .apply_identity_sources(&operator(), "administration", apply(changed.clone(), false))
         .expect("applied");
-    assert!(bench.authority.authorities().revision().expect("read") > before);
-    let stale = bench.authority.apply_authorities(
+    assert!(bench.authority.identity_sources().revision().expect("read") > before);
+    let stale = bench.authority.apply_identity_sources(
         &operator(),
-        ApplyAuthorities {
-            document: exported,
-            tenant: None,
-            prune: false,
-            dry_run: false,
-            allow_widen: false,
-            idempotency: permguard_core::idempotency::Idempotency::none(),
-            plan: None,
-        },
+        "administration",
+        apply(exported.clone(), false),
     );
     assert!(
         format!("{stale:?}").contains(codes::catalog::REVISION_CONFLICT),
         "{stale:?}"
     );
-    let other_owner = AuthoritiesDocument {
-        owner: "application".to_owned(),
-        ..changed
+    let other_tenant = SourcesDocument {
+        tenant: "application".to_owned(),
+        ..changed.clone()
     };
     assert!(
         bench
             .authority
-            .apply_authorities(
-                &operator(),
-                ApplyAuthorities {
-                    document: other_owner,
-                    tenant: None,
-                    prune: true,
-                    dry_run: false,
-                    allow_widen: false,
-                    idempotency: permguard_core::idempotency::Idempotency::none(),
-                    plan: None,
-                },
-            )
+            .apply_identity_sources(&operator(), "administration", apply(other_tenant, true))
             .is_err(),
-        "a file of another owner is never applied"
+        "a file of another tenant is never applied"
+    );
+    let mut built_in = changed;
+    built_in.revision = None;
+    built_in
+        .identity_sources
+        .push(source_body("permguard", "permguard", serde_json::json!({})));
+    assert!(
+        format!(
+            "{:?}",
+            bench.authority.apply_identity_sources(
+                &operator(),
+                "administration",
+                apply(built_in, false)
+            )
+        )
+        .contains(codes::common::CONFLICT),
+        "a file never changes the built-in source"
     );
 }
 
-/// Never locked out: a change of the authorities that would leave no administrator identity with
-/// `identities.write` attested is refused `admin_lockout`.
+/// An identity of `administration`, admitting `sources`, given `authority-admin` on
+/// `plane/authority` toward the bench's Authority Plane.
+fn administrator(identifier: &str, sources: &[&str]) -> Identity {
+    Identity {
+        tenant: Tenant::Administration,
+        name: identifier.rsplit('/').next().unwrap_or_default().to_owned(),
+        identifier: Key::parse(identifier).expect("a key"),
+        subject: Some(identifier.to_owned()),
+        sources: sources
+            .iter()
+            .map(|name| crate::identity_sources::SourceRef {
+                tenant: Tenant::Administration,
+                name: (*name).to_owned(),
+            })
+            .collect(),
+        state: crate::identities::IdentityState::Active,
+        description: String::new(),
+        credentials: Vec::new(),
+        assignments: vec![crate::identities::Assignment {
+            id: "0198f2aa-0000-7000-8000-000000000101".to_owned(),
+            resource: Key::parse(AP).expect("a destination"),
+            permission: "authority-admin".to_owned(),
+            selector: "plane/authority".to_owned(),
+        }],
+        created_at: 1,
+        updated_at: 1,
+    }
+}
+
+/// `req1-iam-community.md` Register the CA as an Identity Source, Never locked out: a change of
+/// the sources that would leave no person of `administration` with `identities.write` on
+/// `plane/authority` proved by an `active` source it admits is refused `admin_lockout`, whatever
+/// the change: disable, retire, apply.
 #[test]
-fn a_change_that_leaves_no_attested_administrator_is_refused() {
+fn a_change_that_leaves_no_proved_administrator_is_refused() {
     let bench = bench("lockout");
-    bench.seed(entry(MARIO, &[(AP, &["authority-admin@plane/authority"])]));
+    bench
+        .authority
+        .identities()
+        .change(
+            None,
+            crate::ports::IdentitiesChange {
+                written: vec![administrator(MARIO, &["acme-ca"])],
+                removed: Vec::new(),
+            },
+            "bench",
+            now(),
+        )
+        .expect("mario");
     let refused = bench
         .authority
-        .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
-        .expect_err("mario would no longer be attested");
+        .set_identity_source_state(
+            &operator(),
+            "administration",
+            "acme-ca",
+            false,
+            SourceAction::default(),
+        )
+        .expect_err("mario would no longer be proved");
+    assert!(
+        format!("{refused:?}").contains(codes::iam::ADMIN_LOCKOUT),
+        "{refused:?}"
+    );
+    let refused = bench
+        .authority
+        .retire_identity_source(
+            &operator(),
+            "administration",
+            "acme-ca",
+            SourceAction::default(),
+        )
+        .expect_err("retired, the same");
     assert!(
         format!("{refused:?}").contains(codes::iam::ADMIN_LOCKOUT),
         "{refused:?}"
@@ -1905,40 +2110,48 @@ fn a_change_that_leaves_no_attested_administrator_is_refused() {
     let other = Ca::new("mario's CA", None);
     bench
         .authority
-        .set_authority(
+        .create_identity_source(
             &operator(),
-            "people",
-            SetAuthority {
-                authority: AuthorityBody {
-                    id: "people".to_owned(),
-                    owner: None,
-                    state: None,
-                    format: "x509".to_owned(),
-                    anchor: Some(AnchorBody { pem: other.pem() }),
-                    crl: None,
-                    prefixes: vec![MARIO.to_owned()],
-                    trust_domain: None,
-                    bundle: None,
-                    map: Vec::new(),
-                },
-                tenant: None,
-                expected_revision: None,
-                allow_widen: false,
-                idempotency: permguard_core::idempotency::Idempotency::none(),
-                plan: None,
-            },
+            "administration",
+            write(source_body(
+                "people",
+                "x509",
+                serde_json::json!({ "anchor": { "pem": other.pem() } }),
+            )),
         )
-        .expect("another authority attests mario");
+        .expect("another source");
     bench
         .authority
-        .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
-        .expect("mario stays attested");
+        .identities()
+        .change(
+            None,
+            crate::ports::IdentitiesChange {
+                written: vec![administrator(
+                    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/luigi",
+                    &["people"],
+                )],
+                removed: Vec::new(),
+            },
+            "bench",
+            now(),
+        )
+        .expect("luigi, proved by `people`");
+    bench
+        .authority
+        .set_identity_source_state(
+            &operator(),
+            "administration",
+            "acme-ca",
+            false,
+            SourceAction::default(),
+        )
+        .expect("luigi is still proved");
 }
 
-/// SEC-044, and an account's change and its tokens as one step: a token's issue reads its
-/// account under the tokens' revision row, and before the token is written the account is
-/// suspended. The suspension takes the row exclusively, so it waits for the issue, then suspends
-/// the token it wrote: no token of a suspended account is left valid.
+/// SEC-044, and an identity's change and its tokens as one step: a token's issue reads its
+/// identity under the tokens' revision row, and before the token is written the identity is
+/// suspended. The suspension takes the row exclusively, so it waits for the issue, then revokes
+/// the token it wrote: no token of a suspended identity is left valid.
 #[test]
 fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid() {
     let bench = bench("gate");
@@ -1947,21 +2160,22 @@ fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid() {
     let mut asked = request(&access_key, &secret);
     asked.resource = Some(DP.to_owned());
 
+    let administrator = bench.administrator();
     std::thread::scope(|scope| {
-        bench.accounts.arm();
+        bench.identities.arm();
         let issuing = scope.spawn(|| bench.authority.issue_token(&asked, "192.0.2.1"));
-        // The issue has read the account, active, under the row, and holds there.
-        bench.accounts.wait_reached();
+        // The issue has read the identity, active, under the row, and holds there.
+        bench.identities.wait_reached();
         let suspending = scope.spawn(|| {
-            bench.authority.set_account_status(
-                &operator(),
+            bench.authority.set_identity_state(
+                &administrator,
                 Tenant::Application,
                 "billing",
-                true,
+                IdentityState::Suspended,
                 change(0),
             )
         });
-        bench.accounts.release();
+        bench.identities.release();
         let _ = issuing.join().expect("the issue ended");
         suspending
             .join()
@@ -1970,17 +2184,20 @@ fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid() {
     });
 
     let held = bench
-        .accounts
-        .get(Tenant::Application, "billing")
+        .identities
+        .get(&IdentityRef {
+            tenant: Tenant::Application,
+            name: "billing".to_owned(),
+        })
         .expect("read")
         .expect("held");
-    assert_eq!(held.status, Status::Suspended);
+    assert_eq!(held.state, IdentityState::Suspended);
     assert_eq!(
         valid_tokens(&bench, BILLING),
         0,
         "a token issued from a read made before the suspension stayed valid"
     );
-    let completed = complete_tokens(&*bench.accounts, &*bench.tokens, 2).expect("completed");
+    let completed = complete_tokens(&*bench.identities, &*bench.tokens, 2).expect("completed");
     assert!(
         completed.is_empty(),
         "left for a start to complete: {completed:?}"
@@ -2099,8 +2316,8 @@ fn an_access_keys_token_is_bounded_by_the_profile() {
 fn an_unknown_access_key_is_refused_without_hashing() {
     let bench = bench("unknown-key");
     let (access_key, _) = account_with_key(&bench, Tenant::Application, "billing", 1);
-    let wrong = access_keys::draw_secret_key().expect("a secret");
-    let stranger = access_keys::draw_access_key().expect("an access key");
+    let wrong = credentials::draw_secret_key().expect("a secret");
+    let stranger = credentials::draw_access_key().expect("an access key");
     let quickest = |access_key: &str| {
         (0..3)
             .map(|_| {
@@ -2160,7 +2377,7 @@ fn logged(work: impl FnOnce()) -> String {
 fn a_refused_token_request_is_logged_with_its_source() {
     let bench = bench("refused-log");
     let (access_key, _) = account_with_key(&bench, Tenant::Application, "billing", 1);
-    let wrong = access_keys::draw_secret_key().expect("a secret");
+    let wrong = credentials::draw_secret_key().expect("a secret");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -2208,7 +2425,7 @@ fn a_refused_token_request_is_logged_with_its_source() {
 }
 
 /// CL Contracts: `/token` answers the registry's codes, `invalid_client` `401` for a credential it
-/// cannot prove and `invalid_scope` `400` for an operation the rights do not give.
+/// cannot prove and `invalid_scope` `400` for an operation the assignments do not give.
 #[test]
 fn the_token_endpoint_answers_the_registered_oauth_codes() {
     let bench = bench("oauth-codes");
@@ -2224,7 +2441,7 @@ fn the_token_endpoint_answers_the_registered_oauth_codes() {
     let mut asked = request(&access_key, &secret);
     asked.resource = Some(DP.to_owned());
     asked.scope = Some("policy.push".to_owned());
-    let refused = bench.issue(&asked).expect_err("beyond the rights");
+    let refused = bench.issue(&asked).expect_err("beyond the assignments");
     assert_eq!(
         (refused.error(), refused.status()),
         (codes::iam::INVALID_SCOPE, 400)
@@ -2248,14 +2465,40 @@ fn the_metadata_publishes_the_authorization_details_type() {
     assert!(metadata["scopes_supported"].to_string().contains(EDGE_READ));
 }
 
-/// A credential verifier Enterprise adds: a federated provider's client, `idp:<provider>/<name>`,
-/// proved by the secret it shares with the provider, resolved to a person of the tenant
-/// `application` by the pair (provider, subject).
+/// A kind of Identity Source composed outside Community: a federated provider's client,
+/// `idp:<provider>/<tenant>/<name>`, proved by the secret it shares with the provider, verified into
+/// the subject `idp://<provider>/<tenant>/<name>`, which the source's rules map to a person.
 struct Federated;
 
-impl permguard_core::extension::CredentialVerifier for Federated {
+static FEDERATED_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "federated",
+        "type": "object",
+        "properties": { "map": { "type": "array" } },
+        "additionalProperties": false,
+    })
+});
+
+impl crate::identity_sources::IdentitySourceKind for Federated {
+    fn kind(&self) -> &'static str {
+        "federated"
+    }
+
+    fn settings_schema(&self) -> &serde_json::Value {
+        &FEDERATED_SCHEMA
+    }
+
     fn methods(&self) -> &'static [&'static str] {
         &["private_key_jwt"]
+    }
+
+    fn check(&self, settings: &Settings) -> Result<(), String> {
+        if settings.keys().all(|member| member == "map") {
+            Ok(())
+        } else {
+            Err("a federated source states its `map` alone".to_owned())
+        }
     }
 
     fn reads(&self, credential: &permguard_core::extension::Presented<'_>) -> bool {
@@ -2274,50 +2517,54 @@ impl permguard_core::extension::CredentialVerifier for Federated {
 
     fn verify(
         &self,
+        source: &IdentitySource,
         credential: &permguard_core::extension::Presented<'_>,
         _now: u64,
-    ) -> Result<permguard_core::extension::Attested, permguard_core::extension::Unproved> {
-        let tenant = match credential.client_id {
-            "idp:corporate/lucia" => "application",
-            "idp:corporate/stranger" => "0198f2aa-0000-7000-8000-0000000000aa",
-            _ => return Err(permguard_core::extension::Unproved::InvalidClient),
-        };
-        let name = credential.client_id.rsplit('/').next().unwrap_or_default();
-        Ok(permguard_core::extension::Attested {
-            identifier: identifier(&format!(
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/identity/{name}"
-            )),
+    ) -> Result<crate::identity_sources::Verified, permguard_core::extension::Unproved> {
+        if source.state != SourceState::Active {
+            return Err(permguard_core::extension::Unproved::InvalidClient);
+        }
+        let subject = credential
+            .client_id
+            .strip_prefix("idp:")
+            .ok_or(permguard_core::extension::Unproved::InvalidClient)?;
+        Ok(crate::identity_sources::Verified {
             method: "private_key_jwt",
-            authority: Some(permguard_core::extension::AuthorityRef {
-                owner: permguard_core::extension::Owner::Platform,
-                id: "corporate-idp".to_owned(),
-            }),
-            subject: Some(credential.client_id.to_owned()),
-            access_key: None,
+            subjects: vec![crate::identity_sources::Subject {
+                form: crate::identity_sources::SubjectForm::Uri,
+                value: format!("idp://{subject}"),
+            }],
             certificate: None,
             not_after: None,
         })
     }
 }
 
-/// ARCH-002, the credential verifiers: Community's access keys, certificates and SVIDs are
-/// verifiers of the extension point, and one Enterprise composes beside them proves its own
-/// callers with no change to the token endpoint, its `Attested` going through steps 5 to 8 as
-/// Community's does: the rights of the identifier it resolves, the tenant directory, the tenant
-/// claim; every other credential still meets the verifier that reads it, and one no verifier reads
-/// is `invalid_client`.
+/// ARCH-012 and `req1-iam-community.md` An Authority Plane of another product (A kind of source):
+/// a kind of Identity Source composed beside Community's three proves its own callers with no
+/// change to the token endpoint: it verifies a credential into a subject, the source's rules map
+/// it, and the steps after it run as for any kind: the identity that admits the source, its
+/// assignments, the tenant directory, the tenant claim. A kind not served is refused at `create`; every other credential still meets
+/// the kind that reads it, and one no kind reads is `invalid_client`.
 #[test]
-fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
+fn arch_012_a_kind_of_source_composes_beside_community_s() {
     let bench = bench("federated");
     let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
     bench.seed(billing_entry());
-    bench.seed(entry(
-        LUCIA,
-        &[(
-            CP,
-            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
-        )],
-    ));
+    // The provider's source, made below once its kind is composed in, is the one lucia admits, her
+    // subject the provider's client; mario is proved by a certificate of the platform's CA.
+    bench.seed(Identity {
+        subject: Some("idp://corporate/application/lucia".to_owned()),
+        ..entry_admitting(
+            LUCIA,
+            "corporate-idp",
+            &[(
+                CP,
+                &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+            )],
+        )
+    });
+    bench.seed(entry(MARIO, &[(CP, &["zone-manager@plane/control/*"])]));
     assert_eq!(
         bench
             .authority
@@ -2329,10 +2576,28 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
             "tls_client_auth"
         ]
     );
+    let corporate = || {
+        write(source_body(
+            "corporate-idp",
+            "federated",
+            serde_json::json!({ "map": [{
+                "uri": "idp://corporate/{tenant}/{name}",
+                "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/identity/{name}",
+            }] }),
+        ))
+    };
+    let refused = bench
+        .authority
+        .create_identity_source(&operator(), "administration", corporate())
+        .expect_err("a kind this Authority Plane does not serve");
+    assert!(
+        format!("{refused:?}").contains(codes::common::INVALID_ARGUMENT),
+        "{refused:?}"
+    );
     let bench = bench.reopen(
         Authorization::permissive(),
         Extensions {
-            credentials: vec![Arc::new(Federated)],
+            kinds: vec![Arc::new(Federated)],
             ..Extensions::community()
         },
     );
@@ -2348,6 +2613,10 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
             "private_key_jwt"
         ]
     );
+    bench
+        .authority
+        .create_identity_source(&operator(), "administration", corporate())
+        .expect("a kind composed in");
     let federated = |client_id: &str, secret: &str| TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
         client_id: client_id.to_owned(),
@@ -2356,7 +2625,10 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
         ..TokenRequest::default()
     };
     let token = bench
-        .issue(&federated("idp:corporate/lucia", "the-provider's"))
+        .issue(&federated(
+            "idp:corporate/application/lucia",
+            "the-provider's",
+        ))
         .expect("issued");
     assert_eq!(token["sub"], LUCIA);
     assert_eq!(token["aud"], CP);
@@ -2365,12 +2637,12 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
         serde_json::json!({"id": "application", "type": "application"})
     );
     assert_eq!(
-        token["permguard_attestation"],
+        token["permguard_identity_source"],
         serde_json::json!({
+            "name": "corporate-idp",
+            "tenant": "administration",
             "method": "private_key_jwt",
-            "authority": "corporate-idp",
-            "owner": "platform",
-            "subject": "idp:corporate/lucia",
+            "subject": "idp://corporate/application/lucia",
         })
     );
     assert_eq!(
@@ -2383,27 +2655,33 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
     );
     // Step 8 unchanged: a tenant the directory does not hold.
     assert!(matches!(
-        bench.issue(&federated("idp:corporate/stranger", "the-provider's")),
+        bench.issue(&federated(
+            "idp:corporate/0198f2aa-0000-7000-8000-0000000000aa/stranger",
+            "the-provider's"
+        )),
         Err(TokenRefusal::TenantUnknown(_))
     ));
-    // Its own refusal, and a credential no verifier reads, are `invalid_client`.
+    // Its own refusal, and a credential no kind reads, are `invalid_client`.
     assert!(matches!(
-        bench.issue(&federated("idp:corporate/lucia", "another")),
+        bench.issue(&federated("idp:corporate/application/lucia", "another")),
         Err(TokenRefusal::InvalidClient)
     ));
     assert!(matches!(
-        bench.issue(&federated("other:corporate/lucia", "the-provider's")),
+        bench.issue(&federated(
+            "other:corporate/application/lucia",
+            "the-provider's"
+        )),
         Err(TokenRefusal::InvalidClient)
     ));
-    // Community's own still prove their callers, each through its verifier.
+    // Community's own still prove their callers, each through its kind.
     let mut by_key = request(&access_key, &secret);
     by_key.resource = Some(DP.to_owned());
     assert_eq!(bench.issue(&by_key).expect("an access key")["sub"], BILLING);
     assert_eq!(
         bench
-            .issue(&Bench::attested(&bench.ca, LUCIA, Some(CP)))
-            .expect("a certificate")["permguard_attestation"],
-        serde_json::json!({"method": "tls_client_auth", "authority": "acme-ca", "owner": "platform"})
+            .issue(&Bench::attested(&bench.ca, MARIO, Some(CP)))
+            .expect("a certificate")["permguard_identity_source"],
+        serde_json::json!({"name": "acme-ca", "tenant": "administration", "method": "tls_client_auth"})
     );
 }
 
@@ -2458,13 +2736,14 @@ fn the_key_sets_are_published_bound_to_the_host_identity_with_purpose_and_epoch(
     );
 }
 
-/// SEC-013: the authorities are published as one document signed with `trust`, never `tokens`:
-/// the Authority Plane's identifier, the authorities' revision, `issued_at` and `expires_at` an
-/// hour later, every authority by owner and `id` with its prefixes, and the digest of the
-/// canonical authorities; the same while nothing moves, a later revision on a change, and a
-/// refresh of the same revision once 15 minutes have passed.
+/// SEC-013, `req1-iam-community.md` Register the CA as an Identity Source (`GetPublished`): the
+/// sources are published as one `identity-sources+jwt` signed with `trust`, never `tokens`: the
+/// Authority Plane's identifier, the sources' revision, `issued_at` and `expires_at` an hour later,
+/// every source a peer shows by tenant and name with the identities of Hosts and Planes that admit
+/// it, and the digest of the canonical sources; the same while nothing moves, a later revision on
+/// a change, and a refresh of the same revision once 15 minutes have passed.
 #[test]
-fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
+fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_back() {
     use permguard_core::time::ManualClock;
     use permguard_host::authz::published::{self, DocumentRefusal, Order};
     use permguard_host::time::ManualMonotonic;
@@ -2475,7 +2754,7 @@ fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
         Arc::new(ManualMonotonic::default()),
     );
     let bench = bench_at(
-        "published-authorities",
+        "published-sources",
         AssuranceProfile::Development,
         Authorization::permissive(),
         Arc::new(TimeGuard::new(
@@ -2493,10 +2772,28 @@ fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
         now(),
     )
     .expect("bound");
+    // The infrastructure's identity that admits acme-ca: what a peer is checked by.
+    let mut hosts = administrator("permguard://acme.com/global/eu-west-1/host/", &["acme-ca"]);
+    hosts.name = "hosts".to_owned();
+    hosts.subject = None;
+    hosts.assignments.clear();
+    bench
+        .authority
+        .identities()
+        .change(
+            None,
+            crate::ports::IdentitiesChange {
+                written: vec![hosts],
+                removed: Vec::new(),
+            },
+            "bench",
+            start,
+        )
+        .expect("the hosts' identity");
     let first = bench
         .authority
-        .authorities_document()
-        .expect("the authorities");
+        .identity_sources_document()
+        .expect("the sources");
     let held = published::verify_document(&first, &sets.trust.keys, start).expect("signed");
     let claims = &held.authorities;
     assert_eq!(claims.authority_plane, AP);
@@ -2504,22 +2801,35 @@ fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
         claims.revision,
         bench
             .authority
-            .authorities()
+            .identity_sources()
             .revision()
             .expect("a revision")
     );
     assert_eq!(claims.issued_at, start);
     assert_eq!(claims.expires_at, start + published::LIFETIME);
-    assert_eq!(claims.authorities.len(), 1);
-    let acme = &claims.authorities[0];
     assert_eq!(
-        (acme.owner.as_str(), acme.id.as_str(), acme.state.as_str()),
-        ("platform", "acme-ca", "active")
+        claims.identity_sources.len(),
+        1,
+        "no built-in source: no peer's"
     );
-    assert_eq!(acme.prefixes, ["permguard://acme.com/global/eu-west-1/"]);
+    let acme = &claims.identity_sources[0];
+    assert_eq!(
+        (
+            acme.tenant.as_str(),
+            acme.name.as_str(),
+            acme.kind.as_str(),
+            acme.state.as_str()
+        ),
+        ("administration", "acme-ca", "x509", "active")
+    );
+    assert_eq!(acme.anchors, [bench.ca.pem()]);
+    assert_eq!(
+        acme.identities,
+        ["permguard://acme.com/global/eu-west-1/host/"]
+    );
     assert_eq!(
         claims.digest,
-        published::digest_of(&serde_json::to_value(&claims.authorities).expect("JSON"))
+        published::digest_of(&serde_json::to_value(&claims.identity_sources).expect("JSON"))
             .expect("a digest")
     );
     // Never under `tokens`.
@@ -2531,11 +2841,11 @@ fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
     // Nothing moved: the same document, until 15 minutes have passed.
     advance(published::REPUBLISH_EVERY - 1);
     assert_eq!(
-        bench.authority.authorities_document().expect("again"),
+        bench.authority.identity_sources_document().expect("again"),
         first
     );
     advance(1);
-    let refreshed = bench.authority.authorities_document().expect("again");
+    let refreshed = bench.authority.identity_sources_document().expect("again");
     let later = start + published::REPUBLISH_EVERY;
     let refreshed =
         published::verify_document(&refreshed, &sets.trust.keys, later).expect("signed");
@@ -2546,17 +2856,19 @@ fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
         "the same revision and digest, issued later"
     );
 
-    // A change of the authorities: a later revision, published at once.
-    bench.trust(&trusted(
-        "platform",
+    // A change of the sources: a later revision, published at once.
+    bench.trust(&x509_source(
+        Tenant::Administration,
         "spare-ca",
         &Ca::new("spare CA", None),
-        &["permguard://acme.com/global/eu-central-1/"],
     ));
-    let changed = bench.authority.authorities_document().expect("published");
+    let changed = bench
+        .authority
+        .identity_sources_document()
+        .expect("published");
     let changed = published::verify_document(&changed, &sets.trust.keys, later).expect("signed");
     assert!(changed.authorities.revision > claims.revision);
-    assert_eq!(changed.authorities.authorities.len(), 2);
+    assert_eq!(changed.authorities.identity_sources.len(), 2);
     assert_eq!(
         published::order(Some(&refreshed.authorities), &changed.authorities),
         Ok(Order::Newer)
@@ -2567,28 +2879,20 @@ fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
     ));
 }
 
-/// SEC-039, D-885: a deleted tenant's credentials never outlive it. While an entry of the rights
-/// table names the tenant its deletion is blocked; once none does, every account's deletion is
-/// recorded, a security mutation with its `security_seq`, every token of the tenant is revoked in
-/// its status list and then forgotten, and the tenant's accounts and tokens are removed whole,
-/// another tenant's kept. The fixed tenants are never deleted.
+/// SEC-039, D-885, D-089: a deleted tenant's credentials never outlive it. While an assignment
+/// names the tenant, or a source of it is not retired, its deletion is blocked; once neither holds,
+/// every identity's deletion is recorded, a security mutation with its `security_seq`, every token
+/// of the tenant is revoked in its status list and then forgotten, and the tenant's identities,
+/// retired sources and tokens are removed whole, its directories with them, another tenant's kept.
+/// The fixed tenants are never deleted.
 #[test]
-fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
+fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed() {
     let bench = bench("sec-039-tenant");
     let gone = Tenant::parse("0198f2aa-0000-7000-8000-0000000000d1").expect("a tenant");
     let payroll = format!(
         "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{gone}/service-account/payroll"
     );
-    bench
-        .authority
-        .accounts()
-        .create(
-            None,
-            Account::new(gone, "payroll", "", now()),
-            "bench",
-            now(),
-        )
-        .expect("an account of the tenant");
+    bench.seed(entry(&payroll, &[]));
     let draft = |subject: &str| crate::tokens::TokenDraft {
         subject: subject.to_owned(),
         access_key: String::new(),
@@ -2601,7 +2905,7 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
             ))
             .expect("a selector"),
         }],
-        authority: None,
+        identity_source: None,
         anchor: None,
         certificate: None,
         key: None,
@@ -2620,11 +2924,15 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
     assert_eq!(bench.authority.tenant_holds(gone).expect("read"), (1, 1));
     let theirs_dir = bench.root.join("plane/tenants").join(gone.to_string());
     assert!(
-        theirs_dir.join("accounts").is_dir() && theirs_dir.join("tokens").is_dir(),
-        "the tenant's accounts and tokens, under its directory"
+        theirs_dir.join("tokens").is_dir(),
+        "the tenant's tokens, under its directory"
+    );
+    assert!(
+        theirs_dir.join(crate::layout::IDENTITIES).is_dir(),
+        "the tenant's identities, under its directory"
     );
 
-    // A member scope of a Data Plane's entry still names the tenant: step 5 comes first.
+    // A member assignment of a Data Plane's identity still names the tenant: step 5 comes first.
     let member = |tenant: &str| {
         entry(
             DP,
@@ -2643,7 +2951,9 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
         .tenant_deletion_blocked(gone)
         .expect("read")
         .expect("blocked");
-    assert!(blocked.contains(DP), "{blocked}");
+    assert!(blocked.contains("billing-dp-01"), "{blocked}");
+    // A source of the tenant not retired blocks it too (D-089).
+    bench.trust(&x509_source(gone, "payroll-ca", &bench.ca));
     bench.seed(member("application"));
     // The deletion's own right names the tenant and blocks nothing.
     bench.seed(entry(
@@ -2656,6 +2966,19 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
             ],
         )],
     ));
+    let blocked = bench
+        .authority
+        .tenant_deletion_blocked(gone)
+        .expect("read")
+        .expect("blocked by its source");
+    assert!(
+        blocked.contains("payroll-ca") && !blocked.contains("billing-dp-01"),
+        "{blocked}"
+    );
+    bench.trust(&IdentitySource {
+        state: SourceState::Retired,
+        ..x509_source(gone, "payroll-ca", &bench.ca)
+    });
     assert_eq!(
         bench.authority.tenant_deletion_blocked(gone).expect("read"),
         None
@@ -2671,7 +2994,7 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
         .authority
         .delete_tenant(gone, "bench")
         .expect("deleted");
-    assert_eq!(removed.accounts, 1);
+    assert_eq!(removed.identities, 1);
     assert_eq!(removed.tokens_revoked, 1);
     assert_eq!(
         removed.tokens_forgotten, 0,
@@ -2680,11 +3003,26 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
     assert!(
         bench
             .authority
-            .accounts()
-            .list(gone)
+            .identities()
+            .of_tenant(gone)
             .expect("read")
             .is_empty()
     );
+    assert!(
+        bench
+            .authority
+            .identity_sources()
+            .of_tenant(gone)
+            .expect("read")
+            .is_empty(),
+        "its retired sources go with it"
+    );
+    for removed in [crate::layout::IDENTITIES, crate::layout::IDENTITY_SOURCES] {
+        assert!(
+            !theirs_dir.join(removed).exists(),
+            "the tenant's {removed} are gone from its directory"
+        );
+    }
     assert_eq!(
         registry
             .token(&theirs.jti)
@@ -2714,14 +3052,11 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
     );
     let recorded = bench.recorded(
         &format!("plane/authority/tenant/{gone}"),
-        crate::authority::actions::ACCOUNT_RECORDED,
+        crate::identities::actions::RECORDED,
     );
-    assert_eq!(recorded.len(), 1, "the account's deletion, recorded whole");
+    assert_eq!(recorded.len(), 1, "the identity's deletion, recorded whole");
     assert!(recorded[0].facts.contains_key("security_number"));
-    assert!(
-        !theirs_dir.join("accounts").exists(),
-        "the tenant's accounts are gone"
-    );
+    assert!(recorded[0].facts.contains_key("before") && !recorded[0].facts.contains_key("after"));
     // Past the token's expiry, its tokens are forgotten and the tenant's directory removed.
     assert_eq!(
         registry
@@ -2741,33 +3076,24 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
 /// directories (`arch_005_and_sec_011_…`, `sec_039_…`).
 mod sec_042_on_postgresql {
     #[test]
-    fn sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held_on_postgresql()
+    fn a_certificate_is_proved_by_an_active_source_and_a_service_account_only_while_it_is_held_on_postgresql()
      {
-        crate::bench::on_postgresql("sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held_on_postgresql", super::sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held);
+        crate::bench::on_postgresql("a_certificate_is_proved_by_an_active_source_and_a_service_account_only_while_it_is_held_on_postgresql", super::a_certificate_is_proved_by_an_active_source_and_a_service_account_only_while_it_is_held);
     }
 
     #[test]
-    fn sec_032_no_token_on_a_credential_the_authorities_in_force_refuse_on_postgresql() {
+    fn sec_032_no_token_on_a_credential_the_sources_in_force_refuse_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_032_no_token_on_a_credential_the_authorities_in_force_refuse_on_postgresql",
-            super::sec_032_no_token_on_a_credential_the_authorities_in_force_refuse,
+            "sec_032_no_token_on_a_credential_the_sources_in_force_refuse_on_postgresql",
+            super::sec_032_no_token_on_a_credential_the_sources_in_force_refuse,
         );
     }
 
     #[test]
-    fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen_on_postgresql() {
+    fn sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_033_taking_a_prefix_away_never_widens_without_allow_widen_on_postgresql",
-            super::sec_033_taking_a_prefix_away_never_widens_without_allow_widen,
-        );
-    }
-
-    #[test]
-    fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant_on_postgresql()
-     {
-        crate::bench::on_postgresql(
-            "sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant_on_postgresql",
-            super::sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant,
+            "sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant_on_postgresql",
+            super::sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant,
         );
     }
 
@@ -2812,10 +3138,10 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn sec_013_authorities_never_go_back_to_an_older_revision_on_postgresql() {
+    fn sec_013_sources_never_go_back_to_an_older_revision_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_013_authorities_never_go_back_to_an_older_revision_on_postgresql",
-            super::sec_013_authorities_never_go_back_to_an_older_revision,
+            "sec_013_sources_never_go_back_to_an_older_revision_on_postgresql",
+            super::sec_013_sources_never_go_back_to_an_older_revision,
         );
     }
 
@@ -2836,18 +3162,19 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s_on_postgresql() {
+    fn arch_012_a_kind_of_source_composes_beside_community_s_on_postgresql() {
         crate::bench::on_postgresql(
-            "arch_002_an_enterprise_credential_verifier_composes_beside_community_s_on_postgresql",
-            super::arch_002_an_enterprise_credential_verifier_composes_beside_community_s,
+            "arch_012_a_kind_of_source_composes_beside_community_s_on_postgresql",
+            super::arch_012_a_kind_of_source_composes_beside_community_s,
         );
     }
 
     #[test]
-    fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back_on_postgresql() {
+    fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_back_on_postgresql()
+     {
         crate::bench::on_postgresql(
-            "sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back_on_postgresql",
-            super::sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back,
+            "sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_back_on_postgresql",
+            super::sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_back,
         );
     }
 }

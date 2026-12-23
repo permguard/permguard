@@ -132,3 +132,7 @@ required-features = ["backend"]
 [[test]]
 name = "profile"
 required-features = ["backend"]
+
+[[test]]
+name = "authority_layout"
+required-features = ["backend"]

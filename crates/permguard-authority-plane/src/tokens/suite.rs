@@ -46,7 +46,7 @@ fn draft(subject: &str) -> TokenDraft {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
-        authority: Some("platform/acme-ca".to_owned()),
+        identity_source: Some("administration/acme-ca".to_owned()),
         anchor: Some("ab".repeat(32)),
         certificate: Some("x5t".to_owned()),
         key: Some("jkt".to_owned()),
@@ -221,7 +221,10 @@ fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
         assert_eq!(entry(store, token), status::VALID);
     }
     assert_eq!(first.subject, "billing");
-    assert_eq!(first.authority.as_deref(), Some("platform/acme-ca"));
+    assert_eq!(
+        first.identity_source.as_deref(),
+        Some("administration/acme-ca")
+    );
     assert_eq!(first.certificate.as_deref(), Some("x5t"));
     assert_eq!(
         store.list_ids().expect("the lists read").len(),

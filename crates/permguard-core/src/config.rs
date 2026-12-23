@@ -2114,7 +2114,9 @@ impl Config {
             crate::trust::HostTrust::Federated => {
                 if self.host_namespace.is_some() {
                     bail!(
-                        "{SETTING_HOST_NAMESPACE} (`host.namespace`) is set on a federated Host:                          its org, partition and region come from its credential; only                          `host.trust: unfederated` states a namespace"
+                        "{SETTING_HOST_NAMESPACE} (`host.namespace`) is set on a federated Host: \
+                         its org, partition and region come from its credential; only \
+                         `host.trust: unfederated` states a namespace"
                     );
                 }
             }
@@ -2132,13 +2134,17 @@ impl Config {
                     .collect();
                 if !refused.is_empty() {
                     bail!(
-                        "an unfederated Host (`host.trust: unfederated`) names {}: it reads no                          Platform Plane, holds no credential and serves neither the Operations                          API nor the Peer API; remove them, or make the Host federated",
+                        "an unfederated Host (`host.trust: unfederated`) names {}: it reads no \
+                         Platform Plane, holds no credential and serves neither the Operations \
+                         API nor the Peer API; remove them, or make the Host federated",
                         refused.join(", ")
                     );
                 }
                 if self.host_namespace.is_none() {
                     bail!(
-                        "an unfederated Host (`host.trust: unfederated`) names no                          {SETTING_HOST_NAMESPACE} (`host.namespace`): the org, partition and region                          it runs in, `permguard://<org>/<partition>/<region>/`"
+                        "an unfederated Host (`host.trust: unfederated`) names no \
+                         {SETTING_HOST_NAMESPACE} (`host.namespace`): the org, partition and region \
+                         it runs in, `permguard://<org>/<partition>/<region>/`"
                     );
                 }
             }

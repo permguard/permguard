@@ -34,6 +34,7 @@ pub mod operations;
 pub mod platform;
 pub mod process;
 pub mod restore;
+pub mod rules;
 pub mod secrets;
 pub mod session;
 pub mod spaces;

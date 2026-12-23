@@ -17,8 +17,6 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 
 use super::*;
-use crate::accounts::recorded::AccountMutation;
-use crate::authorities::Crl;
 use crate::authority::{DpopProof, RevokeHost, RevokeToken};
 use crate::revocations::{Revocation, Revoked};
 use crate::security::Mutation;
@@ -454,33 +452,18 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
 
     let answer = bench
         .authority
-        .set_authority(
+        .update_identity_source(
             &operator(),
+            "administration",
             "acme-ca",
-            crate::authority::SetAuthority {
-                authority: crate::authority::AuthorityBody {
-                    id: "acme-ca".to_owned(),
-                    owner: None,
-                    state: None,
-                    format: authorities::X509.to_owned(),
-                    anchor: Some(AnchorBody {
-                        pem: bench.ca.pem(),
-                    }),
-                    crl: Some(Crl {
-                        url: None,
-                        pem: Some(bench.ca.crl_pem(&[&certificate])),
-                    }),
-                    prefixes: vec!["permguard://acme.com/global/eu-west-1/".to_owned()],
-                    trust_domain: None,
-                    bundle: None,
-                    map: Vec::new(),
-                },
-                tenant: None,
-                expected_revision: None,
-                allow_widen: false,
-                plan: None,
-                idempotency: Idempotency::none(),
-            },
+            write(source_body(
+                "acme-ca",
+                "x509",
+                serde_json::json!({
+                    "anchor": { "pem": bench.ca.pem() },
+                    "crl": [{ "pem": bench.ca.crl_pem(&[&certificate]) }],
+                }),
+            )),
         )
         .expect("the CRL is set");
     assert_eq!(answer.answer.tokens_revoked, 2, "both profiles");
@@ -501,7 +484,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         denied,
         vec![Revoked::Key {
             thumbprint: prover.jkt(),
-            authority: "platform/acme-ca".to_owned(),
+            authority: "administration/acme-ca".to_owned(),
             serial,
             at: match denied.first() {
                 Some(Revoked::Key { at, .. }) => *at,
@@ -540,10 +523,10 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         .issue(&with_certificate(&fresh, DP, CP))
         .expect("a new key");
 
-    // One security mutation: the authority and the key it denies, under one number.
+    // One security mutation: the source and the key it denies, under one number.
     let authority = bench.recorded(
         "plane/authority/tenant/administration",
-        crate::authority::actions::AUTHORITY_RECORDED,
+        crate::identity_sources::actions::RECORDED,
     );
     let key_record = bench.recorded(
         "plane/authority/tenant/administration",
@@ -581,14 +564,15 @@ fn listed(bench: &Bench, jti: &str) -> u8 {
         .expect("in range")
 }
 
-/// SEC-008 and Revocation, Access key deleted: deleting an access key marks every token it got
-/// revoked, whichever confirmation it carries, in the list every Plane reads, and the key gets no
-/// token again; a token of another key of the same account stays valid.
+/// SEC-008 and Revocation, Credential revoked: revoking a service account's credential marks
+/// every token it got revoked, whichever confirmation it carries, in the list every Plane reads,
+/// and the credential gets no token again; a token of another credential of the same service
+/// account stays valid.
 #[test]
-fn sec_008_a_deleted_access_key_ends_every_token_it_got() {
-    use crate::authority::CreateKey;
+fn sec_008_a_revoked_credential_ends_every_token_it_got() {
+    use crate::authority::{CreateCredential, RevokeCredential};
 
-    let bench = bench("revoke-access-key");
+    let bench = bench("revoke-credential");
     let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
     bench.seed(billing_entry());
     let mut asked = request(&access_key, &secret);
@@ -603,36 +587,43 @@ fn sec_008_a_deleted_access_key_ends_every_token_it_got() {
         .issue_token(&Prover::new().proving(&bench, &asked), "192.0.2.1")
         .expect("issued");
     assert_eq!(bound.answer.token_type, "DPoP");
+    let administrator = bench.administrator();
     let made = bench
         .authority
-        .create_key(
-            &operator(),
+        .create_credential(
+            &administrator,
             Tenant::Application,
             "billing",
-            CreateKey {
+            CreateCredential {
                 idempotency: Idempotency::none(),
                 expires_at: None,
             },
         )
-        .expect("another key");
-    let mut by_other = request(&made.key.access_key, &Zeroizing::new(made.secret_key));
+        .expect("another credential");
+    let mut by_other = request(
+        &made.credential.access_key,
+        &Zeroizing::new(made.credential.secret_key),
+    );
     by_other.resource = Some(DP.to_owned());
     let other = bench
         .authority
         .issue_token(&by_other, "192.0.2.1")
         .expect("issued");
 
-    let deleted = bench
+    let revoked = bench
         .authority
-        .delete_key(
-            &operator(),
+        .revoke_credential(
+            &administrator,
             Tenant::Application,
             "billing",
             &access_key,
-            change(1),
+            RevokeCredential {
+                idempotency: Idempotency::keyed("bench-1".to_owned()),
+                expected_revision: None,
+            },
         )
-        .expect("deleted");
-    assert_eq!(deleted.answer.tokens_revoked, 2);
+        .expect("revoked");
+    assert_eq!(revoked.answer.tokens_revoked, 2);
     for jti in [&bearer.jti, &bound.jti] {
         assert_eq!(status_of(&bench, jti), status::INVALID, "{jti}");
         assert_eq!(listed(&bench, jti), status::INVALID, "{jti}: in the list");
@@ -645,15 +636,17 @@ fn sec_008_a_deleted_access_key_ends_every_token_it_got() {
     ));
     bench
         .issue(&by_other)
-        .expect("the other key still gets one");
+        .expect("the other credential still gets one");
 }
 
 /// SEC-027, the Authority Plane's records: every revocation, of a token or a Host, and every
-/// change under `identities.write` that ends tokens, an access key or an account deleted, is a
+/// change of the identities that ends tokens, a credential revoked or an identity deleted, is a
 /// security mutation that takes the next number of the space's `security_seq`, recorded whole in
 /// the trail of the tenant it is about.
 #[test]
 fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
+    use crate::authority::RevokeCredential;
+
     let bench = bench("revoke-seq");
     let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
     bench.seed(billing_entry());
@@ -673,19 +666,23 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
             },
         )
         .expect("revoked");
+    let administrator = bench.administrator();
     bench
         .authority
-        .delete_key(
-            &operator(),
+        .revoke_credential(
+            &administrator,
             Tenant::Application,
             "billing",
             &access_key,
-            change(1),
+            RevokeCredential {
+                idempotency: Idempotency::keyed("bench-1".to_owned()),
+                expected_revision: None,
+            },
         )
-        .expect("deleted");
+        .expect("revoked");
     bench
         .authority
-        .delete_account(&operator(), Tenant::Application, "billing", change(2))
+        .delete_identity(&administrator, Tenant::Application, "billing", change(2))
         .expect("deleted");
     bench
         .authority
@@ -696,18 +693,18 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         "plane/authority/tenant/application",
         crate::authority::actions::REVOCATION_RECORDED,
     );
-    let accounts = bench.recorded(
+    let identities = bench.recorded(
         "plane/authority/tenant/application",
-        crate::authority::actions::ACCOUNT_RECORDED,
+        crate::identities::actions::RECORDED,
     );
     let platform = bench.recorded(
         "plane/authority/tenant/administration",
         crate::authority::actions::REVOCATION_RECORDED,
     );
-    assert_eq!((tenant.len(), accounts.len(), platform.len()), (1, 2, 1));
+    assert_eq!((tenant.len(), identities.len(), platform.len()), (1, 2, 1));
     let mut numbers: Vec<u64> = tenant
         .iter()
-        .chain(&accounts)
+        .chain(&identities)
         .chain(&platform)
         .map(|record| fact_uint(record, "security_number"))
         .collect();
@@ -720,26 +717,21 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         }
     );
     assert_eq!(fact_uint(&tenant[0], "security_number"), 1);
-    // The key and the account deleted are changes under `identities.write`, whole (D-WP00-3).
-    assert_eq!(
-        account_replayed(&accounts[0]),
-        AccountMutation::KeyDeleted {
-            tenant: "application".to_owned(),
-            account: "billing".to_owned(),
-            access_key: access_key.clone(),
-        }
+    // The credential revoked and the identity deleted, each the identity whole after it, or none.
+    let (revoked, deleted) = (
+        identity_replayed(&identities[0]),
+        identity_replayed(&identities[1]),
     );
-    assert_eq!(
-        account_replayed(&accounts[1]),
-        AccountMutation::Deleted {
-            tenant: "application".to_owned(),
-            account: "billing".to_owned(),
-        }
+    assert!(
+        revoked
+            .as_ref()
+            .is_some_and(|identity| identity.credential(&access_key).is_none())
     );
+    assert_eq!(deleted, None);
     assert_eq!(
         (
-            fact_uint(&accounts[0], "security_number"),
-            fact_uint(&accounts[1], "security_number"),
+            fact_uint(&identities[0], "security_number"),
+            fact_uint(&identities[1], "security_number"),
             fact_uint(&platform[0], "security_number")
         ),
         (2, 3, 4)
@@ -747,100 +739,110 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
     assert!(matches!(replayed(&platform[0]), Revocation::Host { .. }));
 }
 
-/// The change under `identities.write` a record carries, as `restore reconcile` replays it.
-fn account_replayed(record: &AuditRecord) -> AccountMutation {
+/// The identity a record carries, as `restore reconcile` replays it: `None` for a removal.
+fn identity_replayed(record: &AuditRecord) -> Option<crate::identities::Identity> {
     let mut registry = permguard_core::security::MutationRegistry::default();
     crate::security::register(&mut registry).expect("registered");
     match registry
         .decode(
-            crate::security::ACCOUNTS,
+            crate::security::IDENTITIES,
             1,
             &permguard_host::restore::reconcile::replay_bytes(record),
         )
         .expect("replayed")
     {
-        Mutation::Account(change) => change,
-        other => panic!("an account's change: {other:?}"),
+        Mutation::Identity { after, .. } => after.map(|identity| *identity),
+        other => panic!("an identity's change: {other:?}"),
     }
 }
 
-/// Restore and clone (D-WP00-3): every change under `identities.write` is a security mutation, a
+/// Restore and clone (D-WP00-3): every change of the identities is a security mutation, a
 /// registered type with the space's next `security_seq`, recorded whole in the trail of the
-/// account's tenant; a key's record carries its verifier, which verifies the secret answered once,
-/// never the secret itself.
+/// identity's tenant; a credential's record carries its hash, which verifies the secret answered
+/// once, never the secret itself (SEC-051).
 #[test]
-fn sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record() {
-    use crate::authority::{CreateAccount, CreateKey, UpdateAccount};
+fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_record() {
+    use crate::authority::{CreateCredential, CreateIdentity, RevokeCredential, UpdateIdentity};
 
-    let bench = bench("accounts-seq");
-    let idempotency = |at: usize| Idempotency::keyed(format!("accounts-{at}"));
-    bench
+    let bench = bench("identities-seq");
+    let administrator = bench.administrator();
+    let idempotency = |at: usize| Idempotency::keyed(format!("identities-{at}"));
+    let created = bench
         .authority
-        .create_account(
-            &operator(),
+        .create_identity(
+            &administrator,
             Tenant::Application,
-            CreateAccount {
+            CreateIdentity {
                 idempotency: idempotency(1),
                 name: "billing".to_owned(),
                 description: "the billing job".to_owned(),
+                sources: vec!["permguard".to_owned()],
+                subject: None,
+                identifier: None,
             },
         )
         .expect("created");
+    let first = created.credential.expect("its first credential, once");
     bench
         .authority
-        .update_account(
-            &operator(),
+        .update_identity(
+            &administrator,
             Tenant::Application,
             "billing",
-            UpdateAccount {
+            UpdateIdentity {
                 idempotency: idempotency(2),
-                description: "the nightly billing job".to_owned(),
+                description: Some("the nightly billing job".to_owned()),
+                sources: None,
                 expected_revision: None,
             },
         )
         .expect("updated");
+    let administrator = bench.administrator();
     let made = bench
         .authority
-        .create_key(
-            &operator(),
+        .create_credential(
+            &administrator,
             Tenant::Application,
             "billing",
-            CreateKey {
+            CreateCredential {
                 idempotency: idempotency(3),
                 expires_at: None,
             },
         )
-        .expect("a key");
-    for (at, suspended) in [(4, true), (5, false)] {
+        .expect("a credential");
+    for (at, state) in [(4, IdentityState::Suspended), (5, IdentityState::Active)] {
         bench
             .authority
-            .set_account_status(
-                &operator(),
+            .set_identity_state(
+                &administrator,
                 Tenant::Application,
                 "billing",
-                suspended,
+                state,
                 change(at),
             )
             .expect("suspended, then resumed");
     }
     bench
         .authority
-        .delete_key(
-            &operator(),
+        .revoke_credential(
+            &administrator,
             Tenant::Application,
             "billing",
-            &made.key.access_key,
-            change(6),
+            &made.credential.access_key,
+            RevokeCredential {
+                idempotency: idempotency(6),
+                expected_revision: None,
+            },
         )
-        .expect("deleted");
+        .expect("revoked");
     bench
         .authority
-        .delete_account(&operator(), Tenant::Application, "billing", change(7))
+        .delete_identity(&administrator, Tenant::Application, "billing", change(7))
         .expect("deleted");
 
     let records = bench.recorded(
         "plane/authority/tenant/application",
-        crate::authority::actions::ACCOUNT_RECORDED,
+        crate::identities::actions::RECORDED,
     );
     let numbers: Vec<u64> = records
         .iter()
@@ -851,50 +853,46 @@ fn sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_
         (1..=7).collect::<Vec<_>>(),
         "one number each, in order"
     );
-    let replayed: Vec<AccountMutation> = records.iter().map(account_replayed).collect();
-    let kinds: Vec<&str> = replayed.iter().map(AccountMutation::kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            "created",
-            "updated",
-            "key_created",
-            "suspended",
-            "resumed",
-            "key_deleted",
-            "deleted"
-        ]
-    );
-    assert_eq!(
-        replayed[1],
-        AccountMutation::Updated {
-            tenant: "application".to_owned(),
-            account: "billing".to_owned(),
-            description: "the nightly billing job".to_owned(),
-        }
-    );
-    let AccountMutation::KeyCreated {
-        access_key,
-        verifier,
-        expires_at,
-        ..
-    } = &replayed[2]
-    else {
-        panic!("a key's creation: {:?}", replayed[2]);
-    };
-    assert_eq!(access_key, &made.key.access_key);
-    assert_eq!(*expires_at, None);
+    let replayed: Vec<Option<crate::identities::Identity>> =
+        records.iter().map(identity_replayed).collect();
+    let updated = replayed[1].as_ref().expect("the identity updated");
+    assert_eq!(updated.description, "the nightly billing job");
+    let with_two = replayed[2].as_ref().expect("the second credential");
+    let held = with_two
+        .credential(&made.credential.access_key)
+        .expect("held");
     assert!(
-        access_keys::verify(&made.secret_key, &verifier.0),
-        "the verifier the Authority Plane keeps, which verifies the secret"
+        credentials::verify(&made.credential.secret_key, &held.secret_hash),
+        "the hash the Authority Plane keeps, which verifies the secret"
     );
+    assert_eq!(
+        replayed[3].as_ref().map(|identity| identity.state),
+        Some(IdentityState::Suspended)
+    );
+    assert_eq!(
+        replayed[4].as_ref().map(|identity| identity.state),
+        Some(IdentityState::Active)
+    );
+    assert!(
+        replayed[5]
+            .as_ref()
+            .is_some_and(|identity| identity.credential(&made.credential.access_key).is_none())
+    );
+    assert_eq!(replayed[6], None, "deleted");
     for record in &records {
-        assert!(
-            !fact_text(record, "after").contains(made.secret_key.as_str()),
-            "never the secret"
-        );
+        for secret in [&first.secret_key, &made.credential.secret_key] {
+            for fact in ["before", "after"] {
+                assert!(
+                    record
+                        .facts
+                        .get(fact)
+                        .is_none_or(|value| !format!("{value:?}").contains(secret.as_str())),
+                    "never the secret"
+                );
+            }
+        }
     }
-    // None of them is a revocation: each is recorded once, under `identities.write`.
+    // None of them is a revocation: each is recorded once, as a change of the identities.
     assert!(
         bench
             .recorded(
@@ -938,7 +936,7 @@ fn a_start_completes_the_tokens_a_revocation_left() {
     let complete = || {
         crate::completion::complete_revocations(
             &*bench.tokens,
-            &**bench.authority.authorities(),
+            &**bench.authority.identity_sources(),
             &**bench.authority.revocations(),
             now(),
         )
@@ -1337,10 +1335,10 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql() {
+    fn sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql",
-            super::sec_008_a_deleted_access_key_ends_every_token_it_got,
+            "sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql",
+            super::sec_008_a_revoked_credential_ends_every_token_it_got,
         );
     }
 
@@ -1353,9 +1351,12 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record_on_postgresql()
+    fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_record_on_postgresql()
      {
-        crate::bench::on_postgresql("sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record_on_postgresql", super::sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record);
+        crate::bench::on_postgresql(
+            "sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_record_on_postgresql",
+            super::sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_record,
+        );
     }
 
     #[test]

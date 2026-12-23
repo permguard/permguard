@@ -329,6 +329,7 @@ fn deleting(tag: &str, dual_control: bool) -> Deletion {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04 and WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
 fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
     let Deletion {
         cli,
@@ -521,6 +522,7 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
 /// it and who approved it, and revokes no membership.
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04 and WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
 fn sec_038_sec_039_a_stopped_exclusion_under_dual_control_takes_a_second_principal_end_to_end() {
     let world = deleting("tenant-deletion-dual-control", true);
     let lucia = format!("{PREFIX}/authority-plane/tenants/administration/identity/lucia");

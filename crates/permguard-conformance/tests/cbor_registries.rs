@@ -633,9 +633,7 @@ fn head_statement_samples() -> Vec<Sample> {
 }
 
 fn authority_samples() -> Vec<Sample> {
-    use permguard_authority_plane::accounts::files::AccountRecord;
-    use permguard_authority_plane::accounts::{AccessKey, Account, Status};
-    use permguard_authority_plane::state::files::Change;
+    use permguard_authority_plane::state::files::{Change, Commit};
     use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
     use permguard_core::authz::{AuthorizationDetail, Selector};
     use permguard_core::identifier::Tenant;
@@ -644,52 +642,6 @@ fn authority_samples() -> Vec<Sample> {
     let detail = AuthorizationDetail {
         actions: ["decision.evaluate".to_owned()].into_iter().collect(),
         selector: Selector::parse("plane/data/*").expect("a selector"),
-    };
-    let account = Account {
-        tenant: Tenant::Application,
-        name: "billing".to_owned(),
-        description: "the billing service".to_owned(),
-        status: Status::Active,
-        keys: vec![
-            AccessKey {
-                access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                secret_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
-                created_at: 1_800_000_000,
-                expires_at: Some(1_900_000_000),
-            },
-            AccessKey {
-                access_key: "pgak_BBBBBBBBBBBBBBBBBBBB".to_owned(),
-                secret_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
-                created_at: 1_800_000_000,
-                expires_at: None,
-            },
-        ],
-        created_at: 1_800_000_000,
-        updated_at: 1_800_000_000,
-        revision: 1,
-    };
-    let held = AccountRecord {
-        tenant: Tenant::Application,
-        name: "billing".to_owned(),
-        revision: 1,
-        at: 1_800_000_000,
-        by: "sa:admin".to_owned(),
-        operation_id: Some(OperationId::from_bytes(HOST_ID)),
-        account: Some(account),
-    };
-    let deleted = AccountRecord {
-        tenant: Tenant::Application,
-        name: "billing".to_owned(),
-        revision: 2,
-        at: 1_800_000_100,
-        by: "sa:admin".to_owned(),
-        operation_id: None,
-        account: None,
-    };
-    let record_decoder = || -> Option<Decoder> {
-        Some(Box::new(|bytes: &[u8]| {
-            verdict(AccountRecord::decode(bytes))
-        }))
     };
     let at = |mut transition: TokenTransition, revision: u64| {
         transition.revision = revision;
@@ -721,7 +673,7 @@ fn authority_samples() -> Vec<Sample> {
     attested.expires_at = Some(1_800_000_600);
     attested.audience =
         Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
-    attested.authority = Some("platform/acme-ca".to_owned());
+    attested.identity_source = Some("administration/acme-ca".to_owned());
     attested.anchor = Some("4f1c".repeat(16));
     attested.certificate = Some(THUMBPRINT_A.to_owned());
     attested.key = Some(THUMBPRINT_B.to_owned());
@@ -743,24 +695,6 @@ fn authority_samples() -> Vec<Sample> {
     let state_decoder =
         || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Change::decode(bytes)))) };
     vec![
-        sample(
-            "account_record",
-            held.encode().expect("encodes"),
-            &[
-                "account_record.operation_id",
-                "account_record.description",
-                "account_record.keys",
-                "account_record.created_at",
-                "access_key.expires_at",
-            ],
-            record_decoder(),
-        ),
-        sample(
-            "account_record",
-            deleted.encode().expect("encodes"),
-            &[],
-            record_decoder(),
-        ),
         sample(
             "token_transition",
             encoded(&opened),
@@ -793,7 +727,7 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.details",
                 "token_transition.expires_at",
                 "token_transition.audience",
-                "token_transition.authority",
+                "token_transition.identity_source",
                 "token_transition.anchor",
                 "token_transition.certificate",
                 "token_transition.key",
@@ -829,11 +763,10 @@ fn authority_samples() -> Vec<Sample> {
                 operation_id: Some(OperationId::from_bytes(HOST_ID)),
                 items: vec![
                     (
-                        "platform/acme-ca".to_owned(),
-                        "platform".to_owned(),
-                        Some(br#"{"id":"acme-ca"}"#.to_vec()),
+                        "administration/acme-ca".to_owned(),
+                        Some(br#"{"name":"acme-ca"}"#.to_vec()),
                     ),
-                    ("platform/legacy-ca".to_owned(), "platform".to_owned(), None),
+                    ("administration/legacy-ca".to_owned(), None),
                 ],
             }
             .encode()
@@ -854,6 +787,17 @@ fn authority_samples() -> Vec<Sample> {
             .expect("encodes"),
             &[],
             state_decoder(),
+        ),
+        sample(
+            "state_commit",
+            Commit {
+                revision: 3,
+                tenants: vec![Tenant::Administration, Tenant::Application],
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| verdict(Commit::decode(bytes)))),
         ),
     ]
 }

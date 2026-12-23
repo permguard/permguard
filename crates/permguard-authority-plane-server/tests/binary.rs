@@ -90,46 +90,8 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the scratch directory is created");
         let (port, host_port) = (free_port(), free_port());
-        // The Platform Plane runs elsewhere and does not answer: the record it published, naming
-        // this Authority Plane, was read before and is kept on the volume.
-        permguard_host::platform::testing::record(&format!("https://localhost:{port}"))
-            .and_then(|record| permguard_host::platform::testing::keep(&dir, &record))
-            .expect("the platform record");
-        std::fs::write(
-            dir.join("config.yml"),
-            format!(
-                "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
-                 log:\n  level: info\n  format: json\n\
-                 host:\n  addr: 127.0.0.1:{host_port}\n\
-                 runtime:\n  planes: [authority]\n\
-                 platform:\n  url: https://localhost:{}\n  \
-                 identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
-                 authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
-                 public_url: \"https://localhost:{port}\", \
-                 tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
-                free_port(),
-            ),
-        )
-        .expect("the config writes");
-        let mut child = binary()
-            .arg(dir.join("config.yml"))
-            .env("PERMGUARD_WORKING_DIR", &dir)
-            .stdout(std::process::Stdio::piped())
-            // Kept, so that a start that lost a port can be told from one that failed.
-            .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
-            .spawn()
-            .expect("the binary starts");
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        let mut seen = String::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let mut buffer = [0u8; 4096];
-        while std::time::Instant::now() < deadline && !seen.contains("server.started") {
-            match stdout.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
-                Err(_) => break,
-            }
-        }
+        configure(&dir, port, host_port);
+        let (child, seen) = start(&dir);
         ((port, host_port), child, seen)
     });
     let outcome = (|| {
@@ -253,6 +215,122 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         "{discovery}"
     );
     assert!(seen.contains("authority.admin_created"), "{seen}");
+}
+
+/// Writes the configuration of a development Authority Plane alone in `dir`, its listener on
+/// `port` and its Host's on `host_port`, beside the platform record it was given before.
+fn configure(dir: &std::path::Path, port: u16, host_port: u16) {
+    // The Platform Plane runs elsewhere and does not answer: the record it published, naming this
+    // Authority Plane, was read before and is kept on the volume.
+    permguard_host::platform::testing::record(&format!("https://localhost:{port}"))
+        .and_then(|record| permguard_host::platform::testing::keep(dir, &record))
+        .expect("the platform record");
+    std::fs::write(
+        dir.join("config.yml"),
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             host:\n  addr: 127.0.0.1:{host_port}\n\
+             runtime:\n  planes: [authority]\n\
+             platform:\n  url: https://localhost:{}\n  \
+             identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
+             authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
+             public_url: \"https://localhost:{port}\", \
+             tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
+            free_port(),
+        ),
+    )
+    .expect("the config writes");
+}
+
+/// Starts the binary on the configuration of `dir`, and reads what it writes until it says it
+/// started, exits, or 30 seconds pass.
+fn start(dir: &std::path::Path) -> (Child, String) {
+    let mut child = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        // Kept, so that a start that lost a port can be told from one that failed.
+        .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
+        .spawn()
+        .expect("the binary starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut seen = String::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut buffer = [0u8; 4096];
+    while std::time::Instant::now() < deadline && !seen.contains("server.started") {
+        match stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
+            Err(_) => break,
+        }
+    }
+    (child, seen)
+}
+
+/// SEC-055: the first start lays the store out at version 1, the manifest first; a volume of
+/// another release, its Authority Plane's state there and no manifest, is refused at start with
+/// the refusal that says to recreate the store, and nothing of it is read or changed.
+#[test]
+fn sec_055_a_volume_of_another_release_is_refused_at_start() {
+    let dir =
+        std::env::temp_dir().join(format!("permguard-authority-layout-{}", std::process::id()));
+    let ((port, host_port), child, seen) = booted(&dir, || {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+        let (port, host_port) = (free_port(), free_port());
+        configure(&dir, port, host_port);
+        let (child, seen) = start(&dir);
+        ((port, host_port), child, seen)
+    });
+    stop(child);
+    assert!(seen.contains("server.started"), "{seen}");
+    let manifest = dir.join("host/layout/authority/MANIFEST");
+    assert!(manifest.is_file(), "the first start lays the store out");
+    // A store at version 1 is served again, its manifest a layout the build reads.
+    let (_, child, again) = booted(&dir, || {
+        let (port, host_port) = (free_port(), free_port());
+        configure(&dir, port, host_port);
+        let (child, seen) = start(&dir);
+        ((port, host_port), child, seen)
+    });
+    stop(child);
+    assert!(again.contains("server.started"), "{again}");
+    let data =
+        permguard_host::spaces::state_at(&dir, permguard_core::identifier::Kind::AuthorityPlane)
+            .expect("the space registry")
+            .expect("the Authority Plane's space");
+    // The volume as another release left it: the Authority Plane's state, no manifest.
+    std::fs::remove_file(&manifest).expect("the manifest goes");
+    let held: Vec<_> = std::fs::read_dir(&data)
+        .expect("the state")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert!(!held.is_empty(), "the Authority Plane's state is there");
+    configure(&dir, port, host_port);
+    let (mut child, mut seen) = start(&dir);
+    let status = child.wait().expect("the binary exits");
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut seen);
+    }
+    seen.push_str(&std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default());
+    let after: Vec<_> = std::fs::read_dir(&data)
+        .expect("the state")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    let written = manifest.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!status.success(), "{seen}");
+    assert!(!seen.contains("server.started"), "{seen}");
+    assert!(
+        seen.contains(permguard_authority_plane::layout::REFUSED),
+        "{seen}"
+    );
+    assert_eq!(held, after, "nothing of the store changed");
+    assert!(
+        !written,
+        "no manifest is written over a store of another layout"
+    );
 }
 
 /// A P-256 key a client signs its DPoP proofs with.

@@ -1254,7 +1254,7 @@ mod tests {
                 .expect("the same again")
         );
         let in_force = trust.authorities(*NOW).expect("in force");
-        assert_eq!(in_force.authorities.authorities, acme);
+        assert_eq!(in_force.authorities.identity_sources, acme);
         assert_eq!(
             in_force.authorities.expires_at,
             issued + published::LIFETIME

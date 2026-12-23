@@ -1128,12 +1128,18 @@ impl Composition {
         permguard_host::storage::gate::install(volume.root(), host_quota.clone());
 
         // No layout this build does not read is served at all (WP-1.9): the rings' own, which
-        // this build lays out (WP-3.1), at the one version it reads, and no other subsystem.
-        permguard_host::storage::layout::check_servable(
-            volume,
-            &permguard_host::keys::home::layouts(),
-        )
-        .with_context(|| format!("checking the layouts on {}", config.working_dir().display()))?;
+        // this build lays out (WP-3.1), and those of the Planes it runs, each at the one version
+        // it reads, and no other subsystem.
+        let mut layouts = permguard_host::keys::home::layouts();
+        layouts.extend(
+            self.plane_declarations
+                .iter()
+                .filter_map(|declare| declare(config))
+                .flat_map(|(_, _, declaration)| declaration.own_layouts().to_vec()),
+        );
+        permguard_host::storage::layout::check_servable(volume, &layouts).with_context(|| {
+            format!("checking the layouts on {}", config.working_dir().display())
+        })?;
         Ok((time, standing, host_quota))
     }
 

@@ -1,0 +1,1323 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Identity Sources at runtime (`req1-iam-community.md` Register the CA as an Identity Source,
+//! An external PKI, Authority Plane and SPIFFE): `IdentitySourceService`, under
+//! `identity-sources.read` and `identity-sources.write`, on `plane/authority` for
+//! `administration`'s and on `plane/authority/tenant/<t>` for t's.
+//!
+//! | Rule                          | Where                                                                        |
+//! | ----------------------------- | ---------------------------------------------------------------------------- |
+//! | Tenant's scope                | every call acts on the sources of one tenant, named by `tenant`              |
+//! | Kinds                         | [`check::check`]: a kind this Authority Plane serves (`invalid_argument`)    |
+//! | Rules                         | [`check::check`]: each of its kind's forms, every Permguard ID in the namespace |
+//! | What a tenant's source proves | [`check::check`]: `identity_source_forbidden`                                |
+//! | One CA, one source            | [`check::one_per_tenant`]: `conflict`                                        |
+//! | Built in                      | `permguard`: listed and read; `create`, `update`, `retire` and `apply` refuse it; `disable` and `enable` act on it |
+//! | States                        | `active`, `disabled`, `retired` for good; `DELETE` empties a retired source no identity admits, its name kept |
+//! | Never locked out              | [`administrators`] before and after: `admin_lockout`                         |
+//! | Revision                      | the tenant's, against `expected_revision`; the sources' rises too            |
+//! | Revocation                    | every token of a source disabled or retired, of an anchor or a bundle root taken out, of a subject mapped elsewhere, of a certificate a CRL revokes |
+//! | Audit                         | a security mutation, the whole source before and after in its tenant's trail |
+//!
+//! [`check::check`]: crate::identity_sources::check::check
+//! [`check::one_per_tenant`]: crate::identity_sources::check::one_per_tenant
+//! [`administrators`]: crate::identities::check::administrators
+
+use std::collections::BTreeMap;
+
+use permguard_core::authz::{Actor, operations};
+use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::Tenant;
+use permguard_core::{ApiError, ErrorClass, Fact, codes};
+use permguard_host::operations::mutation::{Applied, Applying, Failure};
+use serde::{Deserialize, Serialize};
+
+use super::ChangeError;
+use super::answers::{ManagementAnswer, state_failure};
+use super::plans::{self, Controlled};
+use super::{
+    Authority, Refusal, RevokedTokens, conflict, failure, invalid, not_found, page, resource,
+    tenant_resource, token_failure, unavailable,
+};
+use crate::identities::check::administrators;
+use crate::identity_sources::check::{self, Invalid};
+use crate::identity_sources::settings::{self, Material, Profile, SpiffeSettings, pem_of};
+use crate::identity_sources::{
+    BUILT_IN, DOMAIN, IdentitySource, PERMGUARD, SPIFFE, Settings, SourceRef, SourceState, actions,
+    built_in,
+};
+use crate::ports::SourcesChange;
+use crate::revocations::{Revocation, Revoked, Standing};
+use crate::tokens::{IssuedToken, status};
+use permguard_host::spiffe;
+
+/// A source as the API carries it: its `name` and `kind`, its `state`, answered and read by
+/// `apply`, and the members of its kind's settings, certificates whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceBody {
+    pub name: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(flatten)]
+    pub settings: Settings,
+}
+
+impl SourceBody {
+    /// `source` as it is answered: what its tenant stated, never what the fetcher read.
+    pub fn of(source: &IdentitySource) -> Self {
+        Self {
+            name: source.name.clone(),
+            kind: source.kind.clone(),
+            state: Some(source.state.as_str().to_owned()),
+            settings: source.settings.clone(),
+        }
+    }
+
+    /// The source this body states, of `tenant`, in `state`, at `now`: a first bundle handed
+    /// over, `bundle.initial`, read as what the fetcher holds of it and never kept in its
+    /// settings.
+    pub fn read(
+        &self,
+        tenant: Tenant,
+        state: SourceState,
+        now: u64,
+    ) -> Result<IdentitySource, Refusal> {
+        let name = self.name.trim().to_owned();
+        let mut settings = self.settings.clone();
+        let mut material = None;
+        let initial = settings
+            .get_mut("bundle")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|bundle| bundle.remove("initial"));
+        if let Some(initial) = initial {
+            let text = initial
+                .as_str()
+                .ok_or_else(|| invalid(format!("the first bundle of `{name}` is text")))?;
+            let read = spiffe::Bundle::parse(text.as_bytes())
+                .map_err(|why| invalid(format!("the first bundle of `{name}`: {why}")))?;
+            material = Material {
+                bundle_at: Some(now),
+                roots: read.roots.iter().map(|der| pem_of(der)).collect(),
+                sequence: Some(read.sequence),
+                refresh_hint: read.refresh_hint,
+                crls: BTreeMap::new(),
+            }
+            .kept()
+            .map_err(unavailable)?;
+        }
+        Ok(IdentitySource {
+            tenant,
+            name,
+            kind: self.kind.trim().to_owned(),
+            state,
+            settings,
+            material,
+        })
+    }
+}
+
+/// `GET …/identity-sources`: one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceList {
+    pub identity_sources: Vec<TenantSource>,
+    /// The revision of the tenant listed, or the sources' for every tenant.
+    pub revision: u64,
+    pub next_page_token: String,
+}
+
+/// A source listed, with its tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantSource {
+    pub tenant: String,
+    #[serde(flatten)]
+    pub identity_source: SourceBody,
+}
+
+/// `GET …/identity-sources/{name}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceGot {
+    pub identity_source: SourceBody,
+    /// The revision of its tenant.
+    pub revision: u64,
+}
+
+/// `POST …/identity-sources` and `PATCH …/identity-sources/{name}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteSource {
+    pub identity_source: SourceBody,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    /// Under `operations.dual_control`, the plan another principal approved for this change.
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
+}
+
+/// `POST …/identity-sources/{name}:disable`, `:enable`, `:retire`, and `DELETE …/{name}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAction {
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    /// Under `operations.dual_control`, the plan another principal approved for this change.
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
+}
+
+/// What a change of one source answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceAnswer {
+    pub answer: ManagementAnswer,
+    pub identity_source: SourceBody,
+}
+
+/// What `DELETE` answers: the source emptied, its name kept by its tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceDeleted {
+    pub answer: ManagementAnswer,
+    pub name: String,
+}
+
+/// One tenant's sources as `export` writes them and `apply` reads them: version 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourcesDocument {
+    pub version: u64,
+    pub tenant: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    pub identity_sources: Vec<SourceBody>,
+}
+
+/// `POST …/identity-sources:apply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplySources {
+    pub document: SourcesDocument,
+    #[serde(default)]
+    pub prune: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Under `operations.dual_control`, the plan another principal approved for this change.
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
+}
+
+/// One source an apply adds, changes or retires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceChange {
+    pub name: String,
+    /// `added`, `changed` or `retired`.
+    pub action: String,
+}
+
+/// What an apply answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyAnswer {
+    pub answer: ManagementAnswer,
+    pub changes: Vec<SourceChange>,
+}
+
+fn coded(class: ErrorClass, code: &'static str, message: impl Into<String>) -> ChangeError {
+    ChangeError::Refused(ApiError::new(class, code, message))
+}
+
+/// What a refusal of [`check::check`] is.
+fn invalid_source(invalid: Invalid) -> ChangeError {
+    match invalid {
+        Invalid::Argument(why) => {
+            coded(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+        }
+        Invalid::Forbidden(why) => ChangeError::Denied(permguard_core::AccessDenial::Forbidden {
+            code: codes::iam::IDENTITY_SOURCE_FORBIDDEN,
+            message: why,
+        }),
+        Invalid::Taken(why) => coded(ErrorClass::Conflict, codes::common::CONFLICT, why),
+    }
+}
+
+/// `sources` of `tenant`, the built-in `permguard` among them whether the state holds it or not.
+fn with_built_in(tenant: Tenant, mut sources: Vec<IdentitySource>) -> Vec<IdentitySource> {
+    if !sources.iter().any(|source| source.name == BUILT_IN) {
+        sources.push(built_in(tenant));
+    }
+    sources
+}
+
+/// What judging a change found.
+pub(super) struct Judged {
+    /// Every source once it applies.
+    pub(super) after: Vec<IdentitySource>,
+    /// The tenant's revision before it.
+    pub(super) tenant_revision: u64,
+}
+
+impl Authority {
+    /// The resource the sources of `tenant` are managed on: `plane/authority` for
+    /// `administration`'s, `plane/authority/tenant/<t>` for t's.
+    fn sources_resource(tenant: Tenant) -> permguard_core::authz::Resource {
+        match tenant {
+            Tenant::Administration => resource(),
+            other => tenant_resource(other),
+        }
+    }
+
+    /// The tenant a call names, which every call on the sources but `list` names.
+    fn sources_tenant(&self, tenant: &str) -> Result<Tenant, Refusal> {
+        if tenant.trim().is_empty() {
+            return Err(invalid(
+                "`tenant` names the tenant whose Identity Sources the call acts on",
+            ));
+        }
+        self.tenant(tenant)
+    }
+
+    /// Every source the state holds.
+    pub(super) fn held_sources(&self) -> Result<Vec<IdentitySource>, Refusal> {
+        self.identity_sources.all().map_err(unavailable)
+    }
+
+    /// Every source the state holds, and the built-in `permguard` source of each of `tenants` it
+    /// does not hold, `active` until the state holds it otherwise: what the identities of those
+    /// tenants are judged against.
+    pub(super) fn sources_with_built_ins(
+        &self,
+        tenants: impl IntoIterator<Item = Tenant>,
+    ) -> Result<Vec<IdentitySource>, crate::ports::BackendError> {
+        let mut sources = self.identity_sources.all()?;
+        for tenant in tenants {
+            if !sources
+                .iter()
+                .any(|source| source.tenant == tenant && source.name == BUILT_IN)
+            {
+                sources.push(built_in(tenant));
+            }
+        }
+        Ok(sources)
+    }
+
+    /// The source `name` of `tenant`, the built-in `permguard` whether the state holds it or not.
+    pub(super) fn source_of(
+        &self,
+        tenant: Tenant,
+        name: &str,
+    ) -> Result<Option<IdentitySource>, Refusal> {
+        let held = self
+            .identity_sources
+            .get(&SourceRef {
+                tenant,
+                name: name.to_owned(),
+            })
+            .map_err(unavailable)?;
+        Ok(held.or_else(|| (name == BUILT_IN).then(|| built_in(tenant))))
+    }
+
+    /// `GET …/identity-sources[?tenant=…]`: one tenant's, or, for a caller that manages the
+    /// platform's and names none, every tenant's held, `administration`'s and `application`'s.
+    pub fn list_identity_sources(
+        &self,
+        actor: &Actor,
+        tenant: Option<&str>,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<SourceList, Refusal> {
+        let named = tenant
+            .map(str::trim)
+            .filter(|tenant| !tenant.is_empty())
+            .map(|tenant| self.tenant(tenant))
+            .transpose()?;
+        let (listed, revision) = match named {
+            Some(tenant) => {
+                self.admit_on(
+                    actor,
+                    operations::IDENTITY_SOURCES_READ,
+                    &Self::sources_resource(tenant),
+                )?;
+                let sources = self
+                    .identity_sources
+                    .of_tenant(tenant)
+                    .map_err(unavailable)?;
+                (
+                    with_built_in(tenant, sources),
+                    self.identity_sources
+                        .tenant_revision(tenant)
+                        .map_err(unavailable)?,
+                )
+            }
+            None => {
+                self.admit_on(actor, operations::IDENTITY_SOURCES_READ, &resource())?;
+                let held = self.held_sources()?;
+                let mut tenants: Vec<Tenant> = held.iter().map(|source| source.tenant).collect();
+                tenants.extend([Tenant::Administration, Tenant::Application]);
+                tenants.sort_by_key(Tenant::to_string);
+                tenants.dedup();
+                let mut all = Vec::new();
+                for tenant in tenants {
+                    let of_tenant = held
+                        .iter()
+                        .filter(|source| source.tenant == tenant)
+                        .cloned()
+                        .collect();
+                    all.extend(with_built_in(tenant, of_tenant));
+                }
+                (all, self.identity_sources.revision().map_err(unavailable)?)
+            }
+        };
+        let (listed, next_page_token) = page(
+            listed,
+            |source| source.reference().key(),
+            page_size,
+            page_token,
+        )?;
+        Ok(SourceList {
+            identity_sources: listed
+                .iter()
+                .map(|source| TenantSource {
+                    tenant: source.tenant.to_string(),
+                    identity_source: SourceBody::of(source),
+                })
+                .collect(),
+            revision,
+            next_page_token,
+        })
+    }
+
+    /// `GET …/identity-sources/{name}`.
+    pub fn get_identity_source(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        name: &str,
+    ) -> Result<SourceGot, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        self.admit_on(
+            actor,
+            operations::IDENTITY_SOURCES_READ,
+            &Self::sources_resource(tenant),
+        )?;
+        let source = self
+            .source_of(tenant, name)?
+            .ok_or_else(|| not_found(format!("no Identity Source `{name}` of `{tenant}`")))?;
+        Ok(SourceGot {
+            identity_source: SourceBody::of(&source),
+            revision: self
+                .identity_sources
+                .tenant_revision(tenant)
+                .map_err(unavailable)?,
+        })
+    }
+
+    /// `GET …/identity-sources:export`: one tenant's sources but the built-in `permguard`, in the
+    /// format `apply` reads, with the tenant's revision.
+    pub fn export_identity_sources(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+    ) -> Result<SourcesDocument, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        self.admit_on(
+            actor,
+            operations::IDENTITY_SOURCES_READ,
+            &Self::sources_resource(tenant),
+        )?;
+        let mut sources = self
+            .identity_sources
+            .of_tenant(tenant)
+            .map_err(unavailable)?;
+        sources.retain(|source| source.name != BUILT_IN);
+        sources.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(SourcesDocument {
+            version: 1,
+            tenant: tenant.to_string(),
+            revision: Some(
+                self.identity_sources
+                    .tenant_revision(tenant)
+                    .map_err(unavailable)?,
+            ),
+            identity_sources: sources.iter().map(SourceBody::of).collect(),
+        })
+    }
+
+    /// `POST …/identity-sources`: a new source of `tenant`, `active`. The same source again is a
+    /// success; another under a name its tenant holds, or held once, is refused.
+    pub fn create_identity_source(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        write: WriteSource,
+    ) -> Result<SourceAnswer, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        let proposed = write
+            .identity_source
+            .read(tenant, SourceState::Active, self.now())?;
+        let name = proposed.name.clone();
+        if name == BUILT_IN || proposed.kind == PERMGUARD {
+            return Err(conflict(format!(
+                "`{BUILT_IN}` is every tenant's built-in source: no source is created as it"
+            )));
+        }
+        self.change_source(
+            actor,
+            tenant,
+            &name,
+            actions::CREATED,
+            "authority.identity-sources.create",
+            &write.idempotency,
+            &write,
+            write.expected_revision,
+            write.plan.as_deref(),
+            &|held: Option<&IdentitySource>| match held {
+                Some(held) if held.same(&proposed) => Ok(held.clone()),
+                Some(_) => Err(coded(
+                    ErrorClass::Conflict,
+                    codes::common::CONFLICT,
+                    format!("`{name}` is a source of `{tenant}` already, or was"),
+                )),
+                None => Ok(proposed.clone()),
+            },
+        )
+    }
+
+    /// `PATCH …/identity-sources/{name}`: the source replaced by what the body states, its kind
+    /// and its state kept; never a retired one, never the built-in `permguard`.
+    pub fn update_identity_source(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        name: &str,
+        write: WriteSource,
+    ) -> Result<SourceAnswer, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        if write.identity_source.name.trim() != name {
+            return Err(invalid(format!(
+                "the body names the source `{}`, the path `{name}`",
+                write.identity_source.name
+            )));
+        }
+        if name == BUILT_IN {
+            return Err(conflict(format!(
+                "`{BUILT_IN}` is built in: only `disable` and `enable` act on it"
+            )));
+        }
+        let proposed = write
+            .identity_source
+            .read(tenant, SourceState::Active, self.now())?;
+        self.change_source(
+            actor,
+            tenant,
+            name,
+            actions::UPDATED,
+            "authority.identity-sources.update",
+            &write.idempotency,
+            &(name, &write),
+            write.expected_revision,
+            write.plan.as_deref(),
+            &|held: Option<&IdentitySource>| {
+                let held = held.ok_or_else(|| {
+                    ChangeError::NotFound(format!("no Identity Source `{name}` of `{tenant}`"))
+                })?;
+                if held.state == SourceState::Retired {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::common::CONFLICT,
+                        format!("`{name}` is retired, for good"),
+                    ));
+                }
+                if held.kind != proposed.kind {
+                    return Err(coded(
+                        ErrorClass::Validation,
+                        codes::common::INVALID_ARGUMENT,
+                        format!("a source's kind never changes: `{name}` is `{}`", held.kind),
+                    ));
+                }
+                Ok(IdentitySource {
+                    state: held.state,
+                    ..proposed.clone()
+                }
+                .carried_from(Some(held)))
+            },
+        )
+    }
+
+    /// `POST …/identity-sources/{name}:disable` or `:enable`, the built-in `permguard` included.
+    pub fn set_identity_source_state(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        name: &str,
+        enable: bool,
+        change: SourceAction,
+    ) -> Result<SourceAnswer, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        let (action, operation) = if enable {
+            (actions::ENABLED, "authority.identity-sources.enable")
+        } else {
+            (actions::DISABLED, "authority.identity-sources.disable")
+        };
+        self.change_source(
+            actor,
+            tenant,
+            name,
+            action,
+            operation,
+            &change.idempotency,
+            &(name, enable, &change),
+            change.expected_revision,
+            change.plan.as_deref(),
+            &|held: Option<&IdentitySource>| {
+                let held = held
+                    .cloned()
+                    .or_else(|| (name == BUILT_IN).then(|| built_in(tenant)))
+                    .ok_or_else(|| {
+                        ChangeError::NotFound(format!("no Identity Source `{name}` of `{tenant}`"))
+                    })?;
+                if held.state == SourceState::Retired {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::common::CONFLICT,
+                        format!("`{name}` is retired, for good"),
+                    ));
+                }
+                Ok(IdentitySource {
+                    state: if enable {
+                        SourceState::Active
+                    } else {
+                        SourceState::Disabled
+                    },
+                    ..held
+                })
+            },
+        )
+    }
+
+    /// `POST …/identity-sources/{name}:retire`: disabled for good, its name never used again by
+    /// its tenant; never the built-in `permguard`.
+    pub fn retire_identity_source(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        name: &str,
+        retire: SourceAction,
+    ) -> Result<SourceAnswer, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        if name == BUILT_IN {
+            return Err(conflict(format!(
+                "`{BUILT_IN}` is built in: disable it to stop the tenant's secrets"
+            )));
+        }
+        self.change_source(
+            actor,
+            tenant,
+            name,
+            actions::RETIRED,
+            "authority.identity-sources.retire",
+            &retire.idempotency,
+            &(name, &retire),
+            retire.expected_revision,
+            retire.plan.as_deref(),
+            &|held: Option<&IdentitySource>| {
+                let held = held.ok_or_else(|| {
+                    ChangeError::NotFound(format!("no Identity Source `{name}` of `{tenant}`"))
+                })?;
+                Ok(IdentitySource {
+                    state: SourceState::Retired,
+                    ..held.clone()
+                })
+            },
+        )
+    }
+
+    /// `DELETE …/identity-sources/{name}`: a retired source no identity admits loses its
+    /// certificates, rules and material; its tenant keeps its name, `retired`, so no other source
+    /// ever takes it.
+    pub fn delete_identity_source(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        name: &str,
+        delete: SourceAction,
+    ) -> Result<SourceDeleted, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        let reference = SourceRef {
+            tenant,
+            name: name.to_owned(),
+        };
+        let answer = self.change_source(
+            actor,
+            tenant,
+            name,
+            actions::DELETED,
+            "authority.identity-sources.delete",
+            &delete.idempotency,
+            &(name, &delete),
+            delete.expected_revision,
+            delete.plan.as_deref(),
+            &|held: Option<&IdentitySource>| {
+                let held = held.ok_or_else(|| {
+                    ChangeError::NotFound(format!("no Identity Source `{name}` of `{tenant}`"))
+                })?;
+                if held.state != SourceState::Retired {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::common::CONFLICT,
+                        format!("`{name}` is not retired: retire it first"),
+                    ));
+                }
+                let admitted = self
+                    .identities
+                    .all()
+                    .map_err(|error| ChangeError::Unavailable(error.to_string()))?
+                    .iter()
+                    .any(|identity| identity.sources.contains(&reference));
+                if admitted {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::common::CONFLICT,
+                        format!("an identity admits `{name}`: take it from the identity first"),
+                    ));
+                }
+                Ok(IdentitySource {
+                    settings: Settings::new(),
+                    material: None,
+                    ..held.clone()
+                })
+            },
+        )?;
+        Ok(SourceDeleted {
+            answer: answer.answer,
+            name: name.to_owned(),
+        })
+    }
+
+    /// One source's change, decided by `next` on the source as it stands when the change applies,
+    /// under the tokens' revision row.
+    #[allow(clippy::too_many_arguments)]
+    fn change_source<R: Serialize>(
+        &self,
+        actor: &Actor,
+        tenant: Tenant,
+        name: &str,
+        action: &'static str,
+        operation: &'static str,
+        idempotency: &Idempotency,
+        request: &R,
+        expected_revision: Option<u64>,
+        plan: Option<&str>,
+        next: &dyn Fn(Option<&IdentitySource>) -> Result<IdentitySource, ChangeError>,
+    ) -> Result<SourceAnswer, Refusal> {
+        let resource = Self::sources_resource(tenant);
+        let principal = self.admit_on(actor, operations::IDENTITY_SOURCES_WRITE, &resource)?;
+        self.admitted(actor, Some(tenant), operations::IDENTITY_SOURCES_WRITE)?;
+        let key = SourceRef {
+            tenant,
+            name: name.to_owned(),
+        }
+        .key();
+        let now = self.now();
+        let approved = self.dual_controlled(
+            actor,
+            Controlled {
+                action,
+                operation: operations::IDENTITY_SOURCES_WRITE,
+                resource,
+                target: &key,
+                request: plans::asked(request)?,
+                plan,
+            },
+            now,
+        )?;
+        let approval = approved.as_ref().map(plans::Approval::of);
+        let (answer, _) = self.transact(
+            &principal,
+            DOMAIN,
+            operation,
+            action,
+            idempotency,
+            request,
+            &key,
+            || Ok(()),
+            |applying| {
+                let held = self.identity_sources.all().map_err(backend_failure)?;
+                let before = held
+                    .iter()
+                    .find(|source| source.reference().key() == key)
+                    .cloned();
+                let after = next(before.as_ref()).map_err(failure)?;
+                if let Some(held) = &approved {
+                    self.consume_plan(applying, held, &principal, now)?;
+                }
+                let judged = self
+                    .judge_sources(
+                        tenant,
+                        expected_revision,
+                        &held,
+                        std::slice::from_ref(&after),
+                        true,
+                    )
+                    .map_err(failure)?;
+                let revoked = self.write_sources(
+                    applying,
+                    &principal,
+                    &judged.after,
+                    &[(before.as_ref(), &after)],
+                    approval.as_ref(),
+                    now,
+                )?;
+                Ok(Applied {
+                    revision: revoked.0,
+                    target: Some(key.clone()),
+                    value: SourceAnswer {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            judged.tenant_revision + 1,
+                            revoked.1,
+                            now,
+                            false,
+                        ),
+                        identity_source: SourceBody::of(&after),
+                    },
+                })
+            },
+            |_| {
+                Err(conflict(
+                    "the change was made before a restart: read the source again",
+                ))
+            },
+        )?;
+        self.follow_identity_sources();
+        Ok(answer)
+    }
+
+    /// `POST …/identity-sources:apply`: one tenant's document in one change, all of it or
+    /// nothing; `prune` retires, never deletes, a source of that tenant the document lacks.
+    pub fn apply_identity_sources(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        apply: ApplySources,
+    ) -> Result<ApplyAnswer, Refusal> {
+        let tenant = self.sources_tenant(tenant)?;
+        if apply.document.version != 1 {
+            return Err(invalid("the document is version 1"));
+        }
+        if apply.document.tenant != tenant.to_string() {
+            return Err(invalid(format!(
+                "the document is `{}`'s, the call `{tenant}`'s: a file of another tenant is never \
+                 applied",
+                apply.document.tenant
+            )));
+        }
+        let resource = Self::sources_resource(tenant);
+        let principal = self.admit_on(actor, operations::IDENTITY_SOURCES_WRITE, &resource)?;
+        let now = self.now();
+        let mut proposed = Vec::new();
+        for body in &apply.document.identity_sources {
+            let state = match body.state.as_deref() {
+                None => SourceState::Active,
+                Some(state) => SourceState::parse(state)
+                    .ok_or_else(|| invalid(format!("`{state}` is not a source's state")))?,
+            };
+            let source = body.read(tenant, state, now)?;
+            if source.name == BUILT_IN || source.kind == PERMGUARD {
+                return Err(conflict(format!(
+                    "`{BUILT_IN}` is built in: a file never changes it"
+                )));
+            }
+            proposed.push(source);
+        }
+        let plan = |held: &[IdentitySource]| -> Result<(Vec<IdentitySource>, Vec<SourceChange>), ChangeError> {
+            let mut written = Vec::new();
+            let mut changes = Vec::new();
+            for source in &proposed {
+                let before = held
+                    .iter()
+                    .find(|held| held.reference() == source.reference());
+                match before {
+                    Some(before)
+                        if before.state == SourceState::Retired
+                            && source.state != SourceState::Retired =>
+                    {
+                        return Err(coded(
+                            ErrorClass::Conflict,
+                            codes::common::CONFLICT,
+                            format!("`{}` is retired: apply never brings it back", source.name),
+                        ));
+                    }
+                    Some(before) if before.kind != source.kind => {
+                        return Err(coded(
+                            ErrorClass::Validation,
+                            codes::common::INVALID_ARGUMENT,
+                            format!("a source's kind never changes: `{}` is `{}`", source.name, before.kind),
+                        ));
+                    }
+                    Some(before) if before.same(source) => {}
+                    Some(before) => {
+                        changes.push(SourceChange {
+                            name: source.name.clone(),
+                            action: if source.state == SourceState::Retired {
+                                "retired"
+                            } else {
+                                "changed"
+                            }
+                            .to_owned(),
+                        });
+                        written.push(source.clone().carried_from(Some(before)));
+                    }
+                    None => {
+                        changes.push(SourceChange {
+                            name: source.name.clone(),
+                            action: "added".to_owned(),
+                        });
+                        written.push(source.clone());
+                    }
+                }
+            }
+            if apply.prune {
+                for held in held.iter().filter(|held| {
+                    held.tenant == tenant
+                        && held.name != BUILT_IN
+                        && held.state != SourceState::Retired
+                        && !proposed.iter().any(|kept| kept.name == held.name)
+                }) {
+                    changes.push(SourceChange {
+                        name: held.name.clone(),
+                        action: "retired".to_owned(),
+                    });
+                    written.push(IdentitySource {
+                        state: SourceState::Retired,
+                        ..held.clone()
+                    });
+                }
+            }
+            Ok((written, changes))
+        };
+        let held = self.held_sources()?;
+        let (written, changes) = plan(&held).map_err(super::refusal_of)?;
+        if apply.dry_run {
+            let judged = self
+                .judge_sources(tenant, apply.document.revision, &held, &written, true)
+                .map_err(super::refusal_of)?;
+            return Ok(ApplyAnswer {
+                answer: self.answer(
+                    String::new(),
+                    judged.tenant_revision,
+                    RevokedTokens::default(),
+                    now,
+                    true,
+                ),
+                changes,
+            });
+        }
+        let approved = self.dual_controlled(
+            actor,
+            Controlled {
+                action: actions::APPLIED,
+                operation: operations::IDENTITY_SOURCES_WRITE,
+                resource,
+                target: &tenant.to_string(),
+                request: plans::asked(&apply)?,
+                plan: apply.plan.as_deref(),
+            },
+            now,
+        )?;
+        let approval = approved.as_ref().map(plans::Approval::of);
+        self.admitted(actor, Some(tenant), operations::IDENTITY_SOURCES_WRITE)?;
+        if written.is_empty() {
+            return Ok(ApplyAnswer {
+                answer: self.answer(
+                    String::new(),
+                    self.identity_sources
+                        .tenant_revision(tenant)
+                        .map_err(unavailable)?,
+                    RevokedTokens::default(),
+                    now,
+                    false,
+                ),
+                changes,
+            });
+        }
+        let target = tenant.to_string();
+        let (answer, _) = self.transact(
+            &principal,
+            DOMAIN,
+            "authority.identity-sources.apply",
+            actions::APPLIED,
+            &apply.idempotency,
+            &apply,
+            &target,
+            || Ok(()),
+            |applying| {
+                let held = self.identity_sources.all().map_err(backend_failure)?;
+                let (written, changes) = plan(&held).map_err(failure)?;
+                if let Some(approved) = &approved {
+                    self.consume_plan(applying, approved, &principal, now)?;
+                }
+                let judged = self
+                    .judge_sources(tenant, apply.document.revision, &held, &written, true)
+                    .map_err(failure)?;
+                let recorded: Vec<(Option<&IdentitySource>, &IdentitySource)> = written
+                    .iter()
+                    .map(|after| {
+                        (
+                            held.iter()
+                                .find(|before| before.reference() == after.reference()),
+                            after,
+                        )
+                    })
+                    .collect();
+                let revoked = self.write_sources(
+                    applying,
+                    &principal,
+                    &judged.after,
+                    &recorded,
+                    approval.as_ref(),
+                    now,
+                )?;
+                Ok(Applied {
+                    revision: revoked.0,
+                    target: Some(target.clone()),
+                    value: ApplyAnswer {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            judged.tenant_revision + 1,
+                            revoked.1,
+                            now,
+                            false,
+                        ),
+                        changes,
+                    },
+                })
+            },
+            |_| {
+                Err(conflict(
+                    "the change was made before a restart: export again",
+                ))
+            },
+        )?;
+        self.follow_identity_sources();
+        Ok(answer)
+    }
+
+    /// The Identity Sources of the bootstrap bundle, written inside the bootstrap's change
+    /// `applying` (Manage identities and permissions, `bootstrap`): each `administration`'s and
+    /// `active`, new or replaced whole, never the built-in `permguard` or a retired one, judged as
+    /// `apply` judges them but for `admin_lockout`, since bootstrap is the way back. Answers each by
+    /// its tenant and name.
+    pub(super) fn bootstrap_sources(
+        &self,
+        applying: &Applying<'_>,
+        by: &str,
+        bodies: &[SourceBody],
+        now: u64,
+    ) -> Result<Vec<SourceRef>, Failure<ChangeError>> {
+        let tenant = Tenant::Administration;
+        let refused = |refusal: Refusal| {
+            Failure::Refused(match refusal {
+                Refusal::Api(error) => ChangeError::Refused(error),
+                Refusal::Denied(denial) => ChangeError::Denied(denial),
+            })
+        };
+        let held = self.identity_sources.all().map_err(backend_failure)?;
+        let mut written = Vec::with_capacity(bodies.len());
+        for body in bodies {
+            let source = body
+                .read(tenant, SourceState::Active, now)
+                .map_err(refused)?;
+            if source.name == BUILT_IN || source.kind == PERMGUARD {
+                return Err(refused(conflict(format!(
+                    "`{BUILT_IN}` is built in: a bundle never changes it"
+                ))));
+            }
+            let before = held
+                .iter()
+                .find(|before| before.reference() == source.reference());
+            if before.is_some_and(|before| before.state == SourceState::Retired) {
+                return Err(refused(conflict(format!(
+                    "`{}` is retired: its tenant never uses the name again",
+                    source.name
+                ))));
+            }
+            written.push(source.carried_from(before));
+        }
+        if written.is_empty() {
+            return Ok(Vec::new());
+        }
+        let judged = self
+            .judge_sources(tenant, None, &held, &written, false)
+            .map_err(failure)?;
+        let recorded: Vec<(Option<&IdentitySource>, &IdentitySource)> = written
+            .iter()
+            .map(|after| {
+                (
+                    held.iter()
+                        .find(|before| before.reference() == after.reference()),
+                    after,
+                )
+            })
+            .collect();
+        self.write_sources(applying, by, &judged.after, &recorded, None, now)?;
+        Ok(written.iter().map(IdentitySource::reference).collect())
+    }
+
+    /// Judges `written`, the sources a change writes, against `held`, the sources as they stand:
+    /// the tenant's revision the one expected; each source well formed, of a kind served, its
+    /// rules inside its tenant, the one source of its tenant holding its anchors and its trust
+    /// domain, an endpoint trusted by an SVID handed its first bundle; and, with `lockout`, an
+    /// administrator still proved by an `active` source when one was. `lockout` is false only for
+    /// the offline bootstrap, which is the way back.
+    pub(super) fn judge_sources(
+        &self,
+        tenant: Tenant,
+        expected_revision: Option<u64>,
+        held: &[IdentitySource],
+        written: &[IdentitySource],
+        lockout: bool,
+    ) -> Result<Judged, ChangeError> {
+        let tenant_revision = self
+            .identity_sources
+            .tenant_revision(tenant)
+            .map_err(|error| ChangeError::Unavailable(error.to_string()))?;
+        if let Some(expected) = expected_revision
+            && expected != tenant_revision
+        {
+            return Err(coded(
+                ErrorClass::Conflict,
+                codes::catalog::REVISION_CONFLICT,
+                format!(
+                    "the change expected revision {expected}, the tenant's is {tenant_revision}"
+                ),
+            ));
+        }
+        let mut after: BTreeMap<String, IdentitySource> = held
+            .iter()
+            .map(|source| (source.reference().key(), source.clone()))
+            .collect();
+        for source in written {
+            if !(source.state == SourceState::Retired && source.settings.is_empty()) {
+                check::check(source, &self.own, &self.kinds).map_err(invalid_source)?;
+            }
+            let endpoint_held = source.kind != SPIFFE
+                || settings::read::<SpiffeSettings>(&source.settings)
+                    .ok()
+                    .and_then(|settings| settings.bundle)
+                    .is_none_or(|bundle| bundle.profile != Profile::HttpsSpiffe)
+                || Material::of(source).is_ok_and(|material| !material.roots.is_empty());
+            if !endpoint_held {
+                return Err(coded(
+                    ErrorClass::Validation,
+                    codes::common::INVALID_ARGUMENT,
+                    format!(
+                        "`{}` reads its bundle from an endpoint that shows an SVID: give its first \
+                         bundle (`bundle.initial`), handed over once",
+                        source.name
+                    ),
+                ));
+            }
+            after.insert(source.reference().key(), source.clone());
+        }
+        let after: Vec<IdentitySource> = after.into_values().collect();
+        check::one_per_tenant(written, &after).map_err(invalid_source)?;
+        if lockout {
+            let identities = self
+                .identities
+                .all()
+                .map_err(|error| ChangeError::Unavailable(error.to_string()))?;
+            let administrators =
+                |sources: &[IdentitySource]| administrators(&self.own, &identities, sources);
+            if administrators(held) > 0 && administrators(&after) == 0 {
+                return Err(coded(
+                    ErrorClass::Conflict,
+                    codes::iam::ADMIN_LOCKOUT,
+                    "no person of administration with identities.write on plane/authority would be \
+                     proved by an active source it admits: the way back is `permguard authority \
+                     bootstrap`",
+                ));
+            }
+        }
+        Ok(Judged {
+            after,
+            tenant_revision,
+        })
+    }
+
+    /// Writes the sources of `recorded`, each before and after, inside the change `applying`
+    /// names, `after` every source once it applies: the keys a CRL of `after` denies, each source's record whole before anything is
+    /// written, the change itself, then every token the state now revokes. Answers the sources'
+    /// revision and the tokens revoked.
+    pub(super) fn write_sources(
+        &self,
+        applying: &Applying<'_>,
+        principal: &str,
+        after: &[IdentitySource],
+        recorded: &[(Option<&IdentitySource>, &IdentitySource)],
+        approval: Option<&plans::Approval>,
+        now: u64,
+    ) -> Result<(u64, RevokedTokens), Failure<ChangeError>> {
+        let denied = self.crl_denials(after, now)?;
+        self.record_sources(applying, principal, recorded, approval, &denied)?;
+        self.deny_keys(applying, &denied, principal, now)?;
+        let revision = self
+            .identity_sources
+            .change(
+                Some(applying),
+                SourcesChange {
+                    written: recorded.iter().map(|(_, after)| (*after).clone()).collect(),
+                    removed: Vec::new(),
+                },
+                principal,
+                now,
+            )
+            .map_err(backend_failure)?;
+        let revoked = self.revoke_standing(after, principal, now)?;
+        Ok((revision, revoked))
+    }
+
+    /// Revokes every live token the state now revokes, `after` the sources a change leaves: its
+    /// source no longer `active`, or gone, its anchor or bundle root out, its subject mapped
+    /// elsewhere, its certificate revoked by a CRL, its key denied, or its Host revoked
+    /// (Revocation).
+    pub(super) fn revoke_standing(
+        &self,
+        after: &[IdentitySource],
+        by: &str,
+        now: u64,
+    ) -> Result<RevokedTokens, Failure<ChangeError>> {
+        let revoked = self.revocations.all().map_err(state_failure)?;
+        let standing = Standing::of(after, &revoked);
+        self.revoke(
+            None,
+            &|token: &IssuedToken| standing.revokes(token),
+            status::INVALID,
+            by,
+            now,
+        )
+    }
+
+    /// The keys a change leaving `after` denies: those of the live tokens whose certificate a CRL
+    /// of `after` revokes (Revocation, Certificate revoked), not denied already.
+    pub(super) fn crl_denials(
+        &self,
+        after: &[IdentitySource],
+        now: u64,
+    ) -> Result<Vec<Revoked>, Failure<ChangeError>> {
+        let revoked = self.revocations.all().map_err(state_failure)?;
+        let live = self.registry.live_tokens(now).map_err(token_failure)?;
+        Ok(Standing::of(after, &revoked).crl_denials(&live, now))
+    }
+
+    /// Writes the keys `denied`, inside the change `applying` names, before the sources it
+    /// changes: a crash between the two leaves a key denied that the CRL revoked, never a CRL in
+    /// force whose key is not.
+    pub(super) fn deny_keys(
+        &self,
+        applying: &Applying<'_>,
+        denied: &[Revoked],
+        by: &str,
+        now: u64,
+    ) -> Result<(), Failure<ChangeError>> {
+        if denied.is_empty() {
+            return Ok(());
+        }
+        self.revocations
+            .change(
+                Some(applying),
+                denied
+                    .iter()
+                    .cloned()
+                    .map(crate::state::Written::put)
+                    .collect(),
+                by,
+                now,
+            )
+            .map(|_| ())
+            .map_err(state_failure)
+    }
+
+    /// Records each source a change writes, whole before and after, its certificates whole, and
+    /// each key its CRL denies, with the space's next `security_seq`, in the trail of the source's
+    /// tenant, before the change writes anything: a replay rebuilds it.
+    pub(super) fn record_sources(
+        &self,
+        applying: &Applying<'_>,
+        principal: &str,
+        changes: &[(Option<&IdentitySource>, &IdentitySource)],
+        approval: Option<&plans::Approval>,
+        denied: &[Revoked],
+    ) -> Result<(), Failure<ChangeError>> {
+        let taken = self.counter.next(applying).map_err(state_failure)?;
+        let parts = (changes.len() + denied.len()) as u64;
+        for (part, (before, after)) in changes.iter().enumerate() {
+            let encode = |source: &IdentitySource| {
+                crate::identity_sources::recorded(source).map_err(|error| {
+                    Failure::Refused(ChangeError::Invalid(format!(
+                        "the source did not encode: {error}"
+                    )))
+                })
+            };
+            let before_text = before.map(encode).transpose()?;
+            let after_text = encode(after)?;
+            let tenant = after.tenant.to_string();
+            let mut facts: Vec<(&str, Fact<'_>)> = vec![
+                ("tenant", Fact::Text(&tenant)),
+                ("name", Fact::Text(&after.name)),
+                ("after", Fact::Text(&after_text)),
+                ("security_epoch", Fact::Uint(taken.epoch())),
+                ("security_number", Fact::Uint(taken.number())),
+                ("part", Fact::Uint(part as u64 + 1)),
+                ("parts", Fact::Uint(parts)),
+            ];
+            if let Some(text) = &before_text {
+                facts.push(("before", Fact::Text(text)));
+            }
+            if let Some(approval) = approval {
+                facts.extend(approval.facts());
+            }
+            self.record_security(
+                applying,
+                actions::RECORDED,
+                principal,
+                after.tenant,
+                &after.reference().key(),
+                &facts,
+            )?;
+        }
+        for (part, revoked) in denied.iter().enumerate() {
+            self.record_revocation(
+                applying,
+                principal,
+                Tenant::Administration,
+                &Revocation::from(revoked),
+                taken,
+                (changes.len() + part) as u64 + 1,
+                parts,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// A backend's error, as a change fails on it.
+pub(super) fn backend_failure(error: crate::ports::BackendError) -> Failure<ChangeError> {
+    match error {
+        crate::ports::BackendError::Invalid(detail) => {
+            Failure::Refused(ChangeError::Invalid(detail))
+        }
+        crate::ports::BackendError::Unavailable(detail) => {
+            Failure::Indeterminate(ChangeError::Unavailable(detail))
+        }
+    }
+}

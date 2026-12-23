@@ -38,7 +38,7 @@ pub mod suite;
 pub mod uncommitted;
 
 /// How many lists are open at once: tokens issued side by side draw from different lists, so
-/// they do not wait on one counter (`req1-iam-community.md` Rights).
+/// they do not wait on one counter (`req1-iam-community.md` Identities and permissions).
 pub const OPEN_LISTS: usize = 4;
 /// The domain token revocations run in.
 pub const DOMAIN: &str = "authority.tokens";
@@ -134,8 +134,8 @@ pub struct TokenDraft {
     pub audience: String,
     /// Its `authorization_details`.
     pub details: Vec<AuthorizationDetail>,
-    /// The authority that attested its credential, `<owner>/<id>`; none for an access key.
-    pub authority: Option<String>,
+    /// The Identity Source that proved its credential, `<tenant>/<name>`; none for an access key.
+    pub identity_source: Option<String>,
     /// The SHA-256 of the anchor the credential chained to, hex.
     pub anchor: Option<String>,
     /// The `x5t#S256` of the certificate it was obtained with.
@@ -143,9 +143,9 @@ pub struct TokenDraft {
     /// The RFC 7638 thumbprint of the key it is bound to, or of its certificate's key: the
     /// key's thumbprint whichever confirmation the token carries.
     pub key: Option<String>,
-    /// The serial number of that certificate, lower-case hex: what its authority's CRL names.
+    /// The serial number of that certificate, lower-case hex: what its Identity Source's CRL names.
     pub serial: Option<String>,
-    /// The SPIFFE ID of the X.509-SVID it was obtained with, which its authority's rules mapped
+    /// The SPIFFE ID of the X.509-SVID it was obtained with, which its Identity Source's rules mapped
     /// to its `sub`: a change of those rules revokes it only when the SPIFFE ID now maps
     /// elsewhere.
     pub spiffe_id: Option<String>,
@@ -162,7 +162,7 @@ pub struct IssuedToken {
     pub access_key: String,
     pub audience: String,
     pub details: Vec<AuthorizationDetail>,
-    pub authority: Option<String>,
+    pub identity_source: Option<String>,
     pub anchor: Option<String>,
     pub certificate: Option<String>,
     pub key: Option<String>,
@@ -184,7 +184,7 @@ impl IssuedToken {
             access_key: draft.access_key,
             audience: draft.audience,
             details: draft.details,
-            authority: draft.authority,
+            identity_source: draft.identity_source,
             anchor: draft.anchor,
             certificate: draft.certificate,
             key: draft.key,

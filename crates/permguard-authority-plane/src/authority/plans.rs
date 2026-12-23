@@ -3,7 +3,7 @@
 
 //! `operations.dual_control` on the Authority Plane (`req1-iam-community.md` Trust the CA at the
 //! Authority Plane, Who; Moving a Data Plane to another cluster, step 4): under `regulated` a change
-//! of the authorities and a moved Data Plane's `stopped` barrier run only once a second principal
+//! of the Identity Sources and a moved Data Plane's `stopped` barrier run only once a second principal
 //! approved them, as the Host's plans run (`permguard_host::api::plans`), by the same rules.
 //!
 //! | Step     | Who                    | What                                                       |
@@ -28,7 +28,7 @@ use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
 use super::{Authority, Refusal, not_found, rfc3339, unavailable};
-use crate::accounts::AccountsError;
+use crate::authority::ChangeError;
 use crate::state::{self, Item, Written};
 
 /// The table of the plans among the Authority Plane's state.
@@ -63,9 +63,9 @@ impl Item for HeldPlan {
         self.plan.plan_id.clone()
     }
 
-    /// A plan is the platform's: its owner's revision is no entry's or authority's.
-    fn owner(&self) -> String {
-        state::PLATFORM.to_owned()
+    /// The space's own state.
+    fn tenant(&self) -> Option<permguard_core::identifier::Tenant> {
+        None
     }
 
     fn terms(&self) -> Vec<String> {
@@ -92,7 +92,7 @@ pub struct PlanView {
     /// What an approver holds, the change's operation, on `resource`.
     pub approved_with: String,
     pub resource: String,
-    /// The key of what it changes: an authority's `<owner>/<id>`, a Data Plane's identifier.
+    /// The key of what it changes: a source's `<tenant>/<name>`, a Data Plane's identifier.
     pub target: String,
     /// The change asked, but its plan.
     pub request: serde_json::Value,
@@ -182,11 +182,11 @@ fn approved(operation_id: String, revision: u64) -> super::ManagementAnswer {
     }
 }
 
-fn state_failure(error: state::StateError) -> Failure<AccountsError> {
+fn state_failure(error: state::StateError) -> Failure<ChangeError> {
     match error {
-        state::StateError::Invalid(detail) => Failure::Refused(AccountsError::Invalid(detail)),
+        state::StateError::Invalid(detail) => Failure::Refused(ChangeError::Invalid(detail)),
         state::StateError::Unavailable(detail) => {
-            Failure::Indeterminate(AccountsError::Unavailable(detail))
+            Failure::Indeterminate(ChangeError::Unavailable(detail))
         }
     }
 }
@@ -385,16 +385,16 @@ impl Authority {
         held: &HeldPlan,
         by: &str,
         now: u64,
-    ) -> Result<(), Failure<AccountsError>> {
+    ) -> Result<(), Failure<ChangeError>> {
         let current = self
             .plans
             .get(&held.plan.plan_id)
             .map_err(state_failure)?
             .ok_or_else(|| {
-                Failure::Refused(AccountsError::NotFound("the plan is gone".to_owned()))
+                Failure::Refused(ChangeError::NotFound("the plan is gone".to_owned()))
             })?;
         if current.consumed {
-            return Err(Failure::Refused(AccountsError::Refused(ApiError::new(
+            return Err(Failure::Refused(ChangeError::Refused(ApiError::new(
                 ErrorClass::Conflict,
                 codes::host::PLAN_EXPIRED,
                 "this plan was run already",
@@ -471,12 +471,12 @@ impl Authority {
                         .get(plan_id)
                         .map_err(state_failure)?
                         .ok_or_else(|| {
-                            Failure::Refused(AccountsError::NotFound("the plan is gone".to_owned()))
+                            Failure::Refused(ChangeError::NotFound("the plan is gone".to_owned()))
                         })?;
                 judge(&current).map_err(|refusal| {
                     Failure::Refused(match refusal {
-                        Refusal::Api(error) => AccountsError::Refused(error),
-                        Refusal::Denied(denial) => AccountsError::Denied(denial),
+                        Refusal::Api(error) => ChangeError::Refused(error),
+                        Refusal::Denied(denial) => ChangeError::Denied(denial),
                     })
                 })?;
                 current.plan.approvals.push(PlanApproval {

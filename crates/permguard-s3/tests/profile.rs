@@ -107,7 +107,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse(&selector).expect("a selector"),
                 }],
-                authority: Some("platform/acme-ca".to_owned()),
+                identity_source: Some("administration/acme-ca".to_owned()),
                 anchor: Some("ab".repeat(32)),
                 certificate: Some("x5t".to_owned()),
                 key: Some("jkt".to_owned()),

@@ -2,25 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the trust fetcher read, stored (`req1-iam-community.md` The bundle: an endpoint or a fixed
-//! root, Lock): a change of the authorities, which takes the tokens' revision row exclusively,
-//! raises the authorities' revision, revokes what the new material revokes and publishes the
-//! authorities again, so every Plane gets the new roots. The network fetch ran before, never under
+//! root, Lock): a change of the Identity Sources, which takes the tokens' revision row
+//! exclusively, raises the sources' revision, revokes what the new material revokes and publishes
+//! the sources again, so every Plane gets the new roots. The network fetch ran before, never under
 //! the row.
 //!
 //! | Material | Never back (SEC-013)                                                                |
 //! | -------- | ----------------------------------------------------------------------------------- |
 //! | bundle   | a lower `spiffe_sequence` refused; the same one with other roots refused, the held bundle kept; the same bundle read again only refreshes it once half its `max_age` has passed |
-//! | CRL      | signed by an anchor of the authority; issued before the held one refused; another one issued at the same time refused; the same one read again changes nothing |
+//! | CRL      | a full CRL, never a delta or an indirect one; signed by an anchor when its issuer is one; issued before the held one refused; another one issued at the same time refused; the same one read again changes nothing |
 
 use permguard_core::idempotency::Idempotency;
-use permguard_host::operations::mutation::Applied;
+use permguard_host::operations::mutation::{Applied, Failure};
 
-use super::attestations::{pem_block, pem_of, state_failure};
-use super::{Authority, actions};
-use crate::accounts::AccountsError;
-use crate::authorities::{self, BUNDLE_MAX_AGE, Fetched, State, Trusted};
+use super::Authority;
+use super::ChangeError;
+use super::identity_sources::backend_failure;
 use crate::fetcher::{Due, Read};
-use crate::state::{Item, Written};
+use crate::identity_sources::settings::{
+    self, Material, SpiffeSettings, X509Settings, crl_pem, pem_of,
+};
+use crate::identity_sources::{DOMAIN, IdentitySource, SourceState, actions};
+use crate::ports::SourcesChange;
 use permguard_host::x509;
 
 /// What storing a fetch did.
@@ -30,20 +33,40 @@ pub enum Kept {
     Stored { revoked: u64 },
     /// What was read is what is held, and fresh enough.
     Unchanged,
-    /// The authority changed meanwhile, or is gone: what was read is of no use.
+    /// The source changed meanwhile, or is gone: what was read is of no use.
     Stale,
 }
 
-/// The material `held` keeps once `read` is taken at `now`, under `authority`; `None` when it
+/// Checks a CRL read for `source`: a full CRL, neither a delta nor an indirect one; one whose
+/// issuer is an anchor of the source signed by it. A CRL of an intermediate, which the source does
+/// not hold, is verified against that intermediate when a chain through it is presented.
+fn check_crl(source: &IdentitySource, der: &[u8]) -> Result<(), String> {
+    x509::check_full_crl(der)?;
+    let settings: X509Settings = settings::read(&source.settings)?;
+    for anchor in settings.anchor.der()? {
+        if x509::crl_names_issuer(der, &anchor) && x509::revoked_serials(der, &anchor).is_none() {
+            return Err(
+                "the CRL names an anchor of its source as its issuer, and is not signed by it"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The material `source` keeps once `read`, fetched from `url`, is taken at `now`; `None` when it
 /// changes nothing. Refused when it goes back, or changes at the same version.
-pub fn merged(authority: &Trusted, read: &Read, now: u64) -> Result<Option<Fetched>, String> {
-    let held = authority.fetched.clone();
+pub fn merged(
+    source: &IdentitySource,
+    url: &str,
+    read: &Read,
+    now: u64,
+) -> Result<Option<Material>, String> {
+    let mut material = Material::of(source)?;
     match read {
         Read::Bundle(bundle) => {
             let roots: Vec<String> = bundle.roots.iter().map(|der| pem_of(der)).collect();
-            if let Some(held) = &held
-                && let Some(sequence) = held.sequence
-            {
+            if let Some(sequence) = material.sequence {
                 if bundle.sequence < sequence {
                     return Err(format!(
                         "the bundle's spiffe_sequence {} is below the one held, {sequence}: a \
@@ -51,13 +74,7 @@ pub fn merged(authority: &Trusted, read: &Read, now: u64) -> Result<Option<Fetch
                         bundle.sequence
                     ));
                 }
-                let same_roots = held
-                    .roots
-                    .iter()
-                    .map(|pem| x509::pem_certificates(pem))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|roots| roots.concat())
-                    .is_ok_and(|held| held == bundle.roots);
+                let same_roots = material.roots_der().is_ok_and(|held| held == bundle.roots);
                 if bundle.sequence == sequence {
                     if !same_roots {
                         return Err(format!(
@@ -65,34 +82,28 @@ pub fn merged(authority: &Trusted, read: &Read, now: u64) -> Result<Option<Fetch
                              one is kept"
                         ));
                     }
-                    let max_age = authority
-                        .bundle()
-                        .and_then(|bundle| bundle.max_age)
-                        .unwrap_or(BUNDLE_MAX_AGE);
-                    if now.saturating_sub(held.at) < max_age / 2 {
+                    let held: SpiffeSettings = settings::read(&source.settings)?;
+                    let max_age = held
+                        .bundle
+                        .map(|bundle| bundle.max_age())
+                        .unwrap_or(settings::BUNDLE_MAX_AGE);
+                    let at = material.bundle_at.unwrap_or_default();
+                    if now.saturating_sub(at) < max_age / 2 {
                         return Ok(None);
                     }
                 }
             }
-            Ok(Some(Fetched {
-                at: now,
-                roots,
-                sequence: Some(bundle.sequence),
-                refresh_hint: bundle.refresh_hint,
-                crl: None,
-            }))
+            material.bundle_at = Some(now);
+            material.roots = roots;
+            material.sequence = Some(bundle.sequence);
+            material.refresh_hint = bundle.refresh_hint;
+            Ok(Some(material))
         }
         Read::Crl(der) => {
-            let anchors = authority.anchors_der()?;
-            if !anchors
-                .iter()
-                .any(|anchor| x509::revoked_serials(der, anchor).is_some())
-            {
-                return Err("the CRL is not signed by an anchor of its authority".to_owned());
-            }
+            check_crl(source, der)?;
             let (issued, _) =
                 x509::crl_times(der).ok_or_else(|| "the CRL's dates do not read".to_owned())?;
-            if let Some(held_pem) = held.as_ref().and_then(|held| held.crl.as_deref()) {
+            if let Some(held_pem) = material.crls.get(url) {
                 let held_der = x509::pem_crl(held_pem)?;
                 if held_der == *der {
                     return Ok(None);
@@ -112,104 +123,90 @@ pub fn merged(authority: &Trusted, read: &Read, now: u64) -> Result<Option<Fetch
                     ));
                 }
             }
-            Ok(Some(Fetched {
-                at: now,
-                roots: Vec::new(),
-                sequence: None,
-                refresh_hint: None,
-                crl: Some(crl_pem(der)),
-            }))
+            material.crls.insert(url.to_owned(), crl_pem(der));
+            Ok(Some(material))
         }
     }
 }
 
-/// A CRL's DER, as one PEM block.
-fn crl_pem(der: &[u8]) -> String {
-    pem_block("X509 CRL", der)
-}
-
 impl Authority {
-    /// The fetches of every `active` authority that reads its material from an address, as each
+    /// The fetches of every `active` source that reads its material from an address, as each
     /// stands now.
     pub fn fetch_due(&self) -> Result<Vec<Due>, String> {
-        let held = self.authorities.all().map_err(|error| error.to_string())?;
+        let held = self
+            .identity_sources
+            .all()
+            .map_err(|error| error.to_string())?;
         let mut due = Vec::new();
-        for authority in held
+        for source in held
             .iter()
-            .filter(|authority| authority.state == State::Active)
+            .filter(|source| source.state == SourceState::Active)
         {
-            if let Some(fetch) = Due::of(authority)? {
-                due.push(fetch);
-            }
+            due.extend(Due::of(source)?);
         }
         Ok(due)
     }
 
-    /// Stores `read`, what the fetcher read for `fetched_from`, the authority as it stood when the
-    /// fetch was planned: a change of the authorities, recorded as a security mutation with the
-    /// authority whole before and after, revoking what it revokes, the authorities published
-    /// again. Nothing is kept when the authority's source changed meanwhile.
-    pub fn keep_fetched(&self, fetched_from: &Trusted, read: Read) -> Result<Kept, String> {
+    /// Stores `read`, what the fetcher read from `url` for `fetched_from`, the source as it stood
+    /// when the fetch was planned: a change of the sources, recorded as a security mutation with
+    /// the source whole before and after, revoking what it revokes, the sources published again.
+    /// Nothing is kept when the source changed meanwhile.
+    pub fn keep_fetched(
+        &self,
+        fetched_from: &IdentitySource,
+        url: &str,
+        read: Read,
+    ) -> Result<Kept, String> {
         let now = self.now();
-        let key = fetched_from.key();
+        let reference = fetched_from.reference();
+        let key = reference.key();
         let principal = self.own.to_string();
-        let source = Due::of(fetched_from)?.map(|due| due.url);
         let (kept, _) = self
             .transact(
                 &principal,
-                authorities::DOMAIN,
-                "authority.attestations.fetch",
-                actions::AUTHORITY_FETCHED,
+                DOMAIN,
+                "authority.identity-sources.fetch",
+                actions::FETCHED,
                 &Idempotency::default(),
-                &(&key, now),
+                &(&key, url, now),
                 &key,
                 || Ok(()),
                 |applying| {
-                    let held = self.authorities.all().map_err(state_failure)?;
-                    let unchanged = || {
+                    let held = self.identity_sources.all().map_err(backend_failure)?;
+                    let unchanged = |value: Kept| {
                         Ok(Applied {
-                            revision: self.authorities.revision().map_err(state_failure)?,
+                            revision: self.identity_sources.revision().map_err(backend_failure)?,
                             target: Some(key.clone()),
-                            value: Kept::Stale,
+                            value,
                         })
                     };
-                    let Some(before) = held.iter().find(|held| held.key() == key).cloned() else {
-                        return unchanged();
-                    };
-                    let current = Due::of(&before)
-                        .map_err(|why| {
-                            permguard_host::operations::mutation::Failure::Refused(
-                                AccountsError::Invalid(why),
-                            )
-                        })?
-                        .map(|due| due.url);
-                    if before.state != State::Active
-                        || current != source
-                        || before.spiffe != fetched_from.spiffe
-                        || before.anchors != fetched_from.anchors
-                    {
-                        return unchanged();
-                    }
-                    let Some(material) = merged(&before, &read, now).map_err(|why| {
-                        permguard_host::operations::mutation::Failure::Refused(
-                            AccountsError::Conflict(why),
-                        )
-                    })?
+                    let Some(before) = held
+                        .iter()
+                        .find(|held| held.reference() == reference)
+                        .cloned()
                     else {
-                        return Ok(Applied {
-                            revision: self.authorities.revision().map_err(state_failure)?,
-                            target: Some(key.clone()),
-                            value: Kept::Unchanged,
-                        });
+                        return unchanged(Kept::Stale);
                     };
-                    let after = Trusted {
-                        fetched: Some(material),
+                    if before.state != SourceState::Active
+                        || before.settings != fetched_from.settings
+                    {
+                        return unchanged(Kept::Stale);
+                    }
+                    let Some(material) = merged(&before, url, &read, now)
+                        .map_err(|why| Failure::Refused(ChangeError::Conflict(why)))?
+                    else {
+                        return unchanged(Kept::Unchanged);
+                    };
+                    let after = IdentitySource {
+                        material: material
+                            .kept()
+                            .map_err(|why| Failure::Refused(ChangeError::Invalid(why)))?,
                         ..before.clone()
                     };
-                    let all: Vec<Trusted> = held
+                    let all: Vec<IdentitySource> = held
                         .iter()
                         .map(|held| {
-                            if held.key() == key {
+                            if held.reference() == reference {
                                 after.clone()
                             } else {
                                 held.clone()
@@ -217,7 +214,7 @@ impl Authority {
                         })
                         .collect();
                     let denied = self.crl_denials(&all, now)?;
-                    self.record_authorities(
+                    self.record_sources(
                         applying,
                         &principal,
                         &[(Some(&before), &after)],
@@ -226,17 +223,20 @@ impl Authority {
                     )?;
                     self.deny_keys(applying, &denied, &principal, now)?;
                     let revision = self
-                        .authorities
+                        .identity_sources
                         .change(
                             Some(applying),
-                            vec![Written::put(after.clone())],
+                            SourcesChange {
+                                written: vec![after.clone()],
+                                removed: Vec::new(),
+                            },
                             &principal,
                             now,
                         )
-                        .map_err(state_failure)?;
-                    let revoked = self.revoke_moved(&all, &principal, now)?;
+                        .map_err(backend_failure)?;
+                    let revoked = self.revoke_standing(&all, &principal, now)?;
                     Ok(Applied {
-                        revision: revision.revision,
+                        revision,
                         target: Some(key.clone()),
                         value: Kept::Stored {
                             revoked: revoked.count,
@@ -250,11 +250,11 @@ impl Authority {
             tracing::info!(
                 event.name = "authority.material_fetched",
                 component = crate::COMPONENT,
-                authority = %key,
+                identity_source = %key,
                 tokens_revoked = revoked,
-                "the trust material an authority's endpoint serves is read and published"
+                "the trust material a source's address serves is read and published"
             );
-            self.follow_authorities();
+            self.follow_identity_sources();
         }
         Ok(kept)
     }

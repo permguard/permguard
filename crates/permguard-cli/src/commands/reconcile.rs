@@ -1357,11 +1357,18 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
             let stores = (opened.space)(plane).map_err(Failure::unavailable)?;
             Ok(Stores::Authority(
                 permguard_authority_plane::replay::State {
-                    rights: stores.rights,
+                    identities: Arc::new(
+                        permguard_authority_plane::identities::local::LocalDirectory::new(
+                            stores.identities,
+                        ),
+                    ),
                     moves: stores.moves,
-                    authorities: stores.authorities,
+                    identity_sources: std::sync::Arc::new(
+                        permguard_authority_plane::identity_sources::local::LocalSources::new(
+                            stores.identity_sources,
+                        ),
+                    ),
                     revocations: stores.revocations,
-                    accounts: stores.accounts,
                     successions: stores.successions,
                 },
             ))
@@ -1386,8 +1393,8 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
     }
 }
 
-/// The Authority Plane's state in its space on the volume, opened as `authority rights
-/// bootstrap` opens it.
+/// The Authority Plane's state in its space on the volume, opened as `authority bootstrap` opens
+/// it.
 fn authority_state(
     held: &Volume,
     space: &Space,
@@ -1395,6 +1402,15 @@ fn authority_state(
     use permguard_authority_plane::state::files::FileTable;
     use permguard_host::storage::Dir;
 
+    // A store of another layout is never read, offline as at a start (SEC-055).
+    let manifest = permguard_host::storage::layout::Layout::open(
+        held,
+        permguard_authority_plane::layout::SUBSYSTEM,
+    )
+    .and_then(|layout| layout.manifest())
+    .map_err(|error| Failure::unavailable(format!("{}: {error}", held.root().display())))?;
+    permguard_authority_plane::layout::judge(manifest.map(|manifest| manifest.version), true)
+        .map_err(|refused| Failure::usage(refused.to_string()))?;
     let dir = held
         .root()
         .join(space.directory())
@@ -1406,26 +1422,35 @@ fn authority_state(
         Failure::unavailable(format!("opening the {what}: {error}"))
     };
     Ok(permguard_authority_plane::replay::State {
-        accounts: permguard_authority_plane::accounts::files::FileAccounts::open(&dir, options)
-            .map_err(|error| opened("accounts", &error))?
-            .0,
-        rights: FileTable::open(&dir, permguard_authority_plane::rights::DIRECTORY, options)
-            .map_err(|error| opened("rights", &error))?
-            .0,
+        identities: Arc::new(
+            permguard_authority_plane::identities::local::LocalDirectory::new(
+                FileTable::of_tenants(
+                    &dir,
+                    permguard_authority_plane::identities::DIRECTORY,
+                    options,
+                )
+                .map_err(|error| opened("identities", &error))?
+                .0,
+            ),
+        ),
         moves: FileTable::open(
             &dir,
-            permguard_authority_plane::rights::MOVES_DIRECTORY,
+            permguard_authority_plane::identities::MOVES_DIRECTORY,
             options,
         )
         .map_err(|error| opened("moves", &error))?
         .0,
-        authorities: FileTable::open(
-            &dir,
-            permguard_authority_plane::authorities::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("authorities", &error))?
-        .0,
+        identity_sources: std::sync::Arc::new(
+            permguard_authority_plane::identity_sources::local::LocalSources::new(
+                FileTable::of_tenants(
+                    &dir,
+                    permguard_authority_plane::identity_sources::STORE,
+                    options,
+                )
+                .map_err(|error| opened("Identity Sources", &error))?
+                .0,
+            ),
+        ),
         revocations: FileTable::open(
             &dir,
             permguard_authority_plane::revocations::DIRECTORY,

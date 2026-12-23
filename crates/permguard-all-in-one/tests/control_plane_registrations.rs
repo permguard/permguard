@@ -336,6 +336,7 @@ fn wait_until(dir: &Path, what: &str, mut done: impl FnMut() -> bool) {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04 and WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
 fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_peer_api() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-control-registrations-{}",

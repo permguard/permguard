@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::routing::get;
-use permguard_authority_contract::published::PublishedAuthority;
+use permguard_authority_contract::published::PublishedIdentitySource;
 use permguard_client::v1 as proto;
 use permguard_client::v1::git_like_store_server::{GitLikeStore, GitLikeStoreServer};
 use permguard_core::TlsSettings;
@@ -138,17 +138,17 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
     let published = authority.authorities(
         1,
         permguard_core::time::unix_now(),
-        vec![PublishedAuthority {
-            owner: "platform".to_owned(),
-            id: "local".to_owned(),
+        vec![PublishedIdentitySource {
+            tenant: "administration".to_owned(),
+            name: "local".to_owned(),
+            kind: "x509".to_owned(),
             state: "active".to_owned(),
-            format: "x509".to_owned(),
             anchors: vec![ca.pem()],
-            crl: None,
-            prefixes: vec!["permguard://localhost/global/local/".to_owned()],
+            crls: Vec::new(),
             trust_domain: None,
             bundle: None,
             map: Vec::new(),
+            identities: vec!["permguard://localhost/global/local/".to_owned()],
         }],
     );
     let keys = authority.key_set().to_string();
@@ -161,7 +161,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
             }),
         )
         .route(
-            "/authority/v1/authorities",
+            "/authority/v1/identity-sources",
             get(move || {
                 let published = published.clone();
                 async move { published }
@@ -821,7 +821,7 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
         assert!(
             log[last_contact..]
                 .iter()
-                .any(|received| received.path == "/authority/v1/authorities"),
+                .any(|received| received.path == "/authority/v1/identity-sources"),
             "{scheme}: the proof is checked before the token is asked: {log:?}"
         );
     }

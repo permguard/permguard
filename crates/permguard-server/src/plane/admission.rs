@@ -286,9 +286,30 @@ mod tests {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            36 * 2,
-            "36 routes, each with its gRPC twin"
+            38 + 36,
+            "38 routes, 36 with their gRPC twin: creating and deleting an Identity Source are \
+             REST's alone"
         );
+        // The Identity Sources' methods are served over gRPC, so each is admitted there too: a
+        // method the table does not name passes the layer untouched.
+        for rpc in [
+            "ListAuthorities",
+            "GetAuthority",
+            "SetAuthority",
+            "DisableAuthority",
+            "EnableAuthority",
+            "RetireAuthority",
+            "ExportAuthorities",
+            "ApplyAuthorities",
+        ] {
+            let path = format!("/permguard.authority.v1.AttestationService/{rpc}");
+            assert!(
+                authority
+                    .iter()
+                    .any(|route| route.method.is_none() && route.path == path),
+                "{path} is served, so it is admitted"
+            );
+        }
         let create = authority
             .iter()
             .find(|route| {
@@ -302,8 +323,8 @@ mod tests {
             && route.path == "/permguard.authority.v1.ServiceAccountService/CreateServiceAccount"));
         let disable = authority
             .iter()
-            .find(|route| route.path == "/authority/v1/attestations/{id}:disable")
-            .expect("an action on an authority");
+            .find(|route| route.path == "/authority/v1/attestations/{name}:disable")
+            .expect("an action on an Identity Source");
         assert_eq!(disable.requires, Requirement::of("identity-sources.write"));
         assert_eq!(disable.scopes, vec![Resource::plane("authority")]);
         let host = routes_of("host");

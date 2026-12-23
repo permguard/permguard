@@ -261,7 +261,7 @@ fn refused_text(refused: &Refused) -> String {
 }
 
 /// `req1-iam-community.md` Federation, the `https_spiffe` profile: the endpoint is trusted by an
-/// SVID of its trust domain, the SPIFFE ID the authority names, under the bundle held; another
+/// SVID of its trust domain, the SPIFFE ID the source names, under the bundle held; another
 /// SPIFFE ID, or an SVID the bundle does not root, ends the handshake.
 #[tokio::test]
 async fn an_https_spiffe_endpoint_is_trusted_by_its_svid_only() {
@@ -311,13 +311,11 @@ async fn an_https_spiffe_endpoint_is_trusted_by_its_svid_only() {
 }
 
 /// SEC-034, the network's side: an endpoint that fails fails its own fetch only; another
-/// authority's endpoint, read beside it, answers its bundle.
+/// source's endpoint, read beside it, answers its bundle.
 #[tokio::test]
 async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
-    use permguard_authority_plane::authorities::{
-        BundleEndpoint, Profile, SPIFFE, Spiffe, State, Trusted,
-    };
     use permguard_authority_plane::fetcher::{Due, Read};
+    use permguard_authority_plane::identity_sources::{IdentitySource, SPIFFE, SourceState};
 
     let ca = Ca::new("public CA", None);
     let (certificate, key) = web_certificate(&ca);
@@ -325,32 +323,30 @@ async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
     let (failing, _) = serve(certificate.clone(), &key, Answer::Status(500)).await;
     let (serving, _) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
     let fetcher = HttpFetch::new(loopback(), web_roots(&ca));
-    let authority = |id: &str, address: SocketAddr| Trusted {
-        owner: permguard_authority_plane::state::PLATFORM.to_owned(),
-        id: id.to_owned(),
-        state: State::Active,
-        format: SPIFFE.to_owned(),
-        anchors: Vec::new(),
-        crl: None,
-        prefixes: Vec::new(),
-        spiffe: Some(Spiffe {
-            trust_domain: format!("{id}.example"),
-            bundle: Some(BundleEndpoint {
-                url: format!("https://{address}/bundle"),
-                profile: Profile::HttpsWeb,
-                endpoint_spiffe_id: None,
-                max_age: None,
-            }),
-            map: Vec::new(),
-        }),
-        fetched: None,
+    let source = |name: &str, address: SocketAddr| {
+        let serde_json::Value::Object(settings) = serde_json::json!({
+            "trust_domain": format!("{name}.example"),
+            "bundle": { "url": format!("https://{address}/bundle") },
+            "map": [],
+        }) else {
+            unreachable!("an object")
+        };
+        IdentitySource {
+            tenant: permguard_core::identifier::Tenant::Administration,
+            name: name.to_owned(),
+            kind: SPIFFE.to_owned(),
+            state: SourceState::Active,
+            settings,
+            material: None,
+        }
     };
-    let broken = Due::of(&authority("broken", failing))
-        .expect("a fetch")
-        .expect("an endpoint");
-    let working = Due::of(&authority("working", serving))
-        .expect("a fetch")
-        .expect("an endpoint");
+    let one = |source: IdentitySource| {
+        let mut due = Due::of(&source).expect("its fetches");
+        assert_eq!(due.len(), 1, "one endpoint");
+        due.remove(0)
+    };
+    let broken = one(source("broken", failing));
+    let working = one(source("working", serving));
     let (broken, working) = tokio::join!(broken.read(&fetcher), working.read(&fetcher));
     let refused = broken.expect_err("its endpoint fails");
     assert!(refused.to_string().contains("500"), "{refused}");

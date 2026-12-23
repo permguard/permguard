@@ -21,7 +21,10 @@
         "profile": {
           "description": "How the endpoint is trusted: by a public TLS certificate, or by the endpoint's SPIFFE ID.",
           "type": "string",
-          "enum": ["https_web", "https_spiffe"],
+          "enum": [
+            "https_web",
+            "https_spiffe"
+          ],
           "default": "https_web"
         },
         "endpoint_spiffe_id": {
@@ -39,7 +42,9 @@
           "minimum": 1
         }
       },
-      "required": ["url"],
+      "required": [
+        "url"
+      ],
       "additionalProperties": false
     },
     "anchor": {
@@ -52,11 +57,13 @@
           "minLength": 1
         }
       },
-      "required": ["pem"],
+      "required": [
+        "pem"
+      ],
       "additionalProperties": false
     },
     "map": {
-      "description": "The rules that map each SPIFFE ID to its identifier.",
+      "description": "The rules that map each SPIFFE ID to its Permguard ID: exactly one maps it.",
       "type": "array",
       "items": {
         "type": "object",
@@ -66,21 +73,45 @@
             "type": "string"
           },
           "permguard": {
-            "description": "The identifier it gives, the names of `spiffe` as whole segments.",
+            "description": "The Permguard ID it gives, the names of `spiffe` as whole segments.",
             "type": "string"
           }
         },
-        "required": ["spiffe", "permguard"],
+        "required": [
+          "spiffe",
+          "permguard"
+        ],
         "additionalProperties": false
       },
       "minItems": 1,
       "maxItems": 64
     }
   },
-  "required": ["trust_domain", "map"],
+  "required": [
+    "trust_domain",
+    "map"
+  ],
   "oneOf": [
-    { "required": ["bundle"], "not": { "required": ["anchor"] } },
-    { "required": ["anchor"], "not": { "required": ["bundle"] } }
+    {
+      "required": [
+        "bundle"
+      ],
+      "not": {
+        "required": [
+          "anchor"
+        ]
+      }
+    },
+    {
+      "required": [
+        "anchor"
+      ],
+      "not": {
+        "required": [
+          "bundle"
+        ]
+      }
+    }
   ],
   "additionalProperties": false
 }

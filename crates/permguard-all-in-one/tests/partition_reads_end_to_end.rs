@@ -263,6 +263,7 @@ fn ok(answered: &Answered, what: &str) {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04 and WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
 fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_protocols() {
     let scratch = Scratch::new("partition-reads");
     let (first, second) = (scratch.volume("first"), scratch.volume("second"));

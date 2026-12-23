@@ -20,7 +20,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use permguard_authority_contract::published::PublishedAuthority;
+use permguard_authority_contract::published::PublishedIdentitySource;
 use permguard_core::identifier::{Identifier, Prefix};
 use permguard_core::tls::ServerTrust;
 
@@ -144,13 +144,13 @@ pub fn verify_peer(
             "no published authorities in force are held: no new peer connection is accepted"
                 .to_owned()
         })?;
-    let authority = longest(&document.authorities.authorities, expected).ok_or_else(|| {
+    let authority = longest(&document.authorities.identity_sources, expected).ok_or_else(|| {
         format!("no authority the Authority Plane publishes attests `{expected}`")
     })?;
-    if authority.state != "active" || !matches!(authority.format.as_str(), "x509" | "spiffe") {
+    if authority.state != "active" || !matches!(authority.kind.as_str(), "x509" | "spiffe") {
         return Err(format!(
-            "`{expected}` is attested by the {} `{}` authority `{}` of {}, which attests nothing",
-            authority.state, authority.format, authority.id, authority.owner
+            "`{expected}` is proved by the {} `{}` source `{}` of {}, which proves nothing",
+            authority.state, authority.kind, authority.name, authority.tenant
         ));
     }
     let anchors = authority
@@ -159,19 +159,30 @@ pub fn verify_peer(
         .map(|pem| x509::pem_certificates(pem))
         .collect::<Result<Vec<_>, _>>()?
         .concat();
-    if authority.format == "spiffe" {
+    if authority.kind == "spiffe" {
         return verify_svid_peer(authority, &anchors, chain, expected, now);
     }
-    let crl = authority
-        .crl
-        .as_ref()
-        .and_then(|crl| crl.pem.as_deref())
-        .map(x509::pem_crl)
-        .transpose()?;
-    let proved = x509::verify_server(chain, &anchors, crl.as_deref(), now).map_err(|refused| {
+    let crls = authority
+        .crls
+        .iter()
+        .map(|crl| {
+            crl.pem.as_deref().map(x509::pem_crl).unwrap_or_else(|| {
+                Err(format!(
+                    "a CRL of the source `{}` of {} is not read yet",
+                    authority.name, authority.tenant
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let verified = if crls.is_empty() {
+        x509::verify_server(chain, &anchors, None, now)
+    } else {
+        x509::verify_server_crls(chain, &anchors, &crls, now)
+    };
+    let proved = verified.map_err(|refused| {
         format!(
-            "it does not chain to the authority `{}` of {}: {refused}",
-            authority.id, authority.owner
+            "it does not chain to the source `{}` of {}: {refused}",
+            authority.name, authority.tenant
         )
     })?;
     proves(proved, expected)
@@ -182,13 +193,13 @@ pub fn verify_peer(
 /// chain to one of its roots, the SPIFFE ID of its trust domain, and the one rule that maps it
 /// giving `expected`.
 fn verify_svid_peer(
-    authority: &PublishedAuthority,
+    authority: &PublishedIdentitySource,
     roots: &[Vec<u8>],
     chain: &[Vec<u8>],
     expected: &Identifier,
     now: u64,
 ) -> Result<x509::Proved, String> {
-    let named = || format!("the authority `{}` of {}", authority.id, authority.owner);
+    let named = || format!("the source `{}` of {}", authority.name, authority.tenant);
     if let Some(bundle) = &authority.bundle
         && bundle.fresh_until.is_none_or(|until| now >= until)
     {
@@ -206,7 +217,7 @@ fn verify_svid_peer(
             named()
         ));
     }
-    let mapped = crate::spiffe::map(&authority.map, &svid.spiffe_id)?;
+    let mapped = crate::rules::map_spiffe(&authority.map, &svid.spiffe_id)?;
     if mapped != *expected {
         return Err(format!(
             "its SPIFFE ID `{}` maps to `{mapped}`, not `{expected}`",
@@ -228,12 +239,12 @@ pub fn mapped_identifier(
     kind: permguard_core::identifier::Kind,
     now: u64,
 ) -> Result<Identifier, String> {
-    let authorities = &document.authorities.authorities;
+    let authorities = &document.authorities.identity_sources;
     let mut mapped = Vec::new();
     let mut last = "no authority of its trust domain is published".to_owned();
     for authority in authorities.iter().filter(|authority| {
         authority.state == "active"
-            && authority.format == "spiffe"
+            && authority.kind == "spiffe"
             && authority.trust_domain.is_some()
     }) {
         if authority
@@ -257,7 +268,7 @@ pub fn mapped_identifier(
         if Some(svid.spiffe_id.trust_domain()) != authority.trust_domain.as_deref() {
             continue;
         }
-        let identifier = match crate::spiffe::map(&authority.map, &svid.spiffe_id) {
+        let identifier = match crate::rules::map_spiffe(&authority.map, &svid.spiffe_id) {
             Ok(identifier) => identifier,
             Err(why) => {
                 last = why;
@@ -272,7 +283,7 @@ pub fn mapped_identifier(
             continue;
         }
         let longest = longest(authorities, &identifier)
-            .is_some_and(|by| by.owner == authority.owner && by.id == authority.id);
+            .is_some_and(|by| by.tenant == authority.tenant && by.name == authority.name);
         if !longest {
             last = format!(
                 "`{identifier}` is not under the longest prefix of the authority that maps it"
@@ -291,14 +302,14 @@ pub fn mapped_identifier(
 /// The one authority whose prefix is the longest that covers `identifier`: a prefix without a
 /// trailing `/` is one identifier, with it everything below it, segment by segment.
 fn longest<'a>(
-    authorities: &'a [PublishedAuthority],
+    authorities: &'a [PublishedIdentitySource],
     identifier: &Identifier,
-) -> Option<&'a PublishedAuthority> {
+) -> Option<&'a PublishedIdentitySource> {
     authorities
         .iter()
         .filter_map(|authority| {
             authority
-                .prefixes
+                .identities
                 .iter()
                 .filter_map(|prefix| depth_covering(prefix, identifier))
                 .max()
@@ -351,22 +362,22 @@ mod tests {
         permguard_core::time::unix_now()
     }
 
-    fn authority(id: &str, state: &str, ca: &Ca, prefixes: &[&str]) -> PublishedAuthority {
-        PublishedAuthority {
-            owner: "platform".to_owned(),
-            id: id.to_owned(),
+    fn authority(id: &str, state: &str, ca: &Ca, prefixes: &[&str]) -> PublishedIdentitySource {
+        PublishedIdentitySource {
+            tenant: "administration".to_owned(),
+            name: id.to_owned(),
+            kind: "x509".to_owned(),
             state: state.to_owned(),
-            format: "x509".to_owned(),
             anchors: vec![ca.pem()],
-            crl: None,
-            prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+            crls: Vec::new(),
             trust_domain: None,
             bundle: None,
             map: Vec::new(),
+            identities: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
         }
     }
 
-    fn document(authorities: Vec<PublishedAuthority>, issued_at: u64) -> PublishedDocument {
+    fn document(authorities: Vec<PublishedIdentitySource>, issued_at: u64) -> PublishedDocument {
         PublishedDocument {
             authorities: published::document(&id(AUTHORITY_PLANE), 1, issued_at, authorities)
                 .expect("a document"),
@@ -513,10 +524,10 @@ mod tests {
             .is_err()
         );
         let mut revoking = authority("acme-ca", "active", &region, &prefixes);
-        revoking.crl = Some(PublishedCrl {
+        revoking.crls = vec![PublishedCrl {
             url: None,
             pem: Some(region.crl_pem(&[&billing])),
-        });
+        }];
         let revoked = document(vec![revoking], now());
         assert!(
             verify_peer(Some(&revoked), &[billing], &id(CONTROL_PLANE), now())
@@ -534,8 +545,8 @@ mod tests {
         let spire = Ca::new("acme SPIRE", None);
         let (svid, _) =
             spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
-        let spiffe = |fresh_until: u64| PublishedAuthority {
-            format: "spiffe".to_owned(),
+        let spiffe = |fresh_until: u64| PublishedIdentitySource {
+            kind: "spiffe".to_owned(),
             trust_domain: Some("acme.com".to_owned()),
             bundle: Some(PublishedBundle {
                 url: "https://spire.acme.com:8443".to_owned(),
@@ -543,7 +554,9 @@ mod tests {
                 fresh_until: Some(fresh_until),
             }),
             map: vec![MapRule {
-                spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
+                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                uri: None,
+                dns: None,
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],
             ..authority("acme-spire", "active", &spire, &[CONTROL_PLANE])
@@ -591,8 +604,8 @@ mod tests {
         let spire = Ca::new("acme SPIRE", None);
         let (svid, _) =
             spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
-        let spiffe = |id: &str, prefixes: &[&str], fresh_until: u64| PublishedAuthority {
-            format: "spiffe".to_owned(),
+        let spiffe = |id: &str, prefixes: &[&str], fresh_until: u64| PublishedIdentitySource {
+            kind: "spiffe".to_owned(),
             trust_domain: Some("acme.com".to_owned()),
             bundle: Some(PublishedBundle {
                 url: "https://spire.acme.com:8443".to_owned(),
@@ -600,7 +613,9 @@ mod tests {
                 fresh_until: Some(fresh_until),
             }),
             map: vec![MapRule {
-                spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
+                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                uri: None,
+                dns: None,
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],
             ..authority(id, "active", &spire, prefixes)

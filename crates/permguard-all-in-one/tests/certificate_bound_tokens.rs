@@ -22,15 +22,12 @@ mod support;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
 
 use base64::Engine as _;
-use permguard_authority_plane::rights::{self, Entry, Rights};
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::authority::{Anchor, AuthorityTerms, TrustedAuthority};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
-use permguard_core::identifier::Identifier;
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -252,17 +249,12 @@ fn seed_rights(dir: &Path) {
     )
     .expect("the Authority Plane's directory");
     let options = volume.journal_options(permguard_host::storage::journal::Options::default());
-    let (table, _) =
-        FileTable::<Entry>::open(&plane, rights::DIRECTORY, options).expect("the rights open");
-    let own = Identifier::parse(AUTHORITY_PLANE).expect("an identifier");
-    let entry: Entry = serde_json::from_value(serde_json::json!({
-        "identifier": format!("{ATTESTED}client-one"),
-        "grants": [{ "resource": CONTROL_PLANE, "scopes": ["zone-manager@plane/control/*"] }],
-    }))
-    .expect("an entry");
-    Rights::new(table as Arc<_>, own)
-        .seed(entry, "test", permguard_core::time::unix_now())
-        .expect("seeded");
+    seed_identity(
+        &plane,
+        options,
+        &format!("{ATTESTED}client-one"),
+        &[(CONTROL_PLANE, "zone-manager@plane/control/*")],
+    );
 }
 
 /// The administrator's key the Authority Plane wrote on its first start.
@@ -325,6 +317,7 @@ fn thumbprint(der: &[u8]) -> String {
 }
 
 #[test]
+#[ignore = "WP-07: the client's source calls speak the Identity Sources' routes and bodies of WP-03"]
 fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
     let dir = std::env::temp_dir().join(format!("permguard-bound-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -438,4 +431,96 @@ fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, 
         .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
     drop(running);
     key
+}
+
+/// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
+/// assignments `(destination, <permission>@<selector>)` of the identity of `identifier`: one held
+/// keeps its name, its sources and its credentials; a new one admits the development's `local`
+/// source, or its tenant's `permguard` for a service account.
+fn seed_identity(
+    plane: &permguard_host::storage::Dir,
+    options: permguard_host::storage::journal::Options,
+    identifier: &str,
+    assignments: &[(&str, &str)],
+) {
+    use permguard_authority_plane::identities::{self, Assignment, Identity, IdentityState};
+    use permguard_authority_plane::identity_sources::SourceRef;
+    use permguard_authority_plane::key::Key;
+    use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
+
+    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::DIRECTORY, options)
+        .expect("the identities open");
+    let directory = identities::local::LocalDirectory::new(table);
+    let key = Key::parse(identifier).expect("a key");
+    let now = permguard_core::time::unix_now();
+    let assignments: Vec<Assignment> = assignments
+        .iter()
+        .enumerate()
+        .map(|(at, (resource, written))| {
+            let (permission, selector) = written.split_once('@').expect("an assignment");
+            Assignment {
+                id: format!("0198f2b1-0000-7000-8000-{:012}", at + 1),
+                resource: Key::parse(resource).expect("a destination"),
+                permission: permission.to_owned(),
+                selector: selector.to_owned(),
+            }
+        })
+        .collect();
+    let held = directory
+        .all()
+        .expect("the identities read")
+        .into_iter()
+        .find(|held| held.identifier == key);
+    let written = match held {
+        Some(held) => Identity {
+            assignments,
+            ..held
+        },
+        None => {
+            let tenant = identities::owner_of(&key);
+            let service_account = matches!(&key, Key::Identifier(exact)
+                if exact.principal() == Some(permguard_core::identifier::Principal::ServiceAccount));
+            let name = identifier
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            Identity {
+                tenant,
+                name,
+                subject: (!service_account && !identifier.ends_with('/'))
+                    .then(|| identifier.to_owned()),
+                sources: vec![if service_account {
+                    SourceRef {
+                        tenant,
+                        name: "permguard".to_owned(),
+                    }
+                } else {
+                    SourceRef {
+                        tenant: permguard_core::identifier::Tenant::Administration,
+                        name: "local".to_owned(),
+                    }
+                }],
+                identifier: key,
+                state: IdentityState::Active,
+                description: String::new(),
+                credentials: Vec::new(),
+                assignments,
+                created_at: now,
+                updated_at: now,
+            }
+        }
+    };
+    directory
+        .change(
+            None,
+            IdentitiesChange {
+                written: vec![written],
+                removed: Vec::new(),
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
 }

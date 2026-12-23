@@ -97,7 +97,7 @@ pub const HOST_OPERATIONS: RingId = RingId("host.operations");
 /// The Authority Plane's ring: access tokens and status list tokens, which only the Authority
 /// Plane signs; no other Plane declares a signer on it.
 pub const AUTHORITY_TOKENS: RingId = RingId("authority.tokens");
-/// The Authority Plane's `trust` ring: the authorities it publishes, with their prefixes, which
+/// The Authority Plane's `trust` ring: the Identity Sources it publishes, with their rules, which
 /// only the Authority Plane signs, and never with `authority.tokens` (`req1-iam-community.md` Who
 /// the server is).
 pub const AUTHORITY_TRUST: RingId = RingId("authority.trust");
@@ -235,6 +235,7 @@ pub struct Declaration {
     coordinates_registrations: bool,
     feeds_trust: bool,
     presented: Vec<RingId>,
+    layouts: Vec<(&'static str, u16)>,
 }
 
 impl Declaration {
@@ -432,6 +433,16 @@ impl Declaration {
         self
     }
 
+    /// Declares that this Plane lays its state out on a volume as `subsystem`, at `version`, under
+    /// `host/layout/<subsystem>/MANIFEST`: the start serves a volume laying it out at that version
+    /// alone (`req1-iam-community.md` Files on the volume).
+    pub fn lays_out(mut self, subsystem: &'static str, version: u16) -> Self {
+        if !self.layouts.iter().any(|(known, _)| *known == subsystem) {
+            self.layouts.push((subsystem, version));
+        }
+        self
+    }
+
     /// Declares a resource scope schema this Plane owns.
     pub fn owns_scope_schema(mut self, schema: impl Into<String>) -> Self {
         self.scope_schemas.push(schema.into());
@@ -468,6 +479,12 @@ impl Declaration {
     /// public grants against them, and hands them to the Authority Plane beside it.
     pub fn own_operations(&self) -> &[permguard_core::authz::operations::PlaneOperation] {
         &self.operations
+    }
+
+    /// The layouts this Plane lays out on a volume, each with the one version it reads: what the
+    /// start checks every manifest of the volume against, beside the Host's own.
+    pub fn own_layouts(&self) -> &[(&'static str, u16)] {
+        &self.layouts
     }
 }
 
@@ -1972,6 +1989,18 @@ impl Registration {
         ))
     }
 
+    /// The layout of `subsystem` on the volume this process claimed,
+    /// `host/layout/<subsystem>/MANIFEST`: `None` when the Host composes no volume.
+    pub fn layout(
+        &self,
+        subsystem: &str,
+    ) -> Result<Option<crate::storage::layout::Layout>, crate::storage::StorageError> {
+        let Some((root, _)) = &self.volume else {
+            return Ok(None);
+        };
+        crate::storage::layout::Layout::at(root, subsystem).map(Some)
+    }
+
     /// This Plane's own state in its space, `spaces/<plane_id>/data/`, created on first use, and
     /// the options its journals open with: `None` when the Host composes no volume.
     pub fn state_dir(
@@ -2616,12 +2645,12 @@ impl Artifact for StatusListTokenV1 {
     const TIME_SENSITIVE: bool = true;
 }
 
-/// The authorities the Authority Plane publishes: `authorities+jwt`, one document signed with
-/// its `trust` key set alone (`req1-iam-community.md` Who the server is).
-pub struct AuthoritiesV1;
+/// The Identity Sources the Authority Plane publishes: `identity-sources+jwt`, one document signed
+/// with its `trust` key set alone (`req1-iam-community.md` Who the server is).
+pub struct IdentitySourcesV1;
 
-impl Artifact for AuthoritiesV1 {
-    const TYPE: &'static str = permguard_core::domains::jwt::AUTHORITIES;
+impl Artifact for IdentitySourcesV1 {
+    const TYPE: &'static str = permguard_core::domains::jwt::IDENTITY_SOURCES;
     const RING: RingId = AUTHORITY_TRUST;
     /// `issued_at` orders two documents of one revision and `expires_at` bounds its use.
     const TIME_SENSITIVE: bool = true;
@@ -2629,10 +2658,10 @@ impl Artifact for AuthoritiesV1 {
 
 impl sealed::Sealed for AccessTokenV1 {}
 impl sealed::Sealed for StatusListTokenV1 {}
-impl sealed::Sealed for AuthoritiesV1 {}
+impl sealed::Sealed for IdentitySourcesV1 {}
 
-/// The published authorities' header is the JCS `{"alg","kid","typ"}`.
-impl JwsArtifact for AuthoritiesV1 {
+/// The published Identity Sources' header is the JCS `{"alg","kid","typ"}`.
+impl JwsArtifact for IdentitySourcesV1 {
     const ALGORITHM: &'static str = "EdDSA";
     const DECLARES_TYPE: bool = true;
     const CANONICAL_HEADER: bool = true;
@@ -4546,7 +4575,7 @@ mod tests {
             framing::<DecisionResponseV1>(),
             framing::<AccessTokenV1>(),
             framing::<StatusListTokenV1>(),
-            framing::<AuthoritiesV1>(),
+            framing::<IdentitySourcesV1>(),
         ] {
             assert_eq!(canonical.algorithm, "EdDSA");
             assert!(matches!(canonical.header, Header::Canonical(_)));

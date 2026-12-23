@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_authority_contract::published::PublishedAuthority;
+use permguard_authority_contract::published::PublishedIdentitySource;
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
@@ -189,7 +189,7 @@ pub fn signed_authorities(
     ring: &str,
     revision: u64,
     issued_at: u64,
-    authorities: Vec<PublishedAuthority>,
+    authorities: Vec<PublishedIdentitySource>,
 ) -> String {
     let document = published::document(
         &permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
@@ -201,7 +201,7 @@ pub fn signed_authorities(
     let header = URL_SAFE_NO_PAD.encode(
         serde_json::json!({
             "alg": "EdDSA", "kid": kid_of(ring, pair),
-            "typ": permguard_core::domains::jwt::AUTHORITIES,
+            "typ": permguard_core::domains::jwt::IDENTITY_SOURCES,
         })
         .to_string(),
     );
@@ -213,19 +213,19 @@ pub fn signed_authorities(
     format!("{input}.{signature}")
 }
 
-/// One authority of the platform, `id`, attesting under `prefix`.
-pub fn authority(id: &str, prefix: &str) -> PublishedAuthority {
-    PublishedAuthority {
-        owner: "platform".to_owned(),
-        id: id.to_owned(),
+/// One `x509` source of `administration`, `id`, admitted by the identity `prefix`.
+pub fn authority(id: &str, prefix: &str) -> PublishedIdentitySource {
+    PublishedIdentitySource {
+        tenant: "administration".to_owned(),
+        name: id.to_owned(),
+        kind: "x509".to_owned(),
         state: "active".to_owned(),
-        format: "x509".to_owned(),
         anchors: vec!["-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_owned()],
-        crl: None,
-        prefixes: vec![prefix.to_owned()],
+        crls: Vec::new(),
         trust_domain: None,
         bundle: None,
         map: Vec::new(),
+        identities: vec![prefix.to_owned()],
     }
 }
 
@@ -453,7 +453,7 @@ impl TestAuthority {
         &self,
         revision: u64,
         issued_at: u64,
-        authorities: Vec<PublishedAuthority>,
+        authorities: Vec<PublishedIdentitySource>,
     ) -> String {
         signed_authorities(
             &self.trust_key,
@@ -470,7 +470,7 @@ impl TestAuthority {
         &self,
         revision: u64,
         issued_at: u64,
-        authorities: Vec<PublishedAuthority>,
+        authorities: Vec<PublishedIdentitySource>,
     ) {
         let document = self.authorities(revision, issued_at, authorities);
         let _ = self

@@ -9,7 +9,7 @@
 //! | ----------- | ------------------------------------------------------------------------------------------ |
 //! | platform    | `<platform.url>/.well-known/permguard-platform` at once, then every `platform.refresh` and when an Audit or Inventory Plane refused the Host; retried from 1 s while no record is held; offered to the platform record, which follows or refuses it (`permguard_host::platform`) |
 //! | key sets    | `<url>/authority/v1/keys` every `revocation.refresh`, and when a token or a list names an unknown `kid`, at most once a minute; held only bound to the Host identity held, never below the epoch held nor another set at it; a change of its keys logged |
-//! | authorities | `<url>/authority/v1/authorities` every `revocation.refresh`, under the held `trust` set, ordered by (`revision`, `issued_at`): an earlier one, or another digest at the revision held, refused and counted |
+//! | authorities | `<url>/authority/v1/identity-sources` every `revocation.refresh`, under the held `trust` set, ordered by (`revision`, `issued_at`): an earlier one, or another digest at the revision held, refused and counted |
 //! | lists       | `<url>/authority/v1/status-lists`, then each list, every `revocation.refresh` (`req1-iam-community.md` Revocation) |
 //! | verified    | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
 //! | source      | the Authority Plane the platform record names, at the address it publishes now, so a new address applies at the next round |
@@ -47,7 +47,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
 
 /// Where the Authority Plane's documents are under its URL.
 pub const KEYS_PATH: &str = "/authority/v1/keys";
-pub const AUTHORITIES_PATH: &str = "/authority/v1/authorities";
+pub const AUTHORITIES_PATH: &str = permguard_authority_contract::published::PATH;
 pub const LISTS_PATH: &str = "/authority/v1/status-lists";
 
 /// The age of the oldest list held.
@@ -1118,7 +1118,7 @@ mod tests {
             .expect("the authorities");
         let held = trust.authorities(now).expect("held");
         assert_eq!(held.authorities.revision, 2);
-        assert_eq!(held.authorities.authorities, acme);
+        assert_eq!(held.authorities.identity_sources, acme);
 
         // An earlier revision, then another digest at the revision held: refused, held kept.
         publisher.publish_authorities(1, now, acme.clone());

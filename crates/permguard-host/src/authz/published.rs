@@ -7,7 +7,7 @@
 //! | Published   | Where                        | A Plane holds it when                                          |
 //! | ----------- | ---------------------------- | -------------------------------------------------------------- |
 //! | key sets    | `/authority/v1/keys`         | `tokens` and `trust` each bound, by purpose and epoch, to the Host identity presented, every set above the epoch held or at it with the same digest, under the Host identity held |
-//! | authorities | `/authority/v1/authorities`  | one `authorities+jwt` under the held `trust` set, its `digest` the SHA-256 of the canonical authorities, ordered by (`revision`, `issued_at`) |
+//! | authorities | `/authority/v1/identity-sources` | one `identity-sources+jwt` under the held `trust` set, its `digest` the SHA-256 of the canonical sources, ordered by (`revision`, `issued_at`) |
 //!
 //! The key sets' document is a JWK set (RFC 7517) whose `keys` are the `tokens` set, what an
 //! OAuth client verifies a token with, beside two members of Permguard's own: `permguard_host`,
@@ -18,7 +18,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_authority_contract::keys::{HOST, KEY_SETS, KeySetStatements, KeysDocument};
-use permguard_authority_contract::published::{Authorities, PublishedAuthority};
+use permguard_authority_contract::published::{IdentitySources, PublishedIdentitySource};
 use permguard_core::identifier::{Identifier, Kind};
 use sha2::{Digest as _, Sha256};
 
@@ -205,26 +205,26 @@ impl KeySets {
     }
 }
 
-/// The document of `authorities` at `revision`, issued at `issued_at` for [`LIFETIME`].
+/// The document of `identity_sources` at `revision`, issued at `issued_at` for [`LIFETIME`].
 pub fn document(
     authority_plane: &Identifier,
     revision: u64,
     issued_at: u64,
-    authorities: Vec<PublishedAuthority>,
-) -> Result<Authorities, String> {
-    let digest = digest_of(&serde_json::to_value(&authorities).map_err(|e| e.to_string())?)?;
-    Ok(Authorities {
+    identity_sources: Vec<PublishedIdentitySource>,
+) -> Result<IdentitySources, String> {
+    let digest = digest_of(&serde_json::to_value(&identity_sources).map_err(|e| e.to_string())?)?;
+    Ok(IdentitySources {
         authority_plane: authority_plane.to_string(),
         revision,
         issued_at,
         expires_at: issued_at.saturating_add(LIFETIME),
-        authorities,
+        identity_sources,
         digest,
     })
 }
 
 /// The payload of `document` signed: its claims in their canonical form (RFC 8785).
-pub fn payload(document: &Authorities) -> Result<Vec<u8>, String> {
+pub fn payload(document: &IdentitySources) -> Result<Vec<u8>, String> {
     let value = serde_json::to_value(document).map_err(|error| error.to_string())?;
     permguard_canonical::jcs::canonicalize(&value).map_err(|error| error.to_string())
 }
@@ -243,7 +243,7 @@ pub fn digest_of(authorities: &serde_json::Value) -> Result<String, String> {
 /// A published document a Plane verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedDocument {
-    pub authorities: Authorities,
+    pub authorities: IdentitySources,
     /// The signed document, as it arrived: what is kept, and verified again at start.
     pub token: String,
 }
@@ -347,9 +347,9 @@ pub fn verify_document(
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or_else(|| signature("the header does not read"))?;
     if header.get("typ").and_then(serde_json::Value::as_str)
-        != Some(permguard_core::domains::jwt::AUTHORITIES)
+        != Some(permguard_core::domains::jwt::IDENTITY_SOURCES)
     {
-        return Err(signature("the document is not an authorities+jwt"));
+        return Err(signature("the document is not an identity-sources+jwt"));
     }
     let alg = header.get("alg").and_then(serde_json::Value::as_str);
     let kid = header.get("kid").and_then(serde_json::Value::as_str);
@@ -378,7 +378,7 @@ pub fn verify_document(
         .ok_or_else(|| malformed("the claims do not read".to_owned()))?;
     // The digest of the authorities as they were signed, before any of them is read.
     let listed = claims
-        .get("authorities")
+        .get("identity_sources")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| malformed("the document names no authorities".to_owned()))?;
     if listed.len() > MAX_AUTHORITIES {
@@ -388,7 +388,7 @@ pub fn verify_document(
         )));
     }
     let digest = digest_of(&serde_json::Value::Array(listed.clone())).map_err(malformed)?;
-    let authorities: Authorities = serde_json::from_value(claims)
+    let authorities: IdentitySources = serde_json::from_value(claims)
         .map_err(|error| malformed(format!("the claims are not a document's: {error}")))?;
     if authorities.digest != digest {
         return Err(malformed(
@@ -437,7 +437,10 @@ pub enum Order {
 /// Orders `offered` against `held` by (`revision`, `issued_at`): a later revision is newer; at
 /// the same revision and digest a later `issued_at` is a refresh; an earlier document is refused,
 /// and so is another digest at the revision held, the held one kept.
-pub fn order(held: Option<&Authorities>, offered: &Authorities) -> Result<Order, DocumentRefusal> {
+pub fn order(
+    held: Option<&IdentitySources>,
+    offered: &IdentitySources,
+) -> Result<Order, DocumentRefusal> {
     let Some(held) = held else {
         return Ok(Order::Newer);
     };

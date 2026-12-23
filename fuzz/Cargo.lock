@@ -709,12 +709,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "permguard-authority-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "permguard-authority-plane"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
  "base64 0.23.1",
+ "permguard-authority-contract",
  "permguard-core",
  "permguard-database",
  "permguard-host",
@@ -744,6 +753,7 @@ name = "permguard-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "permguard-authority-contract",
  "serde",
  "serde_norway",
  "zeroize",
@@ -816,6 +826,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hmac",
+ "permguard-authority-contract",
  "permguard-canonical",
  "permguard-core",
  "permguard-objects",

@@ -216,10 +216,13 @@ fn the_development_people_are_attested_by_the_local_authority() {
         assert_eq!(claims["sub"].as_str(), Some(developer.as_str()), "{scheme}");
         assert_eq!(claims["permguard_tenant"]["id"], "application", "{scheme}");
         assert_eq!(
-            claims["permguard_attestation"]["authority"], "local",
+            claims["permguard_identity_source"]["name"], "local",
             "{scheme}"
         );
-        assert_eq!(claims["permguard_attestation"]["owner"], "platform");
+        assert_eq!(
+            claims["permguard_identity_source"]["tenant"],
+            "administration"
+        );
         assert_eq!(
             claims["cnf"]["x5t#S256"].as_str(),
             Some(thumbprint(&tls.join("developer.pem")).as_str()),
@@ -280,25 +283,9 @@ fn the_development_people_are_attested_by_the_local_authority() {
             }),
             "{scheme}: {details:?}"
         );
-        let listed = permguard_client::authority::client(
-            &authority,
-            &TlsOptions {
-                token: Some(Credential::new(administers.as_bytes().to_vec())),
-                ..presenting(&scratch.0, Some("administrator"))
-            },
-            Box::new(Silent),
-        )
-        .expect("the Authority Plane's client")
-        .authority("local", None)
-        .unwrap_or_else(|failure| panic!("{scheme}: the local authority: {}", failure.detail));
-        assert_eq!(
-            listed.authority.prefixes,
-            vec!["permguard://localhost/global/"]
-        );
-        assert!(listed.authority.crl.is_some(), "its CRL is kept beside it");
 
-        // A certificate of the local CA that is no credential, one URI SAN short: the Authority
-        // Plane's listener verifies against its authorities, and ends the handshake.
+        // A certificate of the local CA that is no credential, one URI SAN short: the local source
+        // maps by no rule, so it proves nothing at `/token`, whatever the listener let through.
         let refused = token(
             &authority,
             &presenting(&scratch.0, Some("server")),
@@ -307,8 +294,8 @@ fn the_development_people_are_attested_by_the_local_authority() {
         )
         .expect_err("no credential, no token");
         assert!(
-            refused.contains("tls"),
-            "{scheme}: refused at the handshake: {refused}"
+            refused.contains("invalid_client"),
+            "{scheme}: refused, no source proving it: {refused}"
         );
     }
 }

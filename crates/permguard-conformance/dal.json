@@ -20,8 +20,8 @@
   ],
   "backends": [
     {
-      "path": "crates/permguard-authority-plane/src/accounts/files.rs",
-      "reason": "the file implementation of `accounts::AccountStore`"
+      "path": "crates/permguard-authority-plane/src/layout.rs",
+      "reason": "the layout manifest of the Authority Plane's store on a volume, read and written through the Host's `storage::layout` before any store is opened (SEC-055)"
     },
     {
       "path": "crates/permguard-authority-plane/src/marks/files.rs",
@@ -33,11 +33,11 @@
     },
     {
       "path": "crates/permguard-authority-plane/src/state/files.rs",
-      "reason": "the file implementation of `state::Table`: the rights and the trusted authorities"
+      "reason": "the file implementation of `state::Table`: the identities, the Identity Sources and the space's own state"
     },
     {
       "path": "crates/permguard-authority-plane/src/tenants.rs",
-      "reason": "the journals by tenant the file implementations of `accounts::AccountStore` and `tokens::TokenStore` keep under `data/tenants/<tenant>/`"
+      "reason": "the journals by tenant the file implementations of `state::Table` and `tokens::TokenStore` keep under `data/tenants/<tenant>/`"
     },
     {
       "path": "crates/permguard-authority-plane/src/tokens/files.rs",
@@ -310,8 +310,8 @@
   ],
   "configured": [
     {
-      "source": "crates/permguard-authority-plane/src/admin.rs",
-      "reason": "writes the administrator's first key, once, to `spaces/<plane_id>/data/admin.key` below the working directory the configuration names, on any backend: the key is handed over as a file (`2-security/8`, decision X159); `authority admin-key` writes where `--secret-out` names"
+      "source": "crates/permguard-authority-plane/src/identities/admin.rs",
+      "reason": "writes the first credential of `admin`, once, to `admin.key` in the Authority Plane's directory below the working directory the configuration names, on any backend: the secret is handed over as a file (`2-security/8`, decision X159); `authority recover` writes where `--secret-out` names"
     },
     {
       "source": "crates/permguard-database/src/settings.rs",

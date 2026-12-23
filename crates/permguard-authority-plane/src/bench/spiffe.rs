@@ -3,79 +3,69 @@
 
 //! SPIFFE at the token endpoint, end to end on a whole Authority (`req1-iam-community.md`
 //! Authority Plane and SPIFFE): an X.509-SVID verified with the bundle of its trust domain only,
-//! its SPIFFE ID mapped by exactly one rule inside the authority's prefixes, the bundle held never
-//! going back, a bundle or a CRL the trust fetcher read stored as a change of the authorities, and
-//! a bundle past `bundle.max_age` stopping its own authority only.
+//! its SPIFFE ID mapped by exactly one rule of its `spiffe` source, the bundle held never going
+//! back, a bundle or a CRL the trust fetcher read stored as a change of the Identity Sources, and a
+//! bundle past `bundle.max_age` stopping its own source only.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
 use super::*;
-use crate::authorities::{BundleEndpoint, Crl, Fetched, Profile, SPIFFE, Spiffe};
-use crate::authority::{BundleBody, Kept, SetAuthority};
+use crate::authority::Kept;
 use crate::fetcher::Read;
-use permguard_authority_contract::published::MapRule;
+use crate::identity_sources::SourceRef;
+use crate::identity_sources::settings::Material;
 use permguard_host::spiffe::Bundle;
 
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
-const CHECKOUT: &str = "permguard://acme.com/global/eu-west-1/application/checkout";
 const PAYMENTS_CP: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
-const SPIRE: &str = "platform/acme-spire";
+const SPIRE: &str = "administration/acme-spire";
+const SPIRE_URL: &str = "https://spire.acme.com:8443";
 
 /// The specification's rules (Why a mapping).
-fn rules() -> Vec<MapRule> {
-    [
-        (
-            "spiffe://acme.com/{region}/{kind}/{name}",
-            "permguard://acme.com/global/{region}/{kind}/{name}",
-        ),
-        (
-            "spiffe://acme.com/ns/payments/sa/{name}",
-            "permguard://acme.com/global/eu-west-1/data-plane/{name}",
-        ),
-        (
-            "spiffe://acme.com/ns/checkout/sa/{name}",
-            "permguard://acme.com/global/eu-west-1/application/{name}",
-        ),
-    ]
-    .into_iter()
-    .map(|(spiffe, permguard)| MapRule {
-        spiffe: spiffe.to_owned(),
-        permguard: permguard.to_owned(),
-    })
-    .collect()
+fn rules() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
+            "permguard": "permguard://acme.com/global/{region}/{kind}/{name}",
+        },
+        {
+            "spiffe": "spiffe://acme.com/ns/payments/sa/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+        },
+        {
+            "spiffe": "spiffe://acme.com/ns/checkout/sa/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+        },
+    ])
+}
+
+/// The bundle of `roots` at `sequence`, read `age` seconds ago, as the fetcher keeps it.
+fn bundle_read(roots: &[&Ca], sequence: u64, age: u64) -> Option<serde_json::Value> {
+    Material {
+        bundle_at: Some(now() - age),
+        roots: roots.iter().map(|ca| ca.pem()).collect(),
+        sequence: Some(sequence),
+        refresh_hint: Some(300),
+        ..Material::default()
+    }
+    .kept()
+    .expect("kept")
 }
 
 /// `acme-spire`, as the specification registers it, holding the bundle of `roots` at `sequence`,
 /// read `age` seconds ago.
-fn spire(roots: &[&Ca], sequence: u64, age: u64) -> Trusted {
-    Trusted {
-        owner: state::PLATFORM.to_owned(),
-        id: "acme-spire".to_owned(),
-        state: State::Active,
-        format: SPIFFE.to_owned(),
-        anchors: Vec::new(),
-        crl: None,
-        prefixes: [PAYMENTS, CHECKOUT]
-            .iter()
-            .map(|prefix| Key::parse(prefix).expect("a prefix"))
-            .collect(),
-        spiffe: Some(Spiffe {
-            trust_domain: "acme.com".to_owned(),
-            bundle: Some(BundleEndpoint {
-                url: "https://spire.acme.com:8443".to_owned(),
-                profile: Profile::HttpsWeb,
-                endpoint_spiffe_id: None,
-                max_age: None,
-            }),
-            map: rules(),
-        }),
-        fetched: Some(Fetched {
-            at: now() - age,
-            roots: roots.iter().map(|ca| ca.pem()).collect(),
-            sequence: Some(sequence),
-            refresh_hint: Some(300),
-            crl: None,
-        }),
+fn spire(roots: &[&Ca], sequence: u64, age: u64) -> IdentitySource {
+    IdentitySource {
+        tenant: Tenant::Administration,
+        name: "acme-spire".to_owned(),
+        kind: crate::identity_sources::SPIFFE.to_owned(),
+        state: SourceState::Active,
+        settings: settings(serde_json::json!({
+            "trust_domain": "acme.com",
+            "bundle": { "url": SPIRE_URL },
+            "map": rules(),
+        })),
+        material: bundle_read(roots, sequence, age),
     }
 }
 
@@ -91,28 +81,58 @@ fn svid(ca: &Ca, spiffe_id: &str, resource: &str) -> TokenRequest {
     }
 }
 
-fn held(bench: &Bench, key: &str) -> Trusted {
+/// The source `key`, `<tenant>/<name>`, as the state holds it.
+fn held(bench: &Bench, key: &str) -> IdentitySource {
+    let (tenant, name) = key.split_once('/').expect("a key");
     bench
         .authority
-        .authorities()
-        .get(key)
+        .identity_sources()
+        .get(&SourceRef {
+            tenant: Tenant::parse(tenant).expect("a tenant"),
+            name: name.to_owned(),
+        })
         .expect("read")
         .expect("held")
 }
 
-fn payments_entry() -> Entry {
-    entry(
-        PAYMENTS,
-        &[(PAYMENTS_CP, &["data-plane-member@plane/control/*"])],
-    )
+/// The bundle's sequence a source holds.
+fn sequence(source: &IdentitySource) -> Option<u64> {
+    Material::of(source).expect("its material").sequence
+}
+
+fn payments_entry() -> Identity {
+    Identity {
+        subject: Some("spiffe://acme.com/ns/payments/sa/payments-dp-01".to_owned()),
+        ..entry_admitting(
+            PAYMENTS,
+            "acme-spire",
+            &[(PAYMENTS_CP, &["data-plane-member@plane/control/*"])],
+        )
+    }
+}
+
+/// The partner's application, proved by an SVID of the partner's trust domain.
+fn partner_entry(partner_app: &str) -> Identity {
+    Identity {
+        subject: Some("spiffe://partner.example/partner-app".to_owned()),
+        ..entry_admitting(
+            partner_app,
+            "partner-spire",
+            &[(
+                "permguard://acme.com/global/eu-west-1/data-plane/",
+                &[&format!(
+                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                )],
+            )],
+        )
+    }
 }
 
 /// `req1-iam-community.md` Authority Plane and SPIFFE, Example: an X.509-SVID that chains to the
-/// bundle of the trust domain in its SAN gets the token of the identifier the authority's rule maps
-/// its SPIFFE ID to, `permguard_attestation` naming the SPIFFE ID, bound to the SVID; a SPIFFE ID
-/// mapped outside the prefixes, of another trust domain, signed outside the bundle, mapped to a
-/// principal, or not `client_id`, gets none, and the domain's CA attests nothing the SPIFFE
-/// authority's prefix covers.
+/// bundle of the trust domain in its SAN gets the token of the Permguard ID its source's rule maps
+/// its SPIFFE ID to, `permguard_identity_source` naming the SPIFFE ID, bound to the SVID; a SPIFFE
+/// ID of another trust domain, signed outside the bundle, mapped to a person, or not `client_id`,
+/// gets none.
 #[test]
 fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     let bench = bench("spiffe-token");
@@ -128,12 +148,12 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     assert_eq!(token["sub"], PAYMENTS);
     assert_eq!(token["aud"], PAYMENTS_CP);
     assert_eq!(
-        token["permguard_attestation"],
+        token["permguard_identity_source"],
         serde_json::json!({
-            "authority": "acme-spire",
-            "owner": "platform",
+            "name": "acme-spire",
+            "tenant": "administration",
+            "method": "tls_client_auth",
             "subject": "spiffe://acme.com/ns/payments/sa/payments-dp-01",
-            "method": "tls_client_auth"
         })
     );
     let x5t = {
@@ -145,20 +165,25 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     assert_eq!(token["cnf"], serde_json::json!({"x5t#S256": x5t}));
     let recorded = bench.tokens.live_tokens(0).expect("read");
     let recorded = recorded.first().expect("recorded");
-    assert_eq!(recorded.authority.as_deref(), Some(SPIRE));
+    assert_eq!(
+        recorded.identity_source.as_deref(),
+        Some("administration/acme-spire")
+    );
     assert_eq!(
         recorded.anchor.as_deref(),
         Some(permguard_host::x509::sha256_hex(&spire_ca.der()).as_str()),
         "the root of the bundle it chained to"
     );
-    // The rule that mirrors the identifier maps the same Data Plane.
-    bench
-        .issue(&svid(
+    // The rule that mirrors the identifier maps the same Data Plane, and the exact identity is
+    // proved by the one subject it names (D-051): another SPIFFE ID of it gets no token.
+    assert!(matches!(
+        bench.issue(&svid(
             &spire_ca,
             "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01",
             PAYMENTS_CP,
-        ))
-        .expect("the first form maps it too");
+        )),
+        Err(TokenRefusal::InvalidClient)
+    ));
 
     let refused = |request: &TokenRequest, why: &str| {
         assert!(
@@ -166,30 +191,13 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
             "{why}"
         );
     };
-    bench.seed(entry(
-        "permguard://acme.com/global/eu-west-1/application/",
-        &[(
-            "permguard://acme.com/global/eu-west-1/data-plane/",
-            &[&format!(
-                "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
-            )],
-        )],
-    ));
-    refused(
-        &svid(
-            &spire_ca,
-            "spiffe://acme.com/ns/checkout/sa/other",
-            "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01",
-        ),
-        "the rule maps it outside the authority's prefixes",
-    );
     refused(
         &svid(
             &spire_ca,
             "spiffe://evil.com/ns/payments/sa/payments-dp-01",
             PAYMENTS_CP,
         ),
-        "no authority of its trust domain",
+        "no source of its trust domain",
     );
     refused(
         &svid(
@@ -199,27 +207,22 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
         ),
         "signed outside the bundle of its trust domain",
     );
+    refused(
+        &svid(&spire_ca, "spiffe://acme.com/a/b/c/d/e", PAYMENTS_CP),
+        "no rule maps it",
+    );
     let mut other = asked.clone();
     other.client_id = "spiffe://acme.com/ns/payments/sa/payments-dp-02".to_owned();
     refused(&other, "the SAN is not client_id");
-    refused(
-        &Bench::attested(&bench.ca, PAYMENTS, Some(PAYMENTS_CP)),
-        "the domain's CA attests nothing the SPIFFE authority's prefix covers",
-    );
 
-    // SPIFFE attests workloads only: a rule that maps to a person gives no token.
-    let lucia_prefix =
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/";
+    // An SVID never proves a person: a rule that maps to one gives no token.
     let mut people = spire(&[&spire_ca], 42, 0);
-    people
-        .prefixes
-        .push(Key::parse(lucia_prefix).expect("a prefix"));
-    if let Some(spiffe) = &mut people.spiffe {
-        spiffe.map.push(MapRule {
-            spiffe: "spiffe://acme.com/people/{name}".to_owned(),
-            permguard: format!("{lucia_prefix}{{name}}"),
-        });
-    }
+    let mut map = rules();
+    map.as_array_mut().expect("rules").push(serde_json::json!({
+        "spiffe": "spiffe://acme.com/people/{name}",
+        "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+    }));
+    people.settings.insert("map".to_owned(), map);
     bench.trust(&people);
     bench.seed(entry(
         LUCIA,
@@ -252,14 +255,22 @@ fn arch_004_a_jwt_svid_is_never_exchanged() {
     ));
     assert!(
         Bundle::parse(br#"{"keys":[{"use":"jwt-svid","kty":"EC"}],"spiffe_sequence":1}"#).is_err(),
-        "a bundle of JWT-SVID keys alone attests nothing"
+        "a bundle of JWT-SVID keys alone proves nothing"
     );
 }
 
+fn bundle(roots: &[&Ca], sequence: u64) -> Read {
+    Read::Bundle(Bundle {
+        roots: roots.iter().map(|ca| ca.der()).collect(),
+        sequence,
+        refresh_hint: Some(300),
+    })
+}
+
 /// SEC-013 for bundles: a bundle with a lower `spiffe_sequence` than the one held is refused, and so
-/// is another bundle at the same one; a higher one is stored as a change of the authorities,
-/// recorded whole and published, and a bundle without a root it had revokes the tokens whose
-/// certificate chained only to that root.
+/// is another bundle at the same one; a higher one is stored as a change of the sources, recorded
+/// whole and published, and a bundle without a root it had revokes the tokens whose certificate
+/// chained only to that root.
 #[test]
 fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
     let bench = bench("sec-013-bundle");
@@ -270,59 +281,48 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
     bench
         .issue(&svid(&first, id, PAYMENTS_CP))
         .expect("issued under the first root");
-    let read = |roots: &[&Ca], sequence: u64| {
-        Read::Bundle(Bundle {
-            roots: roots.iter().map(|ca| ca.der()).collect(),
-            sequence,
-            refresh_hint: Some(300),
-        })
+    let keep = |read: Read| {
+        bench
+            .authority
+            .keep_fetched(&held(&bench, SPIRE), SPIRE_URL, read)
     };
-    let revision = bench.authority.authorities().revision().expect("read");
-    let back = bench
-        .authority
-        .keep_fetched(&held(&bench, SPIRE), read(&[&first], 41))
-        .expect_err("a lower sequence");
+    let revision = bench.authority.identity_sources().revision().expect("read");
+    let back = keep(bundle(&[&first], 41)).expect_err("a lower sequence");
     assert!(back.contains("never goes back"), "{back}");
-    let changed = bench
-        .authority
-        .keep_fetched(&held(&bench, SPIRE), read(&[&next], 42))
-        .expect_err("another bundle at the sequence held");
+    let changed = keep(bundle(&[&next], 42)).expect_err("another bundle at the sequence held");
     assert!(changed.contains("kept"), "{changed}");
     assert_eq!(
-        bench.authority.authorities().revision().expect("read"),
+        bench.authority.identity_sources().revision().expect("read"),
         revision,
         "nothing refused is stored"
     );
     assert_eq!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, SPIRE), read(&[&first], 42))
-            .expect("the same bundle"),
+        keep(bundle(&[&first], 42)).expect("the same bundle"),
         Kept::Unchanged
     );
 
     // A rotation: the new root beside the old one, then the old one dropped.
     assert_eq!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, SPIRE), read(&[&first, &next], 43))
-            .expect("a higher sequence"),
+        keep(bundle(&[&first, &next], 43)).expect("a higher sequence"),
         Kept::Stored { revoked: 0 }
     );
-    assert!(bench.authority.authorities().revision().expect("read") > revision);
+    assert!(bench.authority.identity_sources().revision().expect("read") > revision);
     assert_eq!(valid_tokens(&bench, PAYMENTS), 1);
-    let document = bench.authority.authorities_document().expect("published");
+    let document = bench
+        .authority
+        .identity_sources_document()
+        .expect("published");
     let payload = document.split('.').nth(1).expect("a payload");
     let claims: serde_json::Value = serde_json::from_slice(
         &base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, payload)
             .expect("base64"),
     )
     .expect("JSON");
-    let published = claims["authorities"]
+    let published = claims["identity_sources"]
         .as_array()
-        .expect("authorities")
+        .expect("sources")
         .iter()
-        .find(|authority| authority["id"] == "acme-spire")
+        .find(|source| source["name"] == "acme-spire")
         .expect("published")
         .clone();
     assert_eq!(published["anchors"].as_array().expect("roots").len(), 2);
@@ -330,10 +330,7 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
     assert_eq!(published["trust_domain"], "acme.com");
     assert_eq!(published["map"].as_array().expect("rules").len(), 3);
     assert_eq!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, SPIRE), read(&[&next], 44))
-            .expect("the old root dropped"),
+        keep(bundle(&[&next], 44)).expect("the old root dropped"),
         Kept::Stored { revoked: 1 }
     );
     assert_eq!(valid_tokens(&bench, PAYMENTS), 0, "its root is gone");
@@ -346,60 +343,53 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
         .expect("issued under the new root");
     let records = bench.recorded(
         "plane/authority/tenant/administration",
-        crate::authority::actions::AUTHORITY_RECORDED,
+        crate::identity_sources::actions::RECORDED,
     );
     assert!(
         records.len() >= 2,
         "each stored bundle is a security mutation"
     );
-    // The record carries the authority whole, the bundle read included: a replay rebuilds it.
+    // The record carries the source whole, the bundle read included: a replay rebuilds it.
     let after = records
         .last()
         .map(permguard_host::restore::reconcile::replay_bytes)
-        .expect("the authority after");
+        .expect("the source after");
     let mut registry = permguard_core::security::MutationRegistry::default();
     crate::security::register(&mut registry).expect("registered");
     assert_eq!(
         registry
-            .decode(crate::security::AUTHORITIES, 1, &after)
+            .decode(crate::security::IDENTITY_SOURCES, 1, &after)
             .expect("replayed"),
-        crate::security::Mutation::Authority(held(&bench, SPIRE)),
-        "a replay rebuilds the authority and the bundle it read"
+        crate::security::Mutation::IdentitySource(held(&bench, SPIRE)),
+        "a replay rebuilds the source and the bundle it read"
     );
-    // A bundle read for an authority whose source changed meanwhile is of no use.
+    // A bundle read for a source whose endpoint changed meanwhile is of no use.
     let mut moved = held(&bench, SPIRE);
-    if let Some(bundle) = moved
-        .spiffe
-        .as_mut()
-        .and_then(|spiffe| spiffe.bundle.as_mut())
-    {
-        bundle.url = "https://spire2.acme.com:8443".to_owned();
-    }
+    moved.settings.insert(
+        "bundle".to_owned(),
+        serde_json::json!({ "url": "https://spire2.acme.com:8443" }),
+    );
     assert_eq!(
         bench
             .authority
-            .keep_fetched(&moved, read(&[&next], 45))
+            .keep_fetched(&moved, "https://spire2.acme.com:8443", bundle(&[&next], 45))
             .expect("kept nothing"),
         Kept::Stale
     );
 }
 
-/// SEC-013 for CRLs: a CRL the fetcher read is stored only when its authority's anchor signed it
-/// and it is not issued before the one held, nor another at the same time; a CRL that revokes a
-/// certificate revokes its tokens and denies its key.
+/// SEC-013 for CRLs, `req1-iam-community.md` An external PKI (The CRLs, Fresh, or closed): a CRL
+/// the fetcher read is stored only when it is not issued before the one held from the same `url`,
+/// nor another at the same time; with a CRL to read, a chain through a CA whose CRL the source does
+/// not hold proves nothing; a CRL that revokes a certificate revokes its tokens and denies its key.
 #[test]
 fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
     let bench = bench("sec-013-crl");
-    let mut fetched = trusted(
-        "platform",
-        "acme-ca",
-        &bench.ca,
-        &["permguard://acme.com/global/eu-west-1/"],
-    );
-    fetched.crl = Some(Crl {
-        url: Some("https://pki.acme.com/acme-ca.crl".to_owned()),
-        pem: None,
-    });
+    let url = "https://pki.acme.com/acme-ca.crl";
+    let mut fetched = x509_source(Tenant::Administration, "acme-ca", &bench.ca);
+    fetched
+        .settings
+        .insert("crl".to_owned(), serde_json::json!([{ "url": url }]));
     bench.trust(&fetched);
     bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
     let asked = Bench::attested(&bench.ca, DP, Some(CP));
@@ -413,53 +403,36 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
                 .expect("a CRL"),
         )
     };
-    let key = "platform/acme-ca";
+    let key = "administration/acme-ca";
+    let keep = |read: Read| bench.authority.keep_fetched(&held(&bench, key), url, read);
+    assert_eq!(
+        keep(crl(&Ca::new("another CA", None), &[], 2020)).expect("another CA's CRL"),
+        Kept::Stored { revoked: 0 }
+    );
     assert!(
-        bench
-            .authority
-            .keep_fetched(
-                &held(&bench, key),
-                crl(&Ca::new("another CA", None), &[], 2021)
-            )
-            .is_err(),
-        "a CRL its anchor did not sign"
+        matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
+        "no CRL of the CA its chain ends at"
     );
     // An ECDSA signature differs at every signing: the same CRL is these bytes, read again.
     let first = crl(&bench.ca, &[], 2021);
     assert_eq!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, key), first.clone())
-            .expect("read"),
+        keep(first.clone()).expect("read"),
         Kept::Stored { revoked: 0 }
     );
     bench.issue(&asked).expect("issued under the CRL read");
     assert!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, key), crl(&bench.ca, &[], 2020))
+        keep(crl(&bench.ca, &[], 2020))
             .expect_err("an older CRL")
             .contains("never goes back")
     );
     assert!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, key), crl(&bench.ca, &[&asked.chain[0]], 2021))
+        keep(crl(&bench.ca, &[&asked.chain[0]], 2021))
             .expect_err("another CRL issued at the same time")
             .contains("kept")
     );
+    assert_eq!(keep(first).expect("the same CRL"), Kept::Unchanged);
     assert_eq!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, key), first)
-            .expect("the same CRL"),
-        Kept::Unchanged
-    );
-    assert_eq!(
-        bench
-            .authority
-            .keep_fetched(&held(&bench, key), crl(&bench.ca, &[&asked.chain[0]], 2022))
-            .expect("a newer CRL"),
+        keep(crl(&bench.ca, &[&asked.chain[0]], 2022)).expect("a newer CRL"),
         Kept::Stored { revoked: 1 }
     );
     assert_eq!(valid_tokens(&bench, DP), 0, "the certificate it lists");
@@ -469,38 +442,31 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
     ));
 }
 
-/// SEC-034, the authority's side: a bundle past `bundle.max_age` stops its own authority only; the
-/// authorities of other trust domains go on issuing, and a fresh read brings it back.
+/// SEC-034, the source's side: a bundle past `bundle.max_age` stops its own source only; the
+/// sources of other trust domains go on issuing, and a fresh read brings it back.
 #[test]
-fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority() {
+fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_source() {
     let bench = bench("sec-034-max-age");
     let (acme, partner) = (Ca::new("acme SPIRE", None), Ca::new("partner SPIRE", None));
     bench.trust(&spire(&[&acme], 42, 0));
     let partner_app = "permguard://acme.com/global/eu-west-1/application/partner-app";
-    let mut stale = spire(&[&partner], 7, 61);
-    stale.id = "partner-spire".to_owned();
-    stale.prefixes = vec![Key::parse(partner_app).expect("a prefix")];
-    if let Some(spiffe) = &mut stale.spiffe {
-        spiffe.trust_domain = "partner.example".to_owned();
-        spiffe.map = vec![MapRule {
-            spiffe: "spiffe://partner.example/{name}".to_owned(),
-            permguard: "permguard://acme.com/global/eu-west-1/application/{name}".to_owned(),
-        }];
-        if let Some(bundle) = &mut spiffe.bundle {
-            bundle.max_age = Some(60);
-        }
-    }
+    let partner_url = "https://spire.partner.example:8443";
+    let stale = IdentitySource {
+        name: "partner-spire".to_owned(),
+        settings: settings(serde_json::json!({
+            "trust_domain": "partner.example",
+            "bundle": { "url": partner_url, "max_age": 60 },
+            "map": [{
+                "spiffe": "spiffe://partner.example/{name}",
+                "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+            }],
+        })),
+        material: bundle_read(&[&partner], 7, 61),
+        ..spire(&[&partner], 7, 61)
+    };
     bench.trust(&stale);
     bench.seed(payments_entry());
-    bench.seed(entry(
-        partner_app,
-        &[(
-            "permguard://acme.com/global/eu-west-1/data-plane/",
-            &[&format!(
-                "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
-            )],
-        )],
-    ));
+    bench.seed(partner_entry(partner_app));
     let partner_asked = svid(&partner, "spiffe://partner.example/partner-app", PAYMENTS);
     assert!(
         matches!(
@@ -519,7 +485,8 @@ fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority() {
     bench
         .authority
         .keep_fetched(
-            &held(&bench, "platform/partner-spire"),
+            &held(&bench, "administration/partner-spire"),
+            partner_url,
             Read::Bundle(Bundle {
                 roots: vec![partner.der()],
                 sequence: 7,
@@ -529,55 +496,47 @@ fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority() {
         .expect("read again");
     bench
         .issue(&partner_asked)
-        .expect("a fresh bundle attests again");
+        .expect("a fresh bundle proves again");
 }
 
-/// SEC-032 and Trust the CA at the Authority Plane (Revocation: "a mapping that maps a SPIFFE ID
-/// elsewhere"), through the attestations API: a fixed root or an endpoint with its first bundle;
-/// its trust domain registered once per owner; each token keeps the SPIFFE ID it was issued for,
-/// so a change of its rules revokes only the tokens whose SPIFFE ID no longer maps to their `sub`,
-/// and what the fetcher read is kept across a change of anything else.
+/// SEC-032 and Register the CA as an Identity Source (Revocation: "a rule that maps a subject
+/// elsewhere"), through the API: a fixed root or an endpoint with its first bundle; a trust domain
+/// one source of a tenant; each token keeps the SPIFFE ID it was issued for, so a change of its
+/// rules revokes only the tokens whose SPIFFE ID no longer maps to their `sub`, and what the
+/// fetcher read is kept across a change of anything else.
 #[test]
 fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewhere() {
     let bench = bench("spiffe-api");
     let spire_ca = Ca::new("acme SPIRE root", None);
     bench.seed(payments_entry());
-    let body = |id: &str, map: Vec<MapRule>| AuthorityBody {
-        id: id.to_owned(),
-        owner: None,
-        state: None,
-        format: SPIFFE.to_owned(),
-        anchor: Some(AnchorBody {
-            pem: spire_ca.pem(),
-        }),
-        crl: None,
-        prefixes: vec![PAYMENTS.to_owned()],
-        trust_domain: Some("acme.com".to_owned()),
-        bundle: None,
-        map,
+    let fixed = |name: &str, map: serde_json::Value| {
+        write(source_body(
+            name,
+            "spiffe",
+            serde_json::json!({
+                "trust_domain": "acme.com",
+                "anchor": { "pem": spire_ca.pem() },
+                "map": map,
+            }),
+        ))
     };
-    let set = |body: AuthorityBody| SetAuthority {
-        authority: body,
-        tenant: None,
-        expected_revision: None,
-        allow_widen: false,
-        idempotency: permguard_core::idempotency::Idempotency::none(),
-        plan: None,
-    };
+    let rule = |at: usize| rules()[at].clone();
     bench
         .authority
-        .set_authority(&operator(), "acme-spire", set(body("acme-spire", rules())))
+        .create_identity_source(&operator(), "administration", fixed("acme-spire", rules()))
         .expect("a fixed root");
     // Two SPIFFE IDs one identifier: the Kubernetes-style one by the second rule, the mirrored one
-    // by the first.
+    // by the first; the exact identity is proved by the one it names (D-051).
     let by_namespace = "spiffe://acme.com/ns/payments/sa/payments-dp-01";
     let mirrored = "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01";
-    for id in [by_namespace, mirrored] {
-        bench
-            .issue(&svid(&spire_ca, id, PAYMENTS_CP))
-            .expect("issued under the fixed root");
-    }
-    assert_eq!(valid_tokens(&bench, PAYMENTS), 2);
+    bench
+        .issue(&svid(&spire_ca, by_namespace, PAYMENTS_CP))
+        .expect("issued under the fixed root");
+    assert!(matches!(
+        bench.issue(&svid(&spire_ca, mirrored, PAYMENTS_CP)),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    assert_eq!(valid_tokens(&bench, PAYMENTS), 1);
     let issued_for = |id: &str| {
         bench
             .tokens
@@ -595,23 +554,17 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     );
     let twice = bench
         .authority
-        .set_authority(
-            &operator(),
-            "other-spire",
-            set(body("other-spire", rules())),
-        )
-        .expect_err("the trust domain is registered");
-    assert!(format!("{twice:?}").contains("registered"), "{twice:?}");
+        .create_identity_source(&operator(), "administration", fixed("other-spire", rules()))
+        .expect_err("the trust domain is a source of the tenant already");
+    assert!(format!("{twice:?}").contains("trust domain"), "{twice:?}");
     // The second rule goes: the Kubernetes-style ID maps nowhere now, the mirrored one as before.
     let answer = bench
         .authority
-        .set_authority(
+        .update_identity_source(
             &operator(),
+            "administration",
             "acme-spire",
-            set(body(
-                "acme-spire",
-                vec![rules()[0].clone(), rules()[2].clone()],
-            )),
+            fixed("acme-spire", serde_json::json!([rule(0), rule(2)])),
         )
         .expect("its rules changed");
     assert_eq!(
@@ -619,80 +572,98 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
         "only the token whose SPIFFE ID no longer maps to its sub"
     );
     assert_eq!(issued_for(by_namespace), vec![status::INVALID]);
-    assert_eq!(
-        issued_for(mirrored),
-        vec![status::VALID],
-        "still mapped to its sub"
-    );
+    assert!(issued_for(mirrored).is_empty(), "never issued");
     // A rule that maps the mirrored ID elsewhere revokes its token too.
-    let elsewhere = MapRule {
-        spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
-        permguard: "permguard://acme.com/global/{region}/application/{name}".to_owned(),
-    };
+    let elsewhere = serde_json::json!({
+        "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
+        "permguard": "permguard://acme.com/global/{region}/application/{name}",
+    });
     let answer = bench
         .authority
-        .set_authority(
+        .update_identity_source(
             &operator(),
+            "administration",
             "acme-spire",
-            set(body("acme-spire", vec![elsewhere, rules()[2].clone()])),
+            fixed("acme-spire", serde_json::json!([elsewhere, rule(2)])),
         )
         .expect("its rules changed again");
-    assert_eq!(answer.answer.tokens_revoked, 1, "mapped elsewhere");
+    assert_eq!(
+        answer.answer.tokens_revoked, 0,
+        "none left to map elsewhere"
+    );
     assert_eq!(valid_tokens(&bench, PAYMENTS), 0);
     let exported = bench
         .authority
-        .export_authorities(&operator(), None)
+        .export_identity_sources(&operator(), "administration")
         .expect("exported");
     let spire = exported
-        .authorities
+        .identity_sources
         .iter()
-        .find(|authority| authority.id == "acme-spire")
+        .find(|source| source.name == "acme-spire")
         .expect("exported");
-    assert_eq!(spire.trust_domain.as_deref(), Some("acme.com"));
-    assert_eq!(spire.map.len(), 2);
+    assert_eq!(spire.settings["trust_domain"], "acme.com");
+    assert_eq!(spire.settings["map"].as_array().map(Vec::len), Some(2));
 
     // An endpoint that shows an SVID needs its first bundle.
-    let endpoint = |initial: Option<String>| AuthorityBody {
-        anchor: None,
-        bundle: Some(BundleBody {
-            url: "https://spire.acme.com:8443".to_owned(),
-            profile: Some("https_spiffe".to_owned()),
-            endpoint_spiffe_id: Some("spiffe://acme.com/spire/server".to_owned()),
-            initial,
-            max_age: Some(3_600),
-        }),
-        ..body("acme-spire", rules())
+    let endpoint = |initial: Option<String>| {
+        let mut bundle = serde_json::json!({
+            "url": SPIRE_URL,
+            "profile": "https_spiffe",
+            "endpoint_spiffe_id": "spiffe://acme.com/spire/server",
+            "max_age": 3_600,
+        });
+        if let Some(initial) = initial {
+            bundle["initial"] = serde_json::json!(initial);
+        }
+        write(source_body(
+            "acme-spire",
+            "spiffe",
+            serde_json::json!({ "trust_domain": "acme.com", "bundle": bundle, "map": rules() }),
+        ))
     };
     let refused = bench
         .authority
-        .set_authority(&operator(), "acme-spire", set(endpoint(None)))
+        .update_identity_source(&operator(), "administration", "acme-spire", endpoint(None))
         .expect_err("no first bundle");
     assert!(format!("{refused:?}").contains("initial"), "{refused:?}");
-    bench
+    let answer = bench
         .authority
-        .set_authority(
+        .update_identity_source(
             &operator(),
+            "administration",
             "acme-spire",
-            set(endpoint(Some(
-                permguard_host::spiffe::testing::bundle_json(&[spire_ca.der()], 3, 300),
+            endpoint(Some(permguard_host::spiffe::testing::bundle_json(
+                &[spire_ca.der()],
+                3,
+                300,
             ))),
         )
         .expect("with its first bundle");
-    let kept = held(&bench, SPIRE);
-    assert_eq!(
-        kept.fetched.as_ref().and_then(|fetched| fetched.sequence),
-        Some(3)
+    assert!(
+        answer.identity_source.settings["bundle"]
+            .get("initial")
+            .is_none(),
+        "the first bundle is read, never answered"
     );
-    // Set again with no first bundle: what is held from the same endpoint is kept.
+    let kept = held(&bench, SPIRE);
+    assert_eq!(sequence(&kept), Some(3));
+    // Set again with no first bundle and another `max_age`: what is held from the same endpoint
+    // is kept.
     let mut again = endpoint(None);
-    again.prefixes.push(CHECKOUT.to_owned());
+    again.identity_source.settings["bundle"]["max_age"] = serde_json::json!(7_200);
     bench
         .authority
-        .set_authority(&operator(), "acme-spire", set(again))
-        .expect("its prefixes changed");
+        .update_identity_source(&operator(), "administration", "acme-spire", again)
+        .expect("the same endpoint, another max_age");
+    assert_eq!(
+        sequence(&held(&bench, SPIRE)),
+        Some(3),
+        "the bundle read is kept"
+    );
     assert_eq!(
         crate::authority::merged(
             &kept,
+            SPIRE_URL,
             &Read::Bundle(Bundle {
                 roots: vec![spire_ca.der()],
                 sequence: 2,
@@ -703,10 +674,17 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
         .expect_err("below the first bundle"),
         "the bundle's spiffe_sequence 2 is below the one held, 3: a bundle never goes back"
     );
+    let mut again = endpoint(None);
+    again
+        .identity_source
+        .settings
+        .insert("map".to_owned(), serde_json::json!([rule(0), rule(1)]));
+    bench
+        .authority
+        .update_identity_source(&operator(), "administration", "acme-spire", again)
+        .expect("its rules changed");
     assert_eq!(
-        held(&bench, SPIRE)
-            .fetched
-            .and_then(|fetched| fetched.sequence),
+        sequence(&held(&bench, SPIRE)),
         Some(3),
         "the material held from the same endpoint is kept"
     );
@@ -722,11 +700,11 @@ impl AsRef<Authority> for Shared {
     }
 }
 
-/// SEC-034 end to end: the fetcher's loop reads each authority's bundle through the network it is
-/// given; an endpoint that fails touches its own authority only, whose last good bundle serves
-/// until its `max_age`, while another authority's new bundle is stored and attests.
+/// SEC-034 end to end: the fetcher's loop reads each source's bundle through the network it is
+/// given; an endpoint that fails touches its own source only, whose last good bundle serves until
+/// its `max_age`, while another source's new bundle is stored and proves.
 #[test]
-fn sec_034_a_failing_endpoint_stops_only_its_own_authority() {
+fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
     use crate::fetcher::Refused;
     use crate::fetcher::tests::Answers;
 
@@ -742,39 +720,27 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_authority() {
             Ca::new("partner SPIRE", None),
         );
         let mut acme = spire(&[&acme_old], 42, 400);
-        if let Some(bundle) = acme
-            .spiffe
-            .as_mut()
-            .and_then(|spiffe| spiffe.bundle.as_mut())
-        {
-            bundle.url = "https://spire.acme.com/bundle".to_owned();
-        }
+        acme.settings.insert(
+            "bundle".to_owned(),
+            serde_json::json!({ "url": "https://spire.acme.com/bundle" }),
+        );
         let partner_app = "permguard://acme.com/global/eu-west-1/application/partner-app";
-        let mut other = spire(&[&partner], 7, 400);
-        other.id = "partner-spire".to_owned();
-        other.prefixes = vec![Key::parse(partner_app).expect("a prefix")];
-        if let Some(spiffe) = &mut other.spiffe {
-            spiffe.trust_domain = "partner.example".to_owned();
-            spiffe.map = vec![MapRule {
-                spiffe: "spiffe://partner.example/{name}".to_owned(),
-                permguard: "permguard://acme.com/global/eu-west-1/application/{name}".to_owned(),
-            }];
-            if let Some(bundle) = &mut spiffe.bundle {
-                bundle.url = "https://spire.partner.example/bundle".to_owned();
-            }
-        }
+        let other = IdentitySource {
+            name: "partner-spire".to_owned(),
+            settings: settings(serde_json::json!({
+                "trust_domain": "partner.example",
+                "bundle": { "url": "https://spire.partner.example/bundle" },
+                "map": [{
+                    "spiffe": "spiffe://partner.example/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+                }],
+            })),
+            ..spire(&[&partner], 7, 400)
+        };
         bench.trust(&acme);
         bench.trust(&other);
         bench.seed(payments_entry());
-        bench.seed(entry(
-            partner_app,
-            &[(
-                "permguard://acme.com/global/eu-west-1/data-plane/",
-                &[&format!(
-                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
-                )],
-            )],
-        ));
+        bench.seed(partner_entry(partner_app));
         let mut answers = Answers::default();
         answers.0.insert(
             "https://spire.acme.com/bundle".to_owned(),
@@ -794,11 +760,7 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_authority() {
             Arc::new(answers) as Arc<dyn crate::fetcher::Fetch>,
         ));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while held(&bench, SPIRE)
-            .fetched
-            .and_then(|fetched| fetched.sequence)
-            != Some(43)
-        {
+        while sequence(&held(&bench, SPIRE)) != Some(43) {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the bundle was never read"
@@ -812,13 +774,11 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_authority() {
                 "spiffe://acme.com/ns/payments/sa/payments-dp-01",
                 PAYMENTS_CP,
             ))
-            .expect("the new root, read from the endpoint, attests");
+            .expect("the new root, read from the endpoint, proves");
         assert_eq!(
-            held(&bench, "platform/partner-spire")
-                .fetched
-                .and_then(|fetched| fetched.sequence),
+            sequence(&held(&bench, "administration/partner-spire")),
             Some(7),
-            "the failing endpoint's authority keeps its last good bundle"
+            "the failing endpoint's source keeps its last good bundle"
         );
         bench
             .issue(&svid(
@@ -858,10 +818,10 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority_on_postgresql() {
+    fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_source_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority_on_postgresql",
-            super::sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority,
+            "sec_034_a_bundle_past_its_max_age_stops_only_its_own_source_on_postgresql",
+            super::sec_034_a_bundle_past_its_max_age_stops_only_its_own_source,
         );
     }
 
@@ -875,10 +835,10 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn sec_034_a_failing_endpoint_stops_only_its_own_authority_on_postgresql() {
+    fn sec_034_a_failing_endpoint_stops_only_its_own_source_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_034_a_failing_endpoint_stops_only_its_own_authority_on_postgresql",
-            super::sec_034_a_failing_endpoint_stops_only_its_own_authority,
+            "sec_034_a_failing_endpoint_stops_only_its_own_source_on_postgresql",
+            super::sec_034_a_failing_endpoint_stops_only_its_own_source,
         );
     }
 }

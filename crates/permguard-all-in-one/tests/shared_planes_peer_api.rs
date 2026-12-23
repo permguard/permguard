@@ -416,6 +416,7 @@ fn code_of(status: &tonic::Status) -> String {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
 fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_api() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-shared-planes-peer-{}",

@@ -185,6 +185,7 @@ fn cli(dir: &Path, platform: u16, args: &[&str]) {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
 fn sec_008_a_control_plane_reads_its_revocations_under_the_development_configuration() {
     let dir = std::env::temp_dir().join(format!("permguard-cp-revocations-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -13,7 +13,7 @@
 //! | Limits      | [`FETCH_TIMEOUT`] the whole fetch, [`MAX_ANSWER_BYTES`] the answer               |
 //! | Credentials | none: no client certificate, no header but `Host` and `Accept`                  |
 //! | `https_web` | the platform's roots                                                             |
-//! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the authority holds   |
+//! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the source holds      |
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -184,7 +184,7 @@ where
 }
 
 /// An `https_spiffe` endpoint: an X.509-SVID of its trust domain under the bundle held, its SPIFFE
-/// ID the one the authority names.
+/// ID the one the source names.
 struct SvidEndpoint {
     id: SpiffeId,
     roots: Vec<Vec<u8>>,

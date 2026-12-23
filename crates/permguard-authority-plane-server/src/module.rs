@@ -12,10 +12,11 @@ use axum::routing::get;
 use axum::{Json, Router};
 use tonic::service::RoutesBuilder;
 
-use permguard_authority_contract::discovery::Discovery;
+use permguard_authority_contract::discovery::{Discovery, IdentitySourceKind};
 use permguard_authority_plane::authority::Authority;
 use permguard_authority_plane::discovery;
 use permguard_authority_plane::plane::{self as domain, Composition};
+use permguard_authority_plane::ports::Backends;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_host::composition::Declaration;
 use permguard_server::PlaneModule;
@@ -27,10 +28,12 @@ pub(crate) struct PlaneInfo {
     pub(crate) commit: String,
     pub(crate) health: permguard_core::PlaneHealth,
     issuer: String,
+    /// Every Identity Source kind served, Community's and those the composition adds.
+    kinds: Vec<IdentitySourceKind>,
 }
 
 impl PlaneInfo {
-    fn of(context: &PlaneContext<'_>, issuer: &str) -> Self {
+    fn of(context: &PlaneContext<'_>, issuer: &str, kinds: Vec<IdentitySourceKind>) -> Self {
         let disclose = context.config().disclose_build();
         Self {
             product: context.identity().product_name().to_owned(),
@@ -46,12 +49,17 @@ impl PlaneInfo {
             },
             health: context.health(),
             issuer: issuer.to_owned(),
+            kinds,
         }
     }
 
-    /// The discovery document: who the plane is and its phase, then what it serves.
+    /// The discovery document: who the plane is and its phase, then what it serves, every kind
+    /// of Identity Source among it.
     pub(crate) fn document(&self) -> Discovery {
-        discovery::document(&self.issuer, self.health.phase().as_str())
+        Discovery {
+            identity_source_kinds: self.kinds.clone(),
+            ..discovery::document(&self.issuer, self.health.phase().as_str())
+        }
     }
 }
 
@@ -62,9 +70,21 @@ pub struct AuthorityPlaneModule {
     served: OnceLock<Option<(Arc<Authority>, Arc<PlaneInfo>)>>,
 }
 
-/// The module every binary that runs the Authority Plane registers.
+/// The module every binary that runs the Authority Plane registers: Permguard's, over its local
+/// store.
 pub fn module() -> Box<dyn PlaneModule> {
     Box::new(AuthorityPlaneModule::default())
+}
+
+/// The same Authority Plane, its `/token`, its checks and its contract, over the backends a build
+/// gives (`req1-iam-community.md` An Authority Plane of another product): the three ports' and
+/// the Identity Source kinds it serves beside Community's, each declared in discovery with the
+/// schema of its settings. A kind served twice, Community's included, refuses the start.
+pub fn module_with(backends: Backends) -> Box<dyn PlaneModule> {
+    Box::new(AuthorityPlaneModule {
+        composition: Arc::new(Composition::with(backends)),
+        served: OnceLock::new(),
+    })
 }
 
 impl AuthorityPlaneModule {
@@ -72,7 +92,11 @@ impl AuthorityPlaneModule {
         self.served
             .get_or_init(|| {
                 let authority = self.composition.authority(context)?;
-                let plane = Arc::new(PlaneInfo::of(context, authority.issuer()));
+                let plane = Arc::new(PlaneInfo::of(
+                    context,
+                    authority.issuer(),
+                    discovery::served_kinds(self.composition.kinds()),
+                ));
                 Some((authority, plane))
             })
             .clone()
@@ -141,7 +165,7 @@ impl PlaneModule for AuthorityPlaneModule {
         ]
     }
 
-    /// The key sets, the published authorities and the status lists a Host verifying tokens in
+    /// The key sets, the published Identity Sources and the status lists a Host verifying tokens in
     /// another process fetches with no credential (BUG-0487), and the plane's own documents over
     /// gRPC, as the discovery
     /// documents and probes are over HTTP: the listener asks for a certificate without requiring
@@ -149,7 +173,7 @@ impl PlaneModule for AuthorityPlaneModule {
     fn open_paths(&self) -> Vec<String> {
         vec![
             crate::http::KEYS_PATH.to_owned(),
-            crate::http::AUTHORITIES_PATH.to_owned(),
+            crate::http::IDENTITY_SOURCES_PATH.to_owned(),
             crate::http::STATUS_LISTS_PATH.to_owned(),
             format!("{}/", crate::http::STATUS_LISTS_PATH),
             crate::grpc::GET_KEYS_PATH.to_owned(),
@@ -223,19 +247,8 @@ impl PlaneModule for AuthorityPlaneModule {
             served.clone(),
         ));
         grpc.add_service(
-            crate::v1::service_account_service_server::ServiceAccountServiceServer::new(
-                served.clone(),
-            ),
-        );
-        grpc.add_service(
             crate::v1::attestation_service_server::AttestationServiceServer::new(served.clone()),
         );
-        grpc.add_service(crate::v1::rights_service_server::RightsServiceServer::new(
-            served.clone(),
-        ));
-        grpc.add_service(crate::v1::roles_service_server::RolesServiceServer::new(
-            served.clone(),
-        ));
         grpc.add_service(
             crate::v1::revocation_service_server::RevocationServiceServer::new(served),
         );

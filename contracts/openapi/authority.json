@@ -241,14 +241,14 @@
         }
       }
     },
-    "/authority/v1/authorities": {
+    "/authority/v1/identity-sources": {
       "get": {
-        "operationId": "getPublishedAuthorities",
-        "summary": "The published authorities",
-        "description": "Open to every caller: the authorities the Authority Plane trusts, each by owner and `id` with its prefixes, one `authorities+jwt` signed with its `trust` key set, never with `tokens`. Its claims are `authority_plane`, `revision`, `issued_at`, `expires_at` one hour later, `authorities` and `digest`, the SHA-256 of the canonical authorities; it is signed again on a change of the authorities and at least every 15 minutes.",
+        "operationId": "getPublishedIdentitySources",
+        "summary": "The published Identity Sources",
+        "description": "Open to every caller: the Identity Sources a Host verifies a peer under, each by tenant and name with its kind, state, the CA certificates in force, its CRLs, a `spiffe` source's trust domain and bundle, its rules and the identifiers and prefixes of the identities of Hosts and Planes that admit it, one `identity-sources+jwt` signed with its `trust` key set, never with `tokens`. Its claims are `authority_plane`, `revision`, `issued_at`, `expires_at` one hour later, `identity_sources` and `digest`, the SHA-256 of the canonical sources; it is signed again on a change of the sources and at least every 15 minutes.",
         "responses": {
           "200": {
-            "description": "The compact `authorities+jwt`.",
+            "description": "The compact `identity-sources+jwt`.",
             "content": {
               "application/jwt": {
                 "schema": {
@@ -2057,9 +2057,9 @@
     },
     "/authority/v1/attestations": {
       "get": {
-        "operationId": "listAuthorities",
-        "summary": "The trusted authorities",
-        "description": "Under `identity-sources.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: one owner's authorities, or, for a platform caller naming no tenant, every owner's.",
+        "operationId": "listIdentitySources",
+        "summary": "List the Identity Sources",
+        "description": "`identity-sources.read`: one tenant's sources, the built-in `permguard` among them, or, for a caller that manages `administration`'s and names none, every tenant's.",
         "parameters": [
           {
             "name": "tenant",
@@ -2068,7 +2068,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The tenant owning them; the platform's when absent.",
+            "description": "The tenant whose sources are listed; every tenant's when absent, for a caller on `plane/authority`.",
             "x-grpc-field": "tenant"
           },
           {
@@ -2095,11 +2095,11 @@
         ],
         "responses": {
           "200": {
-            "description": "One page of authorities.",
+            "description": "One page of sources.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthorityList"
+                  "$ref": "#/components/schemas/IdentitySourceList"
                 }
               }
             }
@@ -2150,32 +2150,152 @@
           "operation": "identity-sources.read",
           "target": "plane/authority | plane/authority/tenant/<tenant>"
         }
-      }
-    },
-    "/authority/v1/attestations:export": {
-      "get": {
-        "operationId": "exportAuthorities",
-        "summary": "One owner's authorities, as a file",
-        "description": "Under `identity-sources.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: every authority of the owner, its certificates whole, with the owner's revision, as `apply` reads it.",
+      },
+      "post": {
+        "operationId": "createIdentitySource",
+        "summary": "Create an Identity Source",
+        "description": "`identity-sources.write`: a new source of the tenant, `active`; the same source again is a success, another under a name its tenant holds or held is refused `conflict`, a kind not served `invalid_argument`, a tenant's rule outside its tenant `identity_source_forbidden`, one CA or one trust domain held by another source of the tenant `conflict`.",
         "parameters": [
           {
             "name": "tenant",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "The tenant owning them; the platform's when absent.",
+            "description": "The tenant whose sources the call acts on.",
+            "x-grpc-field": null,
+            "x-grpc-note": "the REST side's member"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": null,
+            "x-grpc-note": "the REST side's member"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The source with its certificates, and the revision it is made against.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteIdentitySourceBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The source created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentitySourceAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `identity-sources.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's, or a tenant's authority with a prefix outside its tenant (`identity_source_forbidden`). Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The owner's revision is not the one stated (`revision_conflict`), a prefix another authority holds or a retired `id` (`conflict`), a prefix passing to a shorter authority without `allow_widen` (`trust_widening`), or no administrator left attested with `identities.write` on `plane/authority` (`admin_lockout`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": null,
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "identity-sources.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        },
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      }
+    },
+    "/authority/v1/attestations:export": {
+      "get": {
+        "operationId": "exportIdentitySources",
+        "summary": "Export the Identity Sources",
+        "description": "`identity-sources.read`: one tenant's sources but the built-in `permguard`, in the format `apply` reads, with the tenant's revision.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant whose sources the call acts on.",
             "x-grpc-field": "tenant"
           }
         ],
         "responses": {
           "200": {
-            "description": "The document.",
+            "description": "The tenant's sources, version 1.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthoritiesDocument"
+                  "$ref": "#/components/schemas/IdentitySourcesDocument"
                 }
               }
             }
@@ -2230,27 +2350,27 @@
     },
     "/authority/v1/attestations:apply": {
       "post": {
-        "operationId": "applyAuthorities",
-        "summary": "Set one owner's authorities from a file",
-        "description": "Under `identity-sources.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: sets each authority of the document, its state included, against its revision; never brings a retired one back, refuses a document of another owner, and with `prune` retires, never deletes, an authority of the owner the document lacks. A security mutation, audited with the whole authority before and after.",
+        "operationId": "applyIdentitySources",
+        "summary": "Apply the Identity Sources",
+        "description": "`identity-sources.write`: one tenant's document in one change, all of it or nothing; `prune` retires, never deletes, a source of the tenant the document lacks; a file of another tenant, a retired source brought back and the built-in `permguard` are refused.",
         "requestBody": {
           "required": true,
-          "description": "The document `export` wrote, and how it applies.",
+          "description": "The document, and how it is applied.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ApplyAuthoritiesBody"
+                "$ref": "#/components/schemas/ApplyIdentitySourcesBody"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "What changed, or would change for a dry run.",
+            "description": "What the apply changed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApplyAuthoritiesAnswer"
+                  "$ref": "#/components/schemas/ApplyIdentitySourcesAnswer"
                 }
               }
             }
@@ -2316,11 +2436,13 @@
         "x-grpc-rpc": "permguard.authority.v1.AttestationService/ApplyAuthorities",
         "x-grpc-body": {
           "document": "document",
-          "tenant": "tenant",
           "prune": "prune",
           "dry_run": "dry_run",
-          "allow_widen": "allow_widen"
+          "plan": "plan"
         },
+        "x-grpc-only": [
+          "allow_widen"
+        ],
         "x-permguard-endpoint": {
           "plane": "authority",
           "category": "attestations",
@@ -2329,6 +2451,16 @@
           "target": "plane/authority | plane/authority/tenant/<tenant>"
         },
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant whose sources the call acts on.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -2344,40 +2476,40 @@
         ]
       }
     },
-    "/authority/v1/attestations/{id}": {
+    "/authority/v1/attestations/{name}": {
       "get": {
-        "operationId": "getAuthority",
-        "summary": "One authority",
-        "description": "Under `identity-sources.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: the authority, its certificates whole, with its owner's revision.",
+        "operationId": "getIdentitySource",
+        "summary": "Read an Identity Source",
+        "description": "`identity-sources.read`: one source of the tenant, the built-in `permguard` included, with the tenant's revision.",
         "parameters": [
           {
-            "name": "id",
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "description": "The source's name, `[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
             "x-grpc-field": "id"
           },
           {
             "name": "tenant",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "The tenant owning them; the platform's when absent.",
+            "description": "The tenant whose sources the call acts on.",
             "x-grpc-field": "tenant"
           }
         ],
         "responses": {
           "200": {
-            "description": "The authority.",
+            "description": "The source.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthorityGot"
+                  "$ref": "#/components/schemas/IdentitySourceGot"
                 }
               }
             }
@@ -2439,20 +2571,30 @@
           "target": "plane/authority | plane/authority/tenant/<tenant>"
         }
       },
-      "put": {
-        "operationId": "setAuthority",
-        "summary": "Set an authority",
-        "description": "Under `identity-sources.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: an authority new or replaced, `active`, its owner the one the right names, never the body. A security mutation: it raises the authorities' revision and its owner's, revokes the tokens of every identifier whose authority it moves or whose anchor it removes, and is audited with the whole authority before and after.",
+      "patch": {
+        "operationId": "updateIdentitySource",
+        "summary": "Update an Identity Source",
+        "description": "`identity-sources.write`: the source replaced by what the body states, its kind and state kept; never a retired one, never the built-in `permguard`. Every token of a certificate taken out of its anchor or a subject its rules map elsewhere is revoked.",
         "parameters": [
           {
-            "name": "id",
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "description": "The source's name, `[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant whose sources the call acts on.",
+            "x-grpc-field": "tenant"
           },
           {
             "name": "Idempotency-Key",
@@ -2469,22 +2611,22 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The authority with its certificates, and how it is set.",
+          "description": "The source with its certificates, and the revision it is made against.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SetAuthorityBody"
+                "$ref": "#/components/schemas/WriteIdentitySourceBody"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The authority set, and every prefix whose authority changed.",
+            "description": "The source changed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthorityAnswer"
+                  "$ref": "#/components/schemas/IdentitySourceAnswer"
                 }
               }
             }
@@ -2549,11 +2691,13 @@
         },
         "x-grpc-rpc": "permguard.authority.v1.AttestationService/SetAuthority",
         "x-grpc-body": {
-          "authority": "authority",
-          "tenant": "tenant",
+          "authority": "identity_source",
           "expected_revision": "expected_revision",
-          "allow_widen": "allow_widen"
+          "plan": "plan"
         },
+        "x-grpc-only": [
+          "allow_widen"
+        ],
         "x-permguard-endpoint": {
           "plane": "authority",
           "category": "attestations",
@@ -2561,23 +2705,164 @@
           "operation": "identity-sources.write",
           "target": "plane/authority | plane/authority/tenant/<tenant>"
         }
-      }
-    },
-    "/authority/v1/attestations/{id}:disable": {
-      "post": {
-        "operationId": "disableAuthority",
-        "summary": "Disable an authority",
-        "description": "Under `identity-sources.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: it attests nothing and keeps its prefixes, so what they cover is refused, never attested by a shorter authority. A security mutation: it revokes the tokens of every identifier the authority attested, and is audited with the whole authority before and after.",
+      },
+      "delete": {
+        "operationId": "deleteIdentitySource",
+        "summary": "Delete a retired Identity Source",
+        "description": "`identity-sources.write`: a `retired` source no identity admits loses its certificates, rules and material; its tenant keeps its name, `retired`.",
         "parameters": [
           {
-            "name": "id",
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "description": "The source's name, `[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
+            "x-grpc-field": null,
+            "x-grpc-note": "the REST side's member"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant whose sources the call acts on.",
+            "x-grpc-field": null,
+            "x-grpc-note": "the REST side's member"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": null,
+            "x-grpc-note": "the REST side's member"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "The revision the change is made against.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdentitySourceActionBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The source emptied, its name kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentitySourceDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `identity-sources.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's, or a tenant's authority with a prefix outside its tenant (`identity_source_forbidden`). Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The owner's revision is not the one stated (`revision_conflict`), a prefix another authority holds or a retired `id` (`conflict`), a prefix passing to a shorter authority without `allow_widen` (`trust_widening`), or no administrator left attested with `identities.write` on `plane/authority` (`admin_lockout`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": null,
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "identity-sources.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        },
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      }
+    },
+    "/authority/v1/attestations/{name}:disable": {
+      "post": {
+        "operationId": "disableIdentitySource",
+        "summary": "Disable an Identity Source",
+        "description": "`identity-sources.write`: `disabled`, it proves nothing and no other source stands in; the built-in `permguard` included, under Never locked out. Every token it proved is revoked.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The source's name, `[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant whose sources the call acts on.",
+            "x-grpc-field": "tenant"
           },
           {
             "name": "Idempotency-Key",
@@ -2593,23 +2878,23 @@
           }
         ],
         "requestBody": {
-          "required": true,
-          "description": "The owner and the revision the change is made against.",
+          "required": false,
+          "description": "The revision the change is made against.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AuthorityStateBody"
+                "$ref": "#/components/schemas/IdentitySourceActionBody"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The authority changed, and every prefix whose authority changed.",
+            "description": "The source changed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthorityAnswer"
+                  "$ref": "#/components/schemas/IdentitySourceAnswer"
                 }
               }
             }
@@ -2684,8 +2969,8 @@
         },
         "x-grpc-rpc": "permguard.authority.v1.AttestationService/DisableAuthority",
         "x-grpc-body": {
-          "tenant": "tenant",
-          "expected_revision": "expected_revision"
+          "expected_revision": "expected_revision",
+          "plan": "plan"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -2696,21 +2981,31 @@
         }
       }
     },
-    "/authority/v1/attestations/{id}:enable": {
+    "/authority/v1/attestations/{name}:enable": {
       "post": {
-        "operationId": "enableAuthority",
-        "summary": "Enable an authority",
-        "description": "Under `identity-sources.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: a disabled authority is `active` again. A security mutation: it revokes the tokens of every identifier the authority attested, and is audited with the whole authority before and after.",
+        "operationId": "enableIdentitySource",
+        "summary": "Enable an Identity Source",
+        "description": "`identity-sources.write`: `active` again; never a retired one.",
         "parameters": [
           {
-            "name": "id",
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "description": "The source's name, `[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant whose sources the call acts on.",
+            "x-grpc-field": "tenant"
           },
           {
             "name": "Idempotency-Key",
@@ -2726,23 +3021,23 @@
           }
         ],
         "requestBody": {
-          "required": true,
-          "description": "The owner and the revision the change is made against.",
+          "required": false,
+          "description": "The revision the change is made against.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AuthorityStateBody"
+                "$ref": "#/components/schemas/IdentitySourceActionBody"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The authority changed, and every prefix whose authority changed.",
+            "description": "The source changed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthorityAnswer"
+                  "$ref": "#/components/schemas/IdentitySourceAnswer"
                 }
               }
             }
@@ -2817,8 +3112,8 @@
         },
         "x-grpc-rpc": "permguard.authority.v1.AttestationService/EnableAuthority",
         "x-grpc-body": {
-          "tenant": "tenant",
-          "expected_revision": "expected_revision"
+          "expected_revision": "expected_revision",
+          "plan": "plan"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -2829,21 +3124,31 @@
         }
       }
     },
-    "/authority/v1/attestations/{id}:retire": {
+    "/authority/v1/attestations/{name}:retire": {
       "post": {
-        "operationId": "retireAuthority",
-        "summary": "Retire an authority",
-        "description": "Under `identity-sources.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: disabled for good, its `id` never used again by its owner; with `release` its prefixes pass to a shorter authority, refused (`trust_widening`) unless `allow_widen`. A security mutation: it revokes the tokens of every identifier the authority attested, and is audited with the whole authority before and after.",
+        "operationId": "retireIdentitySource",
+        "summary": "Retire an Identity Source",
+        "description": "`identity-sources.write`: `disabled` for good, its name never used again by its tenant; never the built-in `permguard`.",
         "parameters": [
           {
-            "name": "id",
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "description": "The source's name, `[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant whose sources the call acts on.",
+            "x-grpc-field": "tenant"
           },
           {
             "name": "Idempotency-Key",
@@ -2859,23 +3164,23 @@
           }
         ],
         "requestBody": {
-          "required": true,
-          "description": "The owner and the revision the change is made against.",
+          "required": false,
+          "description": "The revision the change is made against.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RetireAuthorityBody"
+                "$ref": "#/components/schemas/IdentitySourceActionBody"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The authority changed, and every prefix whose authority changed.",
+            "description": "The source changed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthorityAnswer"
+                  "$ref": "#/components/schemas/IdentitySourceAnswer"
                 }
               }
             }
@@ -2950,11 +3255,13 @@
         },
         "x-grpc-rpc": "permguard.authority.v1.AttestationService/RetireAuthority",
         "x-grpc-body": {
-          "tenant": "tenant",
           "expected_revision": "expected_revision",
-          "release": "release",
-          "allow_widen": "allow_widen"
+          "plan": "plan"
         },
+        "x-grpc-only": [
+          "release",
+          "allow_widen"
+        ],
         "x-permguard-endpoint": {
           "plane": "authority",
           "category": "attestations",
@@ -5365,81 +5672,6 @@
         "description": "One element of `authorization_details` (RFC 9396): operations on one selector.",
         "x-grpc-message": "permguard.authority.v1.AuthorizationDetail"
       },
-      "AuthorityAnchor": {
-        "type": "object",
-        "properties": {
-          "pem": {
-            "type": "string",
-            "description": "One or more CA certificates, PEM: a CA rotates by adding its new one first.",
-            "x-grpc-field": "pem"
-          }
-        },
-        "required": [
-          "pem"
-        ],
-        "additionalProperties": false,
-        "description": "An authority's certificates.",
-        "x-grpc-message": "permguard.authority.v1.AuthorityAnchor"
-      },
-      "AuthorityCrl": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string",
-            "description": "Where the fetcher reads the CRL.",
-            "x-grpc-field": "url"
-          },
-          "pem": {
-            "type": "string",
-            "description": "The CRL itself, PEM.",
-            "x-grpc-field": "pem"
-          }
-        },
-        "additionalProperties": false,
-        "description": "An authority's CRL: one of `url` and `pem`.",
-        "x-grpc-message": "permguard.authority.v1.AuthorityCrl"
-      },
-      "AuthorityBundle": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string",
-            "description": "The SPIFFE bundle endpoint: `https`, but in `development`.",
-            "x-grpc-field": "url"
-          },
-          "profile": {
-            "type": "string",
-            "description": "How the endpoint is trusted: `https_web`, a public TLS certificate, the default; or `https_spiffe`, an SVID of the same trust domain.",
-            "x-grpc-field": "profile",
-            "enum": [
-              "https_web",
-              "https_spiffe"
-            ]
-          },
-          "endpoint_spiffe_id": {
-            "type": "string",
-            "description": "With `https_spiffe`: the SPIFFE ID the endpoint shows.",
-            "x-grpc-field": "endpoint_spiffe_id"
-          },
-          "initial": {
-            "type": "string",
-            "description": "With `https_spiffe`: the first bundle, in the SPIFFE trust bundle format, handed over once; read, never answered.",
-            "x-grpc-field": "initial"
-          },
-          "max_age": {
-            "type": "integer",
-            "description": "Seconds past which, without a fresh bundle, no new token is issued under the authority; 24 hours when absent.",
-            "x-grpc-field": "max_age",
-            "minimum": 1
-          }
-        },
-        "required": [
-          "url"
-        ],
-        "additionalProperties": false,
-        "description": "A SPIFFE trust domain's bundle endpoint.",
-        "x-grpc-message": "permguard.authority.v1.AuthorityBundle"
-      },
       "SpiffeMapping": {
         "type": "object",
         "properties": {
@@ -5461,246 +5693,6 @@
         "additionalProperties": false,
         "description": "One rule that maps a SPIFFE ID to a Permguard identifier.",
         "x-grpc-message": "permguard.authority.v1.SpiffeMapping"
-      },
-      "Authority": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "`[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
-            "x-grpc-field": "id"
-          },
-          "owner": {
-            "type": "string",
-            "description": "`platform` or the tenant: answered, never read from a request.",
-            "x-grpc-field": "owner"
-          },
-          "state": {
-            "type": "string",
-            "description": "`active`, `disabled` or `retired`: answered, and read by `apply`.",
-            "x-grpc-field": "state",
-            "enum": [
-              "active",
-              "disabled",
-              "retired"
-            ]
-          },
-          "format": {
-            "type": "string",
-            "description": "`x509`, CA certificates; or `spiffe`, a SPIFFE trust domain's X.509-SVIDs.",
-            "x-grpc-field": "format",
-            "enum": [
-              "x509",
-              "spiffe"
-            ]
-          },
-          "anchor": {
-            "$ref": "#/components/schemas/AuthorityAnchor",
-            "description": "Its certificates: an `x509` authority's CA certificates, or a `spiffe` one's fixed root; none for a `spiffe` authority read from a bundle endpoint.",
-            "x-grpc-field": "anchor"
-          },
-          "crl": {
-            "$ref": "#/components/schemas/AuthorityCrl",
-            "description": "Its CRL; without one, only the Authority Plane revokes.",
-            "x-grpc-field": "crl"
-          },
-          "prefixes": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "What it attests: an identifier, or with a trailing `/` everything under it; `*` is refused.",
-            "x-grpc-field": "prefixes"
-          },
-          "trust_domain": {
-            "type": "string",
-            "description": "With `spiffe`: the trust domain, registered once per owner; an SVID is verified with its bundle only.",
-            "x-grpc-field": "trust_domain"
-          },
-          "bundle": {
-            "$ref": "#/components/schemas/AuthorityBundle",
-            "description": "With `spiffe`: the bundle endpoint the trust fetcher reads, unless a fixed root is the anchor.",
-            "x-grpc-field": "bundle"
-          },
-          "map": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SpiffeMapping"
-            },
-            "description": "With `spiffe`: the rules that map each SPIFFE ID to its identifier; a SPIFFE ID no rule maps, two rules map, or one maps outside the prefixes is refused.",
-            "x-grpc-field": "mappings"
-          }
-        },
-        "required": [
-          "id",
-          "format",
-          "prefixes"
-        ],
-        "additionalProperties": false,
-        "description": "One trusted authority.",
-        "x-grpc-message": "permguard.authority.v1.Authority"
-      },
-      "AuthorityList": {
-        "type": "object",
-        "properties": {
-          "authorities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Authority"
-            },
-            "description": "One page.",
-            "x-grpc-field": "authorities"
-          },
-          "revision": {
-            "type": "integer",
-            "description": "The authorities' revision.",
-            "x-grpc-field": "revision",
-            "minimum": 0
-          },
-          "next_page_token": {
-            "type": "string",
-            "description": "Where the next page starts; empty after the last.",
-            "x-grpc-field": "next_page_token"
-          }
-        },
-        "required": [
-          "authorities",
-          "revision",
-          "next_page_token"
-        ],
-        "additionalProperties": false,
-        "description": "One page of authorities.",
-        "x-grpc-message": "permguard.authority.v1.ListAuthoritiesResponse"
-      },
-      "AuthorityGot": {
-        "type": "object",
-        "properties": {
-          "authority": {
-            "$ref": "#/components/schemas/Authority",
-            "description": "The authority.",
-            "x-grpc-field": "authority"
-          },
-          "revision": {
-            "type": "integer",
-            "description": "The revision of its owner.",
-            "x-grpc-field": "revision",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "authority",
-          "revision"
-        ],
-        "additionalProperties": false,
-        "description": "One authority.",
-        "x-grpc-message": "permguard.authority.v1.GetAuthorityResponse"
-      },
-      "SetAuthorityBody": {
-        "type": "object",
-        "properties": {
-          "authority": {
-            "$ref": "#/components/schemas/Authority",
-            "description": "The authority, its `id` the path's.",
-            "x-grpc-field": "authority"
-          },
-          "tenant": {
-            "type": "string",
-            "description": "The tenant owning it; the platform's when absent.",
-            "x-grpc-field": "tenant"
-          },
-          "expected_revision": {
-            "type": "integer",
-            "description": "The owner's revision the change is made against; another is `revision_conflict`.",
-            "x-grpc-field": "expected_revision",
-            "minimum": 0
-          },
-          "allow_widen": {
-            "type": "boolean",
-            "description": "Let a shorter authority attest what a prefix taken away covered.",
-            "x-grpc-field": "allow_widen"
-          },
-          "plan": {
-            "type": "string",
-            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
-            "x-grpc-field": "plan"
-          }
-        },
-        "required": [
-          "authority"
-        ],
-        "additionalProperties": false,
-        "description": "An authority set.",
-        "x-grpc-message": "permguard.authority.v1.SetAuthorityRequest",
-        "x-grpc-only": [
-          "id",
-          "idempotency_key"
-        ]
-      },
-      "AuthorityStateBody": {
-        "type": "object",
-        "properties": {
-          "tenant": {
-            "type": "string",
-            "description": "The tenant owning it; the platform's when absent.",
-            "x-grpc-field": "tenant"
-          },
-          "expected_revision": {
-            "type": "integer",
-            "description": "The owner's revision the change is made against; another is `revision_conflict`.",
-            "x-grpc-field": "expected_revision",
-            "minimum": 0
-          },
-          "plan": {
-            "type": "string",
-            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
-            "x-grpc-field": "plan"
-          }
-        },
-        "additionalProperties": false,
-        "description": "An authority disabled or enabled.",
-        "x-grpc-message": "permguard.authority.v1.AuthorityStateRequest",
-        "x-grpc-only": [
-          "id",
-          "idempotency_key"
-        ]
-      },
-      "RetireAuthorityBody": {
-        "type": "object",
-        "properties": {
-          "tenant": {
-            "type": "string",
-            "description": "The tenant owning it; the platform's when absent.",
-            "x-grpc-field": "tenant"
-          },
-          "release": {
-            "type": "boolean",
-            "description": "Release its prefixes to a shorter authority.",
-            "x-grpc-field": "release"
-          },
-          "allow_widen": {
-            "type": "boolean",
-            "description": "Let a shorter authority attest what a released prefix covered.",
-            "x-grpc-field": "allow_widen"
-          },
-          "expected_revision": {
-            "type": "integer",
-            "description": "The owner's revision the change is made against; another is `revision_conflict`.",
-            "x-grpc-field": "expected_revision",
-            "minimum": 0
-          },
-          "plan": {
-            "type": "string",
-            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
-            "x-grpc-field": "plan"
-          }
-        },
-        "additionalProperties": false,
-        "description": "An authority retired.",
-        "x-grpc-message": "permguard.authority.v1.RetireAuthorityRequest",
-        "x-grpc-only": [
-          "id",
-          "idempotency_key"
-        ]
       },
       "ManagementAnswer": {
         "type": "object",
@@ -5754,204 +5746,6 @@
         "additionalProperties": false,
         "description": "What every change of a management API answers.",
         "x-grpc-message": "permguard.authority.v1.ManagementAnswer"
-      },
-      "PrefixChange": {
-        "type": "object",
-        "properties": {
-          "prefix": {
-            "type": "string",
-            "description": "The prefix.",
-            "x-grpc-field": "prefix"
-          },
-          "before": {
-            "type": "string",
-            "description": "The authority that attested it, `<owner>/<id>`; empty for none.",
-            "x-grpc-field": "before"
-          },
-          "after": {
-            "type": "string",
-            "description": "The authority that attests it now, `<owner>/<id>`; empty for none.",
-            "x-grpc-field": "after"
-          }
-        },
-        "required": [
-          "prefix",
-          "before",
-          "after"
-        ],
-        "additionalProperties": false,
-        "description": "A prefix whose authority a change moves.",
-        "x-grpc-message": "permguard.authority.v1.PrefixChange"
-      },
-      "AuthorityAnswer": {
-        "type": "object",
-        "properties": {
-          "answer": {
-            "$ref": "#/components/schemas/ManagementAnswer",
-            "description": "The change.",
-            "x-grpc-field": "answer"
-          },
-          "authority": {
-            "$ref": "#/components/schemas/Authority",
-            "description": "The authority as it stands.",
-            "x-grpc-field": "authority"
-          },
-          "prefixes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PrefixChange"
-            },
-            "description": "Every prefix whose authority changed.",
-            "x-grpc-field": "prefixes"
-          }
-        },
-        "required": [
-          "answer",
-          "authority",
-          "prefixes"
-        ],
-        "additionalProperties": false,
-        "description": "What a change of one authority answers.",
-        "x-grpc-message": "permguard.authority.v1.AuthorityResponse"
-      },
-      "AuthoritiesDocument": {
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "integer",
-            "description": "`1`.",
-            "x-grpc-field": "version",
-            "minimum": 1
-          },
-          "owner": {
-            "type": "string",
-            "description": "`platform` or the tenant.",
-            "x-grpc-field": "owner"
-          },
-          "revision": {
-            "type": "integer",
-            "description": "The owner's revision it was exported at.",
-            "x-grpc-field": "revision",
-            "minimum": 0
-          },
-          "authorities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Authority"
-            },
-            "description": "Every authority of the owner.",
-            "x-grpc-field": "authorities"
-          }
-        },
-        "required": [
-          "version",
-          "owner",
-          "revision",
-          "authorities"
-        ],
-        "additionalProperties": false,
-        "description": "One owner's authorities, as `export` writes them and `apply` reads them.",
-        "x-grpc-message": "permguard.authority.v1.AuthoritiesDocument"
-      },
-      "ApplyAuthoritiesBody": {
-        "type": "object",
-        "properties": {
-          "document": {
-            "$ref": "#/components/schemas/AuthoritiesDocument",
-            "description": "The document.",
-            "x-grpc-field": "document"
-          },
-          "tenant": {
-            "type": "string",
-            "description": "The tenant owning it; the platform's when absent.",
-            "x-grpc-field": "tenant"
-          },
-          "prune": {
-            "type": "boolean",
-            "description": "Retire an authority of the owner the document lacks.",
-            "x-grpc-field": "prune"
-          },
-          "dry_run": {
-            "type": "boolean",
-            "description": "Answer what would change, changing nothing.",
-            "x-grpc-field": "dry_run"
-          },
-          "allow_widen": {
-            "type": "boolean",
-            "description": "Let a shorter authority attest what a prefix taken away covered.",
-            "x-grpc-field": "allow_widen"
-          },
-          "plan": {
-            "type": "string",
-            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
-            "x-grpc-field": "plan"
-          }
-        },
-        "required": [
-          "document"
-        ],
-        "additionalProperties": false,
-        "description": "One owner's authorities applied.",
-        "x-grpc-message": "permguard.authority.v1.ApplyAuthoritiesRequest",
-        "x-grpc-only": [
-          "idempotency_key"
-        ]
-      },
-      "AuthorityChange": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "The authority's `id`.",
-            "x-grpc-field": "id"
-          },
-          "action": {
-            "type": "string",
-            "description": "`added`, `changed` or `retired`.",
-            "x-grpc-field": "action"
-          }
-        },
-        "required": [
-          "id",
-          "action"
-        ],
-        "additionalProperties": false,
-        "description": "One authority an apply adds, changes or retires.",
-        "x-grpc-message": "permguard.authority.v1.AuthorityChange"
-      },
-      "ApplyAuthoritiesAnswer": {
-        "type": "object",
-        "properties": {
-          "answer": {
-            "$ref": "#/components/schemas/ManagementAnswer",
-            "description": "The change.",
-            "x-grpc-field": "answer"
-          },
-          "changes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AuthorityChange"
-            },
-            "description": "Every authority added, changed or retired.",
-            "x-grpc-field": "changes"
-          },
-          "prefixes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PrefixChange"
-            },
-            "description": "Every prefix whose authority changed.",
-            "x-grpc-field": "prefixes"
-          }
-        },
-        "required": [
-          "answer",
-          "changes",
-          "prefixes"
-        ],
-        "additionalProperties": false,
-        "description": "What an apply answers.",
-        "x-grpc-message": "permguard.authority.v1.ApplyAuthoritiesResponse"
       },
       "RightsGrant": {
         "type": "object",
@@ -6833,6 +6627,355 @@
         "additionalProperties": false,
         "description": "What revoking a Host answers.",
         "x-grpc-message": "permguard.authority.v1.RevokeHostResponse"
+      },
+      "IdentitySource": {
+        "type": "object",
+        "description": "An Identity Source as the API carries it: its `name` and `kind`, its `state`, answered and read by `apply`, and the members of its kind's settings as discovery's schema of that kind describes them, certificates whole.",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`permguard`, `x509`, `spiffe`, or a kind discovery declares; never changed.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "disabled",
+              "retired"
+            ],
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": true,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "TenantIdentitySource": {
+        "type": "object",
+        "description": "A source listed, with its tenant.",
+        "required": [
+          "tenant",
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "name": {
+            "type": "string",
+            "description": "`[a-z0-9-]`, 1 to 63 characters, unique within its tenant.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`permguard`, `x509`, `spiffe`, or a kind discovery declares; never changed.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "disabled",
+              "retired"
+            ],
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": true,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "IdentitySourceList": {
+        "type": "object",
+        "required": [
+          "identity_sources",
+          "revision",
+          "next_page_token"
+        ],
+        "properties": {
+          "identity_sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenantIdentitySource"
+            },
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The revision of the tenant listed, or the sources' for every tenant.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "next_page_token": {
+            "type": "string",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": false,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "IdentitySourceGot": {
+        "type": "object",
+        "required": [
+          "identity_source",
+          "revision"
+        ],
+        "properties": {
+          "identity_source": {
+            "$ref": "#/components/schemas/IdentitySource",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The revision of its tenant.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": false,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "WriteIdentitySourceBody": {
+        "type": "object",
+        "required": [
+          "identity_source"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "identity_source": {
+            "$ref": "#/components/schemas/IdentitySource",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`, the plan another principal approved for this change.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "IdentitySourceActionBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`, the plan another principal approved for this change.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "IdentitySourceAnswer": {
+        "type": "object",
+        "required": [
+          "answer",
+          "identity_source"
+        ],
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The change.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "identity_source": {
+            "$ref": "#/components/schemas/IdentitySource",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": false,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "IdentitySourceDeleted": {
+        "type": "object",
+        "required": [
+          "answer",
+          "name"
+        ],
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The change.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "name": {
+            "type": "string",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": false,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "IdentitySourcesDocument": {
+        "type": "object",
+        "required": [
+          "version",
+          "tenant",
+          "identity_sources"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "tenant": {
+            "type": "string",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The tenant's revision at export; `apply` refuses it once that revision moved.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "identity_sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IdentitySource"
+            },
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "ApplyIdentitySourcesBody": {
+        "type": "object",
+        "required": [
+          "document"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/IdentitySourcesDocument",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "prune": {
+            "type": "boolean",
+            "description": "Whether a source of the tenant the document lacks is retired, never deleted.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`, the plan another principal approved for this change.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "IdentitySourceChange": {
+        "type": "object",
+        "required": [
+          "name",
+          "action"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "added",
+              "changed",
+              "retired"
+            ],
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": false,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
+      },
+      "ApplyIdentitySourcesAnswer": {
+        "type": "object",
+        "required": [
+          "answer",
+          "changes"
+        ],
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The change.",
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IdentitySourceChange"
+            },
+            "x-grpc-field": null,
+            "x-grpc-note": "a member of the REST side's source"
+          }
+        },
+        "additionalProperties": false,
+        "x-grpc-message": null,
+        "x-grpc-note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone"
       }
     }
   },
@@ -6943,6 +7086,192 @@
       "note": "REST answers the plan itself as the body",
       "fields": [
         "plan"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ListAuthoritiesRequest",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "tenant",
+        "page_size",
+        "page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ListAuthoritiesResponse",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "authorities",
+        "revision",
+        "next_page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetAuthorityRequest",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "id",
+        "tenant"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetAuthorityResponse",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "authority",
+        "revision"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.SetAuthorityRequest",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "id",
+        "authority",
+        "tenant",
+        "expected_revision",
+        "allow_widen",
+        "idempotency_key",
+        "plan"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityResponse",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "answer",
+        "authority",
+        "prefixes"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityStateRequest",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "id",
+        "tenant",
+        "expected_revision",
+        "idempotency_key",
+        "plan"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.RetireAuthorityRequest",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "id",
+        "tenant",
+        "release",
+        "allow_widen",
+        "expected_revision",
+        "idempotency_key",
+        "plan"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ExportAuthoritiesRequest",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "tenant"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthoritiesDocument",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "version",
+        "owner",
+        "revision",
+        "authorities"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ApplyAuthoritiesRequest",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "document",
+        "tenant",
+        "prune",
+        "dry_run",
+        "allow_widen",
+        "idempotency_key",
+        "plan"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ApplyAuthoritiesResponse",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "answer",
+        "changes",
+        "prefixes"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.Authority",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "id",
+        "owner",
+        "state",
+        "format",
+        "anchor",
+        "crl",
+        "trust_domain",
+        "bundle",
+        "prefixes",
+        "mappings"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityAnchor",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "pem"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityCrl",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "url",
+        "pem"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityBundle",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "url",
+        "profile",
+        "endpoint_spiffe_id",
+        "initial",
+        "max_age"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.SpiffeMapping",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "spiffe",
+        "permguard"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.PrefixChange",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "prefix",
+        "before",
+        "after"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityChange",
+      "note": "the REST side carries a source with the settings of its kind, open; the gRPC binding's messages carry the members of `x509` and `spiffe` sources alone",
+      "fields": [
+        "id",
+        "action"
       ]
     }
   ],

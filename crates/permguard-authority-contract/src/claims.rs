@@ -20,9 +20,10 @@ pub const AUTHORIZATION_DETAILS: &str = "authorization_details";
 /// The tenant of a principal or of a tenant's application: `{ "id": …, "type": … }`.
 pub const TENANT: &str = "permguard_tenant";
 
-/// How the token was obtained: the authority by `owner` and `id`, the SPIFFE `subject` when an
-/// SVID came, and the `method`. Informational: a Plane never decides from it.
-pub const ATTESTATION: &str = "permguard_attestation";
+/// How the token was obtained, [`IdentitySourceClaim`]: the Identity Source that proved the caller,
+/// by its `tenant` and `name`, the `method`, and the `subject` when the source maps one.
+/// Informational: a Plane never decides from it.
+pub const IDENTITY_SOURCE: &str = "permguard_identity_source";
 
 /// The claim that names the claims a Plane must enforce.
 pub const CRIT: &str = "permguard_crit";
@@ -30,7 +31,7 @@ pub const CRIT: &str = "permguard_crit";
 /// The claims a Community Plane verifies and enforces, and so the only ones `permguard_crit` may
 /// name: the issuer, the subject and the audience, the times, the status, the confirmation, the
 /// elements of `authorization_details` and the tenant of `permguard_tenant`. An informational
-/// claim, `scope`, `jti`, `client_id`, `permguard_attestation`, is never named there.
+/// claim, `scope`, `jti`, `client_id`, `permguard_identity_source`, is never named there.
 pub const ENFORCED_CLAIMS: &[&str] = &[
     "iss",
     "sub",
@@ -43,6 +44,24 @@ pub const ENFORCED_CLAIMS: &[&str] = &[
     AUTHORIZATION_DETAILS,
     TENANT,
 ];
+
+/// The claim [`IDENTITY_SOURCE`] (`req1-iam-community.md` Exchange a credential for a token): what
+/// proved the caller at `/token`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentitySourceClaim {
+    /// The Identity Source's name within its tenant.
+    pub name: String,
+    /// The tenant the Identity Source is of.
+    pub tenant: String,
+    /// The client authentication that proved the caller: `tls_client_auth`, `client_secret_basic`
+    /// or `client_secret_post`.
+    pub method: String,
+    /// What the source vouched for, when it maps one: a SAN URI or a DNS name, or a SPIFFE ID;
+    /// absent for an access key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
 
 /// Why a token's `permguard_crit` refuses it: always `invalid_token`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +150,38 @@ mod tests {
 
     use super::*;
 
+    /// `permguard_identity_source` names the source by its tenant and name, the method, and the
+    /// subject only when the source maps one; a member it does not define is refused.
+    #[test]
+    fn the_identity_source_claim_names_the_source_the_method_and_the_subject() {
+        let svid = IdentitySourceClaim {
+            name: "acme-spire".to_owned(),
+            tenant: "administration".to_owned(),
+            method: "tls_client_auth".to_owned(),
+            subject: Some("spiffe://acme.com/ns/checkout/sa/checkout".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(&svid).expect("encodes"),
+            serde_json::json!({
+                "name": "acme-spire",
+                "tenant": "administration",
+                "method": "tls_client_auth",
+                "subject": "spiffe://acme.com/ns/checkout/sa/checkout",
+            })
+        );
+        let key: IdentitySourceClaim = serde_json::from_value(serde_json::json!({
+            "name": "permguard", "tenant": "application", "method": "client_secret_basic",
+        }))
+        .expect("reads");
+        assert_eq!(key.subject, None);
+        assert!(
+            serde_json::from_value::<IdentitySourceClaim>(serde_json::json!({
+                "authority": "acme-ca", "owner": "platform", "method": "tls_client_auth",
+            }))
+            .is_err()
+        );
+    }
+
     #[test]
     fn permguard_crit_names_only_claims_the_token_holds_and_the_plane_enforces() {
         let held = [
@@ -152,7 +203,7 @@ mod tests {
             Err(CritError::NotHeld("nbf".to_owned()))
         );
         assert_eq!(check_crit(&[], holds), Err(CritError::Empty));
-        for informational in ["scope", "jti", "client_id", ATTESTATION] {
+        for informational in ["scope", "jti", "client_id", IDENTITY_SOURCE] {
             assert!(!ENFORCED_CLAIMS.contains(&informational), "{informational}");
         }
     }

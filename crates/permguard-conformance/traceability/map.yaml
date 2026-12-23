@@ -64,12 +64,12 @@ sections:
   "1-architecture/1-architecture-server.md#authorization-store":
     paths:
       - crates/permguard-host/src/operations/grants.rs
-      - crates/permguard-authority-plane/src/accounts.rs
+      - crates/permguard-authority-plane/src/identities.rs
       - crates/permguard-authority-plane/src/tokens.rs
       - crates/permguard-host/src/authz/store.rs
     tests:
       - crates/permguard-host/src/authz/store/tests.rs::the_commitment_survives_a_restart_and_a_damaged_one_is_not_taken_for_none
-      - crates/permguard-authority-plane/src/accounts/files.rs::accounts_survive_a_reopen_and_the_last_frame_of_a_name_is_the_account
+      - crates/permguard-authority-plane/src/identities/local.rs::the_local_directory_keeps_the_contract_of_its_port
       - crates/permguard-authority-plane/src/tokens/files.rs::a_token_draws_an_entry_its_status_changes_and_both_survive_a_reopen
       - crates/permguard-host/tests/crash_points.rs::every_crash_point_of_a_mutation_recovers_to_one_outcome
     gaps:
@@ -1516,7 +1516,7 @@ sections:
       - crates/permguard-host/src/membership/files.rs
       - crates/permguard-host/src/authz/authority.rs
       - crates/permguard-std/src/catalog.rs
-      - crates/permguard-authority-plane/src/accounts/postgres.rs
+      - crates/permguard-authority-plane/src/state/postgres.rs
       - crates/permguard-authority-plane/src/tokens/postgres.rs
       - crates/permguard-control-plane/src/store.rs
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs
@@ -1529,7 +1529,7 @@ sections:
       - crates/permguard-host-postgres/tests/import.rs::the_memberships_are_imported_as_they_were
       - crates/permguard-control-plane/tests/catalog_postgresql.rs::the_catalog_is_imported_as_it_was_on_postgresql
       - crates/permguard-host-postgres/tests/import.rs::the_host_secrets_and_trust_are_imported_as_they_were
-      - crates/permguard-authority-plane/src/accounts/postgres.rs::the_accounts_of_a_volume_are_imported_as_they_were
+      - crates/permguard-authority-plane/src/state/postgres.rs::a_table_of_a_volume_is_imported_as_it_was
       - crates/permguard-authority-plane/src/tokens/postgres.rs::the_tokens_of_a_volume_are_imported_as_they_were
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs::the_cursor_roots_of_a_volume_are_imported_as_they_were
       - crates/permguard-s3/tests/import.rs::a_ledger_is_imported_as_it_was
@@ -1572,16 +1572,16 @@ sections:
       - "open (code): the tests need an S3 server and a PostgreSQL and are skipped without them; `scripts/test-s3.sh` and the `postgres` job of CI run them. No process is composed on this backend yet (WP-28.1)"
   "1-architecture/8-architecture-storage-operations.md#store-contracts":
     paths:
-      - crates/permguard-authority-plane/src/accounts.rs
+      - crates/permguard-authority-plane/src/identities.rs
       - crates/permguard-authority-plane/src/tokens.rs
       - crates/permguard-authority-plane/src/marks.rs
       - crates/permguard-authority-plane/src/completion.rs
       - crates/permguard-conformance/src/dal.rs
     tests:
-      - crates/permguard-authority-plane/src/accounts/files.rs::the_file_backend_keeps_the_contract
+      - crates/permguard-authority-plane/src/identities/local.rs::the_local_directory_keeps_the_contract_of_its_port
       - crates/permguard-authority-plane/src/tokens/files.rs::the_file_backend_keeps_the_contract
-      - crates/permguard-authority-plane/src/accounts/files.rs::two_changes_of_one_account_are_both_kept_across_a_reopen
-      - crates/permguard-authority-plane/src/completion.rs::a_deleted_accounts_tokens_are_invalid
+      - crates/permguard-authority-plane/src/state/files.rs::a_table_survives_a_reopen
+      - crates/permguard-authority-plane/src/completion.rs::a_change_an_identity_made_reaches_its_tokens_at_the_next_start
       - crates/permguard-conformance/tests/dal.rs::test_no_source_reaches_storage_outside_the_lists
       - crates/permguard-conformance/tests/dal.rs::test_a_seeded_reach_is_found_however_it_is_written
     gaps:
@@ -4822,27 +4822,27 @@ sections:
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
   "2-security/8-security-authority.md#service-accounts":
     paths:
-      - crates/permguard-authority-plane/src/accounts.rs
+      - crates/permguard-authority-plane/src/identities.rs
       - crates/permguard-authority-plane/src/authority.rs
     tests:
-      - crates/permguard-authority-plane/src/accounts/files.rs::accounts_survive_a_reopen_and_the_last_frame_of_a_name_is_the_account
-      - crates/permguard-authority-plane/src/accounts/files.rs::what_the_store_would_never_hold_is_refused
+      - crates/permguard-authority-plane/src/identities/local.rs::the_local_directory_keeps_the_contract_of_its_port
+      - crates/permguard-authority-plane/src/identities/check.rs::an_identity_admits_the_sources_its_kind_and_its_tenant_allow
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
   "2-security/8-security-authority.md#access-keys":
     paths:
-      - crates/permguard-authority-plane/src/access_keys.rs
-      - crates/permguard-authority-plane/src/accounts.rs
+      - crates/permguard-authority-plane/src/identities/credentials.rs
+      - crates/permguard-authority-plane/src/identities.rs
     tests:
-      - crates/permguard-authority-plane/src/access_keys.rs::keys_have_their_form_and_never_repeat
-      - crates/permguard-authority-plane/src/access_keys.rs::a_secret_is_kept_as_argon2id_and_verifies_only_itself
+      - crates/permguard-authority-plane/src/identities/credentials.rs::keys_have_their_form_and_never_repeat
+      - crates/permguard-authority-plane/src/identities/credentials.rs::a_secret_is_kept_as_argon2id_and_verifies_only_itself
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
   "2-security/8-security-authority.md#the-administrator":
     paths:
-      - crates/permguard-authority-plane/src/admin.rs
+      - crates/permguard-authority-plane/src/identities/admin.rs
       - crates/permguard-cli/src/commands/authority.rs
     tests:
-      - crates/permguard-authority-plane/src/admin.rs::the_first_start_makes_admin_once_and_writes_its_key_owner_only
-      - crates/permguard-authority-plane/src/rights.rs::the_builtin_admin_entry_gives_platform_admin_toward_the_partition
+      - crates/permguard-authority-plane/src/identities/admin.rs::the_first_start_makes_admin_once_and_writes_its_credential_owner_only
+      - crates/permguard-authority-plane/src/bench.rs::admin_gets_platform_admin_toward_the_plane_it_asks
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
       - crates/permguard-cli/tests/first_administrator.rs::the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret
   "2-security/8-security-authority.md#access-tokens":
@@ -4894,28 +4894,26 @@ sections:
       - "open (test): the fetch from authority.url over HTTPS, its schedule and its metrics are proven by the lab, not by a Rust test"
   "2-security/8-security-authority.md#stores":
     paths:
-      - crates/permguard-authority-plane/src/accounts/postgres.rs
+      - crates/permguard-authority-plane/src/state/postgres.rs
       - crates/permguard-authority-plane/src/tokens/postgres.rs
       - crates/permguard-host-postgres/src/gate.rs
-      - crates/permguard-authority-plane/src/accounts.rs
-      - crates/permguard-authority-plane/src/accounts/files.rs
+      - crates/permguard-authority-plane/src/identities.rs
+      - crates/permguard-authority-plane/src/identities/local.rs
       - crates/permguard-authority-plane/src/tokens.rs
       - crates/permguard-authority-plane/src/tokens/files.rs
       - crates/permguard-authority-plane/src/marks.rs
       - crates/permguard-authority-plane/src/marks/files.rs
       - crates/permguard-authority-plane/src/completion.rs
     tests:
-      - crates/permguard-authority-plane/src/accounts/postgres.rs::the_accounts_keep_their_contract_on_postgresql
+      - crates/permguard-authority-plane/src/state/postgres.rs::the_state_keeps_its_contract_on_postgresql
       - crates/permguard-authority-plane/src/tokens/postgres.rs::the_tokens_keep_their_contract_on_postgresql
       - crates/permguard-authority-plane/src/tokens/postgres.rs::the_marks_are_every_instances_and_only_rise_on_postgresql
-      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql
-      - crates/permguard-authority-plane/src/accounts/files.rs::the_file_backend_keeps_the_contract
+      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql
+      - crates/permguard-authority-plane/src/identities/local.rs::the_local_directory_keeps_the_contract_of_its_port
       - crates/permguard-authority-plane/src/tokens/files.rs::the_file_backend_keeps_the_contract
-      - crates/permguard-authority-plane/src/completion.rs::tokens_that_are_as_their_accounts_say_are_left
-      - crates/permguard-authority-plane/src/completion.rs::a_deleted_accounts_tokens_are_invalid
-      - crates/permguard-authority-plane/src/completion.rs::a_suspension_and_a_resumption_reach_the_tokens
-      - crates/permguard-authority-plane/src/completion.rs::a_deleted_keys_tokens_are_invalid_and_no_others
-      - crates/permguard-authority-plane/src/completion.rs::an_attested_token_rests_on_no_account
+      - crates/permguard-authority-plane/src/completion.rs::tokens_that_are_as_their_identities_say_are_left
+      - crates/permguard-authority-plane/src/completion.rs::a_change_an_identity_made_reaches_its_tokens_at_the_next_start
+      - crates/permguard-authority-plane/src/completion.rs::a_credential_removed_offline_ends_its_tokens_at_the_next_start
       - crates/permguard-authority-plane/src/bench.rs::a_service_account_gets_a_token_of_its_identifier_for_one_destination
       - crates/permguard-authority-plane/src/authority.rs::a_restarted_authority_signs_past_every_list_it_signed_before
     gaps:
@@ -4988,11 +4986,11 @@ sections:
   "2-security/10-security-threat-model.md#threats-and-controls":
     paths:
       - crates/permguard-host/src/authz/access_tokens.rs
-      - crates/permguard-authority-plane/src/access_keys.rs
+      - crates/permguard-authority-plane/src/identities/credentials.rs
       - crates/permguard-authority-plane/src/authority.rs
     tests:
       - crates/permguard-host/src/authz/access_tokens.rs::every_step_refuses_what_it_checks
-      - crates/permguard-authority-plane/src/access_keys.rs::a_secret_is_kept_as_argon2id_and_verifies_only_itself
+      - crates/permguard-authority-plane/src/identities/credentials.rs::a_secret_is_kept_as_argon2id_and_verifies_only_itself
       - crates/permguard-authority-plane/src/authority.rs::a_refusal_names_the_rule_never_the_cause
       - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
   "2-security/10-security-threat-model.md#out-of-scope":
@@ -5004,14 +5002,14 @@ sections:
       - contracts/openapi/authority.json
     tests:
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
-      - crates/permguard-authority-plane/src/accounts/files.rs::what_the_store_would_never_hold_is_refused
+      - crates/permguard-authority-plane/src/identities/check.rs::an_identity_admits_the_sources_its_kind_and_its_tenant_allow
   "2-security/5-security-management-api.md#access-keys":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
       - crates/permguard-authority-plane-server/src/grpc.rs
     tests:
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
-      - crates/permguard-authority-plane/src/access_keys.rs::keys_have_their_form_and_never_repeat
+      - crates/permguard-authority-plane/src/identities/credentials.rs::keys_have_their_form_and_never_repeat
   "2-security/5-security-management-api.md#scopes":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
@@ -5020,7 +5018,7 @@ sections:
     tests:
       - crates/permguard-core/src/authz.rs::a_grant_fits_only_where_its_operation_applies
       - crates/permguard-core/src/authz.rs::the_authority_operations_fit_the_authority_plane_alone
-      - crates/permguard-authority-plane/src/rights.rs::the_builtin_admin_entry_gives_platform_admin_toward_the_partition
+      - crates/permguard-authority-plane/src/bench.rs::admin_gets_platform_admin_toward_the_plane_it_asks
   "2-security/5-security-management-api.md#tokens":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
@@ -5040,11 +5038,11 @@ sections:
   "2-security/6-security-api-protection.md#scope-coherence":
     paths:
       - crates/permguard-core/src/authz.rs
-      - crates/permguard-authority-plane/src/accounts.rs
+      - crates/permguard-authority-plane/src/identities.rs
     tests:
       - crates/permguard-core/src/authz.rs::a_grant_fits_only_where_its_operation_applies
       - crates/permguard-core/src/authz.rs::the_authority_operations_fit_the_authority_plane_alone
-      - crates/permguard-authority-plane/src/accounts/files.rs::what_the_store_would_never_hold_is_refused
+      - crates/permguard-authority-plane/src/identities/check.rs::an_identity_admits_the_sources_its_kind_and_its_tenant_allow
   "2-security/7-security-command-line.md#service-accounts":
     paths:
       - crates/permguard-cli/src/commands/authority.rs

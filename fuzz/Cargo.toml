@@ -133,8 +133,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "account_record"
-path = "fuzz_targets/account_record.rs"
+name = "authority_record"
+path = "fuzz_targets/authority_record.rs"
 test = false
 doc = false
 bench = false

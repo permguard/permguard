@@ -178,7 +178,9 @@ pub enum Refusal {
         versions: Vec<u32>,
         known: u32,
     },
-    /// A migration recorded has other statements in this build.
+    /// A migration recorded has other statements in this build: its first, the step that sets the
+    /// tables up, when another release set them up otherwise, which nothing converts
+    /// (`req1-iam-community.md` SEC-055); a later one when a released step was edited.
     Changed {
         scope: &'static str,
         schema: &'static str,
@@ -232,6 +234,17 @@ impl std::fmt::Display for Refusal {
                  newer build migrated them, and an older one must not serve them",
                 label(scope, schema),
                 list(versions)
+            ),
+            Self::Changed {
+                scope,
+                schema,
+                versions,
+            } if versions.contains(&1) => write!(
+                formatter,
+                "the {} were set up by another release: the migration that sets them up has \
+                 other statements than this build's, and nothing reads or converts tables set up \
+                 otherwise; recreate the store, these tables empty, and start again",
+                label(scope, schema)
             ),
             Self::Changed {
                 scope,
@@ -762,6 +775,37 @@ mod tests {
             .to_string()
             .contains("`audit` tables in schema `pg`")
         );
+    }
+
+    /// SEC-055: tables another release set up, their first migration other than this build's, are
+    /// to be recreated, never converted, and the refusal names no table; an edited later step is
+    /// a developer's to restore.
+    #[test]
+    fn tables_set_up_by_another_release_are_to_be_recreated() {
+        let status = compare(
+            &schema(ONE),
+            true,
+            vec![
+                applied(0, &BASELINE.checksum()),
+                applied(1, "another release"),
+            ],
+        );
+        assert_eq!(status.changed, [1]);
+        let refusal = blocked(&status).expect("refused").to_string();
+        assert_eq!(
+            refusal,
+            "the schema `iam` were set up by another release: the migration that sets them up \
+             has other statements than this build's, and nothing reads or converts tables set \
+             up otherwise; recreate the store, these tables empty, and start again"
+        );
+        let edited = Refusal::Changed {
+            scope: "host",
+            schema: "",
+            versions: vec![2],
+        }
+        .to_string();
+        assert!(edited.contains("restore it and add a new one"), "{edited}");
+        assert!(!edited.contains("recreate"), "{edited}");
     }
 
     #[test]

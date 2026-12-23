@@ -900,11 +900,8 @@
     "iam.SUBJECT_OUTSIDE_SOURCE": {
       "code": "subject_outside_source",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "validation"
-      }
+      "kind": "refusal",
+      "class": "validation"
     },
     "iam.TENANT_DELETED": {
       "code": "tenant_deleted",

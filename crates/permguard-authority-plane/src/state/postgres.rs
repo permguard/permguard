@@ -1,29 +1,37 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A table on PostgreSQL: a row an item, a row a term it is found by, the table's revision a row
-//! of `permguard_authority_revisions`, and a row per owner, every row keyed by the Authority
-//! Plane's space, as a volume keeps the tables at the root of `spaces/<plane_id>/data/`
-//! (`req1-iam-community.md` Tenants on the volume, A space's own state).
+//! A table on PostgreSQL, every row keyed by the Authority Plane's space as a volume keeps it under
+//! `spaces/<plane_id>/data/` (`req1-iam-community.md` Tenants on the volume): its revision a row of
+//! `permguard_authority_revisions`, the operations that changed it rows of
+//! `permguard_authority_state_operations`.
 //!
-//! | Rule of the contract                          | Kept by                                          |
-//! | --------------------------------------------- | ------------------------------------------------ |
-//! | one change is all of its items or none        | one transaction                                  |
-//! | the revision rises by one with every change   | the table's revision row, raised in that transaction |
-//! | each owner's revision rises with its change   | the owner's row, raised in that transaction      |
-//! | an item is found by its terms                 | `permguard_authority_state_terms`                |
+//! | Kind            | Its items                                                                         | Its tenants' revisions                 |
+//! | --------------- | --------------------------------------------------------------------------------- | -------------------------------------- |
+//! | the space's own | `permguard_authority_state` by store, its terms `permguard_authority_state_terms` | none                                   |
+//! | the tenants'    | a table of `0001`, `tenant` beside `plane_id` in its key, its terms a `text[]`    | `permguard_authority_tenant_revisions` |
+//!
+//! | Rule of the contract                         | Kept by                                                  |
+//! | -------------------------------------------- | -------------------------------------------------------- |
+//! | one change is all of its items or none       | one transaction                                          |
+//! | the revision rises by one with every change  | the table's revision row, raised in that transaction     |
+//! | each tenant's revision rises with its change | the tenant's row, raised in that transaction             |
+//! | an item never moves to another tenant        | the row a change replaces answers its tenant, or refuses |
+//! | one tenant's read reads no other's           | `tenant` in the key of every row of a tenant's data      |
 //!
 //! Inside a unit of work of its thread, the token's transaction or an operation's, every call is
 //! part of it.
 
 use std::marker::PhantomData;
 
+use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, DbError, Failure, Unit};
 
-use super::{Item, Revised, StateError, Table, Written, named, owners};
+use super::{Item, Revised, StateError, Table, Written, named, placed, tenants};
+use crate::layout;
 
 impl From<DbError> for StateError {
     fn from(error: DbError) -> Self {
@@ -31,20 +39,22 @@ impl From<DbError> for StateError {
     }
 }
 
-/// Every store of the Authority Plane's space that keeps a revision row: its accounts, its tokens,
-/// the issuing row every token takes, and each table of its state.
-const REVISED: [&str; 10] = [
-    "accounts",
+/// Every store of the Authority Plane's space that keeps a revision row: its tokens, the issuing
+/// row every token takes, and each table of its state.
+const REVISED: [&str; 9] = [
     "tokens",
     "issuing",
-    crate::rights::STORE,
-    crate::rights::MOVES,
-    crate::authorities::STORE,
+    layout::IDENTITY_SOURCES,
+    layout::IDENTITIES,
+    crate::identities::MOVES,
     crate::authority::PUBLISHED_STORE,
     crate::authority::PLANS_STORE,
     crate::revocations::STORE,
     crate::successions::STORE,
 ];
+
+/// The tables of `0001` that hold the tenants' data, each a table of the tenants' here.
+const TENANT_TABLES: [&str; 2] = [layout::tables::IDENTITY_SOURCES, layout::tables::IDENTITIES];
 
 /// Makes the revision rows of the Authority Plane's space `plane`, each at nothing, where the
 /// space has none yet: what its stores raise, and what every token and every change of what
@@ -71,6 +81,15 @@ pub(crate) fn space(database: &Database) -> PlaneId {
     plane
 }
 
+/// Where a table's items are kept.
+#[derive(Debug, Clone, Copy)]
+enum Rows {
+    /// The space's own: rows of `permguard_authority_state` under the table's store.
+    Space,
+    /// The tenants': rows of this table of `0001`.
+    Tenants(&'static str),
+}
+
 /// A table of the Authority Plane's space `plane` of one database: `store` names it among the
 /// Authority Plane's.
 #[derive(Debug, Clone)]
@@ -78,6 +97,7 @@ pub struct PostgresTable<T> {
     database: Database,
     plane: PlaneId,
     store: &'static str,
+    rows: Rows,
     item: PhantomData<fn() -> T>,
 }
 
@@ -87,16 +107,44 @@ fn unreadable(error: impl std::fmt::Display) -> Failure<StateError> {
     )))
 }
 
+fn refused(detail: String) -> Failure<StateError> {
+    Failure::Refused(StateError::Invalid(detail))
+}
+
 impl<T: Item> PostgresTable<T> {
-    /// The table `store` of the space `plane` of `database`, whose schema is this build's and
-    /// whose rows of the space are made ([`open_space`]).
+    /// The table of the space's own state `store` of the space `plane` of `database`, whose schema
+    /// is this build's and whose rows of the space are made ([`open_space`]).
     pub fn new(database: Database, plane: PlaneId, store: &'static str) -> Self {
         Self {
             database,
             plane,
             store,
+            rows: Rows::Space,
             item: PhantomData,
         }
+    }
+
+    /// The table of the tenants' data `store` of the space `plane` of `database`, its items rows
+    /// of `table`, one of the tables of `0001` that hold the tenants' data
+    /// ([`layout::tables`]); any other is refused.
+    pub fn of_tenants(
+        database: Database,
+        plane: PlaneId,
+        store: &'static str,
+        table: &'static str,
+    ) -> Result<Self, StateError> {
+        if !TENANT_TABLES.contains(&table) {
+            return Err(StateError::Invalid(format!(
+                "`{table}` is not a table of the tenants' data"
+            )));
+        }
+        Ok(Self {
+            database,
+            plane,
+            store,
+            rows: Rows::Tenants(table),
+            item: PhantomData,
+        })
     }
 
     fn plane(&self) -> &[u8] {
@@ -110,23 +158,42 @@ impl<T: Item> PostgresTable<T> {
         self.database.transaction(work)?
     }
 
+    /// The items `condition` keeps, by key: the space's own under the table's store, or a table of
+    /// the tenants' rows; `$1` is the space, and `parameters` follow it.
     fn items(
         &self,
         unit: &Unit,
         condition: &str,
         parameters: &[&(dyn permguard_postgres::ToSql + Sync)],
     ) -> Result<Vec<T>, Failure<StateError>> {
-        unit.query(
-            &format!(
-                "SELECT value FROM permguard_authority_state s
-                 WHERE s.plane_id = $1 AND s.store = $2 AND {condition}
-                 ORDER BY s.key"
+        let plane = self.plane();
+        let mut bound: Vec<&(dyn permguard_postgres::ToSql + Sync)> = vec![&plane];
+        let query = match self.rows {
+            Rows::Space => {
+                bound.push(&self.store);
+                format!(
+                    "SELECT value FROM permguard_authority_state
+                     WHERE plane_id = $1 AND store = $2 AND {condition} ORDER BY key"
+                )
+            }
+            Rows::Tenants(table) => format!(
+                "SELECT value FROM {table} WHERE plane_id = $1 AND {condition} ORDER BY key"
             ),
-            parameters,
-        )?
-        .into_iter()
-        .map(|row| serde_json::from_str::<T>(&row.get::<_, String>(0)).map_err(unreadable))
-        .collect()
+        };
+        bound.extend_from_slice(parameters);
+        unit.query(&query, &bound)?
+            .into_iter()
+            .map(|row| serde_json::from_str::<T>(&row.get::<_, String>(0)).map_err(unreadable))
+            .collect()
+    }
+
+    /// The placeholder of the first parameter after the space's, and the store's for the space's
+    /// own state.
+    fn first(&self) -> usize {
+        match self.rows {
+            Rows::Space => 3,
+            Rows::Tenants(_) => 2,
+        }
     }
 }
 
@@ -147,34 +214,27 @@ impl<T: Item> PostgresTable<T> {
                 &[&self.store, &kept(exported.revision)?, &plane],
             )?;
             if raised != 1 {
-                return Err(Failure::Refused(StateError::Invalid(
+                return Err(refused(
                     "the table was changed here before the import".to_owned(),
-                )));
+                ));
             }
-            for (owner, revision) in &exported.owners {
+            for (tenant, revision) in &exported.tenants {
                 unit.execute(
-                    "INSERT INTO permguard_authority_owner_revisions
-                         (store, owner, revision, plane_id)
+                    "INSERT INTO permguard_authority_tenant_revisions
+                         (store, tenant, revision, plane_id)
                      VALUES ($1, $2, $3, $4)",
-                    &[&self.store, owner, &kept(*revision)?, &plane],
+                    &[&self.store, &tenant.to_string(), &kept(*revision)?, &plane],
                 )?;
             }
-            for item in &exported.items {
-                let value = serde_json::to_string(item)
-                    .map_err(|error| Failure::Refused(StateError::Invalid(error.to_string())))?;
-                unit.execute(
-                    "INSERT INTO permguard_authority_state
-                         (store, key, owner, value, updated_by, updated_at, plane_id)
-                     VALUES ($1, $2, $3, $4, 'import', 0, $5)",
-                    &[&self.store, &item.key(), &item.owner(), &value, &plane],
-                )?;
-                for term in item.terms() {
-                    unit.execute(
-                        "INSERT INTO permguard_authority_state_terms (store, term, key, plane_id)
-                         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-                        &[&self.store, &term, &item.key(), &plane],
-                    )?;
-                }
+            let written: Vec<Written<T>> =
+                exported.items.iter().cloned().map(Written::put).collect();
+            // A table that held nothing imports nothing but its revisions.
+            if !written.is_empty() {
+                placed(&written, matches!(self.rows, Rows::Tenants(_)))
+                    .map_err(Failure::Refused)?;
+            }
+            for written in &written {
+                self.put(unit, written, "import", 0)?;
             }
             for (operation, revision, named) in &exported.operations {
                 unit.execute(
@@ -193,6 +253,82 @@ impl<T: Item> PostgresTable<T> {
             Ok(())
         })
     }
+
+    /// Replaces the item under `written`'s key by what it writes, or removes it: an item held
+    /// under another tenant refuses.
+    fn put(
+        &self,
+        unit: &Unit,
+        written: &Written<T>,
+        by: &str,
+        at: i64,
+    ) -> Result<(), Failure<StateError>> {
+        let plane = self.plane();
+        let value = written
+            .item
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| refused(error.to_string()))?;
+        let terms = written.item.as_ref().map(Item::terms).unwrap_or_default();
+        match (self.rows, written.tenant) {
+            (Rows::Tenants(table), Some(tenant)) => {
+                let tenant = tenant.to_string();
+                let held = unit.query(
+                    &format!(
+                        "DELETE FROM {table} WHERE plane_id = $1 AND key = $2 RETURNING tenant"
+                    ),
+                    &[&plane, &written.key],
+                )?;
+                if held.iter().any(|row| row.get::<_, String>(0) != tenant) {
+                    return Err(refused(format!(
+                        "`{}` is held under another tenant: an item never moves to another",
+                        written.key
+                    )));
+                }
+                if let Some(value) = value {
+                    unit.execute(
+                        &format!(
+                            "INSERT INTO {table}
+                                 (plane_id, tenant, key, value, terms, updated_by, updated_at)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7)"
+                        ),
+                        &[&plane, &tenant, &written.key, &value, &terms, &by, &at],
+                    )?;
+                }
+            }
+            (Rows::Space, None) => {
+                unit.execute(
+                    "DELETE FROM permguard_authority_state
+                     WHERE plane_id = $3 AND store = $1 AND key = $2",
+                    &[&self.store, &written.key, &plane],
+                )?;
+                if let Some(value) = value {
+                    unit.execute(
+                        "INSERT INTO permguard_authority_state
+                             (store, key, value, updated_by, updated_at, plane_id)
+                         VALUES ($1, $2, $3, $4, $5, $6)",
+                        &[&self.store, &written.key, &value, &by, &at, &plane],
+                    )?;
+                    for term in &terms {
+                        unit.execute(
+                            "INSERT INTO permguard_authority_state_terms
+                                 (store, term, key, plane_id)
+                             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                            &[&self.store, term, &written.key, &plane],
+                        )?;
+                    }
+                }
+            }
+            _ => {
+                return Err(refused(format!(
+                    "`{}` is not of the kind of item this table holds",
+                    written.key
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<T: Item> Table<T> for PostgresTable<T> {
@@ -209,40 +345,44 @@ impl<T: Item> Table<T> for PostgresTable<T> {
         })
     }
 
-    fn owner_revision(&self, owner: &str) -> Result<u64, StateError> {
+    fn tenant_revision(&self, tenant: Tenant) -> Result<u64, StateError> {
         self.within(|unit| {
             Ok(unit
                 .query_opt(
-                    "SELECT revision FROM permguard_authority_owner_revisions
-                     WHERE plane_id = $3 AND store = $1 AND owner = $2",
-                    &[&self.store, &owner, &self.plane()],
+                    "SELECT revision FROM permguard_authority_tenant_revisions
+                     WHERE plane_id = $3 AND store = $1 AND tenant = $2",
+                    &[&self.store, &tenant.to_string(), &self.plane()],
                 )?
                 .map_or(0, |row| row.get::<_, i64>(0).unsigned_abs()))
         })
     }
 
     fn all(&self) -> Result<Vec<T>, StateError> {
-        self.within(|unit| self.items(unit, "true", &[&self.plane(), &self.store]))
+        self.within(|unit| self.items(unit, "true", &[]))
+    }
+
+    fn of_tenant(&self, tenant: Tenant) -> Result<Vec<T>, StateError> {
+        if matches!(self.rows, Rows::Space) {
+            return Ok(Vec::new());
+        }
+        let tenant = tenant.to_string();
+        self.within(|unit| self.items(unit, "tenant = $2", &[&tenant]))
     }
 
     fn get(&self, key: &str) -> Result<Option<T>, StateError> {
-        self.within(|unit| {
-            Ok(self
-                .items(unit, "s.key = $3", &[&self.plane(), &self.store, &key])?
-                .pop())
-        })
+        let condition = format!("key = ${}", self.first());
+        self.within(|unit| Ok(self.items(unit, &condition, &[&key])?.pop()))
     }
 
     fn matching(&self, terms: &[String]) -> Result<Vec<T>, StateError> {
         let terms = terms.to_vec();
-        self.within(|unit| {
-            self.items(
-                unit,
-                "s.key IN (SELECT t.key FROM permguard_authority_state_terms t
-                           WHERE t.plane_id = $1 AND t.store = $2 AND t.term = ANY($3))",
-                &[&self.plane(), &self.store, &terms],
-            )
-        })
+        let condition = match self.rows {
+            Rows::Space => "key IN (SELECT t.key FROM permguard_authority_state_terms t
+                                    WHERE t.plane_id = $1 AND t.store = $2 AND t.term = ANY($3))"
+                .to_owned(),
+            Rows::Tenants(_) => "terms && $2::text[]".to_owned(),
+        };
+        self.within(|unit| self.items(unit, &condition, &[&terms]))
     }
 
     fn change(
@@ -252,22 +392,7 @@ impl<T: Item> Table<T> for PostgresTable<T> {
         by: &str,
         now: u64,
     ) -> Result<Revised, StateError> {
-        if items.is_empty() {
-            return Err(StateError::Invalid(
-                "a change writes at least one item".into(),
-            ));
-        }
-        let mut encoded = Vec::with_capacity(items.len());
-        for written in &items {
-            let value = written
-                .item
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|error| StateError::Invalid(error.to_string()))?;
-            let terms = written.item.as_ref().map(Item::terms).unwrap_or_default();
-            encoded.push((written.key.clone(), written.owner.clone(), value, terms));
-        }
+        placed(&items, matches!(self.rows, Rows::Tenants(_)))?;
         let at = i64::try_from(now).map_err(|_| StateError::Invalid("a time past range".into()))?;
         let plane = self.plane();
         self.within(|unit| {
@@ -278,37 +403,17 @@ impl<T: Item> Table<T> for PostgresTable<T> {
                     &[&self.store, &plane],
                 )?
                 .get(0);
-            for owner in owners(&items) {
+            for tenant in tenants(&items) {
                 unit.execute(
-                    "INSERT INTO permguard_authority_owner_revisions AS held
-                         (store, owner, revision, plane_id)
+                    "INSERT INTO permguard_authority_tenant_revisions AS held
+                         (store, tenant, revision, plane_id)
                      VALUES ($1, $2, 1, $3)
-                     ON CONFLICT (plane_id, store, owner) DO UPDATE SET revision = held.revision + 1",
-                    &[&self.store, &owner, &plane],
+                     ON CONFLICT (plane_id, store, tenant) DO UPDATE SET revision = held.revision + 1",
+                    &[&self.store, &tenant.to_string(), &plane],
                 )?;
             }
-            for (key, owner, value, terms) in &encoded {
-                unit.execute(
-                    "DELETE FROM permguard_authority_state
-                     WHERE plane_id = $3 AND store = $1 AND key = $2",
-                    &[&self.store, key, &plane],
-                )?;
-                let Some(value) = value else {
-                    continue;
-                };
-                unit.execute(
-                    "INSERT INTO permguard_authority_state
-                         (store, key, owner, value, updated_by, updated_at, plane_id)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                    &[&self.store, key, owner, value, &by, &at, &plane],
-                )?;
-                for term in terms {
-                    unit.execute(
-                        "INSERT INTO permguard_authority_state_terms (store, term, key, plane_id)
-                         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-                        &[&self.store, term, key, &plane],
-                    )?;
-                }
+            for written in &items {
+                self.put(unit, written, by, at)?;
             }
             if let Some(applying) = applying {
                 unit.execute(
@@ -345,6 +450,23 @@ impl<T: Item> Table<T> for PostgresTable<T> {
                 .map(|row| (row.get::<_, i64>(0).unsigned_abs(), row.get(1))))
         })
     }
+
+    /// The tenant's rows of the table deleted; its revision row stays.
+    fn remove_tenant(&self, tenant: Tenant) -> Result<bool, StateError> {
+        let Rows::Tenants(table) = self.rows else {
+            return Err(StateError::Invalid(
+                "a table of the space's own state holds no tenant's data".to_owned(),
+            ));
+        };
+        let tenant = tenant.to_string();
+        let plane = self.plane();
+        self.within(|unit| {
+            Ok(unit.execute(
+                &format!("DELETE FROM {table} WHERE plane_id = $1 AND tenant = $2"),
+                &[&plane, &tenant],
+            )? > 0)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -356,20 +478,104 @@ mod tests {
     use super::*;
     use crate::state::suite::{Thing, run};
 
-    /// The PostgreSQL backend passes the suite the file backend passes.
+    /// The PostgreSQL backend passes the suite the file backend passes, both kinds of table.
     #[test]
     fn the_state_keeps_its_contract_on_postgresql() {
         let Some(server) = server("the_state_keeps_its_contract_on_postgresql") else {
             return;
         };
         let cases = Cases::with(server, &[crate::database::SCHEMA]);
-        for store in ["rights", "authorities"] {
-            run(&|| {
-                let database = cases.next();
-                let plane = space(&database);
-                Arc::new(PostgresTable::<Thing>::new(database, plane, store)) as _
-            });
+        for (store, table) in [
+            (layout::IDENTITY_SOURCES, layout::tables::IDENTITY_SOURCES),
+            (layout::IDENTITIES, layout::tables::IDENTITIES),
+        ] {
+            run(
+                &|| {
+                    let database = cases.next();
+                    let plane = space(&database);
+                    Arc::new(
+                        PostgresTable::<Thing>::of_tenants(database, plane, store, table)
+                            .expect("a table of the tenants' data"),
+                    ) as _
+                },
+                &|| {
+                    let database = cases.next();
+                    let plane = space(&database);
+                    Arc::new(PostgresTable::<Thing>::new(
+                        database,
+                        plane,
+                        crate::authority::PLANS_STORE,
+                    )) as _
+                },
+            );
         }
+    }
+
+    /// Each tenant's rows carry its tenant beside the space, and a table that is not one of the
+    /// tenants' data is never written as one.
+    #[test]
+    fn a_tenants_rows_are_keyed_by_its_tenant_on_postgresql() {
+        let Some(server) = server("a_tenants_rows_are_keyed_by_its_tenant_on_postgresql") else {
+            return;
+        };
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
+        let database = cases.next();
+        let plane = space(&database);
+        assert!(
+            PostgresTable::<Thing>::of_tenants(
+                database.clone(),
+                plane,
+                "tokens",
+                layout::tables::TOKENS,
+            )
+            .is_err()
+        );
+        let table = PostgresTable::<Thing>::of_tenants(
+            database.clone(),
+            plane,
+            layout::IDENTITIES,
+            layout::tables::IDENTITIES,
+        )
+        .expect("a table of the tenants' data");
+        table
+            .change(
+                None,
+                vec![
+                    Written::put(Thing::new("a", Some(Tenant::Administration), &["x"])),
+                    Written::put(Thing::new("b", Some(Tenant::Application), &["x"])),
+                ],
+                "t",
+                1,
+            )
+            .expect("written");
+        let rows = database
+            .write(|unit| {
+                unit.query(
+                    "SELECT tenant, key, terms FROM permguard_authority_identities
+                     WHERE plane_id = $1 ORDER BY key",
+                    &[&plane.as_bytes().as_slice()],
+                )
+            })
+            .expect("read");
+        let rows: Vec<(String, String, Vec<String>)> = rows
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "administration".to_owned(),
+                    "a".to_owned(),
+                    vec!["x".to_owned()]
+                ),
+                (
+                    "application".to_owned(),
+                    "b".to_owned(),
+                    vec!["x".to_owned()]
+                ),
+            ]
+        );
     }
 
     /// A table a volume held, read back on PostgreSQL as it was, revisions and operations; an
@@ -379,7 +585,6 @@ mod tests {
         use permguard_host::storage::dir::Dir;
         use permguard_host::storage::journal::Options;
 
-        use crate::state::Written;
         use crate::state::files::FileTable;
 
         let Some(server) = server("a_table_of_a_volume_is_imported_as_it_was") else {
@@ -391,11 +596,16 @@ mod tests {
         std::fs::create_dir_all(&root).expect("scratch");
         let dir = Dir::open(&root).expect("a directory");
         let (files, _) =
-            FileTable::<Thing>::open(&dir, "table", Options::default()).expect("opens");
+            FileTable::<Thing>::of_tenants(&dir, layout::IDENTITIES, Options::default())
+                .expect("opens");
         files
             .change(
                 None,
-                vec![Written::put(Thing::new("a", "platform", &["x"]))],
+                vec![Written::put(Thing::new(
+                    "a",
+                    Some(Tenant::Administration),
+                    &["x"],
+                ))],
                 "t",
                 1,
             )
@@ -403,17 +613,30 @@ mod tests {
         files
             .change(
                 None,
-                vec![Written::put(Thing::new("b", "application", &["y"]))],
+                vec![Written::put(Thing::new(
+                    "b",
+                    Some(Tenant::Application),
+                    &["y"],
+                ))],
                 "t",
                 2,
             )
             .expect("written");
         let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let database = cases.next();
-        let target = PostgresTable::<Thing>::new(database.clone(), space(&database), "rights");
+        let target = PostgresTable::<Thing>::of_tenants(
+            database.clone(),
+            space(&database),
+            layout::IDENTITIES,
+            layout::tables::IDENTITIES,
+        )
+        .expect("a table of the tenants' data");
         target.import(&files.export()).expect("imported");
         assert_eq!(target.revision().expect("read"), 2);
-        assert_eq!(target.owner_revision("application").expect("read"), 1);
+        assert_eq!(
+            target.tenant_revision(Tenant::Application).expect("read"),
+            1
+        );
         assert_eq!(target.all().expect("read"), files.all().expect("read"));
         assert_eq!(target.matching(&["y".to_owned()]).expect("read").len(), 1);
         assert!(target.import(&files.export()).is_err(), "imported once");

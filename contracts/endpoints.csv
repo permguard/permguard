@@ -44,11 +44,13 @@ authority,access keys,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}
 authority,access keys,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,identities.write,plane/authority/tenant/<tenant>
 authority,access keys,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key},access token,identities.write,plane/authority/tenant/<tenant>
 authority,attestations,GET,/authority/v1/attestations,access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,GET,/authority/v1/attestations/{id},access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,PUT,/authority/v1/attestations/{id},access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,POST,/authority/v1/attestations/{id}:disable,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,POST,/authority/v1/attestations/{id}:enable,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,POST,/authority/v1/attestations/{id}:retire,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,GET,/authority/v1/attestations/{name},access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,PATCH,/authority/v1/attestations/{name},access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,DELETE,/authority/v1/attestations/{name},access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{name}:disable,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{name}:enable,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{name}:retire,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
 authority,attestations,POST,/authority/v1/attestations:apply,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
 authority,attestations,GET,/authority/v1/attestations:export,access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
 authority,discovery,GET,/.well-known/oauth-authorization-server,no,,
@@ -71,7 +73,7 @@ authority,service accounts,PATCH,/authority/v1/tenants/{tenant}/service-accounts
 authority,service accounts,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,identities.write,plane/authority/tenant/<tenant>
 authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/resume,access token,identities.write,plane/authority/tenant/<tenant>
 authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/suspend,access token,identities.write,plane/authority/tenant/<tenant>
-authority,tokens,GET,/authority/v1/authorities,no,,
+authority,tokens,GET,/authority/v1/identity-sources,no,,
 authority,tokens,GET,/authority/v1/keys,no,,
 authority,tokens,GET,/authority/v1/revocations,access token,tokens.read | keys.report,plane/authority
 authority,tokens,POST,/authority/v1/revocations/hosts,access token,tokens.revoke,plane/authority

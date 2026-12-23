@@ -22,9 +22,18 @@ is cut.
 - **The Authority Plane's runtime contract is a crate of its own, `permguard-authority-contract`, and its permissions a document, `contracts/permissions.json`.**
   The crate holds what every Plane and client reads from the Authority Plane: the token's claims and `authorization_details` element, the token answer, the OAuth metadata, the discovery document, the key sets' document, the status lists, the published document of the sources and the revocations; it depends on no crate of the Authority Plane (ARCH-013).
   The permission catalogue, version `1.0`, holds the built-in roles with their names, classes and operations unchanged, and what each is for; the Authority Plane reads it in place of code.
+- `permguard-authority-plane-server` offers `module_with(Backends)` beside `module()`: the Authority Plane over the backends of its three ports a build gives, and the Identity Source kinds it serves beside `permguard`, `x509` and `spiffe`, each declared in the discovery document with the schema of its settings; a kind served twice refuses the start.
+  `/token` proves a caller through a kind composed in as through Community's, and the identities of the given directory admit it.
 
 ### Changed
 
+- **The Authority Plane's Identity Sources replace its authorities.**
+  A source is one tenant's, named `[a-z0-9-]`: every tenant has the built-in `permguard`, which proves its service accounts; an `x509` source holds a CA's certificates, private or of an external PKI, one CRL for each CA of its chains, and its rules, `dns:` and `uri:`, from a certificate's SAN to a Permguard ID; a `spiffe` source holds a trust domain's bundle or a fixed root and its `spiffe:` rules.
+  A source holds no prefix: which identifiers it proves is the identities' to say; a tenant's source maps only inside its tenant (`identity_source_forbidden`), one CA certificate or trust domain is one source of a tenant (`conflict`), and a change that would leave no administrator proved by an `active` source is refused (`admin_lockout`).
+  A certificate is checked against the CRL of every CA of its chain, a delta or an indirect CRL refused, and a chain through a CA whose CRL the source does not hold refused; of its SAN URIs and DNS names exactly one is mapped, by exactly one rule.
+  `/authority/v1/attestations` takes `POST` to create, `PATCH` to update, `DELETE` for a retired source, `:disable`, `:enable`, `:retire`, `:export` and `:apply`, each for the tenant `?tenant=` names; `PUT` is gone, and a prefix is refused.
+  The published document is `GET /authority/v1/identity-sources`, `typ` `identity-sources+jwt`, each source by tenant and name with its rules and the identities of Hosts and Planes that admit it.
+  The audit actions are `authority.identity_sources.created`, `updated`, `disabled`, `enabled`, `retired`, `deleted`, `applied`, `fetched` and `recorded`, in place of `authority.attestation.*`.
 - The Authority Plane's operations follow the concepts they govern: `identities.read` and `identities.write`, attaching and detaching permissions and a service account's credentials included, `identity-sources.read` and `identity-sources.write`, and `permissions.read`, which reads the permission catalogue; all `Administrative`.
   They replace `accounts.read`, `accounts.write`, `rights.read`, `rights.write`, `attestations.read` and `attestations.write`, and `authority-admin` and `platform-admin` hold the new ones, `permissions.read` among them.
   An assignment or a grant that names an old operation names one the Authority Plane does not know.
@@ -45,6 +54,21 @@ is cut.
   The expiry metric is `permguard_credential_expiry_timestamp_seconds`, its alert `PermguardCredentialExpiringSoon`, and the Helm chart's values are `credentials:`, mounted under `/etc/permguard-credentials/<space>/`.
   A registration's field 9 is `credential`, and its credential countersignature's kid is `credential`.
   Any other name, an `attestation` section or key, a `PERMGUARD_ATTESTATION_*` variable, `client_auth: attestation`, or a command line's `tls.cert_file`, is refused at start as unknown, naming it.
+- The Authority Plane's store is at version 1, written as if first: on a volume, below its space's `data/`, `lists/` and `trust/` for the space's own state and `tenants/<tenant>/identity-sources/`, `identities/` and `tokens/` for each tenant's, an identity kept whole with its credentials and its assignments, and the layout manifest `host/layout/authority/MANIFEST`; on `postgresql-s3`, its one migration `0001`, `tenant` beside `plane_id` in the key of every row of a tenant's data, and the same manifest in the bucket below the Host's prefix.
+  A store of an earlier release is refused at start and never read, converted or kept as a fallback: a database whose Authority Plane tables another release set up is refused when the backend opens, and a volume or a bucket that holds the Authority Plane's state without the manifest at version 1 when the Authority Plane starts.
+  The refusal says to recreate the store; recreate it empty, its first start lays it out.
+  Deleting a tenant at the Authority Plane removes its identities' and its retired Identity Sources' data whole, its `tenants/<tenant>/` on a volume.
+  The offline commands that write the Authority Plane's state, `restore reconcile` and the import of a volume into `postgresql-s3` refuse such a store the same way.
+- A Plane composed on the Permguard Host declares the layout it keeps on a volume, and a start serves a volume whose layouts are those of the Planes it runs at the version each reads.
+- **The Authority Plane manages identities.**
+  An identity is a resource of its tenant, named there: a Permguard ID, or a prefix of them ending with `/`, the Identity Sources it admits, exactly one for an exact identity, its state and the permissions attached to it.
+  A service account is an identity of the tenant's built-in source `permguard`, and the only kind that gets credentials: an access key and a secret, shown once, its hash alone kept, at most two live.
+  An identity of a certificate source names its subject, which its source must map to its Permguard ID, else `subject_outside_source`; Permguard makes no key and no certificate for it.
+  An assignment gives one permission of the catalogue, or one operation, on one selector toward one destination, `<permission>@<selector>`, each with its id; a comma list of permissions is refused.
+  `/token` issues a token only when the identity of the longest match for the Permguard ID a credential proves admits the source that proved it, both `active`; any other is `invalid_client` and no shorter identity is tried (SEC-053).
+  The token's claim `permguard_attestation` is `permguard_identity_source`, with `name`, `tenant`, `method` and, when it is not `sub`, the `subject` the source's rules mapped; every token records the source that proved it, `<tenant>/<name>`.
+  The service accounts, their access keys, the rights table, `authority admin-key`'s key and `authority rights bootstrap` give way to identities, their credentials and assignments, `recover` and the bootstrap bundle; their routes are replaced by the identities' in the same release.
+  The audit actions are `authority.identities.*`, each change recorded whole as `authority.identities.recorded`, and a credential `recover` made offline is recorded as `authority.identities.recovered`.
 
 ## [0.1.40] - 2026-12-20
 

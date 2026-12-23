@@ -1181,7 +1181,7 @@ fn always_open(path: &str, grpc: bool) -> bool {
     // or `signers` past the gate (WP-13.1).
     const OPEN: &[&str] = &[
         "/authority/v1/keys",
-        "/authority/v1/authorities",
+        "/authority/v1/identity-sources",
         "/authority/v1/status-lists",
         "/authority/v1/status-lists/*",
         "/control-plane/v1/keys",
@@ -1417,7 +1417,7 @@ mod tests {
             "/data-plane/v1/keys",
             "/decisions/v1/streams/p/i/signers",
             "/authority/v1/keys",
-            "/authority/v1/authorities",
+            "/authority/v1/identity-sources",
             "/authority/v1/status-lists",
             "/authority/v1/status-lists/l0",
         ] {
