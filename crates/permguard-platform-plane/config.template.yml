@@ -88,6 +88,18 @@ platformPlane:
   public:
     # One HTTPS listener, port 11443 unless stated; no gRPC.
     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
+  # The Identity Sources of `administration` that prove the partition's Hosts and Planes, each by
+  # its name at the Authority Plane and its kind, `x509` (a private CA or an external PKI) or
+  # `spiffe` (a trust domain): one or more, required, but under `autogenerate`, where it is the
+  # development CA's, `{ name: local, kind: x509 }`. Published by name and kind only. A Host whose
+  # credential, its own or a space's, is of a kind none of them has refuses to start; the trust
+  # root, this Plane and the Authority Plane, proves itself by a certificate under
+  # `platform.anchor` whatever they name.
+  infrastructure:
+    sources:
+      - { name: acme-ca, kind: x509 }
+      - { name: acme-spire, kind: spiffe }
+  # The partition's Authority Plane, Permguard's or another product's, named the same way.
   authority:
     identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
     # Its public listener, the issuer its tokens name.

@@ -46,7 +46,22 @@ inventory:
     );
     let section: permguard_core::Value = serde_norway::from_str(&text).expect("YAML");
     let config = PlatformPlaneConfig::parse(&section).expect("a platformPlane section");
-    document::publish(&config, &id("platform-plane")).expect("published")
+    document::publish(&config, &id("platform-plane"), sources()).expect("published")
+}
+
+/// The infrastructure's sources of the partition: a private CA and a SPIFFE trust domain.
+fn sources() -> Vec<permguard_core::platform::InfrastructureSource> {
+    use permguard_core::platform::{InfrastructureSource, SourceKind};
+    vec![
+        InfrastructureSource {
+            name: "acme-ca".to_owned(),
+            kind: SourceKind::X509,
+        },
+        InfrastructureSource {
+            name: "acme-spire".to_owned(),
+            kind: SourceKind::Spiffe,
+        },
+    ]
 }
 
 fn first() -> PlatformRecord {
@@ -94,6 +109,7 @@ fn arch_009_the_document_is_a_projection_of_named_fields_its_digest_checked() {
             "audit",
             "authority",
             "digest",
+            "infrastructure",
             "inventory",
             "org",
             "partition",
@@ -109,6 +125,21 @@ fn arch_009_the_document_is_a_projection_of_named_fields_its_digest_checked() {
     assert_eq!(value["authority"]["issuer"], "https://ap.acme.com:8443");
     assert_eq!(value["org"], "acme.com");
     assert_eq!(value["partition"], "global");
+    // The infrastructure's sources by name and kind only, inside the digest.
+    assert_eq!(
+        value["infrastructure"],
+        serde_json::json!({ "sources": [
+            { "name": "acme-ca", "kind": "x509" },
+            { "name": "acme-spire", "kind": "spiffe" }
+        ] })
+    );
+    let narrowed = text.replace(",{\"kind\":\"spiffe\",\"name\":\"acme-spire\"}", "");
+    assert_ne!(narrowed, text);
+    let said = document::decode(narrowed.as_bytes()).expect_err("refused");
+    assert!(said.contains("digest"), "{said}");
+    let oidc = text.replace("\"kind\":\"spiffe\"", "\"kind\":\"oidc\"");
+    let said = document::decode(oidc.as_bytes()).expect_err("refused");
+    assert!(said.contains("`acme-spire` of kind `oidc`"), "{said}");
 
     let tampered = text.replace("audit.acme.com", "audit.pluto.com");
     let said = document::decode(tampered.as_bytes()).expect_err("refused");
@@ -312,4 +343,132 @@ fn the_record_is_kept_on_the_volume_and_held_again_at_start() {
     );
     assert!(elsewhere.current().is_none());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The record of `first()`'s Planes whose infrastructure's sources are `sources`.
+fn proved_by(sources: &[(&str, permguard_core::platform::SourceKind)]) -> PlatformRecord {
+    let record = first();
+    document::sealed(
+        record.platform().clone(),
+        sources
+            .iter()
+            .map(
+                |(name, kind)| permguard_core::platform::InfrastructureSource {
+                    name: (*name).to_owned(),
+                    kind: *kind,
+                },
+            )
+            .collect(),
+        record.authority().clone(),
+        record.audit().clone(),
+        record.inventory().clone(),
+    )
+    .expect("sealed")
+}
+
+/// SEC-054, D29: a Host refuses a credential it holds, its own or a space's, of a kind no source of
+/// `infrastructure.sources` has, naming the setting: a certificate in a SPIFFE-only platform, an
+/// SVID in a CA-only one; a platform that names both kinds takes both.
+#[test]
+fn sec_054_a_credential_of_a_kind_no_infrastructure_source_has_is_refused_naming_its_setting() {
+    use permguard_core::platform::SourceKind::{Spiffe, X509};
+    let certificate = |setting| HeldCredential {
+        setting,
+        kind: X509,
+    };
+    let svid = |setting| HeldCredential {
+        setting,
+        kind: Spiffe,
+    };
+    let ca_only = proved_by(&[("acme-ca", X509)]);
+    let spiffe_only = proved_by(&[("acme-spire", Spiffe)]);
+    let both = proved_by(&[("acme-ca", X509), ("acme-spire", Spiffe)]);
+
+    let said = check_credentials(
+        &spiffe_only,
+        &[certificate("credential"), svid("dataPlane.credential")],
+    )
+    .expect_err("a certificate in a SPIFFE-only platform");
+    assert!(
+        said.starts_with(
+            "`credential` is a certificate, of kind `x509`, and the platform's \
+             platformPlane.infrastructure.sources names no source of that kind, only acme-spire \
+             (spiffe)"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("give it an SVID of a `spiffe` source it names"),
+        "{said}"
+    );
+
+    let said = check_credentials(
+        &ca_only,
+        &[certificate("credential"), svid("dataPlane.credential")],
+    )
+    .expect_err("an SVID in a CA-only platform");
+    assert!(
+        said.starts_with("`dataPlane.credential` is an SVID, of kind `spiffe`"),
+        "{said}"
+    );
+    assert!(said.contains("only acme-ca (x509)"), "{said}");
+
+    check_credentials(
+        &both,
+        &[certificate("credential"), svid("dataPlane.credential")],
+    )
+    .expect("a platform of both kinds");
+    check_credentials(&ca_only, &[certificate("credential")]).expect("certificates on a CA");
+    check_credentials(&spiffe_only, &[svid("credential")]).expect("SVIDs on a trust domain");
+}
+
+/// SEC-054 at the first start: the first document that names no source of a credential the Host
+/// holds is not held, and the Host stops, its reason kept; a record held already is followed when
+/// a refresh removes the kind, its next token and next start refused, never the running Host.
+#[test]
+fn sec_054_the_first_document_without_a_source_of_a_held_credential_stops_the_host() {
+    use permguard_core::platform::SourceKind::{Spiffe, X509};
+    use std::sync::atomic::AtomicUsize;
+    let stops = Arc::new(AtomicUsize::new(0));
+    let stopping = || {
+        let stops = Arc::clone(&stops);
+        Box::new(move || {
+            stops.fetch_add(1, Ordering::SeqCst);
+        }) as Stop
+    };
+    let held = vec![HeldCredential {
+        setting: "credential",
+        kind: Spiffe,
+    }];
+
+    let fresh = HeldPlatform::in_memory(id("platform-plane")).admitting(held.clone(), stopping());
+    let refused = fresh.offer(proved_by(&[("acme-ca", X509)]));
+    assert!(
+        matches!(&refused, Offered::Refused(reason) if reason.starts_with("`credential` is an SVID")),
+        "{refused:?}"
+    );
+    assert_eq!(fresh.current(), None, "nothing is held");
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert!(
+        fresh
+            .stop_reason()
+            .is_some_and(|reason| reason.contains("acme-ca (x509)"))
+    );
+    assert!(!fresh.is_changed(), "no platform_changed: the Host stops");
+
+    let admitted = HeldPlatform::in_memory(id("platform-plane")).admitting(held, stopping());
+    let both = proved_by(&[("acme-ca", X509), ("acme-spire", Spiffe)]);
+    assert!(matches!(admitted.offer(both), Offered::Held(_)));
+    let removed = proved_by(&[("acme-ca", X509)]);
+    assert!(matches!(
+        admitted.offer(removed.clone()),
+        Offered::Held(Followed::Moved)
+    ));
+    assert_eq!(admitted.current(), Some(removed));
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "a running Host is not stopped"
+    );
+    assert_eq!(admitted.stop_reason(), None);
 }

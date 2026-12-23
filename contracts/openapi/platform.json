@@ -106,6 +106,9 @@
             "type": "string",
             "description": "`global`, or a UUID for a dedicated partition, from the Platform Plane's credential."
           },
+          "infrastructure": {
+            "$ref": "#/components/schemas/PlatformInfrastructure"
+          },
           "authority": {
             "$ref": "#/components/schemas/PlatformAuthority"
           },
@@ -125,13 +128,59 @@
           "platform",
           "org",
           "partition",
+          "infrastructure",
           "authority",
           "audit",
           "inventory",
           "digest"
         ],
         "additionalProperties": false,
-        "description": "The Platform Plane's document: the partition's one Authority, Audit and Inventory Plane, as its configuration names them. A projection of named fields, never the file: no key, credential, database string, secret reference or Operations API address.",
+        "description": "The Platform Plane's document: the partition's one Authority, Audit and Inventory Plane, and the Identity Sources that prove its Hosts and Planes, as its configuration names them. A projection of named fields, never the file: no key, credential, database string, secret reference or Operations API address; the infrastructure's sources by name and kind only, never their certificates, bundles or rules.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      },
+      "PlatformInfrastructure": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/PlatformInfrastructureSource"
+            },
+            "description": "One or more, each named once: the Identity Sources of `administration` that prove the partition's Hosts and Planes (`req1-iam-community.md` The infrastructure's sources). A Host whose credential is of a kind none of them has refuses to start."
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "additionalProperties": false,
+        "description": "The infrastructure's sources, `platformPlane.infrastructure.sources`.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      },
+      "PlatformInfrastructureSource": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The Identity Source's name at the Authority Plane, of the tenant `administration`."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "x509",
+              "spiffe"
+            ],
+            "description": "`x509`, a private CA or an external PKI; `spiffe`, a trust domain. A certificate with its key and chain is of kind `x509`, an SVID from the Workload API of kind `spiffe`."
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ],
+        "additionalProperties": false,
+        "description": "One Identity Source of the infrastructure, by name and kind only.",
         "x-grpc-message": null,
         "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
       },

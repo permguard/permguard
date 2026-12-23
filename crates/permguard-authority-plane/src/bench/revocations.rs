@@ -1172,6 +1172,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     platform.offer(
         permguard_host::platform::document::sealed(
             Identifier::parse(&format!("{planes}/platform-plane")).expect("parses"),
+            permguard_core::platform::development_infrastructure(),
             AuthorityPlane {
                 identifier: Identifier::parse(AP).expect("parses"),
                 url: "https://authority.example:8443".to_owned(),

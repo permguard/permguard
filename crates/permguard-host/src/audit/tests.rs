@@ -3043,6 +3043,7 @@ mod shipping {
         let base = crate::platform::testing::record("https://localhost:8443").expect("a record");
         crate::platform::document::sealed(
             identifier("platform-plane"),
+            permguard_core::platform::development_infrastructure(),
             base.authority().clone(),
             SharedPlane {
                 identifier: identifier(audit),

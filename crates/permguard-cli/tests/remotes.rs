@@ -275,6 +275,7 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
     };
     let record = permguard_host::platform::document::sealed(
         id(PLATFORM_PLANE),
+        permguard_core::platform::development_infrastructure(),
         AuthorityPlane {
             identifier: id(AUTHORITY_PLANE),
             url: authority.to_owned(),

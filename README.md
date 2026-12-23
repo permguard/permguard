@@ -820,7 +820,9 @@ Each server crate ships `config.local.yml` and `config.template.yml`, every sett
 The Helm chart, `charts/permguard/`, deploys the Platform, Audit and Inventory Planes, the Control Plane, the Data Plane groups or the all-in-one, each enabled on its own.
 One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's credentials are Secrets, or SVIDs from the SPIFFE Workload API.
 A workload that runs the Platform Plane or the Authority Plane takes Secrets alone: the SVIDs of every other Host are mapped by what it publishes, so it starts from `platform.anchor` and never waits on itself.
-No value holds a right: the chart renders the member rows its Hosts and Planes need as `rights.sh`, in the ConfigMap `<fullname>-member-rights`, the `permguard authority rights set` commands an administrator runs once; `task check:chart` checks it.
+`platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
+No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
+`authorityPlane.enabled: false` runs no Authority Plane: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
 
 </details>
 

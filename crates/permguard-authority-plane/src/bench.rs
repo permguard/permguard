@@ -1722,6 +1722,7 @@ fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
         };
         permguard_host::platform::document::sealed(
             id(&format!("{planes}/platform-plane")),
+            permguard_core::platform::development_infrastructure(),
             AuthorityPlane {
                 identifier: id(AP),
                 url: "https://authority.example:8443".to_owned(),
@@ -1795,6 +1796,7 @@ fn sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most() {
     };
     let record = permguard_host::platform::document::sealed(
         identifier(&format!("{planes}/platform-plane")),
+        permguard_core::platform::development_infrastructure(),
         AuthorityPlane {
             identifier: identifier(AP),
             url: "https://authority.example:8443".to_owned(),

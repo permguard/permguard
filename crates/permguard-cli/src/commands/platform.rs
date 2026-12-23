@@ -23,6 +23,14 @@ impl Report for Shown {
         let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
         let document = &self.0;
         writeln!(out, "platform:   {}", text(&document["platform"]))?;
+        // The Identity Sources that prove the partition's Hosts and Planes, by name and kind.
+        let sources: Vec<String> = document["infrastructure"]["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|source| format!("{} ({})", text(&source["name"]), text(&source["kind"])))
+            .collect();
+        writeln!(out, "sources:    {}", sources.join(", "))?;
         writeln!(
             out,
             "authority:  {}",

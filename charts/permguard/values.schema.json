@@ -1068,6 +1068,44 @@
         }
       }
     },
+    "authorityPlane": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The partition's Authority Plane: Permguard's, run by this release, or another, named by `platformPlane.authority`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this release runs Permguard's Authority Plane, beside the control plane or in the all-in-one."
+        },
+        "administrator": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The bootstrap bundle's first administrator, a person of `administration` proved by a certificate of an `x509` source of the bundle.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          }
+        },
+        "identitySources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "kind"
+            ]
+          },
+          "description": "Identity Sources of `administration` the bundle carries beside the infrastructure's, in the form `identity-sources apply` reads."
+        }
+      }
+    },
     "platformPlane": {
       "type": "object",
       "properties": {
@@ -1185,6 +1223,67 @@
                   }
                 }
               }
+            }
+          }
+        },
+        "infrastructure": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources).",
+          "properties": {
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "kind"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The Identity Source's name at the Authority Plane, of the tenant `administration`."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "x509",
+                      "spiffe"
+                    ],
+                    "description": "`x509`, a private CA or an external PKI; `spiffe`, a trust domain."
+                  }
+                },
+                "description": "One Identity Source that proves the partition's Hosts and Planes: published by `name` and `kind`; carried whole in the bootstrap bundle when it states more, in the form `identity-sources apply` reads."
+              },
+              "description": "Required, but under `autogenerate`, where it is the development CA's, `{ name: local, kind: x509 }`."
+            },
+            "anchor": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The trust root's, when the CA of `platform.anchor` is none of `sources`.",
+              "properties": {
+                "pem": {
+                  "type": "string",
+                  "description": "The CA certificate of `platform.anchor`, PEM: the bundle's source `anchor`."
+                },
+                "hosts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "description": "The `host_id` of each Host that runs the Platform Plane or the Authority Plane."
+                }
+              }
+            },
+            "svids": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^spiffe://"
+              },
+              "description": "The SPIFFE ID of each Plane the bundle names exactly that proves itself by an SVID, by its identifier."
             }
           }
         }

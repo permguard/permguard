@@ -37,7 +37,7 @@ spec:
       targetPort: grpc
       protocol: TCP
     {{- end }}
-    {{- if ($plane.authority | default dict).enabled }}
+    {{- if and (eq $component "control-plane") $.Values.authorityPlane.enabled }}
     - name: authority
       port: {{ $plane.ports.authority }}
       targetPort: authority
@@ -132,9 +132,11 @@ spec:
     - name: data-http
       port: {{ .Values.allInOne.ports.dataHttp }}
       targetPort: data-http
+    {{- if .Values.authorityPlane.enabled }}
     - name: authority
       port: {{ .Values.allInOne.ports.authority }}
       targetPort: authority
+    {{- end }}
     - name: peer
       port: {{ .Values.allInOne.ports.peer }}
       targetPort: peer

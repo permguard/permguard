@@ -283,6 +283,7 @@ fn platform_document(port: u16) -> Vec<u8> {
     };
     let record = permguard_host::platform::document::sealed(
         id("platform-plane"),
+        permguard_core::platform::development_infrastructure(),
         AuthorityPlane {
             identifier: id("authority-plane"),
             url: format!("https://localhost:{port}"),
@@ -847,7 +848,8 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
 }
 
 /// `permguard platform show` prints the Platform Plane's document, as it reads it, under the
-/// anchor: the Authority Plane it names, its issuer, and the Audit and Inventory Planes.
+/// anchor: the infrastructure's sources, the Authority Plane it names, its issuer, and the Audit
+/// and Inventory Planes.
 #[test]
 fn platform_show_prints_the_document_the_platform_plane_publishes() {
     let dir = scratch("platform-show");
@@ -882,6 +884,11 @@ fn platform_show_prints_the_document_the_platform_plane_publishes() {
         format!("{AUTHORITY_PLANE_ROOT}/audit-plane"),
         "{shown}"
     );
+    assert_eq!(
+        shown["infrastructure"]["sources"],
+        serde_json::json!([{ "name": "local", "kind": "x509" }]),
+        "{shown}"
+    );
     assert!(
         shown["digest"]
             .as_str()
@@ -906,6 +913,7 @@ fn platform_show_prints_the_document_the_platform_plane_publishes() {
         printed.contains(&format!("authority:  {AUTHORITY_PLANE}")),
         "{printed}"
     );
+    assert!(printed.contains("sources:    local (x509)"), "{printed}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

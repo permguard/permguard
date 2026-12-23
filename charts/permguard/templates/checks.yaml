@@ -83,6 +83,39 @@ anything else at start; said here, at render.
 {{- fail "the Platform Plane runs as one replica: its Host and its listener serve one credential, and every Host keeps the record it read, working while it is unreachable." }}
 {{- end }}
 {{- end }}
+{{- /*
+The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Required):
+one or more, each with a name and a kind, `x509` or `spiffe` (the schema's), no name twice, never
+the trust root's `anchor`, whose CA `infrastructure.anchor` states; required, but under
+`autogenerate`, where they are the development CA's. Every release states them: its Platform Plane
+publishes them, and its bootstrap bundle binds its identities to them. Said here, at render, as the
+Platform Plane refuses them at start.
+*/ -}}
+{{- $infrastructure := dig "infrastructure" "sources" list .Values.platformPlane | default list }}
+{{- if and (not $infrastructure) (not .Values.autogenerate) }}
+{{- fail "platformPlane.infrastructure.sources is required: it names the Identity Sources, of kind x509 or spiffe, that prove the partition's Hosts and Planes, as [{ name, kind }], each stated alike in every release of the partition; only autogenerate takes the development CA's, { name: local, kind: x509 }." }}
+{{- end }}
+{{- $sourceNames := list }}
+{{- /* Each `{ name, kind }`, `x509` or `spiffe`, as the schema has it. */ -}}
+{{- range $at, $source := $infrastructure }}
+{{- if or (has $source.name $sourceNames) (eq (toString $source.name) "anchor") }}
+{{- fail (printf "platformPlane.infrastructure.sources[%d].name names %q %s." $at $source.name (ternary "again: each source is named once" "the trust root's source: name its CA in platformPlane.infrastructure.anchor" (has $source.name $sourceNames))) }}
+{{- end }}
+{{- $sourceNames = append $sourceNames $source.name }}
+{{- end }}
+{{- $trustRoot := dig "infrastructure" "anchor" dict .Values.platformPlane | default dict }}
+{{- if and $trustRoot.hosts (not $trustRoot.pem) }}
+{{- fail "platformPlane.infrastructure.anchor.hosts names Hosts of the trust root and anchor.pem no CA: state the CA certificate of platform.anchor, which their exact identities admit as the source anchor." }}
+{{- end }}
+{{- with .Values.authorityPlane.administrator }}
+{{- if and .name (not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" (toString .name))) }}
+{{- fail (printf "authorityPlane.administrator.name is %q: an identity's name, 1 to 63 of a-z, 0-9 and -, not starting with -." (toString .name)) }}
+{{- end }}
+{{- if and .name (not .source) }}
+{{- fail "authorityPlane.administrator names no source: the first administrator is proved by a certificate of an x509 source of the bundle, one of platformPlane.infrastructure.sources or of authorityPlane.identitySources." }}
+{{- end }}
+{{- end }}
+
 {{- range $values, $plane := dict "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
 {{- if and $plane.enabled (gt (int $plane.replicaCount) 1) (ne (toString (dig "backend" "files" ($plane.storage | default dict))) "postgresql-s3") }}
 {{- fail (printf "%s.replicaCount=%v on a volume: a volume has one writer. Keep it at 1, or keep its state on postgresql-s3 (%s.storage.backend)." $values $plane.replicaCount $values) }}
@@ -734,7 +767,7 @@ tokens, peer Hosts their membership's certificates.
 */ -}}
 {{- range $unit := list "controlPlane" "dataPlane" "allInOne" }}
 {{- if (dig "hostListener" "allow" nil (get $.Values $unit)) }}
-{{- fail (printf "%s.hostListener.allow is gone: an operator presents the Authority Plane's token, not a certificate the listener names; remove it and give the operator a service account." $unit) }}
+{{- fail (printf "%s.hostListener.allow is gone: an operator presents the Authority Plane's token, not a certificate the listener names; remove it and give the operator an identity at the Authority Plane." $unit) }}
 {{- end }}
 {{- end }}
 
@@ -747,7 +780,7 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- fail "dataPlane.drainController needs dataPlane.hostListener: a replica without its Host listener holds no membership and issues no drain receipt, so no claim of it could ever be reclaimed." }}
 {{- end }}
 {{- if not $dc.credential.secretName }}
-{{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as an automated operator, a service account proved by the certificate and key of a kubernetes.io/tls Secret (tls.crt, tls.key), never by an access key." }}
+{{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as an automated operator, a workload of administration proved by the certificate and key of a kubernetes.io/tls Secret (tls.crt, tls.key)." }}
 {{- end }}
 {{- if not $dc.tls.secretName }}
 {{- fail "dataPlane.drainController.tls.secretName names no Secret: the controller verifies the coordinator's Host listener against the Secret's ca.crt." }}
@@ -760,7 +793,7 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- end }}
 {{- $reclaim := include "permguard.drainControllerIdentifier" . }}
 {{- if not (regexMatch "^permguard://[^/]+/[^/]+/[^/]+/authority-plane/tenants/administration/workload/[^/]+$" $reclaim) }}
-{{- fail (printf "dataPlane.drainController.identifier is %q: the controller is an automated operator, a service account of administration, permguard://<org>/<partition>/<region>/authority-plane/tenants/administration/workload/<name>, the one URI SAN of its certificate." $reclaim) }}
+{{- fail (printf "dataPlane.drainController.identifier is %q: the controller is an automated operator, a workload of administration, permguard://<org>/<partition>/<region>/authority-plane/tenants/administration/workload/<name>, the one URI SAN of its certificate." $reclaim) }}
 {{- end }}
 {{- range $g := (include "permguard.dataPlaneGroups" $ | fromJson).groups }}
 {{- if and $g.persistence.enabled (not $g.control.identifier) }}
@@ -902,7 +935,7 @@ ordinal; a group without one has no ordinal to take it by.
 {{- $units := list }}
 {{- range $component, $plane := dict "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane "allInOne" .Values.allInOne }}
 {{- if $plane.enabled }}
-{{- $spaces := get (dict "controlPlane" (ternary (list "host" "control" "authority") (list "host" "control") (eq (toString (dig "authority" "enabled" false $plane)) "true")) "platformPlane" (list "host" "platform") "auditPlane" (list "host" "audit") "inventoryPlane" (list "host" "inventory") "allInOne" (list "host" "platform" "authority" "audit" "inventory" "control" "data")) $component }}
+{{- $spaces := get (dict "controlPlane" (ternary (list "host" "control" "authority") (list "host" "control") $.Values.authorityPlane.enabled) "platformPlane" (list "host" "platform") "auditPlane" (list "host" "audit") "inventoryPlane" (list "host" "inventory") "allInOne" (ternary (list "host" "platform" "authority" "audit" "inventory" "control" "data") (list "host" "platform" "audit" "inventory" "control" "data") $.Values.authorityPlane.enabled)) $component }}
 {{- $units = append $units (dict "label" $component "credentials" ($plane.credentials | default dict) "spaces" $spaces "extraConfig" ($plane.extraConfig | default dict) "profile" (include "permguard.planeAssurance" $plane | fromJson).profile "stateful" false) }}
 {{- end }}
 {{- end }}
@@ -925,6 +958,14 @@ ordinal; a group without one has no ordinal to take it by.
 {{- end }}
 {{- if and $root (kindIs "map" $inConfig) (hasKey (default dict $inConfig) "spiffe") }}
 {{- fail (printf "%s.extraConfig states an SVID for the %s, and %s runs the %s: an SVID's identifier is what the Authority Plane's published mapping gives it, which this Host would read from itself before it listens, and could not once the authorities it holds expire. Every space of a workload that runs the Platform Plane or the Authority Plane proves itself by a certificate under platform.anchor: name its Secret (%s.secretName), or let autogenerate write the development one." $unit.label $what $unit.label $root $named) }}
+{{- end }}
+{{- /* SEC-054: outside the trust root, a credential of a kind the infrastructure's sources name, an SVID of a spiffe source, a certificate of an x509 one. */ -}}
+{{- $svid := and (kindIs "map" $inConfig) (hasKey (default dict $inConfig) "spiffe") }}
+{{- $kind := ternary "spiffe" "x509" $svid }}
+{{- $kinds := list }}
+{{- range (include "permguard.infrastructureSources" $ | fromJson).sources }}{{ $kinds = append $kinds (toString .kind) }}{{ end }}
+{{- if and (not $root) (or $a.secretName $inConfig $.Values.autogenerate) (not (has $kind $kinds)) }}
+{{- fail (printf "%s is %s, of kind %s, and platformPlane.infrastructure.sources names no source of that kind: a Host proves its operational traffic only by a credential of a source the platform names, and refuses to start on another. Give it %s, or name a %s source." $named (ternary "an SVID" "a certificate" $svid) $kind (ternary "a certificate of an x509 source" "an SVID of a spiffe source" $svid) $kind) }}
 {{- end }}
 {{- if not (or $a.secretName $inConfig $.Values.autogenerate) }}
 {{- fail (printf "%s states no credential: the %s proves who it is by its own, and does not start without it. Name its Secret (%s.secretName), or state it in %s.extraConfig%s." $named $what $named $unit.label (ternary "" ", as an SVID of the SPIFFE Workload API" (ne $root "")) ) }}

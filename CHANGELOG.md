@@ -32,6 +32,14 @@ is cut.
   No identity of a Host or a Plane admits an `oidc` source.
 - The command line takes a JWT of an `oidc` source as its credential: `credential.jwt.file`, `--credential-jwt-file`, `PERMGUARD_CREDENTIAL_JWT_FILE`, a file read again for every token, owner-only as a secret key file, its tokens bound by DPoP to an EC P-256 key kept owner-only in `tokens/jwt-key.pem`; `permguard_client::token_source::Credentials::Jwt` is the client's.
 - A token given to the command line, `--token-file`, is given with the key it is bound to: `--token-key-file` (`auth.token_key_file`, `PERMGUARD_TOKEN_KEY_FILE`), the private key of its `cnf.jkt`, whose proofs go with it toward TLS listeners, or the certificate of its `cnf.x5t#S256`, `--credential-cert` and `--credential-key`, shown beside it on mTLS and counted as the same credential; without either it is refused; `permguard_client::token_source::Given` is the client's.
+- **The infrastructure's sources: `platformPlane.infrastructure.sources`, the Identity Sources of `administration`, `x509` or `spiffe`, that prove the partition's Hosts and Planes.**
+  The Platform Plane refuses to start without them, a source without a name or a kind, a name twice or another kind, naming the setting; under `autogenerate` they are the development CA's, `{ name: local, kind: x509 }`.
+  Its document and every Host's platform record carry them as `infrastructure.sources`, names and kinds only, inside the digest; a change of them is followed at once.
+  A Host whose credential, its own or a space's, is of a kind none of them has refuses to start, naming the setting: against the record it holds, and at its first start once it has read the first document; a Host that runs the Platform Plane or the Authority Plane proves every space by a certificate under `platform.anchor` and is not checked.
+  The Authority Plane refuses an identity that covers a Host or a Plane and admits a source the platform record does not name (`infrastructure_mismatch`), and the source `anchor`, the trust root's, admitted by any identity but the exact `…/platform-plane`, `…/authority-plane` and `…/host/<host_id>`.
+- The Helm chart renders the bootstrap bundle of its release, the ConfigMap `<fullname>-bootstrap`, in the format `identity-sources apply` and `identities apply` read: the prefix identities of the Hosts and of each Plane kind admitting the infrastructure's sources, an exact identity of each Plane, data plane group and the drain controller, the trust root's `anchor` source and exact identities when `platformPlane.infrastructure.anchor` states them, and the first administrator, `authorityPlane.administrator`, with the sources `authorityPlane.identitySources` adds.
+- `authorityPlane.enabled: false` in the Helm chart runs no Authority Plane, beside the control plane or in the all-in-one: the release takes its tokens at the one `platformPlane.authority` names, which imports the bundle.
+  The chart refuses at render the infrastructure's sources the Platform Plane refuses, and a workload's credential of a kind none of them has.
 - PostgreSQL: the table `permguard_authority_assertions` holds the spent `jti`s, in migration `0001`; on a volume they are `assertion.spend` transitions of the tenant's `tokens/` journal, label 21 of `contracts/cbor/authority.json`.
 
 ### Changed
@@ -98,6 +106,7 @@ is cut.
 
 ### Removed
 
+- The Helm chart's `<fullname>-member-rights` and its `rights.sh`, and `controlPlane.authority.enabled`: the bootstrap bundle and `authorityPlane.enabled` take their place.
 - **Permguard holds no secret of any identity, and issues no token without a key.**
   The built-in source `permguard`, service accounts, their access keys and secret keys, the built-in `admin`, its `admin.key` written at the first start, `authority recover` and the offline `authority admin-key` are gone, and with them `client_secret_basic` and `client_secret_post` at `/token`.
   An `Authorization` header or a `client_secret` at `/token` is `invalid_client`, answered with the `Mutual-TLS` challenge: a client proves itself by its certificate, its SVID or a JWT of an `oidc` source.

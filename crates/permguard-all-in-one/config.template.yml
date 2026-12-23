@@ -309,6 +309,13 @@ platformPlane:
     http:
       addr: 127.0.0.1:11443
       public_url: "https://localhost:11443"
+  # The Identity Sources of `administration` that prove the partition's Hosts and Planes, by name
+  # and kind, `x509` or `spiffe`: required, but under `autogenerate`, where it is the development
+  # CA's, `{ name: local, kind: x509 }`. A Host whose credential is of a kind none of them has
+  # refuses to start.
+  infrastructure:
+    sources:
+      - { name: local, kind: x509 }
   authority:
     identifier: "permguard://localhost/global/local/authority-plane"
     url: "https://localhost:8443"

@@ -4,7 +4,8 @@
 //! The Platform Plane's document (`req1-iam-community.md` Platform Plane; `contracts/openapi/
 //! platform.json`): the same at `GET /.well-known/permguard-platform` and `GET /platform/v1`, a
 //! projection of named fields of its configuration, never the file, so no key, credential,
-//! database string, secret reference or Operations API address is in it.
+//! database string, secret reference or Operations API address is in it; the infrastructure's
+//! sources by name and kind only, never their certificates, bundles or rules.
 //!
 //! `digest` is `sha256:` and the hex SHA-256 of the document without it, in its RFC 8785 form
 //! (D-020): what tells a change from a refresh. The document is built as a [`PlatformRecord`] from
@@ -13,7 +14,8 @@
 
 use permguard_core::identifier::Identifier;
 use permguard_core::platform::{
-    AuthorityPlane, PlatformPlaneConfig, PlatformRecord, Predecessor, SharedPlane,
+    AuthorityPlane, InfrastructureSource, PlatformPlaneConfig, PlatformRecord, Predecessor,
+    SharedPlane, SourceKind,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -32,11 +34,25 @@ struct Body {
     platform: String,
     org: String,
     partition: String,
+    infrastructure: InfrastructureBody,
     authority: AuthorityBody,
     audit: SharedBody,
     inventory: SharedBody,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InfrastructureBody {
+    sources: Vec<SourceBody>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceBody {
+    name: String,
+    kind: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -63,9 +79,10 @@ struct HistoryBody {
     url: String,
 }
 
-/// The document of `platform` naming these Planes, without its digest.
+/// The document of `platform` naming these sources and Planes, without its digest.
 fn body(
     platform: &Identifier,
+    infrastructure: &[InfrastructureSource],
     authority: &AuthorityPlane,
     audit: &SharedPlane,
     inventory: &SharedPlane,
@@ -88,6 +105,15 @@ fn body(
         platform: platform.to_string(),
         org: platform.org().to_string(),
         partition: platform.partition().to_string(),
+        infrastructure: InfrastructureBody {
+            sources: infrastructure
+                .iter()
+                .map(|source| SourceBody {
+                    name: source.name.clone(),
+                    kind: source.kind.as_str().to_owned(),
+                })
+                .collect(),
+        },
         authority: AuthorityBody {
             identifier: authority.identifier.to_string(),
             url: authority.url.clone(),
@@ -115,27 +141,40 @@ fn digest_of(body: &Body) -> Result<String, String> {
 }
 
 /// The document the Platform Plane `own`, as its credential states it, publishes from its
-/// configuration: its Planes checked as every Host checks them, its digest computed.
-pub fn publish(config: &PlatformPlaneConfig, own: &Identifier) -> Result<PlatformRecord, String> {
+/// configuration: the infrastructure's sources `infrastructure` and its Planes, checked as every
+/// Host checks them, its digest computed.
+pub fn publish(
+    config: &PlatformPlaneConfig,
+    own: &Identifier,
+    infrastructure: Vec<InfrastructureSource>,
+) -> Result<PlatformRecord, String> {
     config
         .check_own(own)
         .map_err(|error| format!("{error:#}"))?;
     let (authority, audit, inventory) = config.planes();
-    sealed(own.clone(), authority, audit, inventory)
+    sealed(own.clone(), infrastructure, authority, audit, inventory)
 }
 
-/// The record of the document `platform` publishes naming these Planes, checked, its digest the
-/// one its content gives.
+/// The record of the document `platform` publishes naming these sources and Planes, checked, its
+/// digest the one its content gives.
 pub fn sealed(
     platform: Identifier,
+    infrastructure: Vec<InfrastructureSource>,
     authority: AuthorityPlane,
     audit: SharedPlane,
     inventory: SharedPlane,
 ) -> Result<PlatformRecord, String> {
-    let digest = digest_of(&body(&platform, &authority, &audit, &inventory))?;
+    let digest = digest_of(&body(
+        &platform,
+        &infrastructure,
+        &authority,
+        &audit,
+        &inventory,
+    ))?;
     PlatformRecord::new(
         PlatformRecord::VERSION,
         platform,
+        infrastructure,
         authority,
         audit,
         inventory,
@@ -148,6 +187,7 @@ pub fn sealed(
 pub fn encode(record: &PlatformRecord) -> Result<Vec<u8>, String> {
     let mut body = body(
         record.platform(),
+        record.infrastructure(),
         record.authority(),
         record.audit(),
         record.inventory(),
@@ -210,6 +250,23 @@ pub fn decode(bytes: &[u8]) -> Result<PlatformRecord, String> {
         url: read.authority.url.clone(),
         issuer: read.authority.issuer.clone(),
     };
+    let infrastructure = read
+        .infrastructure
+        .sources
+        .iter()
+        .map(|source| {
+            Ok(InfrastructureSource {
+                name: source.name.clone(),
+                kind: SourceKind::parse(&source.kind).ok_or_else(|| {
+                    format!(
+                        "the platform document's `infrastructure.sources` names `{}` of kind \
+                         `{}`: the infrastructure's sources are `x509` or `spiffe`",
+                        source.name, source.kind
+                    )
+                })?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let audit = shared("audit", &read.audit)?;
     let inventory = shared("inventory", &read.inventory)?;
     for (field, url) in std::iter::once(("authority.url", &authority.url))
@@ -235,13 +292,27 @@ pub fn decode(bytes: &[u8]) -> Result<PlatformRecord, String> {
             format!("the platform document's `{field}` is no https address: {why}")
         })?;
     }
-    let computed = digest_of(&body(&platform, &authority, &audit, &inventory))?;
+    let computed = digest_of(&body(
+        &platform,
+        &infrastructure,
+        &authority,
+        &audit,
+        &inventory,
+    ))?;
     if computed != digest {
         return Err(format!(
             "the platform document's digest `{digest}` is not the one its content gives, \
              `{computed}`"
         ));
     }
-    PlatformRecord::new(read.version, platform, authority, audit, inventory, digest)
-        .map_err(|error| error.to_string())
+    PlatformRecord::new(
+        read.version,
+        platform,
+        infrastructure,
+        authority,
+        audit,
+        inventory,
+        digest,
+    )
+    .map_err(|error| error.to_string())
 }

@@ -1084,6 +1084,7 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
         };
         permguard_host::platform::document::sealed(
             id(&format!("{planes}/platform-plane")),
+            permguard_core::platform::development_infrastructure(),
             AuthorityPlane {
                 identifier: id(&format!("{planes}/authority-plane")),
                 url: "https://authority.example:8443".to_owned(),

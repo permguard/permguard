@@ -873,6 +873,7 @@ mod tests {
         let record = PlatformRecord::new(
             PlatformRecord::VERSION,
             id("permguard://acme.com/global/eu-west-1/platform-plane"),
+            permguard_core::platform::development_infrastructure(),
             Named {
                 identifier: id("permguard://acme.com/global/eu-west-1/authority-plane"),
                 url: "https://ap.acme.com:8443".to_owned(),

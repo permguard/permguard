@@ -3234,12 +3234,37 @@ impl Composition {
         // The platform record (`req1-iam-community.md` Platform Plane): every space reads the
         // partition's Authority, Audit and Inventory Plane there, never from the configuration.
         // An unfederated Host holds none (Trust: federated or unfederated).
+        // Each credential the Host holds is of a kind `infrastructure.sources` names
+        // (`req1-iam-community.md` The infrastructure's sources, At the Host; SEC-054): checked now
+        // against the record held, and at the first start against the first document read, which
+        // stops the Host when it names none of a kind; the trust root is excepted, SEC-050 governs
+        // it.
+        let held_credentials = permguard_host::platform::held_credentials(
+            attested
+                .iter()
+                .map(|attested| (&attested.space, attested.config.as_ref())),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let (stop_infrastructure, infrastructure_refused) = tokio::sync::watch::channel(false);
         let platform = config
             .host_trust()
             .is_federated()
-            .then(|| {
-                self.platform_record(config, volume.as_ref(), shared.as_ref(), &audit_engine)
-                    .map(Arc::new)
+            .then(|| -> Result<_> {
+                let held =
+                    self.platform_record(config, volume.as_ref(), shared.as_ref(), &audit_engine)?;
+                let Some(credentials) = held_credentials else {
+                    return Ok(Arc::new(held));
+                };
+                if let Some(record) = held.current() {
+                    permguard_host::platform::check_credentials(&record, &credentials)
+                        .map_err(anyhow::Error::msg)?;
+                }
+                Ok(Arc::new(held.admitting(
+                    credentials,
+                    Box::new(move || {
+                        let _ = stop_infrastructure.send(true);
+                    }),
+                )))
             })
             .transpose()?;
         // Every record names the Audit Plane the record held names when it is written
@@ -4685,13 +4710,36 @@ impl Composition {
         // A graceful stop ends this boot's `audit.ship` sessions first, while the Planes still
         // serve, an Audit Plane of this process among them, so the next boot registers at once; a
         // crash says nothing and keeps the clone window (D-941).
+        // A Host stops, too, when the first document it reads names no source of a credential it
+        // holds (SEC-054): it refuses to start, saying why.
+        let mut infrastructure_refused = infrastructure_refused;
         let shutdown = Box::pin(async move {
-            shutdown.await;
+            let refused = async {
+                // No credential is checked on this Host when nothing can send: it never stops so.
+                if infrastructure_refused
+                    .wait_for(|refused| *refused)
+                    .await
+                    .is_err()
+                {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                () = shutdown => {}
+                () = refused => {}
+            }
             if let Some(registering) = registering {
                 registering.close().await;
             }
         }) as permguard_core::BoxFuture<'_, ()>;
         let outcome = self.server.run(&context, shutdown).await;
+        if let Some(reason) = platform
+            .as_ref()
+            .and_then(|platform| platform.stop_reason())
+        {
+            outcome?;
+            bail!("{reason}");
+        }
 
         if let Some(hangup) = hangup {
             hangup.abort();
@@ -5861,6 +5909,65 @@ mod tests {
             said.contains("(`dataPlane.credential.cert` and `.key`)"),
             "{said}"
         );
+    }
+
+    /// SEC-054, D29 (`req1-iam-community.md` The infrastructure's sources, At the Host): the
+    /// credentials the start checks against `infrastructure.sources` are each space's, by the
+    /// setting that states it and its kind, an SVID `spiffe`, anything else `x509`; a Host that
+    /// runs the Platform Plane or the Authority Plane, the trust root, is checked against none,
+    /// SEC-050 governing it; and a certificate in a SPIFFE-only platform or an SVID in a CA-only
+    /// one stops the start, naming the setting.
+    #[test]
+    fn sec_054_the_start_checks_each_spaces_credential_by_its_kind_outside_the_trust_root() {
+        use permguard_core::platform::SourceKind;
+        use permguard_host::platform::{HeldCredential, check_credentials, held_credentials};
+        let spaces = [
+            space_of(HOST, None),
+            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01")),
+        ];
+        let held = held_credentials(
+            spaces
+                .iter()
+                .map(|(_, space, config)| (space, config.as_ref())),
+        )
+        .expect("read")
+        .expect("no trust root on this Host");
+        assert_eq!(
+            held,
+            [
+                HeldCredential {
+                    setting: "credential",
+                    kind: SourceKind::X509
+                },
+                HeldCredential {
+                    setting: "dataPlane.credential",
+                    kind: SourceKind::Spiffe
+                },
+            ]
+        );
+        let platform = permguard_host::platform::testing::record("https://localhost:8443")
+            .expect("the development record, its source `local` of kind x509");
+        let said = check_credentials(&platform, &held).expect_err("an SVID in a CA-only platform");
+        assert!(
+            said.starts_with("`dataPlane.credential` is an SVID, of kind `spiffe`"),
+            "{said}"
+        );
+        for trust_root in ["authority", "platform"] {
+            let spaces = [
+                space_of(HOST, None),
+                space_of(trust_root, None),
+                space_of("data", None),
+            ];
+            assert_eq!(
+                held_credentials(
+                    spaces
+                        .iter()
+                        .map(|(_, space, config)| (space, config.as_ref()))
+                ),
+                Ok(None),
+                "{trust_root}: the trust root is checked under `platform.anchor`"
+            );
+        }
     }
 
     /// SEC-050: a Host that runs neither Plane of the trust root takes SVIDs for any of its spaces;

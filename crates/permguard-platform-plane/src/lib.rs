@@ -10,6 +10,7 @@
 //! | Rule              | Here                                                                       |
 //! | ----------------- | -------------------------------------------------------------------------- |
 //! | configuration     | `platformPlane`, read whole at start; its own identifier from its credential, never a setting ([`Platform::compose`]) |
+//! | infrastructure    | `infrastructure.sources`, required, but under `autogenerate` the development CA's ([`startup_check`]) |
 //! | read only         | one document, the same at both paths; no route changes anything, no gRPC   |
 //! | no secret         | a projection of named fields, never the file (`permguard_host::platform::document`) |
 //! | starts alone      | no token, no membership, no storage of its own                             |
@@ -40,11 +41,15 @@ pub struct Platform {
 impl Platform {
     /// The Platform Plane of `config`'s credential, publishing what `section` names: its own
     /// identifier from its credential, of the kind `platform-plane`, giving the org and partition
-    /// every Plane it names must be of. A change is a deployment: the process starts again with
-    /// the new file.
+    /// every Plane it names must be of, and the infrastructure's sources, under `autogenerate` the
+    /// development CA's when it names none. A change is a deployment: the process starts again
+    /// with the new file.
     pub fn compose(config: &Config, section: &PlatformPlaneConfig) -> Result<Self, String> {
         let own = own_identifier(config)?;
-        let record = document::publish(section, &own)?;
+        let infrastructure = section
+            .infrastructure_or_development(config.autogenerate())
+            .map_err(|error| format!("{error:#}"))?;
+        let record = document::publish(section, &own, infrastructure)?;
         let document = document::encode(&record)?;
         Ok(Self { record, document })
     }
@@ -67,9 +72,9 @@ pub fn own_identifier(config: &Config) -> Result<Identifier, String> {
 }
 
 /// What the Platform Plane requires before the process starts: a credential, unless
-/// `autogenerate` writes the development one, and a section that names Planes of its own org and
-/// partition, checked against that credential, or under `autogenerate` the one provisioning
-/// writes. Without its `platformPlane` section it is dormant, as every Plane given no address is:
+/// `autogenerate` writes the development one; `infrastructure.sources`, unless `autogenerate`
+/// names the development CA's; and a section that names Planes of its own org and partition,
+/// checked against that credential, or under `autogenerate` the one provisioning writes. Without its `platformPlane` section it is dormant, as every Plane given no address is:
 /// it has no listener and publishes nothing.
 pub fn startup_check(config: &Config, section: Option<&PlatformPlaneConfig>) -> Result<(), String> {
     let Some(section) = section else {
@@ -82,6 +87,9 @@ pub fn startup_check(config: &Config, section: Option<&PlatformPlaneConfig>) -> 
                 .to_owned(),
         );
     }
+    section
+        .infrastructure_or_development(config.autogenerate())
+        .map_err(|error| format!("{error:#}"))?;
     // Under `autogenerate` with no credential yet, the one provisioning is about to write: its
     // section is checked against it all the same, and refused at start when wrong.
     let own = match credential::attested_identifier(config, &PLATFORM_PLANE)? {

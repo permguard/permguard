@@ -5,20 +5,64 @@
 //! a Host holds it, the one place every space reads the partition's Authority, Audit and Inventory
 //! Plane from, never from its own configuration.
 //!
-//! A record is checked as a Host checks the document at start: its version, the Planes it names of
-//! the Platform Plane's org and partition, each of its kind, with no name but an Audit or Inventory
-//! Plane's successor's, and each `history` of the same kind as the Plane it came before, none of
-//! them the active one, none twice. The same check reads the Platform Plane's own configuration
+//! A record is checked as a Host checks the document at start: its version, the infrastructure's
+//! sources, one or more, each named once, the Planes it names of the Platform Plane's org and
+//! partition, each of its kind, with no name but an Audit or Inventory Plane's successor's, and each
+//! `history` of the same kind as the Plane it came before, none of them the active one, none twice. The same check reads the Platform Plane's own configuration
 //! ([`check_succession`]), so the document it publishes and the record a Host holds are judged
 //! alike.
 //!
 //! Which record a Host follows from the one it holds is [`PlatformRecord::follow`] (Platform
-//! Plane, Refresh): a new address of the same Plane at once, a new Audit or Inventory Plane only as
-//! the succession its `history` declares, a new Authority Plane never.
+//! Plane, Refresh): a new address of the same Plane at once, and new infrastructure's sources, a
+//! new Audit or Inventory Plane only as the succession its `history` declares, a new Authority
+//! Plane never.
 
 use std::fmt;
 
 use crate::identifier::{Identifier, Kind};
+
+/// The kind of an Identity Source that proves the partition's Hosts and Planes, and of the
+/// credential a Host proves itself with (`req1-iam-community.md` The infrastructure's sources): a
+/// certificate with its key and chain is `x509`, an SVID from the Workload API `spiffe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SourceKind {
+    X509,
+    Spiffe,
+}
+
+impl SourceKind {
+    /// Its name, as the configuration, the document and the Identity Source write it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X509 => "x509",
+            Self::Spiffe => "spiffe",
+        }
+    }
+
+    /// The kind `text` names; `None` for any other.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "x509" => Some(Self::X509),
+            "spiffe" => Some(Self::Spiffe),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for SourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One Identity Source of the tenant `administration` that proves the partition's Hosts and
+/// Planes, by its name at the Authority Plane and its kind: never its certificates, bundle or
+/// rules, which are the Authority Plane's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfrastructureSource {
+    pub name: String,
+    pub kind: SourceKind,
+}
 
 /// The partition's Authority Plane: a new one is another installation, never followed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +98,7 @@ pub struct Predecessor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformRecord {
     platform: Identifier,
+    infrastructure: Vec<InfrastructureSource>,
     authority: AuthorityPlane,
     audit: SharedPlane,
     inventory: SharedPlane,
@@ -65,6 +110,8 @@ pub struct PlatformRecord {
 pub enum PlatformError {
     /// A version this release does not read.
     Version(u64),
+    /// No infrastructure's source, or one named twice.
+    Infrastructure(String),
     /// A Plane named with the wrong kind, a name where it takes none, or of another org or
     /// partition than the Platform Plane's.
     Plane {
@@ -87,6 +134,15 @@ impl fmt::Display for PlatformError {
                 f,
                 "the platform document's version {version} is not {}",
                 PlatformRecord::VERSION
+            ),
+            Self::Infrastructure(name) if name.is_empty() => f.write_str(
+                "the platform document's `infrastructure.sources` names no source: at least one \
+                 proves the partition's Hosts and Planes",
+            ),
+            Self::Infrastructure(name) => write!(
+                f,
+                "the platform document's `infrastructure.sources` names `{name}` twice: each \
+                 source is named once"
             ),
             Self::Plane { field, identifier } => write!(
                 f,
@@ -160,7 +216,7 @@ pub(crate) fn check_succession(
 pub enum Followed {
     /// The same document: a refresh.
     Same,
-    /// The same Planes, at new addresses: applied at once.
+    /// The same Planes, at new addresses, or new infrastructure's sources: applied at once.
     Moved,
     /// A new Audit or Inventory Plane, as the succession the document declares: the kinds whose
     /// active Plane changed.
@@ -219,9 +275,11 @@ impl PlatformRecord {
 
     /// The record of the document of version `version` the Platform Plane `platform` publishes,
     /// checked.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         version: u64,
         platform: Identifier,
+        infrastructure: Vec<InfrastructureSource>,
         authority: AuthorityPlane,
         audit: SharedPlane,
         inventory: SharedPlane,
@@ -229,6 +287,17 @@ impl PlatformRecord {
     ) -> Result<Self, PlatformError> {
         if version != Self::VERSION {
             return Err(PlatformError::Version(version));
+        }
+        if infrastructure.is_empty() {
+            return Err(PlatformError::Infrastructure(String::new()));
+        }
+        for (at, source) in infrastructure.iter().enumerate() {
+            if infrastructure[..at]
+                .iter()
+                .any(|named| named.name == source.name)
+            {
+                return Err(PlatformError::Infrastructure(source.name.clone()));
+            }
         }
         let of_partition = |identifier: &Identifier| {
             identifier.org() == platform.org() && identifier.partition() == platform.partition()
@@ -292,6 +361,7 @@ impl PlatformRecord {
         }
         Ok(Self {
             platform,
+            infrastructure,
             authority,
             audit,
             inventory,
@@ -302,6 +372,17 @@ impl PlatformRecord {
     /// The Platform Plane that publishes the document.
     pub fn platform(&self) -> &Identifier {
         &self.platform
+    }
+
+    /// The Identity Sources that prove the partition's Hosts and Planes, by name and kind.
+    pub fn infrastructure(&self) -> &[InfrastructureSource] {
+        &self.infrastructure
+    }
+
+    /// Whether a source of `kind` is among the infrastructure's: what a Host's credential of that
+    /// kind needs to start (`req1-iam-community.md` The infrastructure's sources, At the Host).
+    pub fn admits(&self, kind: SourceKind) -> bool {
+        self.infrastructure.iter().any(|source| source.kind == kind)
     }
 
     /// The partition's Authority Plane.
@@ -326,7 +407,7 @@ impl PlatformRecord {
     }
 
     /// Whether a Host holding this record follows `offered`, and what it changes: the same Planes
-    /// at new addresses at once; a new Audit or Inventory Plane only as a succession `offered`
+    /// at new addresses, or new infrastructure's sources, at once; a new Audit or Inventory Plane only as a succession `offered`
     /// declares, its `history` the held active Plane then the held `history`, unchanged, after the
     /// Planes named since, newest first, however many successions were missed; never another
     /// Platform Plane, another Authority Plane, or a changed `history` (Platform Plane, Refresh).
@@ -398,6 +479,19 @@ mod tests {
         Identifier::parse(&format!("{ROOT}/{path}")).expect("an identifier")
     }
 
+    fn infrastructure() -> Vec<InfrastructureSource> {
+        vec![
+            InfrastructureSource {
+                name: "acme-ca".to_owned(),
+                kind: SourceKind::X509,
+            },
+            InfrastructureSource {
+                name: "acme-spire".to_owned(),
+                kind: SourceKind::Spiffe,
+            },
+        ]
+    }
+
     fn shared(path: &str, history: &[&str]) -> SharedPlane {
         SharedPlane {
             identifier: id(path),
@@ -417,6 +511,7 @@ mod tests {
         PlatformRecord::new(
             1,
             id("platform-plane"),
+            infrastructure(),
             AuthorityPlane {
                 identifier: id("authority-plane"),
                 url: "https://ap.acme.com:8443".to_owned(),
@@ -477,6 +572,7 @@ mod tests {
             PlatformRecord::new(
                 2,
                 id("platform-plane"),
+                infrastructure(),
                 AuthorityPlane {
                     identifier: id("authority-plane"),
                     url: String::new(),
@@ -608,5 +704,50 @@ mod tests {
             held.follow(&elsewhere),
             Err(Unfollowed::Authority { .. })
         ));
+    }
+
+    /// The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources): one or
+    /// more, each named once; what a Host's credential of a kind needs is a source of that kind;
+    /// and a new set of sources is followed at once, as a new address is.
+    #[test]
+    fn a_record_names_the_infrastructure_s_sources_each_once_and_follows_a_change_at_once() {
+        let held = named(
+            shared("audit-plane", &[]),
+            shared("inventory-plane", &[]),
+            '0',
+        );
+        assert_eq!(held.infrastructure(), infrastructure().as_slice());
+        assert!(held.admits(SourceKind::X509) && held.admits(SourceKind::Spiffe));
+
+        let with = |sources: Vec<InfrastructureSource>| {
+            PlatformRecord::new(
+                1,
+                id("platform-plane"),
+                sources,
+                held.authority().clone(),
+                held.audit().clone(),
+                held.inventory().clone(),
+                format!("sha256:{}", "1".repeat(64)),
+            )
+        };
+        let none = with(Vec::new()).expect_err("no source");
+        assert_eq!(none, PlatformError::Infrastructure(String::new()));
+        assert!(none.to_string().contains("names no source"), "{none}");
+        let mut twice = infrastructure();
+        twice.push(InfrastructureSource {
+            name: "acme-ca".to_owned(),
+            kind: SourceKind::Spiffe,
+        });
+        let twice = with(twice).expect_err("a name twice");
+        assert_eq!(twice, PlatformError::Infrastructure("acme-ca".to_owned()));
+        assert!(twice.to_string().contains("`acme-ca` twice"), "{twice}");
+
+        let spiffe_only = with(vec![InfrastructureSource {
+            name: "acme-spire".to_owned(),
+            kind: SourceKind::Spiffe,
+        }])
+        .expect("a SPIFFE-only record");
+        assert!(spiffe_only.admits(SourceKind::Spiffe) && !spiffe_only.admits(SourceKind::X509));
+        assert_eq!(held.follow(&spiffe_only), Ok(Followed::Moved));
     }
 }

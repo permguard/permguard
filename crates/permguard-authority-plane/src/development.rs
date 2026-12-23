@@ -435,6 +435,7 @@ mod tests {
             permguard_core::platform::PlatformRecord::VERSION,
             Identifier::parse("permguard://localhost/global/local/platform-plane")
                 .expect("an identifier"),
+            permguard_core::platform::development_infrastructure(),
             permguard_core::platform::AuthorityPlane {
                 identifier: own.clone(),
                 url: "https://localhost:8443".to_owned(),

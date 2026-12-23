@@ -17,7 +17,7 @@
 //! | Tenant branches, Tenant bound, containment, applications  | `tenant_forbidden`          |
 //! | Host and Plane identities, management identities          | `permission_forbidden`      |
 //! | Above the profile, `tenant/*`, a selector off its destination | `invalid_selector`      |
-//! | One partition, one set                                    | `infrastructure_mismatch`   |
+//! | One partition, one set; the infrastructure's sources, `anchor` the trust root's only | `infrastructure_mismatch` |
 //! | Ceiling                                                   | `assignment_ceiling`        |
 //! | One cluster                                               | `cluster_conflict`          |
 //! | Widening                                                  | `assignment_widening`, `trust_widening` |
@@ -301,6 +301,7 @@ impl Rules<'_> {
                 identity.name
             )));
         }
+        self.infrastructure_admitted(identity)?;
         match named {
             Key::Prefix(_) if identity.subject.is_some() => Err(invalid(format!(
                 "the prefix identity `{}` names no subject: it takes every subject its sources \
@@ -321,6 +322,69 @@ impl Rules<'_> {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Who it
+    /// binds; SEC-054): an identity that covers a Host or a Plane admits only the sources the
+    /// platform record names, and the trust root's exact identities, `…/platform-plane`,
+    /// `…/authority-plane` and `…/host/<host_id>`, the built-in `anchor` besides; `anchor` is
+    /// admitted by no other identity. Without a record held, only the second rule is judged.
+    fn infrastructure_admitted(&self, identity: &Identity) -> Result<(), Refused> {
+        let named = &identity.identifier;
+        let trust_root = matches!(
+            named,
+            Key::Identifier(identifier)
+                if identifier.principal().is_none()
+                    && matches!(
+                        identifier.kind(),
+                        Kind::PlatformPlane | Kind::AuthorityPlane | Kind::Host
+                    )
+        );
+        let mismatch = |why: String| {
+            Err(Refused::Invalid(
+                codes::iam::INFRASTRUCTURE_MISMATCH,
+                format!("the identity `{}` {why}", identity.name),
+            ))
+        };
+        for reference in &identity.sources {
+            let platform_s = reference.tenant == Tenant::Administration;
+            if platform_s && reference.name == identity_sources::ANCHOR {
+                if !trust_root {
+                    return mismatch(format!(
+                        "admits `{}`, the trust root's source, which only the exact identities \
+                         of the Platform Plane, the Authority Plane and the Hosts that run them \
+                         admit",
+                        identity_sources::ANCHOR
+                    ));
+                }
+                continue;
+            }
+            if !named.reaches_host_or_plane() {
+                continue;
+            }
+            let Some(record) = &self.platform else {
+                continue;
+            };
+            let listed = platform_s
+                && record
+                    .infrastructure()
+                    .iter()
+                    .any(|source| source.name == reference.name);
+            if !listed {
+                let names: Vec<&str> = record
+                    .infrastructure()
+                    .iter()
+                    .map(|source| source.name.as_str())
+                    .collect();
+                return mismatch(format!(
+                    "covers a Host or a Plane and admits {reference}, which is none of the \
+                     platform's `infrastructure.sources`, {}: the infrastructure is proved only \
+                     by those",
+                    names.join(", ")
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Every rule an identity written by a change holds on its own (Manage identities and
@@ -1051,6 +1115,11 @@ mod tests {
     }
 
     fn judge(after: &[Identity]) -> Result<Checked, Refused> {
+        judge_on(None, after)
+    }
+
+    /// The check, the Authority Plane holding `platform` as its platform record.
+    fn judge_on(platform: Option<PlatformRecord>, after: &[Identity]) -> Result<Checked, Refused> {
         let own = Identifier::parse(AP).expect("an identifier");
         let sources = [
             source(Tenant::Administration, "acme-ca", identity_sources::X509),
@@ -1059,13 +1128,19 @@ mod tests {
                 "acme-spire",
                 identity_sources::SPIFFE,
             ),
+            source(Tenant::Administration, "corp-pki", identity_sources::X509),
+            source(
+                Tenant::Administration,
+                identity_sources::ANCHOR,
+                identity_sources::X509,
+            ),
             source(Tenant::Application, "corporate-ca", identity_sources::X509),
         ];
         let rules = Rules {
             own: &own,
             directory: &FixedTenants,
             policy: &TenantBound,
-            platform: None,
+            platform,
             profile: AssuranceProfile::Development,
             sources: &sources,
         };
@@ -1180,5 +1255,150 @@ mod tests {
             refused_with(judge(&[star])),
             codes::common::INVALID_ARGUMENT
         );
+    }
+
+    /// The partition's record, its Hosts and Planes proved by `sources`.
+    fn record(sources: &[(&str, permguard_core::platform::SourceKind)]) -> PlatformRecord {
+        let planes = "permguard://acme.com/global/eu-west-1";
+        let id = |path: &str| Identifier::parse(&format!("{planes}/{path}")).expect("an id");
+        let shared = |path: &str| permguard_core::platform::SharedPlane {
+            identifier: id(path),
+            peer: "https://peer.acme.internal:5445".to_owned(),
+            url: "https://read.acme.com".to_owned(),
+            history: Vec::new(),
+        };
+        permguard_host::platform::document::sealed(
+            id("platform-plane"),
+            sources
+                .iter()
+                .map(
+                    |(name, kind)| permguard_core::platform::InfrastructureSource {
+                        name: (*name).to_owned(),
+                        kind: *kind,
+                    },
+                )
+                .collect(),
+            permguard_core::platform::AuthorityPlane {
+                identifier: id("authority-plane"),
+                url: "https://ap.acme.com:8443".to_owned(),
+                issuer: "https://ap.acme.com:8443".to_owned(),
+            },
+            shared("audit-plane"),
+            shared("inventory-plane"),
+        )
+        .expect("a record")
+    }
+
+    /// The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Who it
+    /// binds; SEC-054, D29): an identity that covers a Host or a Plane admits only the sources the
+    /// platform record names, refused `infrastructure_mismatch` otherwise; the source `anchor` is
+    /// admitted by the trust root's exact identities alone, whatever the record names; an identity
+    /// of no Host or Plane admits any source of its tenant's or `administration`'s.
+    #[test]
+    fn sec_054_the_infrastructure_s_identities_admit_only_the_platform_s_sources() {
+        use permguard_core::platform::SourceKind::{Spiffe, X509};
+        let spiffe_only = || Some(record(&[("acme-spire", Spiffe)]));
+        let both = || Some(record(&[("acme-ca", X509), ("acme-spire", Spiffe)]));
+        let planes = "permguard://acme.com/global/eu-west-1";
+        let hosts = |sources: &[&str]| {
+            identity(
+                Tenant::Administration,
+                "hosts",
+                &format!("{planes}/host/"),
+                sources
+                    .iter()
+                    .map(|name| reference(Tenant::Administration, name))
+                    .collect(),
+            )
+        };
+        let exact = |name: &str, path: &str, source: &str| {
+            identity(
+                Tenant::Administration,
+                name,
+                &format!("{planes}/{path}"),
+                vec![reference(Tenant::Administration, source)],
+            )
+        };
+
+        judge_on(both(), &[hosts(&["acme-ca", "acme-spire"])]).expect("the platform's sources");
+        judge_on(spiffe_only(), &[hosts(&["acme-spire"])]).expect("a SPIFFE-only platform");
+        let refused = judge_on(spiffe_only(), &[hosts(&["acme-ca", "acme-spire"])])
+            .expect_err("a CA the platform does not name");
+        assert!(
+            matches!(&refused, Refused::Invalid(code, message)
+                if *code == codes::iam::INFRASTRUCTURE_MISMATCH
+                    && message.contains("admits administration/acme-ca, which is none of the platform's `infrastructure.sources`, acme-spire")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused_with(judge_on(
+                both(),
+                &[exact(
+                    "billing-dp-01",
+                    "data-plane/billing-dp-01",
+                    "corp-pki"
+                )]
+            )),
+            codes::iam::INFRASTRUCTURE_MISMATCH,
+            "a Data Plane's exact identity too"
+        );
+        judge(&[exact(
+            "billing-dp-01",
+            "data-plane/billing-dp-01",
+            "corp-pki",
+        )])
+        .expect("without a record held, the Authority Plane judges no source of the record");
+
+        // The trust root: `anchor` beside the record's sources, for its exact identities alone.
+        for (name, path) in [
+            ("platform-plane", "platform-plane"),
+            ("authority-plane", "authority-plane"),
+            (
+                "host-0198f2aa-0000-7000-8000-000000000001",
+                "host/0198f2aa-0000-7000-8000-000000000001",
+            ),
+        ] {
+            judge_on(
+                spiffe_only(),
+                &[exact(name, path, identity_sources::ANCHOR)],
+            )
+            .unwrap_or_else(|refused| panic!("{path}: {refused:?}"));
+        }
+        for (name, path) in [
+            ("audit-plane", "audit-plane"),
+            ("billing-dp-01", "data-plane/billing-dp-01"),
+            (
+                "mario",
+                "authority-plane/tenants/administration/identity/mario",
+            ),
+        ] {
+            let refused = judge_on(
+                spiffe_only(),
+                &[exact(name, path, identity_sources::ANCHOR)],
+            )
+            .expect_err("anchor is the trust root's");
+            assert!(
+                matches!(&refused, Refused::Invalid(code, message)
+                    if *code == codes::iam::INFRASTRUCTURE_MISMATCH
+                        && message.contains("admits `anchor`, the trust root's source")),
+                "{path}: {refused:?}"
+            );
+        }
+        assert_eq!(
+            refused_with(judge(&[hosts(&[identity_sources::ANCHOR])])),
+            codes::iam::INFRASTRUCTURE_MISMATCH,
+            "never a prefix, record held or not"
+        );
+
+        // Not the infrastructure: a person or a tenant's workload admits any source it may.
+        judge_on(
+            spiffe_only(),
+            &[exact(
+                "mario",
+                "authority-plane/tenants/administration/identity/mario",
+                "corp-pki",
+            )],
+        )
+        .expect("a person of a source outside the infrastructure's");
     }
 }

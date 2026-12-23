@@ -23,6 +23,10 @@ fn section(dir: &std::path::Path) -> permguard_core::Value {
   key: {key}
 public:
   http: {{ addr: 0.0.0.0:11443, public_url: \"https://platform.acme.com:11443\" }}
+infrastructure:
+  sources:
+    - {{ name: acme-ca, kind: x509 }}
+    - {{ name: acme-spire, kind: spiffe }}
 authority:
   identifier: {PLANES}/authority-plane
   url: https://ap.acme.com:8443
@@ -93,6 +97,12 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     );
     let read = document::decode(platform.document()).expect("a Host reads it");
     assert_eq!(&read, platform.record());
+    let names: Vec<(&str, &str)> = read
+        .infrastructure()
+        .iter()
+        .map(|source| (source.name.as_str(), source.kind.as_str()))
+        .collect();
+    assert_eq!(names, [("acme-ca", "x509"), ("acme-spire", "spiffe")]);
     let text = String::from_utf8(platform.document().to_vec()).expect("text");
     assert!(!text.contains("platform-plane.key"), "{text}");
     assert!(
@@ -166,6 +176,58 @@ inventory:
     .expect("YAML");
     let parsed = PlatformPlaneConfig::parse(&local).expect("parsed");
     startup_check(&config, Some(&parsed)).expect("the development partition's own Planes");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Required;
+/// D29): a Platform Plane whose section names none is refused at start, naming the setting, but
+/// under `autogenerate`, where it publishes the development CA's, `{ name: local, kind: x509 }`,
+/// the source the development Authority Plane registers.
+#[test]
+fn d29_the_infrastructure_s_sources_are_required_but_under_autogenerate() {
+    let dir = scratch("infrastructure");
+    permguard_host::credential::testing::write_credential(
+        &dir.join("platform-plane.pem"),
+        &dir.join("platform-plane.key"),
+        &format!("{PLANES}/platform-plane"),
+    )
+    .expect("the credential");
+    let mut value = section(&dir);
+    value
+        .as_mapping_mut()
+        .expect("a mapping")
+        .remove("infrastructure")
+        .expect("the sources");
+    let parsed = PlatformPlaneConfig::parse(&value).expect("parsed");
+    assert_eq!(parsed.infrastructure(), None);
+    let settings = platform_plane_settings(&value).expect("the section's settings");
+
+    let said = startup_check(&config(settings.clone()), Some(&parsed)).expect_err("required");
+    assert!(
+        said.starts_with("platformPlane.infrastructure.sources is required"),
+        "{said}"
+    );
+    let said = Platform::compose(&config(settings.clone()), &parsed).expect_err("required");
+    assert!(
+        said.contains("platformPlane.infrastructure.sources"),
+        "{said}"
+    );
+
+    let mut developing = settings;
+    developing.push((
+        permguard_core::config::SETTING_AUTOGENERATE.to_owned(),
+        "true".to_owned(),
+    ));
+    let config = config(developing);
+    startup_check(&config, Some(&parsed)).expect("the development CA's under autogenerate");
+    let platform = Platform::compose(&config, &parsed).expect("composed");
+    let published: Vec<(&str, &str)> = platform
+        .record()
+        .infrastructure()
+        .iter()
+        .map(|source| (source.name.as_str(), source.kind.as_str()))
+        .collect();
+    assert_eq!(published, [("local", "x509")]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

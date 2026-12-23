@@ -72,7 +72,7 @@ cli:
 #   identifier: what it proves by its credential, `permguard://<org>/<partition>/<region>/platform-plane`.
 #     Its org, partition and region also name the partition's other shared Planes where this
 #     release runs them (`…/authority-plane`, `…/audit-plane`, `…/inventory-plane`), and the
-#     member rows of `<release>-member-rights`.
+#     identities of the bootstrap bundle, `<release>-bootstrap`.
 #   anchor.secretName: a Secret whose `anchor.key` (`ca.crt` unless stated) is the CA the Platform
 #     Plane's credential and the Authority Plane's chain to, mounted read-only at
 #     /etc/permguard-platform.
@@ -115,7 +115,8 @@ controlPlane:
   # the URI SAN of its credential: what the data plane groups of this release follow
   # (`dataPlane.control.identifier`) and the destination of their member rows.
   identifier: ""
-  # Its Host's, its own and the Authority Plane's, when `authority.enabled` (see `platform` above).
+  # Its Host's, its own and the Authority Plane's, when `authorityPlane.enabled` (see `platform`
+  # above).
   credentials:
     host: { secretName: "", key: "" }
     control: { secretName: "", key: "" }
@@ -183,11 +184,6 @@ controlPlane:
     # Control Plane join it, register their keys and run their task sessions, each connection
     # showing the Control Plane's credential.
     peer: 5445
-  # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts
-  # and the token endpoint, whose keys and status lists every data plane fetches. Its first start
-  # makes no identity: the offline `bootstrap` gives the first administrator.
-  authority:
-    enabled: true
   # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
   # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
   # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
@@ -474,18 +470,18 @@ dataPlane:
   # (a forced timeout) never authorizes it. Needs the data plane's Host listener, the coordinator's
   # (`coordinator`, or this release's control plane Host listener when empty), and:
   #   credential.secretName: a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` are the
-  #     certificate of an automated operator, a service account
-  #     (`…/authority-plane/tenants/administration/workload/<name>`) attested by an authority
-  #     the Authority Plane trusts, never an access key (D-962); its own rights entry names what
-  #     `permguard reclaim` asks and nothing more (D-1067): `membership.read` on the groups it
-  #     drains, and `streams.read` on their Data Plane selector, whose frontier it reads; no
-  #     `members.revoke`, since revoking stays an operator's act; mounted read-only, root's and
-  #     readable by the pod's group alone. Its
-  #     tokens, bound to that certificate and asked for the Control Plane each group follows, are
-  #     obtained at the Authority Plane the Platform Plane names (`platform`).
-  #   identifier: that service account's identifier, the one URI SAN of its certificate; empty,
-  #     `…/authority-plane/tenants/administration/workload/reclaim` of the partition.
-  #     `<release>-member-rights` states its rights entry toward each group's Control Plane.
+  #     certificate of an automated operator, a workload of `administration`
+  #     (`…/authority-plane/tenants/administration/workload/<name>`) proved by an `x509` Identity
+  #     Source; its assignments name what `permguard reclaim` asks and nothing more (D-1067):
+  #     `membership.read` on the groups it drains, and `membership.read` and `streams.read` on
+  #     their Data Plane selector, whose frontier it reads; no `members.revoke`, since revoking
+  #     stays an operator's act; mounted read-only, root's and readable by the pod's group alone.
+  #     Its tokens, bound to that certificate and asked for the Control Plane each group follows,
+  #     are obtained at the Authority Plane the Platform Plane names (`platform`).
+  #   identifier: that workload's identifier, the one URI SAN of its certificate; empty,
+  #     `…/authority-plane/tenants/administration/workload/reclaim` of the partition. The
+  #     bootstrap bundle, `<release>-bootstrap`, carries its identity and its assignments toward
+  #     each group's Control Plane.
   #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener; the
   #     Platform and Authority Planes are proved under `platform.anchor`.
   # A record no required subscription acknowledges keeps the claim: decisions recorded before the
@@ -664,6 +660,29 @@ allInOne:
 # credential and its own (see `platform` above), its identity made offline from `production`, its
 # telemetry on `5443`.
 
+# The partition's Authority Plane (`req1-iam-community.md` Authority Plane; An Authority Plane of
+# another product): Permguard's, run by this release beside the control plane or in the
+# all-in-one, or another product's, which no Host of this release runs.
+#   enabled: whether this release runs Permguard's Authority Plane. `false` points the partition
+#     at the one `platformPlane.authority` names, its `url` stated: every Host takes its tokens
+#     there, and the bootstrap bundle, `<release>-bootstrap`, is what it imports.
+#   administrator: the bootstrap bundle's first administrator, a person of `administration`,
+#     `…/authority-plane/tenants/administration/identity/<name>`, given `authority-admin` toward
+#     the Authority Plane: `name`; `subject`, what their certificate names, their identifier when
+#     empty; `source`, the `x509` source that maps it, one of `platformPlane.infrastructure.sources`
+#     or of `identitySources`. Empty, the bundle names none: `permguard authority bootstrap`
+#     refuses it, `identities apply` takes it.
+#   identitySources: Identity Sources of `administration` the bundle carries beside the
+#     infrastructure's, each in the form `identity-sources apply` reads: the administrator's, when
+#     no infrastructure source proves people.
+authorityPlane:
+  enabled: true
+  administrator:
+    name: ""
+    subject: ""
+    source: ""
+  identitySources: []
+
 # The Platform Plane: it names, from its configuration, the partition's Authority, Audit and
 # Inventory Plane and publishes them read only, `GET /.well-known/permguard-platform` and
 # `GET /platform/v1`, without a token, on one listener that serves its credential. It needs no
@@ -689,6 +708,29 @@ platformPlane:
     telemetry: 5443
   # Where callers reach it, `public_url`; empty, its Service.
   publicUrl: ""
+  # The Identity Sources of `administration` that prove the partition's Hosts and Planes
+  # (`req1-iam-community.md` The infrastructure's sources), stated alike in every release of the
+  # partition, the all-in-one's included. The Platform Plane publishes each by `name` and `kind`,
+  # `x509` (a private CA or an external PKI) or `spiffe` (a trust domain), and every Host whose
+  # credential, its own or a space's, is of a kind none of them has refuses to start. The bootstrap
+  # bundle's infrastructure identities admit them, and the bundle carries a source whole when it
+  # states more than its name and kind, in the form `identity-sources apply` reads (`anchor`,
+  # `crl`, `map`; `trust_domain` and `bundle` for `spiffe`); one given by name and kind alone is
+  # registered at the Authority Plane on its own. Required, but under `autogenerate`, where it is
+  # the development CA's, `{ name: local, kind: x509 }`.
+  #   anchor: the trust root's, when the CA of `platform.anchor` is none of `sources`, as in a
+  #     partition whose other Hosts prove themselves by SVIDs: `pem`, that CA's certificate, the
+  #     bundle's source `anchor`, and `hosts`, the `host_id` of each Host that runs the Platform
+  #     Plane or the Authority Plane, each given an exact identity that admits it.
+  #   svids: the SPIFFE ID of each Plane the bundle names exactly that proves itself by an SVID,
+  #     by its identifier: its identity admits the first `spiffe` source; every other admits the
+  #     first `x509` source, its subject its identifier, as the chart's credentials name it.
+  infrastructure:
+    sources: []
+    anchor:
+      pem: ""
+      hosts: []
+    svids: {}
   # What it names. Each identifier empty is `<org>/<partition>/<region>` of `platform.identifier`
   # and the kind, `…/authority-plane`, `…/audit-plane`, `…/inventory-plane`; each address empty is
   # this release's Service of that Plane (the control plane's or the all-in-one's Authority Plane,

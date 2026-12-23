@@ -277,6 +277,7 @@ fn serve_platform(pki: &Pki, authority: &str) -> SocketAddr {
     };
     let record = document::sealed(
         id("platform-plane"),
+        permguard_core::platform::development_infrastructure(),
         AuthorityPlane {
             identifier: id("authority-plane"),
             url: authority.to_owned(),

@@ -842,6 +842,7 @@ mod tests {
         };
         permguard_host::platform::document::sealed(
             id(PLATFORM_PLANE),
+            permguard_core::platform::development_infrastructure(),
             AuthorityPlane {
                 identifier: id(authority),
                 url: url.to_owned(),

@@ -433,15 +433,15 @@ credential is proved under. No workload names its Authority, Audit or Inventory 
 
 {{/*
 `permguard://<org>/<partition>/<region>` of `platform.identifier`: where this release names the
-partition's shared Planes it runs, and the member rows it states.
+partition's shared Planes it runs, and the identities of its bootstrap bundle.
 */}}
 {{- define "permguard.partitionBase" -}}
 {{- trimSuffix "/platform-plane" (toString .Values.platform.identifier) -}}
 {{- end -}}
 
 {{/*
-The drain controller's identifier (D-962): a service account of `administration` at the Authority
-Plane the Platform Plane names, `reclaim` unless stated, the one URI SAN of its certificate.
+The drain controller's identifier (D-962): a workload of `administration` at the Authority Plane
+the Platform Plane names, `reclaim` unless stated, the one URI SAN of its certificate.
 */}}
 {{- define "permguard.drainControllerIdentifier" -}}
 {{- $authority := (include "permguard.platformNames" . | fromJson).authority.identifier -}}
@@ -480,6 +480,47 @@ Whether this release runs the partition's Platform Plane: its own workload, or t
 {{- end -}}
 
 {{/*
+Whether this release runs Permguard's Authority Plane (`authorityPlane.enabled`): beside the
+control plane, or in the all-in-one. Otherwise the partition's is the one `platformPlane.authority`
+names, of another release or of another product.
+*/}}
+{{- define "permguard.runsAuthority" -}}
+{{- if and .Values.authorityPlane.enabled (or .Values.allInOne.enabled .Values.controlPlane.enabled) }}true{{ end -}}
+{{- end -}}
+
+{{/*
+The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources):
+`platformPlane.infrastructure.sources` as stated, else under `autogenerate` the development CA's,
+`{ name: local, kind: x509 }`. Answers `{"sources": […]}` as JSON.
+*/}}
+{{- define "permguard.infrastructureSources" -}}
+{{- $sources := dig "infrastructure" "sources" list .Values.platformPlane | default list -}}
+{{- if and (not $sources) .Values.autogenerate -}}
+{{- $sources = list (dict "name" "local" "kind" "x509") -}}
+{{- end -}}
+{{- dict "sources" $sources | toJson -}}
+{{- end -}}
+
+{{/*
+How the bootstrap bundle proves an exact identity: by the first `spiffe` infrastructure source,
+its subject the SPIFFE ID `platformPlane.infrastructure.svids` gives its identifier, when it gives
+one; else by the first `x509` infrastructure source, its subject its identifier, the one URI SAN
+of the chart's credentials. Takes `(dict "root" $ "identifier" …)`; answers `{"kind": …,
+"source": …, "subject": …}` as JSON, `source` empty when no source is of that kind.
+*/}}
+{{- define "permguard.exactProof" -}}
+{{- $svid := toString (get (dig "infrastructure" "svids" dict .root.Values.platformPlane | default dict) .identifier) -}}
+{{- $kind := ternary "spiffe" "x509" (ne $svid "") -}}
+{{- $source := "" -}}
+{{- range (include "permguard.infrastructureSources" .root | fromJson).sources -}}
+{{- if and (not $source) (eq (toString .kind) $kind) -}}
+{{- $source = .name -}}
+{{- end -}}
+{{- end -}}
+{{- dict "kind" $kind "source" $source "subject" (ternary $svid .identifier (eq $kind "spiffe")) | toJson -}}
+{{- end -}}
+
+{{/*
 The Platform Plane every Host reads: `platform.url`, or this release's own at its Service.
 */}}
 {{- define "permguard.platformUrl" -}}
@@ -504,7 +545,7 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- $pp := .Values.platformPlane -}}
 {{- $aio := .Values.allInOne.enabled -}}
 {{- $authorityUrl := "" -}}
-{{- if or $aio (and .Values.controlPlane.enabled .Values.controlPlane.authority.enabled) -}}
+{{- if include "permguard.runsAuthority" . -}}
 {{- $authorityUrl = include "permguard.authorityUrl" . -}}
 {{- end -}}
 {{- $names := dict -}}

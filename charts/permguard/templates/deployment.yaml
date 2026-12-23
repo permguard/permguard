@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 {{- if $plane.enabled }}
 {{- $tls := $plane.tls | default dict }}
 {{- $hostListener := $plane.hostListener | default dict }}
-{{- $spaces := get (dict "control-plane" (ternary (list "host" "control" "authority") (list "host" "control") (eq (toString (dig "authority" "enabled" false $plane)) "true")) "platform-plane" (list "host" "platform") "audit-plane" (list "host" "audit") "inventory-plane" (list "host" "inventory")) $component }}
+{{- $spaces := get (dict "control-plane" (ternary (list "host" "control" "authority") (list "host" "control") $.Values.authorityPlane.enabled) "platform-plane" (list "host" "platform") "audit-plane" (list "host" "audit") "inventory-plane" (list "host" "inventory")) $component }}
 {{- $credentials := dict "credentials" $plane.credentials "spaces" $spaces }}
 {{- $perReplica := include "permguard.perReplica" (dict "root" $ "plane" $plane) }}
 apiVersion: apps/v1
@@ -129,7 +129,7 @@ spec:
             - name: telemetry
               containerPort: {{ $plane.ports.telemetry }}
               protocol: TCP
-            {{- if dig "authority" "enabled" false $plane }}
+            {{- if and (eq $component "control-plane") $.Values.authorityPlane.enabled }}
             - name: authority
               containerPort: {{ $plane.ports.authority }}
               protocol: TCP
@@ -345,8 +345,10 @@ spec:
               containerPort: {{ .Values.allInOne.ports.dataHttp }}
             - name: telemetry
               containerPort: {{ .Values.allInOne.ports.telemetry }}
+            {{- if .Values.authorityPlane.enabled }}
             - name: authority
               containerPort: {{ .Values.allInOne.ports.authority }}
+            {{- end }}
             - name: platform
               containerPort: {{ .Values.allInOne.ports.platform }}
             - name: audit

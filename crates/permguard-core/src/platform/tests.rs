@@ -324,3 +324,92 @@ fn a_host_reads_a_platform_plane_of_its_own_partition_only() {
         "{said}"
     );
 }
+
+/// The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Required):
+/// one or more, each with a name and a kind, `x509` or `spiffe`, no name twice, each refusal
+/// naming the setting; absent, required but under `autogenerate`, where it is the development
+/// CA's, `[{ name: local, kind: x509 }]`.
+#[test]
+fn the_infrastructure_s_sources_are_named_once_each_of_kind_x509_or_spiffe() {
+    let both = parsed(|text| {
+        format!(
+            "{text}infrastructure:\n  sources:\n    - {{ name: acme-ca, kind: x509 }}\n    - {{ name: acme-spire, kind: spiffe }}\n"
+        )
+    });
+    assert_eq!(
+        both.infrastructure(),
+        Some(
+            [
+                InfrastructureSource {
+                    name: "acme-ca".to_owned(),
+                    kind: SourceKind::X509,
+                },
+                InfrastructureSource {
+                    name: "acme-spire".to_owned(),
+                    kind: SourceKind::Spiffe,
+                },
+            ]
+            .as_slice()
+        )
+    );
+    assert_eq!(
+        both.infrastructure_or_development(false)
+            .expect("stated")
+            .len(),
+        2
+    );
+
+    let absent = parsed(|text| text);
+    assert_eq!(absent.infrastructure(), None);
+    let said = format!(
+        "{:#}",
+        absent
+            .infrastructure_or_development(false)
+            .expect_err("required")
+    );
+    assert!(
+        said.starts_with("platformPlane.infrastructure.sources is required"),
+        "{said}"
+    );
+    assert_eq!(
+        absent
+            .infrastructure_or_development(true)
+            .expect("autogenerate"),
+        vec![InfrastructureSource {
+            name: "local".to_owned(),
+            kind: SourceKind::X509,
+        }]
+    );
+
+    for (sources, why) in [
+        (
+            " []",
+            "platformPlane.infrastructure.sources names no source",
+        ),
+        (
+            "\n    - { kind: x509 }",
+            "platformPlane.infrastructure.sources[0].name is required",
+        ),
+        (
+            "\n    - { name: acme-ca }",
+            "platformPlane.infrastructure.sources[0].kind is required",
+        ),
+        (
+            "\n    - { name: corp-idp, kind: oidc }",
+            "platformPlane.infrastructure.sources[0].kind is `oidc`",
+        ),
+        (
+            "\n    - { name: acme-ca, kind: x509 }\n    - { name: acme-ca, kind: spiffe }",
+            "platformPlane.infrastructure.sources[1].name names `acme-ca` again",
+        ),
+    ] {
+        let said = refused(|text| format!("{text}infrastructure:\n  sources:{sources}\n"));
+        assert!(said.contains(why), "{said}");
+    }
+    let said = refused(|text| {
+        format!(
+            "{text}infrastructure:\n  sources:\n    - {{ name: acme-ca, kind: x509, anchor: ca.pem }}\n"
+        )
+    });
+    assert!(said.contains("unknown field `anchor`"), "{said}");
+}

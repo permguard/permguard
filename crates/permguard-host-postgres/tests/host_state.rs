@@ -170,7 +170,12 @@ inventory:
     );
     let section: permguard_core::Value = serde_norway::from_str(&text).expect("YAML");
     let config = PlatformPlaneConfig::parse(&section).expect("a platformPlane section");
-    permguard_host::platform::document::publish(&config, &id("platform-plane")).expect("published")
+    permguard_host::platform::document::publish(
+        &config,
+        &id("platform-plane"),
+        permguard_core::platform::development_infrastructure(),
+    )
+    .expect("published")
 }
 
 /// The platform record of a shared Host is one row every instance reads, replaced whole under the

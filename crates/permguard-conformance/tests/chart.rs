@@ -12,6 +12,8 @@
 //! | refusals         | duplicate names, overlapping or wide selectors, ephemeral evidence, unsafe deletion, autoscaling |
 //! | assurance        | the profile rendered per group; what `regulated` and `production` refuse                         |
 //! | compatibility    | the legacy single group becomes `groups[0]`, and never beside `groups`                          |
+//! | bootstrap        | the bundle's identities bound to the infrastructure's sources, the trust root's by `anchor`      |
+//! | Authority Plane  | `authorityPlane.enabled: false`: none runs, the one `platformPlane.authority` names is used      |
 //!
 //! `helm` must be on the `PATH`: the CI jobs that run the workspace's tests install it.
 
@@ -42,6 +44,11 @@ dataPlane:
   credentials:
     host: { secretName: data-plane-hosts, key: \"pkcs11:data-plane-host\" }
     data: { secretName: data-plane, key: \"pkcs11:data-plane\" }
+platformPlane:
+  infrastructure:
+    sources:
+      - { name: acme-ca, kind: x509 }
+      - { name: acme-spire, kind: spiffe }
 allInOne:
   credentials:
     host: { secretName: all-in-one-host, key: \"pkcs11:host\" }
@@ -144,6 +151,18 @@ fn refused(values: &str, why: &str) {
     }
 }
 
+/// Asserts the render fails because the schema refuses the value at `key`, which Helm 3 and Helm 4
+/// both name.
+fn refused_by_schema(values: &str, key: &str) {
+    match render_with(values, &[]) {
+        Ok(_) => panic!("the chart rendered a value its schema refuses ({key}):\n{values}"),
+        Err(error) => assert!(
+            error.contains("don't meet the specifications of the schema") && error.contains(key),
+            "refused, but not by the schema at `{key}`: {error}"
+        ),
+    }
+}
+
 /// Asserts the render fails because the schema does not know `key`. Helm 3 and Helm 4 word the
 /// same refusal differently, so the assertion names the key, not one Helm's sentence.
 fn refused_as_unknown(values: &str, key: &str) {
@@ -184,6 +203,25 @@ impl Rendered {
     }
 
     /// The Plane configuration a ConfigMap carries, as data.
+    /// The bootstrap bundle the release renders, `<release>-bootstrap`.
+    fn bundle(&self) -> Value {
+        let text = self.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+            .as_str()
+            .expect("the bundle");
+        serde_norway::from_str(text).expect("the bundle is YAML")
+    }
+
+    /// The bundle's identity named `name`.
+    fn identity(&self, name: &str) -> Value {
+        self.bundle()["identities"]
+            .as_array()
+            .expect("the identities")
+            .iter()
+            .find(|identity| identity["name"] == name)
+            .unwrap_or_else(|| panic!("no identity {name}"))
+            .clone()
+    }
+
     fn config(&self, name: &str) -> Value {
         let text = self.get("ConfigMap", name)["data"]["config.yml"]
             .as_str()
@@ -2389,9 +2427,9 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
             "permguard://acme.com/global/eu-west-1/control-plane/main",
             "run"
         ]));
-    // An automated operator on the coordinator (D-962): a service account proved by its
-    // certificate, never an access key, its tokens from the Authority Plane the Platform Plane
-    // names, proved under the platform's anchor.
+    // An automated operator on the coordinator (D-962): a workload of `administration` proved by
+    // its certificate, its tokens from the Authority Plane the Platform Plane names, proved under
+    // the platform's anchor.
     assert_eq!(
         after("--platform-endpoint"),
         "https://platform.example:11443"
@@ -2460,44 +2498,50 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     assert!(rendered.all("ClusterRole").is_empty());
 }
 
-/// D-962, D-WP79-5, D-1067: the drain controller, an automated operator of `administration` proved
-/// by its certificate, gets its rights row stated toward the Control Plane each group that keeps a
-/// volume follows, exactly what `permguard reclaim` asks: the memberships it reads, and the Data
-/// Plane streams whose frontier it reads, and no `members.revoke`, since no step of it revokes; it is
-/// named by its service account's identifier, `reclaim` unless stated.
+/// D-962, D-WP79-5, D-1067, D16: the drain controller, an automated operator of `administration`
+/// proved by its certificate, is an identity of the bootstrap bundle with its assignments toward
+/// the Control Plane each group that keeps a volume follows, exactly what `permguard reclaim` asks:
+/// the memberships it reads, and the Data Plane streams whose frontier it reads, and no
+/// `members.revoke`, since no step of it revokes; it is named by its identifier, `reclaim` unless
+/// stated, and proved by the infrastructure's `x509` source, its subject its identifier.
 #[test]
-fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
+fn the_drain_controllers_assignments_are_in_the_bundle_toward_each_groups_control_plane() {
     let groups = "  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n";
-    let script = |values: &str| {
-        render(values).get("ConfigMap", "permguard-member-rights")["data"]["rights.sh"]
-            .as_str()
-            .expect("the script")
-            .to_owned()
-    };
     let base = "permguard://acme.com/global/eu-west-1";
-    let row = |reclaim: &str| {
-        format!(
-            "permguard \"$@\" authority rights set {reclaim} --resource {base}/control-plane/main --scope 'membership.read@plane/control/tenant/application/profile/native/zone/z1/*' --scope 'membership.read,streams.read@plane/data/tenant/application/profile/native/zone/z1/*'"
-        )
+    let expected = |name: &str, identifier: &str| {
+        json!({
+            "name": name,
+            "identifier": identifier,
+            "subject": identifier,
+            "sources": ["acme-ca"],
+            "permissions": [{
+                "resource": format!("{base}/control-plane/main"),
+                "assignments": [
+                    "membership.read@plane/control/tenant/application/profile/native/zone/z1/*",
+                    "membership.read@plane/data/tenant/application/profile/native/zone/z1/*",
+                    "streams.read@plane/data/tenant/application/profile/native/zone/z1/*"
+                ]
+            }]
+        })
     };
-    let stated = script(&with_controller(groups));
     let default = format!("{base}/authority-plane/tenants/administration/workload/reclaim");
-    assert!(
-        stated.lines().any(|line| line.trim() == row(&default)),
-        "{stated}"
+    assert_eq!(
+        render(&with_controller(groups)).identity("reclaim"),
+        expected("reclaim", &default)
     );
     let named = format!("{base}/authority-plane/tenants/administration/workload/drain");
-    let stated = script(&with_controller(groups).replace(
+    let rendered = render(&with_controller(groups).replace(
         "drainController: { enabled: true,",
         &format!("drainController: {{ enabled: true, identifier: {named},"),
     ));
+    assert_eq!(rendered.identity("drain"), expected("drain", &named));
+    // Without the controller, no such identity.
+    let bundle = render(&format!("dataPlane:\n{groups}")).bundle();
     assert!(
-        stated.lines().any(|line| line.trim() == row(&named)),
-        "{stated}"
+        !bundle.to_string().contains("workload/reclaim"),
+        "{bundle:#}"
     );
-    // Without the controller, no such row.
-    assert!(!script(&format!("dataPlane:\n{groups}")).contains("service-account/reclaim"));
-    // A person, or a service account of a tenant, is no automated operator of the platform.
+    // A person, or a workload of a tenant, is no automated operator of the platform.
     refused(
         &with_controller(groups).replace(
             "drainController: { enabled: true,",
@@ -2505,7 +2549,7 @@ fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
                 "drainController: {{ enabled: true, identifier: {base}/authority-plane/tenants/application/workload/drain,"
             ),
         ),
-        "a service account of administration",
+        "a workload of administration",
     );
 }
 
@@ -3002,7 +3046,7 @@ fn every_credential_is_stated_and_from_production_its_key_is_in_custody() {
     // nor the Authority Plane, replaces the Secret; under `development` the key may come from the
     // Secret; under `autogenerate` the Host writes what is left out.
     let svid = render(
-        "controlPlane:\n  authority: { enabled: false }\n  credentials: { host: { secretName: \"\" } }\n  extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n",
+        "authorityPlane: { enabled: false }\nplatformPlane:\n  authority: { url: \"https://ap.example:8443\" }\n  infrastructure:\n    sources:\n      - { name: acme-ca, kind: x509 }\n      - { name: acme-spire, kind: spiffe }\ncontrolPlane:\n  credentials: { host: { secretName: \"\" } }\n  extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n",
     );
     assert!(
         svid.config("permguard-control-plane")["credential"]
@@ -3268,64 +3312,316 @@ fn the_all_in_one_runs_every_plane_and_names_its_shared_planes() {
     );
 }
 
-/// D-659, `req1-iam-community.md` Rights: no configuration holds a right, so the member rows a
-/// cluster needs are stated, as `rights set` commands for the partition: the rows the development
-/// Authority Plane seeds, each Host toward this release's Control Plane, and each group's exact
-/// entry toward the one Control Plane it follows, its Audit Plane's beside it.
+/// A Platform Plane run by the release, naming the Audit and Inventory Plane where they answer.
+const PLATFORM_PLANE: &str = "platformPlane:
+  enabled: true
+  credentials: { host: { secretName: pp-host, key: \"pkcs11:h\" }, platform: { secretName: pp, key: \"pkcs11:p\" } }
+  audit: { peer: \"https://audit.example:5445\", url: \"https://audit.example:9443\" }
+  inventory: { peer: \"https://inventory.example:5445\", url: \"https://inventory.example:10443\" }
+";
+
+/// D16, `req1-iam-community.md` The contract of an Authority Plane: no configuration holds an
+/// identity, so the identities and permissions a cluster needs itself are one bootstrap bundle, in
+/// the format `identity-sources apply` and `identities apply` read: the prefix identities of the
+/// Hosts and of each Plane kind admitting the infrastructure's sources, and an exact identity for
+/// each Plane and each group, proved by the first `x509` source, its subject its identifier, each
+/// holding what the prefixes give it, since the longest match applies alone. A source stated by
+/// name and kind alone is not carried, and no administrator is named until stated.
 #[test]
-fn the_member_rows_are_stated_for_the_cluster() {
+fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastructures_sources() {
     let rendered = render(
         "dataPlane:\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n",
     );
-    let script = rendered.get("ConfigMap", "permguard-member-rights")["data"]["rights.sh"]
-        .as_str()
-        .expect("the script")
-        .to_owned();
+    let bundle = rendered.bundle();
     let base = "permguard://acme.com/global/eu-west-1";
-    let rows = [
-        format!("{base}/host/ --resource {base}/audit-plane --scope 'host-member@plane/audit/*'"),
-        format!(
-            "{base}/host/ --resource {base}/inventory-plane --scope 'host-member@plane/inventory/*'"
-        ),
-        format!(
-            "{base}/host/ --resource {base}/control-plane/main --scope 'hosts.enroll@plane/control/*'"
-        ),
-        format!(
-            "{base}/control-plane/ --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-        format!(
-            "{base}/control-plane/ --resource {base}/authority-plane --scope 'key-reporter@plane/authority'"
-        ),
-        format!(
-            "{base}/data-plane/ --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-        format!(
-            "{base}/authority-plane --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-        format!(
-            "{base}/inventory-plane --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-        format!(
-            "{base}/inventory-plane --resource {base}/authority-plane --scope 'key-reporter@plane/authority'"
-        ),
-        format!(
-            "{base}/audit-plane --resource {base}/authority-plane --scope 'key-reporter@plane/authority'"
-        ),
-        format!(
-            "{base}/data-plane/billing --resource {base}/control-plane/main --scope 'data-plane-member@plane/control/tenant/application/profile/native/zone/z1/*' --scope 'data-plane-member@plane/data/tenant/application/profile/native/zone/z1/*'"
-        ),
-        format!(
-            "{base}/data-plane/billing --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-    ];
-    let commands: Vec<&str> = script
-        .lines()
-        .filter_map(|line| line.strip_prefix("permguard \"$@\" authority rights set "))
-        .collect();
+    let toward = |plane: &str, assignments: &[&str]| json!({ "resource": format!("{base}/{plane}"), "assignments": assignments });
+    let audit_member = toward("audit-plane", &["audit-member@plane/audit/*"]);
+    let key_reporter = toward("authority-plane", &["key-reporter@plane/authority"]);
+    let prefix = |name: &str, path: &str, permissions: Vec<Value>| {
+        json!({
+            "name": name,
+            "identifier": format!("{base}/{path}"),
+            "sources": ["acme-ca", "acme-spire"],
+            "permissions": permissions
+        })
+    };
+    let exact = |name: &str, path: &str, permissions: Vec<Value>| {
+        json!({
+            "name": name,
+            "identifier": format!("{base}/{path}"),
+            "subject": format!("{base}/{path}"),
+            "sources": ["acme-ca"],
+            "permissions": permissions
+        })
+    };
     assert_eq!(
-        commands,
-        rows.iter().map(String::as_str).collect::<Vec<_>>()
+        bundle,
+        json!({
+            "version": 1,
+            "tenant": "administration",
+            "identities": [
+                prefix("hosts", "host/", vec![
+                    toward("audit-plane", &["host-member@plane/audit/*"]),
+                    toward("inventory-plane", &["host-member@plane/inventory/*"]),
+                    toward("control-plane/main", &["hosts.enroll@plane/control/*"]),
+                ]),
+                prefix("control-planes", "control-plane/", vec![audit_member.clone(), key_reporter.clone()]),
+                prefix("data-planes", "data-plane/", vec![audit_member.clone()]),
+                exact("authority-plane", "authority-plane", vec![audit_member.clone()]),
+                exact("inventory-plane", "inventory-plane", vec![audit_member.clone(), key_reporter.clone()]),
+                exact("audit-plane", "audit-plane", vec![key_reporter.clone()]),
+                exact("billing", "data-plane/billing", vec![
+                    toward("control-plane/main", &[
+                        "data-plane-member@plane/control/tenant/application/profile/native/zone/z1/*",
+                        "data-plane-member@plane/data/tenant/application/profile/native/zone/z1/*",
+                    ]),
+                    audit_member,
+                ]),
+            ]
+        })
     );
+    let script = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+        .as_str()
+        .expect("the bundle")
+        .to_owned();
+    assert!(
+        script.contains("permguard authority bootstrap --volume <volume> --file bootstrap.yaml"),
+        "{script}"
+    );
+    assert!(!rendered.has("ConfigMap", "permguard-member-rights"));
+
+    // A source stated whole is carried whole; the first administrator, with the source that
+    // proves them, given `authority-admin` toward the Authority Plane.
+    let rendered = render(
+        "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-ca, kind: x509, anchor: { pem: \"acme\" }, crl: [{ url: \"https://pki.acme.com/acme-ca.crl\" }] }\nauthorityPlane:\n  administrator: { name: mario, source: people-ca }\n  identitySources:\n    - { name: people-ca, kind: x509, anchor: { pem: \"people\" } }\n",
+    );
+    let bundle = rendered.bundle();
+    assert_eq!(
+        bundle["identity_sources"],
+        json!([
+            { "name": "acme-ca", "kind": "x509", "anchor": { "pem": "acme" }, "crl": [{ "url": "https://pki.acme.com/acme-ca.crl" }] },
+            { "name": "people-ca", "kind": "x509", "anchor": { "pem": "people" } }
+        ])
+    );
+    let mario = format!("{base}/authority-plane/tenants/administration/identity/mario");
+    assert_eq!(
+        rendered.identity("mario"),
+        json!({
+            "name": "mario",
+            "identifier": mario,
+            "subject": mario,
+            "sources": ["people-ca"],
+            "permissions": [toward("authority-plane", &["authority-admin@plane/authority"])]
+        })
+    );
+    // The Platform Plane publishes the sources by name and kind only.
+    let rendered = render(&format!(
+        "{PLATFORM_PLANE}  infrastructure:\n    sources:\n      - {{ name: acme-ca, kind: x509, anchor: {{ pem: \"acme\" }} }}\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com }}\n"
+    ));
+    assert_eq!(
+        rendered.config("permguard-platform-plane")["platformPlane"]["infrastructure"],
+        json!({ "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] })
+    );
+    refused(
+        "authorityPlane:\n  administrator: { name: mario }\n",
+        "authorityPlane.administrator names no source",
+    );
+}
+
+/// D29, SEC-050, SEC-054 (`req1-iam-community.md` The infrastructure's sources, The trust root): in
+/// a partition whose infrastructure is a trust domain alone, the bundle carries the source
+/// `anchor`, made from the CA of `platform.anchor`, admitted only by the trust root's exact
+/// identities, `…/platform-plane`, `…/authority-plane` and `…/host/<host_id>` of each Host that
+/// runs them, each holding what the prefixes give it; a Plane proved by an SVID admits the
+/// `spiffe` source by the SPIFFE ID `svids` gives it; an exact identity no source can prove is
+/// refused at render.
+#[test]
+fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
+    let base = "permguard://acme.com/global/eu-west-1";
+    let host = "0198f2aa-0000-7000-8000-000000000001";
+    let spiffe_only = format!(
+        "dataPlane: {{ enabled: false }}\nplatformPlane:\n  infrastructure:\n    sources:\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com, bundle: {{ url: \"https://spire.acme.com:8443\" }} }}\n    anchor: {{ pem: \"root\", hosts: [{host}] }}\n    svids:\n      \"{base}/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n      \"{base}/inventory-plane\": spiffe://acme.com/eu-west-1/inventory-plane\n"
+    );
+    let rendered = render(&spiffe_only);
+    let bundle = rendered.bundle();
+    assert_eq!(
+        bundle["identity_sources"],
+        json!([
+            { "name": "acme-spire", "kind": "spiffe", "trust_domain": "acme.com", "bundle": { "url": "https://spire.acme.com:8443" } },
+            { "name": "anchor", "kind": "x509", "anchor": { "pem": "root" } }
+        ])
+    );
+    assert_eq!(rendered.identity("hosts")["sources"], json!(["acme-spire"]));
+    for (name, path) in [
+        ("platform-plane", "platform-plane".to_owned()),
+        ("authority-plane", "authority-plane".to_owned()),
+        (&format!("host-{host}"), format!("host/{host}")),
+    ] {
+        let identity = rendered.identity(name);
+        assert_eq!(identity["sources"], json!(["anchor"]), "{identity:#}");
+        assert_eq!(
+            identity["subject"],
+            format!("{base}/{path}"),
+            "{identity:#}"
+        );
+    }
+    assert!(
+        rendered
+            .identity("platform-plane")
+            .get("permissions")
+            .is_none()
+    );
+    assert_eq!(
+        rendered.identity(&format!("host-{host}"))["permissions"],
+        rendered.identity("hosts")["permissions"],
+        "the longest match applies alone: the exact Host holds what the prefix gives"
+    );
+    let audit = rendered.identity("audit-plane");
+    assert_eq!(audit["sources"], json!(["acme-spire"]));
+    assert_eq!(audit["subject"], "spiffe://acme.com/eu-west-1/audit-plane");
+
+    // No SPIFFE ID for a Plane, and no `x509` source to prove it by its certificate.
+    refused(
+        &spiffe_only.replace(
+            &format!("      \"{base}/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n"),
+            "",
+        ),
+        &format!("the bootstrap bundle proves {base}/audit-plane by an x509 source"),
+    );
+    refused_by_schema(
+        &spiffe_only.replace("hosts: [", "hosts: [not-a-uuid, "),
+        "hosts",
+    );
+}
+
+/// D17 (`req1-iam-community.md` An Authority Plane of another product): `authorityPlane.enabled:
+/// false` points the partition at the Authority Plane `platformPlane.authority` names, Permguard's
+/// of another release or another product's: no workload of the release runs one, listens on its
+/// port or names it, the Platform Plane publishes the one named, where every Host takes its
+/// tokens, and the bootstrap bundle is rendered for it to import; its `url` is required.
+#[test]
+fn d17_a_release_pointed_at_an_external_authority_plane_runs_none() {
+    let external = format!(
+        "authorityPlane: {{ enabled: false }}\n{PLATFORM_PLANE}  authority: {{ identifier: \"permguard://acme.com/global/eu-west-1/authority-plane\", url: \"https://ap.other.example:8443\" }}\n"
+    );
+    let external = external.as_str();
+    let rendered = render(external);
+    let control = rendered.config("permguard-control-plane");
+    assert_eq!(control["runtime"]["planes"], json!(["control"]));
+    assert!(control.get("authorityPlane").is_none(), "{control:#}");
+    let ports = |kind: &str, name: &str, at: &str| -> Vec<String> {
+        let document = rendered.get(kind, name);
+        let ports = match kind {
+            "Deployment" => &document["spec"]["template"]["spec"]["containers"][0]["ports"],
+            _ => &document["spec"]["ports"],
+        };
+        ports
+            .as_array()
+            .expect(at)
+            .iter()
+            .map(|port| port["name"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert!(
+        !ports("Deployment", "permguard-control-plane", "ports").contains(&"authority".to_owned())
+    );
+    assert!(
+        !ports("Service", "permguard-control-plane", "ports").contains(&"authority".to_owned())
+    );
+    let policy = serde_json::to_string(rendered.get("NetworkPolicy", "permguard-control-plane"))
+        .expect("JSON");
+    assert!(!policy.contains("8443"), "{policy}");
+    assert_eq!(
+        rendered.config("permguard-platform-plane")["platformPlane"]["authority"],
+        json!({ "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.other.example:8443" })
+    );
+    let bundle = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+        .as_str()
+        .expect("the bundle")
+        .to_owned();
+    assert!(
+        bundle.contains("This release runs no Authority Plane"),
+        "{bundle}"
+    );
+    assert_eq!(
+        rendered.identity("hosts")["sources"],
+        json!(["acme-ca", "acme-spire"])
+    );
+
+    // The all-in-one, every Plane but the Authority Plane in one process.
+    let all_in_one = render(&format!(
+        "{external}controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nallInOne: {{ enabled: true, tls: {{ secretName: all-in-one-tls }} }}\n"
+    ).replace("platformPlane:\n  enabled: true\n", "platformPlane:\n  enabled: false\n"));
+    let config = all_in_one.config("permguard-all-in-one");
+    assert_eq!(
+        config["runtime"]["planes"],
+        json!(["platform", "audit", "control", "data", "inventory"])
+    );
+    assert!(config.get("authorityPlane").is_none(), "{config:#}");
+    assert!(config["credential"].is_object());
+    assert_eq!(
+        config["platformPlane"]["authority"]["url"],
+        "https://ap.other.example:8443"
+    );
+
+    refused(
+        &external.replace(", url: \"https://ap.other.example:8443\"", ""),
+        "platformPlane.authority.url is \"\": this release runs no authority Plane to name",
+    );
+}
+
+/// D29, SEC-054 (`req1-iam-community.md` The infrastructure's sources): the sources are refused at
+/// render as the Platform Plane refuses them at start, required but under `autogenerate`, where
+/// they are the development CA's; and a workload of the release that is not the trust root is
+/// refused a credential of a kind no source has, as its Host refuses to start on it: an SVID where
+/// every source is `x509`, a certificate where every source is `spiffe`.
+#[test]
+fn d29_the_infrastructures_sources_are_checked_at_render() {
+    refused(
+        "platformPlane:\n  infrastructure:\n    sources: []\n",
+        "platformPlane.infrastructure.sources is required",
+    );
+    for (sources, key) in [
+        ("- { kind: x509 }", "name"),
+        ("- { name: corp-idp, kind: oidc }", "kind"),
+    ] {
+        refused_by_schema(
+            &format!("platformPlane:\n  infrastructure:\n    sources:\n      {sources}\n"),
+            key,
+        );
+    }
+    for (sources, why) in [
+        (
+            "- { name: acme-ca, kind: x509 }\n      - { name: acme-ca, kind: spiffe }",
+            "platformPlane.infrastructure.sources[1].name names \"acme-ca\" again",
+        ),
+        ("- { name: anchor, kind: x509 }", "the trust root's source"),
+    ] {
+        refused(
+            &format!("platformPlane:\n  infrastructure:\n    sources:\n      {sources}\n"),
+            why,
+        );
+    }
+    let developing = render(
+        "developmentMode: true\nautogenerate: true\nplatformPlane:\n  infrastructure:\n    sources: []\ncontrolPlane:\n  assurance: { profile: development }\ndataPlane: { groupDefaults: { assurance: { profile: development } } }\n",
+    );
+    assert_eq!(developing.identity("hosts")["sources"], json!(["local"]));
+
+    let ca_only =
+        "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-ca, kind: x509 }\n";
+    let svid_group = "dataPlane:\n  groups:\n    - name: billing\n      selector: plane/data/*\n      credentials: { host: { secretName: \"\" } }\n      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n";
+    refused(
+        &format!("{ca_only}{svid_group}"),
+        "dataPlane.groups[billing].credentials.host is an SVID, of kind spiffe, and platformPlane.infrastructure.sources names no source of that kind",
+    );
+    render(svid_group);
+    let spiffe_only = "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-spire, kind: spiffe }\n    anchor: { pem: \"root\" }\n    svids:\n      \"permguard://acme.com/global/eu-west-1/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n      \"permguard://acme.com/global/eu-west-1/inventory-plane\": spiffe://acme.com/eu-west-1/inventory-plane\n      \"permguard://acme.com/global/eu-west-1/data-plane/default\": spiffe://acme.com/eu-west-1/data-plane/default\n";
+    refused(
+        spiffe_only,
+        "dataPlane.groups[default].credentials.host is a certificate, of kind x509, and platformPlane.infrastructure.sources names no source of that kind",
+    );
+    // The trust root proves itself by a certificate whatever the sources name (SEC-050).
+    render(&format!("{spiffe_only}dataPlane: {{ enabled: false }}\n"));
 }
 
 /// TD-5: a mirror mirrors the Control Plane's ledgers, so its task is on that tree; one stated on

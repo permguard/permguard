@@ -119,6 +119,7 @@ fn record_naming(audit: &str, history: &[&str]) -> PlatformRecord {
         permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
     permguard_host::platform::document::sealed(
         identifier("platform-plane"),
+        permguard_core::platform::development_infrastructure(),
         base.authority().clone(),
         SharedPlane {
             identifier: Identifier::parse(audit).expect("parses"),
