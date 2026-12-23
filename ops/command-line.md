@@ -152,46 +152,47 @@ Only that tenant's data is read or decided: a zone of another tenant is one the 
 | `host secrets witness verify` | `secrets.read`   | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
 | `host secrets rotate`         | `secrets.manage` | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
 
-## Service accounts and access tokens (`authority`)
+## Identities, Identity Sources, permissions and tokens (`authority`)
 
-The Authority Plane's service accounts of each tenant, the tokens it issued, the authorities it trusts, its rights table and its built-in roles, at the address the Platform Plane publishes for it (`--platform-endpoint`, `--platform`); the client a command line acts as obtains its tokens as `2-security/7` says.
-A secret key is written once to a new file only its owner reads, and never printed.
+The Authority Plane's Identity Sources and identities of each tenant, the permissions attached to each identity, the permission catalogue and the tokens it issued, at the address the Platform Plane publishes for it (`--platform-endpoint`, `--platform`); the client a command line acts as obtains its tokens as `2-security/7` says.
+Permguard keeps no secret of any identity: no command makes or prints one.
 
-| Command                              | Grant                       | State   | Why |
-| ------------------------------------ | --------------------------- | ------- | --- |
-| `authority service-accounts list`    | `accounts.read`             | present |     |
-| `authority service-accounts get`     | `accounts.read`             | present |     |
-| `authority service-accounts create`  | `accounts.write`            | present |     |
-| `authority service-accounts update`  | `accounts.write`            | present |     |
-| `authority service-accounts suspend` | `accounts.write`            | present |     |
-| `authority service-accounts resume`  | `accounts.write`            | present |     |
-| `authority service-accounts delete`  | `accounts.write`            | present |     |
-| `authority tokens list`              | `tokens.read`               | present |     |
-| `authority tokens revoke`            | `tokens.revoke`, or its own | present |     |
-| `authority token`                    | the credential              | present |     |
-| `authority token forget`             | none                        | present |     |
-| `authority token revoke`             | its own token               | present |     |
-| `authority whoami`                   | none                        | present |     |
-| `authority attestations list`        | `attestations.read`         | present |     |
-| `authority attestations get`         | `attestations.read`         | present |     |
-| `authority attestations set`         | `attestations.write`        | present |     |
-| `authority attestations disable`     | `attestations.write`        | present |     |
-| `authority attestations enable`      | `attestations.write`        | present |     |
-| `authority attestations retire`      | `attestations.write`        | present |     |
-| `authority attestations export`      | `attestations.read`         | present |     |
-| `authority attestations apply`       | `attestations.write`        | present |     |
-| `authority rights list`              | `rights.read`               | present |     |
-| `authority rights get`               | `rights.read`, or its own   | present |     |
-| `authority rights set`               | `rights.write`              | present |     |
-| `authority rights delete`            | `rights.write`              | present |     |
-| `authority rights explain`           | `rights.read`, or its own   | present |     |
-| `authority rights export`            | `rights.read`               | present |     |
-| `authority rights apply`             | `rights.write`              | present |     |
-| `authority rights bootstrap`         | offline                     | present |     |
-| `authority roles list`               | `rights.read`               | present |     |
-| `authority roles get`                | `rights.read`               | present |     |
-| `authority plans get`                | the planner, or an approver | present |     |
-| `authority plans approve`            | the change's operation      | present |     |
+| Command                                   | Grant                       | State   | Why |
+| ----------------------------------------- | --------------------------- | ------- | --- |
+| `authority identity-sources list`         | `identity-sources.read`     | present |     |
+| `authority identity-sources get`          | `identity-sources.read`     | present |     |
+| `authority identity-sources create`       | `identity-sources.write`    | present |     |
+| `authority identity-sources update`       | `identity-sources.write`    | present |     |
+| `authority identity-sources disable`      | `identity-sources.write`    | present |     |
+| `authority identity-sources enable`       | `identity-sources.write`    | present |     |
+| `authority identity-sources retire`       | `identity-sources.write`    | present |     |
+| `authority identity-sources export`       | `identity-sources.read`     | present |     |
+| `authority identity-sources apply`        | `identity-sources.write`    | present |     |
+| `authority identities list`               | `identities.read`           | present |     |
+| `authority identities get`                | `identities.read`           | present |     |
+| `authority identities create`             | `identities.write`          | present |     |
+| `authority identities update`             | `identities.write`          | present |     |
+| `authority identities suspend`            | `identities.write`          | present |     |
+| `authority identities resume`             | `identities.write`          | present |     |
+| `authority identities delete`             | `identities.write`          | present |     |
+| `authority identities explain`            | `identities.read`           | present |     |
+| `authority identities export`             | `identities.read`           | present |     |
+| `authority identities apply`              | `identities.write`          | present |     |
+| `authority identities permissions list`   | `identities.read`           | present |     |
+| `authority identities permissions attach` | `identities.write`          | present |     |
+| `authority identities permissions detach` | `identities.write`          | present |     |
+| `authority permissions list`              | `permissions.read`          | present |     |
+| `authority permissions get`               | `permissions.read`          | present |     |
+| `authority permissions holders`           | `permissions.read`          | present |     |
+| `authority tokens list`                   | `tokens.read`               | present |     |
+| `authority tokens revoke`                 | `tokens.revoke`, or its own | present |     |
+| `authority token`                         | the credential              | present |     |
+| `authority token forget`                  | none                        | present |     |
+| `authority token revoke`                  | its own token               | present |     |
+| `authority whoami`                        | its own identity            | present |     |
+| `authority rights bootstrap`              | offline                     | present |     |
+| `authority plans get`                     | the planner, or an approver | present |     |
+| `authority plans approve`                 | the change's operation      | present |     |
 
 ## Offline provisioning
 

@@ -193,7 +193,7 @@ pub trait PlaneModule: Send + Sync + 'static {
 
     /// What this plane's TLS listeners verify a presented client certificate against, asking for
     /// one without requiring it (`req1-iam-community.md` Who can use mTLS): the Authority Plane's
-    /// registered authorities, which it rebuilds and swaps on each change. `None`, the default,
+    /// Identity Sources, which it rebuilds and swaps on each change. `None`, the default,
     /// asks for no certificate beyond what `client_auth` says.
     fn client_trust(
         &self,

@@ -451,7 +451,6 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
 /// and the Authority Plane's own listener, which admits a connection without a certificate; and,
 /// with its own, it is refused at a Plane it is not for.
 #[test]
-#[ignore = "WP-04 and WP-05: the client reads `/authority/v1/roles`, which WP-03 removed with the roles; the permissions' routes are WP-04's, the client crate's reading of them WP-05's"]
 fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
     let dir = std::env::temp_dir().join(format!("permguard-no-bearer-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -509,13 +508,13 @@ fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
             None,
         );
         let local = |tls: TlsOptions| {
-            permguard_client::authority::client(
+            permguard_client::authority::management(
                 &authority,
                 &sending(&tls, &bound),
                 Box::new(Silent),
             )
-            .expect("the Authority Plane's client")
-            .roles(None)
+            .expect("the Authority Plane's management")
+            .permissions(None)
         };
         local(presenting(dir, "administrator"))
             .unwrap_or_else(|failure| panic!("{scheme}: its own certificate: {failure}"));

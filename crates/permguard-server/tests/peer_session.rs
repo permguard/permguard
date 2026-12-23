@@ -2509,7 +2509,7 @@ async fn a_member_refuses_a_coordinator_its_published_authorities_no_longer_atte
     // The Authority Plane publishes no authority that attests the Control Plane any more.
     trusted
         .authority
-        .publish_authorities(3, permguard_core::time::unix_now(), Vec::new());
+        .publish_identity_sources(3, permguard_core::time::unix_now(), Vec::new());
     let refused = connector
         .prove(coordinator.target(None))
         .await

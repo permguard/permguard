@@ -1,14 +1,14 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a Host reads for a space attested by an X.509-SVID (`req1-iam-community.md` Authority Plane
+//! What a Host reads for a space proved by an X.509-SVID (`req1-iam-community.md` Authority Plane
 //! and SPIFFE, One SVID per space): the SVID its Workload API gives, and the Authority Plane's
-//! published authorities, whose mapping turns its SPIFFE ID into the space's identifier.
+//! published Identity Sources, whose rules map its SPIFFE ID to the space's identifier.
 //!
 //! | Read                      | From                                                                  |
 //! | ------------------------- | --------------------------------------------------------------------- |
 //! | the SVID                  | the Workload API at the space's socket, the SPIFFE ID the space names, held until half its validity |
-//! | the published authorities | the Authority Plane the platform record names, or, with none held, the one the Platform Plane's document names, each proved under `platform.anchor` |
+//! | the published Identity Sources | the Authority Plane the platform record names, or, with none held, the one the Platform Plane's document names, each proved under `platform.anchor` |
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,8 +19,8 @@ use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::published::PublishedDocument;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 
-/// The client library's reads of SVIDs and published authorities, each Workload API kept once per
-/// socket and SPIFFE ID, so an SVID is read again only when it is due.
+/// The client library's reads of SVIDs and published Identity Sources, each Workload API kept once
+/// per socket and SPIFFE ID, so an SVID is read again only when it is due.
 #[derive(Default)]
 pub struct SvidReader {
     apis: Mutex<HashMap<(String, String), Arc<WorkloadApi>>>,

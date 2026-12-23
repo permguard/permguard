@@ -3317,6 +3317,7 @@ name = "permguard-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "permguard-authority-contract",
  "permguard-core",
  "permguard-decisions",
  "permguard-events",

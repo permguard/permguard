@@ -5051,7 +5051,7 @@ sections:
       - crates/permguard-cli/src/args.rs
     tests:
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
-      - crates/permguard-cli/src/commands/authority.rs::an_authority_file_sends_its_anchor_and_its_crl_never_their_paths
+      - crates/permguard-cli/src/commands/authority.rs::a_source_file_sends_its_anchor_and_its_crls_never_their_paths
   "2-security/7-security-command-line.md#the-client":
     paths:
       - crates/permguard-cli/src/client_token.rs

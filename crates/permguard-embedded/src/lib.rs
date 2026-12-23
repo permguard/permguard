@@ -255,7 +255,7 @@ fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
         .ok_or("the Data Plane has no space of its own")?;
     let trust = context
         .extension::<AuthorityTrust>()
-        .ok_or("the Host holds no published authorities")?;
+        .ok_or("the Host holds no published Identity Sources")?;
     let sources = Arc::new(SpaceSources::of(context.config(), context)?);
     let coordinator = PeerCoordinator::new(
         control.identifier.clone(),

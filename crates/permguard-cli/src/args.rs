@@ -3603,33 +3603,36 @@ Examples:\n  permguard host backup prepare --token-out backup.token\n  permguard
     List,
 }
 
-/// `permguard authority …`: the Authority Plane's service accounts, tokens and trusted
-/// authorities.
+/// `permguard authority …`: the Authority Plane's Identity Sources, identities and permissions,
+/// its tokens and plans.
 #[derive(Debug, Subcommand)]
 pub enum AuthorityAction {
-    /// The service accounts of each tenant: list, show, create, update, suspend, resume, delete.
-    ServiceAccounts {
+    /// The Identity Sources of a tenant: list, show, create, update, disable, enable, retire,
+    /// export, apply.
+    IdentitySources {
         #[command(subcommand)]
-        action: ServiceAccountsAction,
+        action: IdentitySourcesAction,
     },
-    /// Who the token toward a destination names, and the roles of the caller's own entry behind it.
+    /// The identities of a tenant and the permissions attached to each: list, show, create, update,
+    /// delete, explain.
+    Identities {
+        #[command(subcommand)]
+        action: IdentitiesAction,
+    },
+    /// The permission catalogue, read-only: list, show, and who holds a permission.
+    Permissions {
+        #[command(subcommand)]
+        action: PermissionsAction,
+    },
+    /// Who the token toward a destination names, and the permissions of the caller's own identity
+    /// behind it.
     #[command(
-        after_help = "Needs no right of its own: every principal with an entry reads it, even one whose entry gives it nothing toward the Authority Plane, whose token there reads only that entry.\n\nExamples:\n  permguard authority whoami\n  permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+        after_help = "Reads the caller's own identity, its permissions toward the destination.\n\nExamples:\n  permguard authority whoami\n  permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
     )]
     Whoami {
         /// The destination's identifier, a Plane's or a Host's; the Authority Plane when absent.
         #[arg(long, value_name = "IDENTIFIER")]
         resource: Option<String>,
-    },
-    /// The rights table at runtime, and the first administrator given offline.
-    Rights {
-        #[command(subcommand)]
-        action: RightsAction,
-    },
-    /// The built-in roles, listed and read, none written.
-    Roles {
-        #[command(subcommand)]
-        action: RolesAction,
     },
     /// The changes `operations.dual_control` holds, read and approved by a second principal.
     Plans {
@@ -3662,147 +3665,366 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
         #[command(subcommand)]
         action: TokensAction,
     },
-    /// The authorities trusted to attest identifiers: list, show, set, disable, enable, retire,
-    /// export, apply.
-    Attestations {
+    /// The first administrator, offline, every replica stopped.
+    Rights {
         #[command(subcommand)]
-        action: AttestationsAction,
+        action: RightsAction,
     },
 }
 
-/// `permguard authority service-accounts …`.
+/// `permguard authority identity-sources …`: the Identity Sources of one tenant.
 #[derive(Debug, Subcommand)]
-pub enum ServiceAccountsAction {
-    /// List the accounts with their status and keys, every tenant's the caller reads unless
-    /// `--tenant` names one.
+pub enum IdentitySourcesAction {
+    /// The Identity Sources of a tenant, or of every tenant the caller manages, by tenant.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts list\n  permguard authority service-accounts list --tenant application -o json"
+        after_help = "Examples:\n  permguard authority identity-sources list\n  permguard authority identity-sources list --tenant application -o json"
     )]
     List {
-        /// Only this tenant's accounts.
+        /// Only this tenant's sources.
         #[arg(long)]
         tenant: Option<String>,
     },
-    /// Show one account.
+    /// One Identity Source, with its tenant's revision.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts get billing --tenant application\n  permguard authority service-accounts get admin --tenant administration -o json"
+        after_help = "Examples:\n  permguard authority identity-sources get acme-ca --tenant administration\n  permguard authority identity-sources get corp-idp --tenant application -o json"
     )]
     Get {
-        /// The account's name.
+        /// The source's name.
         name: String,
-        /// The account's tenant.
+        /// The source's tenant.
         #[arg(long)]
         tenant: String,
     },
-    /// Create an account in a tenant, whose rights the rights table gives.
+    /// Create an Identity Source from a file whose certificate, CRL and first bundle files are
+    /// sent.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts create billing --tenant application\n  permguard authority service-accounts create pusher --tenant application --description \"CI policy push\""
+        after_help = "Examples:\n  permguard authority identity-sources create --file acme-ca.yml --tenant administration\n  permguard authority identity-sources create --file acme-spire.yml --tenant administration -o json"
     )]
     Create {
-        /// The account's name: lower case letters, digits and `-`, unique within its tenant.
-        name: String,
-        /// The account's tenant.
+        /// The source: `name`, `kind` and its kind's settings; `anchor: { file }`, each `crl`'s
+        /// `{ file }` and `bundle.initial` name files read and sent.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The source's tenant.
         #[arg(long)]
         tenant: String,
-        /// What the account is for, in a few words.
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Replace an Identity Source's settings from a file, as `create` reads it.
+    #[command(
+        after_help = "Examples:\n  permguard authority identity-sources update --file acme-ca.yml --tenant administration --expected-revision 6\n  permguard authority identity-sources update --file acme-spire.yml --tenant administration -o json"
+    )]
+    Update {
+        /// The source, as `create` reads it.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The source's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Disable an Identity Source: it proves nothing, and the identities that admit it keep it.
+    #[command(
+        after_help = "Examples:\n  permguard authority identity-sources disable acme-ca --tenant administration\n  permguard authority identity-sources disable acme-ca --tenant administration --expected-revision 7 -o json"
+    )]
+    Disable {
+        /// The source's name.
+        name: String,
+        /// The source's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Make a disabled Identity Source active again.
+    #[command(
+        after_help = "Examples:\n  permguard authority identity-sources enable acme-ca --tenant administration\n  permguard authority identity-sources enable acme-ca --tenant administration --expected-revision 8 -o json"
+    )]
+    Enable {
+        /// The source's name.
+        name: String,
+        /// The source's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Retire an Identity Source for good: its tenant never uses its name again.
+    #[command(
+        after_help = "Examples:\n  permguard authority identity-sources retire legacy-ca --tenant administration\n  permguard authority identity-sources retire legacy-ca --tenant administration -o json"
+    )]
+    Retire {
+        /// The source's name.
+        name: String,
+        /// The source's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Write a tenant's Identity Sources, their certificates whole, to a new file.
+    #[command(
+        after_help = "Examples:\n  permguard authority identity-sources export --tenant administration --out administration-sources.yaml\n  permguard authority identity-sources export --tenant application --out application-sources.yaml -o json"
+    )]
+    Export {
+        /// The new file the sources are written to.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// The tenant whose sources are written.
+        #[arg(long)]
+        tenant: String,
+    },
+    /// Set every Identity Source of an exported file, against its revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority identity-sources apply --tenant administration --file administration-sources.yaml --dry-run\n  permguard authority identity-sources apply --tenant administration --file administration-sources.yaml --prune"
+    )]
+    Apply {
+        /// The file `export` wrote.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The tenant the file is of.
+        #[arg(long)]
+        tenant: String,
+        /// Retire, never delete, a source of the tenant the file lacks.
+        #[arg(long)]
+        prune: bool,
+        /// Answer what would change, changing nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+}
+
+/// `permguard authority identities …`: the identities of one tenant.
+#[derive(Debug, Subcommand)]
+pub enum IdentitiesAction {
+    /// The identities of a tenant, or of every tenant the caller manages, by tenant, each with
+    /// its tenant's revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority identities list\n  permguard authority identities list --tenant administration --identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 -o json"
+    )]
+    List {
+        /// Only this tenant's identities.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// An identifier: the identities that cover it, longest first, the one that applies marked.
+        #[arg(long, value_name = "IDENTIFIER")]
+        identifier: Option<String>,
+        /// Only the identities that admit this source.
+        #[arg(long, value_name = "SOURCE")]
+        source: Option<String>,
+    },
+    /// One identity, with its permissions.
+    #[command(
+        after_help = "Examples:\n  permguard authority identities get mario --tenant administration\n  permguard authority identities get hosts --tenant administration -o json"
+    )]
+    Get {
+        /// The identity's name.
+        name: String,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
+    },
+    /// Create an identity, exact by its subject or a prefix, with no credential made for it.
+    #[command(
+        after_help = "Examples:\n  permguard authority identities create lucia --tenant application --source administration/acme-ca --subject permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia\n  permguard authority identities create hosts --tenant administration --source acme-ca --source acme-spire --identifier permguard://acme.com/global/eu-west-1/host/"
+    )]
+    Create {
+        /// The identity's name: lower case letters, digits and `-`, unique within its tenant.
+        name: String,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// A source it admits, by name, or `administration/<name>` for the platform's; repeat for
+        /// a prefix identity's sources.
+        #[arg(long = "source", value_name = "SOURCE", required = true)]
+        sources: Vec<String>,
+        /// An exact identity's subject: a SAN URI or DNS name, a SPIFFE ID, or an `oidc` claim's
+        /// value, which its source maps to its Permguard ID.
+        #[arg(long, conflicts_with = "identifier")]
+        subject: Option<String>,
+        /// A prefix identity's prefix, ending with `/`.
+        #[arg(long, value_name = "PREFIX", required_unless_present = "subject")]
+        identifier: Option<String>,
+        /// What the identity is for, in a few words.
         #[arg(long, default_value = "")]
         description: String,
     },
-    /// Change an account's description.
+    /// Change an identity's description, or the sources a prefix identity admits.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts update billing --tenant application --description \"billing service\"\n  permguard authority service-accounts update billing --tenant application --description batch -o json"
+        after_help = "Examples:\n  permguard authority identities update hosts --tenant administration --source acme-ca --source acme-spire\n  permguard authority identities update mario --tenant administration --description \"the administrator\" -o json"
     )]
     Update {
-        /// The account's name.
+        /// The identity's name.
         name: String,
-        /// The account's tenant.
+        /// The identity's tenant.
         #[arg(long)]
         tenant: String,
         /// Its new description.
         #[arg(long)]
-        description: String,
+        description: Option<String>,
+        /// The sources a prefix identity admits, each in place of those it admitted.
+        #[arg(long = "source", value_name = "SOURCE")]
+        sources: Vec<String>,
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
     },
-    /// Suspend an account: it obtains no token, and every token it holds is refused.
+    /// Suspend an identity: it obtains no token, and every token it holds is revoked.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts suspend billing --tenant application\n  permguard authority service-accounts suspend billing --tenant application -o json"
+        after_help = "Examples:\n  permguard authority identities suspend billing --tenant application\n  permguard authority identities suspend billing --tenant application -o json"
     )]
     Suspend {
-        /// The account's name.
+        /// The identity's name.
         name: String,
-        /// The account's tenant.
+        /// The identity's tenant.
         #[arg(long)]
         tenant: String,
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
     },
-    /// Resume a suspended account.
+    /// Resume a suspended identity.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts resume billing --tenant application\n  permguard authority service-accounts resume billing --tenant application -o json"
+        after_help = "Examples:\n  permguard authority identities resume billing --tenant application\n  permguard authority identities resume billing --tenant application -o json"
     )]
     Resume {
-        /// The account's name.
+        /// The identity's name.
         name: String,
-        /// The account's tenant.
+        /// The identity's tenant.
         #[arg(long)]
         tenant: String,
-    },
-    /// Delete an account, its keys and every token of it.
-    #[command(after_help = "`admin` is never deleted.
-
-Examples:\n  permguard authority service-accounts delete billing --tenant application\n  permguard authority service-accounts delete billing --tenant application -o json")]
-    Delete {
-        /// The account's name.
-        name: String,
-        /// The account's tenant.
+        /// The tenant's revision the change is made against.
         #[arg(long)]
-        tenant: String,
+        expected_revision: Option<u64>,
     },
-}
-
-/// The plan of a change `operations.dual_control` holds (`regulated`): asked without one, the
-/// change is planned and refused, naming the plan another principal approves.
-#[derive(Debug, Clone, Default, clap::Args)]
-pub struct PlanArgs {
-    /// The plan another principal approved for this very change (`permguard authority plans
-    /// approve <plan>`).
-    #[arg(long, value_name = "PLAN")]
-    pub plan: Option<String>,
-}
-
-/// `permguard authority rights …`: the rights table, at runtime; its first administrator offline.
-#[derive(Debug, Subcommand)]
-pub enum RightsAction {
-    /// Every entry, each destination with its scopes, and the table's revision.
+    /// Delete an identity and its permissions, every token of it revoked, printing what applies
+    /// after it.
     #[command(
-        after_help = "Examples:\n  permguard authority rights list\n  permguard authority rights list --identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 -o json"
+        after_help = "Examples:\n  permguard authority identities delete billing --tenant application\n  permguard authority identities delete invoices --tenant application --allow-widen"
+    )]
+    Delete {
+        /// The identity's name.
+        name: String,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// The tenant's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Apply a removal that lets a shorter identity give what the removed one did not.
+        #[arg(long)]
+        allow_widen: bool,
+    },
+    /// Which destination of an identity covers a resource, and what a token would carry.
+    #[command(
+        after_help = "Examples:\n  permguard authority identities explain orders --tenant administration --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard authority identities explain lucia --tenant application --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+    )]
+    Explain {
+        /// The identity's name.
+        name: String,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// The destination asked.
+        #[arg(long, value_name = "DESTINATION")]
+        resource: String,
+    },
+    /// The permissions attached to an identity: list, attach, detach.
+    Permissions {
+        #[command(subcommand)]
+        action: IdentityPermissionsAction,
+    },
+    /// Write a tenant's identities, with its revision, to a new file.
+    #[command(
+        after_help = "Examples:\n  permguard authority identities export --tenant administration --out administration-identities.yaml\n  permguard authority identities export --tenant application --out application-identities.yaml -o json"
+    )]
+    Export {
+        /// The new file the identities are written to.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// The tenant whose identities are written.
+        #[arg(long)]
+        tenant: String,
+    },
+    /// Apply a file `export` wrote, in one change, against its revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority identities apply --tenant administration --file administration-identities.yaml --prune --dry-run\n  permguard authority identities apply --tenant administration --file administration-identities.yaml --allow-widen"
+    )]
+    Apply {
+        /// The file `export` wrote.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The tenant the file is of.
+        #[arg(long)]
+        tenant: String,
+        /// Remove an identity of the tenant the file lacks.
+        #[arg(long)]
+        prune: bool,
+        /// Print the difference and apply nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Apply a removal that widens what another identity gives.
+        #[arg(long)]
+        allow_widen: bool,
+    },
+}
+
+/// `permguard authority identities permissions …`: the permissions attached to one identity.
+#[derive(Debug, Subcommand)]
+pub enum IdentityPermissionsAction {
+    /// An identity's assignments by destination, each with its id.
+    #[command(
+        after_help = "Examples:\n  permguard authority identities permissions list mario --tenant administration\n  permguard authority identities permissions list billing --tenant application -o json"
     )]
     List {
-        /// An identifier or a prefix: the entries that match it, longest first.
-        #[arg(long, value_name = "ID-OR-PREFIX")]
-        identifier: Option<String>,
+        /// The identity's name.
+        name: String,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
     },
-    /// The entry whose key is exactly the one given, with its destinations.
-    #[command(
-        after_help = "Examples:\n  permguard authority rights get permguard://acme.com/global/eu-west-1/application/orders\n  permguard authority rights get permguard://acme.com/global/eu-west-1/data-plane/ -o json"
-    )]
-    Get {
-        /// The entry's key: an identifier, or a prefix ending with `/`.
-        identifier: String,
-    },
-    /// Replace the scopes of one destination of an entry, made when absent.
+    /// Attach permissions toward a destination, beside those the identity holds.
     #[command(
         after_help = "A moved Data Plane gets its new Control Plane only through a barrier: --barrier stopped, every replica stopped, or --barrier expired --expire-after <duration> [--max-session <duration>]. Under `operations.dual_control` `--barrier stopped` takes --plan, which another principal approved (`permguard authority plans approve`).
 
-Examples:\n  permguard authority rights set permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia --resource permguard://acme.com/global/eu-west-1/control-plane/billing --scope \"ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*\"\n  permguard authority rights set permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --resource permguard://acme.com/global/eu-west-1/control-plane/payments --scope \"data-plane-member@plane/control/tenant/application/profile/native/zone/<zone id>/*\" --barrier expired --expire-after 1h"
+Examples:\n  permguard authority identities permissions attach billing --tenant application --resource permguard://acme.com/global/eu-west-1/data-plane/ --permission \"evaluator@plane/data/tenant/application/profile/native/*\"\n  permguard authority identities permissions attach billing-dp-01 --tenant administration --resource permguard://acme.com/global/eu-west-1/control-plane/payments --permission \"data-plane-member@plane/control/tenant/application/profile/native/zone/<zone id>/*\" --barrier expired --expire-after 1h"
     )]
-    Set {
-        /// The entry's key: an identifier, or a prefix ending with `/`.
-        identifier: String,
+    Attach {
+        /// The identity's name.
+        name: String,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
         /// The destination: a Plane's or a Host's identifier, or a prefix of them.
         #[arg(long, value_name = "DESTINATION")]
         resource: String,
-        /// `<roles>@<selector>`, roles comma separated; repeat for each selector.
-        #[arg(long = "scope", value_name = "ROLES@SELECTOR", required = true)]
-        scopes: Vec<String>,
-        /// The revision of the entry's owner the change is made against.
+        /// `<permission>@<selector>`, one permission each; repeat for each.
+        #[arg(
+            long = "permission",
+            value_name = "PERMISSION@SELECTOR",
+            required = true
+        )]
+        assignments: Vec<String>,
+        /// The tenant's revision the change is made against.
         #[arg(long)]
         expected_revision: Option<u64>,
         /// For a moved Data Plane: `stopped` or `expired`.
@@ -3819,61 +4041,78 @@ Examples:\n  permguard authority rights set permguard://acme.com/global/eu-west-
         #[command(flatten)]
         plan: PlanArgs,
     },
-    /// Remove one destination of an entry, or the entry, printing what applies after it.
+    /// Detach one assignment by its id, or every assignment toward a destination, printing what
+    /// applies after it.
     #[command(
-        after_help = "Examples:\n  permguard authority rights delete permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --resource permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard authority rights delete permguard://acme.com/global/eu-west-1/application/tenants/application/invoices --allow-widen"
+        after_help = "Examples:\n  permguard authority identities permissions detach billing --tenant application --id 0198f2aa-0000-7000-8000-000000000001\n  permguard authority identities permissions detach billing-dp-01 --tenant administration --resource permguard://acme.com/global/eu-west-1/control-plane/billing --allow-widen"
     )]
-    Delete {
-        /// The entry's key: an identifier, or a prefix ending with `/`.
-        identifier: String,
-        /// The destination removed; the whole entry when absent.
+    Detach {
+        /// The identity's name.
+        name: String,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
+        /// One assignment, by the id `permissions list` shows.
+        #[arg(
+            long,
+            required_unless_present = "resource",
+            conflicts_with = "resource"
+        )]
+        id: Option<String>,
+        /// Every assignment toward this destination.
         #[arg(long, value_name = "DESTINATION")]
         resource: Option<String>,
-        /// The revision of the entry's owner the change is made against.
+        /// The tenant's revision the change is made against.
         #[arg(long)]
         expected_revision: Option<u64>,
-        /// Apply a removal that lets a shorter entry or destination give what the removed one did not.
+        /// Apply a removal that lets a shorter identity give what the removed assignments did not.
         #[arg(long)]
         allow_widen: bool,
     },
-    /// Which entry and destination apply to an identifier, and what a token would carry.
+}
+
+/// `permguard authority permissions …`: the permission catalogue.
+#[derive(Debug, Subcommand)]
+pub enum PermissionsAction {
+    /// Every permission of the catalogue, with its class and operations.
     #[command(
-        after_help = "Examples:\n  permguard authority rights explain permguard://acme.com/global/eu-west-1/application/orders --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard authority rights explain permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+        after_help = "Examples:\n  permguard authority permissions list\n  permguard authority permissions list -o json"
     )]
-    Explain {
-        /// The identifier.
-        identifier: String,
-        /// The destination asked.
-        #[arg(long, value_name = "DESTINATION")]
-        resource: String,
-    },
-    /// Write the table but the built-in `admin` entry, with its revision, to a new file.
+    List,
+    /// One permission.
     #[command(
-        after_help = "Examples:\n  permguard authority rights export --out rights.yaml\n  permguard authority rights export --out rights.yaml -o json"
+        after_help = "Examples:\n  permguard authority permissions get ledger-manager\n  permguard authority permissions get authority-admin -o json"
     )]
-    Export {
-        /// The new file the table is written to.
-        #[arg(long, value_name = "FILE")]
-        out: PathBuf,
+    Get {
+        /// The permission's name.
+        permission: String,
     },
-    /// Apply a file `export` wrote, in one change, against its revision.
+    /// The identities whose assignments name a permission, of the tenants the caller manages.
     #[command(
-        after_help = "Examples:\n  permguard authority rights apply --file rights.yaml --dry-run\n  permguard authority rights apply --file rights.yaml --prune --allow-widen"
+        after_help = "Examples:\n  permguard authority permissions holders authority-admin\n  permguard authority permissions holders evaluator --tenant application -o json"
     )]
-    Apply {
-        /// The file `export` wrote.
-        #[arg(long, value_name = "FILE")]
-        file: PathBuf,
-        /// Remove an entry the file lacks; never the built-in `admin` entry.
+    Holders {
+        /// The permission's name.
+        permission: String,
+        /// Only this tenant's identities.
         #[arg(long)]
-        prune: bool,
-        /// Print the difference and apply nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Apply a removal that widens what another entry or destination gives.
-        #[arg(long)]
-        allow_widen: bool,
+        tenant: Option<String>,
     },
+}
+
+/// The plan of a change `operations.dual_control` holds (`regulated`): asked without one, the
+/// change is planned and refused, naming the plan another principal approves.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct PlanArgs {
+    /// The plan another principal approved for this very change (`permguard authority plans
+    /// approve <plan>`).
+    #[arg(long, value_name = "PLAN")]
+    pub plan: Option<String>,
+}
+
+/// `permguard authority rights …`: the first administrator, given offline.
+#[derive(Debug, Subcommand)]
+pub enum RightsAction {
     /// Give the first administrator the Authority Plane's rights, offline, every replica stopped.
     #[command(
         after_help = "Examples:\n  permguard authority rights bootstrap --volume /var/lib/permguard --authority acme-ca.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario\n  permguard authority rights bootstrap --server-config /etc/permguard/authority-plane.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
@@ -3885,27 +4124,10 @@ Examples:\n  permguard authority rights set permguard://acme.com/global/eu-west-
         /// The identity given the rights: `…/authority-plane/tenants/administration/identity/<name>`.
         #[arg(long, value_name = "IDENTIFIER")]
         identifier: String,
-        /// The authority that attests it, as `attestations set` reads it.
+        /// The Identity Source that proves it, an `x509` one, as `identity-sources create` reads
+        /// it.
         #[arg(long, value_name = "FILE")]
         authority: Option<PathBuf>,
-    },
-}
-
-/// `permguard authority roles …`: the built-in roles.
-#[derive(Debug, Subcommand)]
-pub enum RolesAction {
-    /// Every built-in role with its operations and class.
-    #[command(
-        after_help = "Examples:\n  permguard authority roles list\n  permguard authority roles list -o json"
-    )]
-    List,
-    /// One built-in role.
-    #[command(
-        after_help = "Examples:\n  permguard authority roles get ledger-manager\n  permguard authority roles get authority-admin -o json"
-    )]
-    Get {
-        /// The role's name.
-        role: String,
     },
 }
 
@@ -3928,140 +4150,6 @@ pub enum AuthorityPlansAction {
     Approve {
         /// The plan, as the refusal `plan_approvals_missing` named it.
         plan: String,
-    },
-}
-
-/// `permguard authority attestations …`: the authorities, the platform's or one tenant's.
-#[derive(Debug, Subcommand)]
-pub enum AttestationsAction {
-    /// The authorities of one owner, or every owner's for a platform caller naming none.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations list\n  permguard authority attestations list --tenant application -o json"
-    )]
-    List {
-        /// The tenant owning them; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-    },
-    /// One authority, with its owner's revision.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations get acme-ca\n  permguard authority attestations get corporate-ca --tenant application -o json"
-    )]
-    Get {
-        /// The authority's `id`.
-        id: String,
-        /// The tenant owning it; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-    },
-    /// Set one authority, new or replaced, from a file whose anchor, CRL and first bundle files are sent.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations set --file acme-ca.yml\n  permguard authority attestations set --file acme-spire.yml\n  permguard authority attestations set --file acme-ca.yml --expected-revision 6 --allow-widen"
-    )]
-    Set {
-        /// The authority: `id`, `format`, `prefixes`; for `x509`, `anchor: { file }` and an optional `crl`; for `spiffe`, `trust_domain`, `bundle: { url, profile, endpoint_spiffe_id, initial, max_age }` or a fixed root as `anchor`, and `map`.
-        #[arg(long, value_name = "FILE")]
-        file: PathBuf,
-        /// The tenant owning it; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-        /// The owner's revision the change is made against.
-        #[arg(long)]
-        expected_revision: Option<u64>,
-        /// Let a shorter authority attest what a prefix taken away covered.
-        #[arg(long)]
-        allow_widen: bool,
-        #[command(flatten)]
-        plan: PlanArgs,
-    },
-    /// Disable an authority: it attests nothing and keeps its prefixes.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations disable acme-ca\n  permguard authority attestations disable acme-ca --expected-revision 7 -o json"
-    )]
-    Disable {
-        /// The authority's `id`.
-        id: String,
-        /// The tenant owning it; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-        /// The owner's revision the change is made against.
-        #[arg(long)]
-        expected_revision: Option<u64>,
-        #[command(flatten)]
-        plan: PlanArgs,
-    },
-    /// Make a disabled authority active again.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations enable acme-ca\n  permguard authority attestations enable acme-ca --expected-revision 8 -o json"
-    )]
-    Enable {
-        /// The authority's `id`.
-        id: String,
-        /// The tenant owning it; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-        /// The owner's revision the change is made against.
-        #[arg(long)]
-        expected_revision: Option<u64>,
-        #[command(flatten)]
-        plan: PlanArgs,
-    },
-    /// Retire an authority for good: its `id` is never used again.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations retire legacy-ca\n  permguard authority attestations retire legacy-ca --release --allow-widen"
-    )]
-    Retire {
-        /// The authority's `id`.
-        id: String,
-        /// The tenant owning it; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-        /// Release its prefixes, so a shorter authority may attest what they covered.
-        #[arg(long)]
-        release: bool,
-        /// Let a shorter authority attest what a released prefix covered.
-        #[arg(long)]
-        allow_widen: bool,
-        /// The owner's revision the change is made against.
-        #[arg(long)]
-        expected_revision: Option<u64>,
-        #[command(flatten)]
-        plan: PlanArgs,
-    },
-    /// Write one owner's authorities, their certificates whole, to a new file.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations export --out platform-authorities.yaml\n  permguard authority attestations export --out application.yaml --tenant application"
-    )]
-    Export {
-        /// The new file the authorities are written to.
-        #[arg(long, value_name = "FILE")]
-        out: PathBuf,
-        /// The tenant owning them; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-    },
-    /// Set every authority of an exported file, against its revision.
-    #[command(
-        after_help = "Examples:\n  permguard authority attestations apply --file platform-authorities.yaml --dry-run\n  permguard authority attestations apply --file platform-authorities.yaml --prune"
-    )]
-    Apply {
-        /// The file `export` wrote.
-        #[arg(long, value_name = "FILE")]
-        file: PathBuf,
-        /// The tenant owning them; the platform's when absent.
-        #[arg(long)]
-        tenant: Option<String>,
-        /// Retire, never delete, an authority of the owner the file lacks.
-        #[arg(long)]
-        prune: bool,
-        /// Answer what would change, changing nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Let a shorter authority attest what a prefix taken away covered.
-        #[arg(long)]
-        allow_widen: bool,
-        #[command(flatten)]
-        plan: PlanArgs,
     },
 }
 
@@ -4088,14 +4176,15 @@ Examples:\n  permguard authority token revoke\n  permguard authority token revok
 pub enum TokensAction {
     /// The tokens issued, never a token.
     #[command(
-        after_help = "Examples:\n  permguard authority tokens list --tenant application --account billing\n  permguard authority tokens list --status invalid -o json"
+        after_help = "Examples:\n  permguard authority tokens list --tenant application --identity billing\n  permguard authority tokens list --status invalid -o json"
     )]
     List {
-        /// Only the tokens of this account, with `--tenant`.
+        /// Only the tokens of this identity, those whose `sub` it is the longest match for, with
+        /// `--tenant`.
         #[arg(long, requires = "tenant")]
-        account: Option<String>,
-        /// The account's tenant.
-        #[arg(long, requires = "account")]
+        identity: Option<String>,
+        /// The identity's tenant.
+        #[arg(long, requires = "identity")]
         tenant: Option<String>,
         /// Only the tokens in this status: `valid`, `invalid` or `suspended`.
         #[arg(long)]

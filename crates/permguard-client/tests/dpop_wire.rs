@@ -130,36 +130,13 @@ impl Authenticator for Recording {
     }
 }
 
-/// What the Plane served: an authenticated caller's roles, none.
-async fn roles(actor: Option<axum::Extension<Arc<Actor>>>) -> Response {
+/// What the Plane served: an authenticated caller's key set, empty.
+async fn keys(actor: Option<axum::Extension<Arc<Actor>>>) -> Response {
     match actor.as_deref().map(Arc::as_ref) {
         Some(Actor::Authenticated(_)) => {
-            axum::Json(serde_json::json!({ "roles": [], "next_page_token": "" })).into_response()
+            axum::Json(serde_json::json!({ "keys": [] })).into_response()
         }
         _ => StatusCode::UNAUTHORIZED.into_response(),
-    }
-}
-
-/// The Plane's `RolesService`, for authenticated callers.
-struct Roles;
-
-#[tonic::async_trait]
-impl proto::roles_service_server::RolesService for Roles {
-    async fn list_roles(
-        &self,
-        request: tonic::Request<proto::ListRolesRequest>,
-    ) -> Result<tonic::Response<proto::ListRolesResponse>, tonic::Status> {
-        match request.extensions().get::<Arc<Actor>>().map(Arc::as_ref) {
-            Some(Actor::Authenticated(_)) => Ok(tonic::Response::new(Default::default())),
-            _ => Err(tonic::Status::unauthenticated("no caller")),
-        }
-    }
-
-    async fn get_role(
-        &self,
-        _: tonic::Request<proto::GetRoleRequest>,
-    ) -> Result<tonic::Response<proto::GetRoleResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("not here"))
     }
 }
 
@@ -312,18 +289,17 @@ impl proto::token_service_server::TokenService for Tokens {
         Err(tonic::Status::unimplemented("not here"))
     }
 
+    /// The Plane's key set, for authenticated callers: what the client's DPoP is sent on.
     async fn get_keys(
         &self,
-        _: tonic::Request<proto::GetKeysRequest>,
+        request: tonic::Request<proto::GetKeysRequest>,
     ) -> Result<tonic::Response<proto::GetKeysResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("not here"))
-    }
-
-    async fn get_authorities(
-        &self,
-        _: tonic::Request<proto::GetAuthoritiesRequest>,
-    ) -> Result<tonic::Response<proto::GetAuthoritiesResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("not here"))
+        match request.extensions().get::<Arc<Actor>>().map(Arc::as_ref) {
+            Some(Actor::Authenticated(_)) => Ok(tonic::Response::new(proto::GetKeysResponse {
+                jwks_json: r#"{"keys":[]}"#.to_owned(),
+            })),
+            _ => Err(tonic::Status::unauthenticated("no caller")),
+        }
     }
 
     async fn list_status_lists(
@@ -467,10 +443,10 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
         outcomes: Mutex::new(Vec::new()),
     });
     let plane_router = Router::new()
-        .route("/authority/v1/roles", axum::routing::get(roles))
+        .route("/authority/v1/keys", axum::routing::get(keys))
         .merge(
-            tonic::service::Routes::new(proto::roles_service_server::RolesServiceServer::new(
-                Roles,
+            tonic::service::Routes::new(proto::token_service_server::TokenServiceServer::new(
+                Tokens(Arc::clone(&endpoint)),
             ))
             .into_axum_router(),
         );
@@ -531,10 +507,10 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
             let issued = endpoint_seen.issued.load(Ordering::SeqCst);
 
             client
-                .roles(None)
+                .keys()
                 .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
             client
-                .roles(None)
+                .keys()
                 .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
 
             // One token, bound to the key, asked with a proof once the endpoint gave its nonce.
@@ -579,7 +555,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
             let bound_before = held(&source);
             let rotated_at = connections.load(Ordering::SeqCst);
             rotate_to(&dir, "workload-next");
-            client.roles(None).unwrap_or_else(|failure| {
+            client.keys().unwrap_or_else(|failure| {
                 panic!("{transport} after the rotation: {}", failure.detail)
             });
             assert_eq!(
@@ -686,10 +662,10 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
         outcomes: Mutex::new(Vec::new()),
     });
     let plane_router = Router::new()
-        .route("/authority/v1/roles", axum::routing::get(roles))
+        .route("/authority/v1/keys", axum::routing::get(keys))
         .merge(
-            tonic::service::Routes::new(proto::roles_service_server::RolesServiceServer::new(
-                Roles,
+            tonic::service::Routes::new(proto::token_service_server::TokenServiceServer::new(
+                Tokens(Arc::clone(&endpoint)),
             ))
             .into_axum_router(),
         );
@@ -762,7 +738,7 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
                 let asserted = seen.asserted.load(Ordering::SeqCst);
 
                 client
-                    .roles(None)
+                    .keys()
                     .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
 
                 // Bound for the source's life: the token's `cnf.jkt` is the source's key, the
@@ -839,12 +815,21 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
         inner: authority.authenticator(Arc::new(permguard_host::authz::PrincipalMapper::empty())),
         outcomes: Mutex::new(Vec::new()),
     });
+    // The Plane's `TokenService`, whose key set an authenticated caller reads; no token is asked.
+    let endpoint = Arc::new(Endpoint {
+        authority: Arc::clone(&authority),
+        replica: Replica::new(Default::default(), permguard_core::Metrics::none(), 0),
+        public_url: Mutex::new(String::new()),
+        issued: AtomicUsize::new(0),
+        refused: AtomicUsize::new(0),
+        asserted: AtomicUsize::new(0),
+    });
     let plane_router = || {
         Router::new()
-            .route("/authority/v1/roles", axum::routing::get(roles))
+            .route("/authority/v1/keys", axum::routing::get(keys))
             .merge(
-                tonic::service::Routes::new(proto::roles_service_server::RolesServiceServer::new(
-                    Roles,
+                tonic::service::Routes::new(proto::token_service_server::TokenServiceServer::new(
+                    Tokens(Arc::clone(&endpoint)),
                 ))
                 .into_axum_router(),
             )
@@ -917,7 +902,7 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
             };
             outcomes.outcomes.lock().expect("the record").clear();
             client(&bound, front_address)
-                .roles(None)
+                .keys()
                 .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
             assert_eq!(
                 outcomes.outcomes.lock().expect("the record").clone(),
@@ -927,7 +912,7 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
 
             outcomes.outcomes.lock().expect("the record").clear();
             let refused = client(&other, front_address)
-                .roles(None)
+                .keys()
                 .expect_err("another key's proof");
             assert_eq!(
                 refused.reason, "invalid_dpop_proof",
@@ -944,7 +929,7 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
 
             let before = outcomes.outcomes.lock().expect("the record").len();
             let refused = client(&bound, mutual_address)
-                .roles(None)
+                .keys()
                 .expect_err("no certificate to show");
             assert_eq!(
                 refused.reason, "tls_client_certificate_required",
@@ -1038,10 +1023,10 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
         refused: AtomicUsize::new(0),
     });
     let plane_router = Router::new()
-        .route("/authority/v1/roles", axum::routing::get(roles))
+        .route("/authority/v1/keys", axum::routing::get(keys))
         .merge(
-            tonic::service::Routes::new(proto::roles_service_server::RolesServiceServer::new(
-                Roles,
+            tonic::service::Routes::new(proto::token_service_server::TokenServiceServer::new(
+                Tokens(Arc::clone(&endpoint)),
             ))
             .into_axum_router(),
         );
@@ -1097,7 +1082,7 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
             for call in 1..=2 {
                 let before = refused.refused.load(Ordering::SeqCst);
                 let failure = client
-                    .roles(None)
+                    .keys()
                     .expect_err("every proof refused: the call fails");
                 assert_eq!(
                     refused.refused.load(Ordering::SeqCst) - before,

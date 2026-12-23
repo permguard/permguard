@@ -185,16 +185,16 @@ fn stated(config: &Config, space: &Space) -> Result<Option<Credential>, String> 
 
 /// The identifier of `space`: the one URI SAN of its credential's certificate, of its kind and
 /// with no tenant. Without a credential, under `autogenerate`, the one provisioning wrote; else
-/// refused, naming the setting. An SVID is refused too: its identifier is what its authority's
-/// published mapping gives it, which a starting Host reads from the Authority Plane
+/// refused, naming the setting. An SVID is refused too: its identifier is what the published
+/// Identity Sources map its SPIFFE ID to, which a starting Host reads from the Authority Plane
 /// ([`svid_of`]), never a file.
 pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, String> {
     let certificate = match stated(config, space)? {
         Some(Credential::Files { cert, .. }) => config.resolve(&cert),
         Some(Credential::Spiffe { .. }) => {
             return Err(format!(
-                "{}'s credential is an SVID: its identifier is what its authority's published \
-                 mapping gives it, which only a starting Host reads, from the Authority Plane; \
+                "{}'s credential is an SVID: its identifier is what the published Identity \
+                 Sources map it to, which only a starting Host reads, from the Authority Plane; \
                  give it a certificate ({}.cert and .key)",
                 space.what, space.section
             ));

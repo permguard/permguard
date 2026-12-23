@@ -48,7 +48,7 @@ type HangupListener = Box<dyn Fn(ReloadHandler) -> tokio::task::JoinHandle<()> +
 
 /// Builds how this Host, as a member, reaches the Control Planes its spaces follow, from its
 /// configuration and what its composition holds: its platform record, its spaces' credentials and
-/// the authorities the Authority Plane publishes.
+/// the Identity Sources the Authority Plane publishes.
 /// How the Host reaches the Audit and Inventory Plane its platform record names when they run
 /// elsewhere, built from the composed context.
 type SharedPeersFactory = Box<
@@ -96,9 +96,9 @@ pub trait SvidClient: permguard_host::first_contact::SvidKeys {
     /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
     fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String>;
 
-    /// The Authority Plane's published authorities, verified at `now`: from the Authority Plane
-    /// `record` names, or, with no record held, the one the Platform Plane at `url`, attested as
-    /// `platform`, names; each server proved under `anchor`, `platform.anchor`.
+    /// The Authority Plane's published Identity Sources, verified at `now`: from the Authority
+    /// Plane `record` names, or, with no record held, the one the Platform Plane at `url`, proved
+    /// as `platform`, names; each server proved under `anchor`, `platform.anchor`.
     fn published(
         &self,
         url: &str,
@@ -868,7 +868,7 @@ impl Composition {
     }
 
     /// Supplies the client that reads a space's X.509-SVID from the Workload API, and the published
-    /// authorities whose mapping gives that space its identifier: without it, a space attested by
+    /// Identity Sources whose rules give that space its identifier: without it, a space proved by
     /// an SVID stops the start.
     pub fn with_svid_client(mut self, client: Arc<dyn SvidClient>) -> Self {
         self.svid_client = Some(client);
@@ -1732,8 +1732,8 @@ impl Composition {
         refuse_svid_on_trust_root(&spaces)?;
         let mut attested = Vec::new();
         for (key, space, config) in spaces {
-            // A space attested by an X.509-SVID takes the identifier its authority's published
-            // mapping gives its SPIFFE ID (Authority Plane and SPIFFE, One SVID per space).
+            // A space proved by an X.509-SVID takes the identifier the published Identity Sources
+            // map its SPIFFE ID to (Authority Plane and SPIFFE, One SVID per space).
             let identifier = match svid_of(&config, &space).map_err(anyhow::Error::msg)? {
                 Some((socket, id)) => Some(svids.identifier(&space, &socket, &id)?),
                 None => attested_identifier(&config, &space).map_err(anyhow::Error::msg)?,
@@ -2690,8 +2690,8 @@ impl Composition {
                     self.data_signing_keys_for(config, &opener, plane_id)
                         .with_context(|| format!("opening the attest key set of {plane_id}"))?,
                 )],
-                // The access tokens' ring and the one the published authorities are signed with,
-                // never a token: on the Host of a Server running the Authority Plane alone.
+                // The access tokens' ring and the one the published Identity Sources are signed
+                // with, never a token: on the Host of a Server running the Authority Plane alone.
                 Kind::AuthorityPlane => vec![
                     (
                         AUTHORITY_TOKENS,
@@ -3388,8 +3388,8 @@ impl Composition {
             Arc::new(permguard_host::membership::registration::host::Followed::default());
         context =
             context.with_extension(Arc::clone(&followed) as Arc<dyn std::any::Any + Send + Sync>);
-        // The authorities the Authority Plane publishes, as this Host holds them: what proves a
-        // peer server to be the identifier expected (Who the server is).
+        // The Identity Sources the Authority Plane publishes, as this Host holds them: what proves
+        // a peer server to be the identifier expected (Who the server is).
         context =
             context.with_extension(Arc::clone(&trust) as Arc<dyn std::any::Any + Send + Sync>);
         // The SVIDs' keys, read from the Workload API by the client library: what a space attested
@@ -4819,11 +4819,11 @@ fn is_trust_root(kind: permguard_core::identifier::Kind) -> bool {
 
 /// Refuses an X.509-SVID on any space of a Host that runs the Platform Plane or the Authority
 /// Plane, before anything is read (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root;
-/// SEC-050). A space's SVID takes the identifier the published mapping gives it, read from the
-/// authorities the Host holds in force, else from the Authority Plane its platform record names:
-/// on such a Host that read reaches this very process before it listens, so the Host would start
-/// only while the authorities it holds are in force, and never again once it stayed stopped past
-/// their expiry, an hour after they were signed. The two Planes' own spaces are refused an SVID by
+/// SEC-050). A space's SVID takes the identifier the published rules give it, read from the
+/// Identity Sources the Host holds in force, else from the Authority Plane its platform record
+/// names: on such a Host that read reaches this very process before it listens, so the Host would
+/// start only while the Identity Sources it holds are in force, and never again once it stayed
+/// stopped past their expiry, an hour after they were signed. The two Planes' own spaces are refused an SVID by
 /// their own rule, as the start reads their identifiers ([`SvidIdentities::identifier`]).
 fn refuse_svid_on_trust_root(
     spaces: &[(&'static str, permguard_host::credential::Space, Arc<Config>)],
@@ -4845,12 +4845,12 @@ fn refuse_svid_on_trust_root(
         {
             bail!(
                 "{}'s credential is an SVID, and this Host runs {}: an SVID's identifier is what \
-                 the Authority Plane's published mapping gives it, which this Host would read from \
-                 itself before it listens, and could not once the authorities it holds expire, an \
-                 hour after they were signed. Every space of a Host that runs the Platform Plane or \
-                 the Authority Plane proves itself by a certificate under `platform.anchor`: give \
-                 it one (`{}.cert` and `.key`), or let `autogenerate` write the development one; \
-                 attest by SVIDs the Hosts that run neither",
+                 the Authority Plane's published Identity Sources map it to, which this Host would \
+                 read from itself before it listens, and could not once the ones it holds expire, \
+                 an hour after they were signed. Every space of a Host that runs the Platform Plane \
+                 or the Authority Plane proves itself by a certificate under `platform.anchor`: \
+                 give it one (`{}.cert` and `.key`), or let `autogenerate` write the development \
+                 one; prove by SVIDs the Hosts that run neither",
                 space.what,
                 root.what,
                 space.section
@@ -4860,9 +4860,9 @@ fn refuse_svid_on_trust_root(
     Ok(())
 }
 
-/// The identifiers of this Host's spaces attested by an X.509-SVID (`req1-iam-community.md`
-/// Authority Plane and SPIFFE, One SVID per space; Who the server is): what the published mapping
-/// gives each SPIFFE ID, read from the published authorities the Host holds in force, else once
+/// The identifiers of this Host's spaces proved by an X.509-SVID (`req1-iam-community.md`
+/// Authority Plane and SPIFFE, One SVID per space; Who the server is): what the published rules
+/// give each SPIFFE ID, read from the published Identity Sources the Host holds in force, else once
 /// from the Authority Plane its platform record names, or, with none held, the Platform Plane's
 /// document names, each server proved under `platform.anchor`.
 struct SvidIdentities<'a> {
@@ -4875,7 +4875,7 @@ struct SvidIdentities<'a> {
 }
 
 impl SvidIdentities<'_> {
-    /// The identifier of `space`, attested by the SVID `id` the Workload API at `socket` gives.
+    /// The identifier of `space`, proved by the SVID `id` the Workload API at `socket` gives.
     fn identifier(
         &self,
         space: &permguard_host::credential::Space,
@@ -4905,8 +4905,7 @@ impl SvidIdentities<'_> {
             .map_err(|why| anyhow::anyhow!("{why}"))
             .with_context(|| {
                 format!(
-                    "{}'s identifier is what its authority's published mapping gives the SVID \
-                     {id}",
+                    "{}'s identifier is what the published Identity Sources map the SVID {id} to",
                     space.what
                 )
             })?;
@@ -4915,7 +4914,7 @@ impl SvidIdentities<'_> {
             .with_context(|| format!("{}'s SVID {id} maps to no identifier of it", space.what))
     }
 
-    /// The published authorities in force: the ones the Host holds, else read now.
+    /// The published Identity Sources in force: the ones the Host holds, else read now.
     fn published(&self) -> Result<permguard_host::authz::published::PublishedDocument, String> {
         let store: Arc<dyn permguard_host::authz::held::HeldStore> =
             match (self.volume, self.shared) {
@@ -4927,7 +4926,7 @@ impl SvidIdentities<'_> {
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             };
         let held = permguard_host::authz::AuthorityTrust::kept_in(store, None, self.now)
-            .authorities(self.now);
+            .identity_sources(self.now);
         if let Some(held) = held {
             return Ok(held);
         }
@@ -5893,6 +5892,137 @@ mod tests {
             ),
         ])
         .expect("the Authority Plane's own SVID is refused by its own rule");
+    }
+
+    /// The Workload API of a test: the one SVID it gives.
+    struct OneSvid(Vec<u8>);
+
+    impl permguard_host::first_contact::SvidKeys for OneSvid {
+        fn read(
+            &self,
+            _socket: &str,
+            _id: &str,
+        ) -> Result<(Vec<u8>, permguard_host::first_contact::Zeroizing<Vec<u8>>), String> {
+            Err("no key is read here".to_owned())
+        }
+    }
+
+    impl SvidClient for OneSvid {
+        fn svid(&self, _socket: &str, _id: &str) -> Result<Vec<Vec<u8>>, String> {
+            Ok(vec![self.0.clone()])
+        }
+
+        fn published(
+            &self,
+            _url: &str,
+            _platform: &permguard_core::identifier::Identifier,
+            _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
+            _record: Option<&permguard_core::platform::PlatformRecord>,
+            _now: u64,
+        ) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+            Err("the Identity Sources the Host holds are in force: nothing is read".to_owned())
+        }
+    }
+
+    /// `req1-iam-community.md` Authority Plane and SPIFFE (One SVID per space), D29: a space proved
+    /// by an SVID takes, at start, the identifier its source's rules give its SPIFFE ID, read from
+    /// the published Identity Sources the Host holds on its volume, when the identity that covers
+    /// it admits that source beside a CA; one the identity does not admit maps to nothing.
+    #[test]
+    fn an_svid_space_takes_its_identifier_from_the_identity_sources_the_host_holds() {
+        use permguard_authority_contract::published::{MapRule, PublishedIdentitySource};
+        use permguard_host::authz::authority::Contact;
+        use permguard_host::authz::testing::{ISSUER, TestAuthority, identity_source};
+        use permguard_host::x509::testing::Ca;
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-runtime-svid-held-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a folder");
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let now = permguard_core::time::unix_now();
+        let publisher = TestAuthority::new();
+        let trust = permguard_host::authz::AuthorityTrust::kept_in(
+            Arc::new(
+                permguard_host::authz::held::files::FileHeld::open(&volume).expect("the store"),
+            ),
+            Some(ISSUER),
+            now,
+        );
+        trust
+            .accept_keys(&publisher.key_set(), now, Contact::Attested)
+            .expect("the key sets");
+        let planes = "permguard://acme.com/global/eu-west-1/control-plane/";
+        let spire = Ca::new("acme SPIRE", None);
+        let spiffe = |name: &str, identities: &[&str]| PublishedIdentitySource {
+            name: name.to_owned(),
+            kind: "spiffe".to_owned(),
+            anchors: vec![spire.pem()],
+            trust_domain: Some("acme.com".to_owned()),
+            map: vec![MapRule {
+                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                uri: None,
+                dns: None,
+                subject: None,
+                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+            }],
+            identities: identities
+                .iter()
+                .map(|identity| (*identity).to_owned())
+                .collect(),
+            ..identity_source(name, planes)
+        };
+        let id = "spiffe://acme.com/eu-west-1/control-plane/billing";
+        let (svid, _) = spire.attest_server(id, &[]);
+        let (_, space, config) = space_of("control", Some(id));
+        let identifier = |sources: Vec<PublishedIdentitySource>, revision: u64| {
+            trust
+                .accept_identity_sources(&publisher.identity_sources(revision, now, sources), now)
+                .expect("held");
+            let client = OneSvid(svid.clone());
+            SvidIdentities {
+                client: Some(&client),
+                config: &config,
+                volume: Some(&volume),
+                shared: None,
+                now,
+                read: std::sync::OnceLock::new(),
+            }
+            .identifier(&space, "unix:///run/spire/sockets/agent.sock", id)
+        };
+        assert_eq!(
+            identifier(
+                vec![
+                    identity_source("acme-ca", planes),
+                    spiffe("acme-spire", &[planes])
+                ],
+                1
+            )
+            .expect("mapped")
+            .to_string(),
+            "permguard://acme.com/global/eu-west-1/control-plane/billing"
+        );
+        // The identity of `billing` admits the CA alone: the trust domain proves nothing for it.
+        let carved = PublishedIdentitySource {
+            identities: vec![
+                planes.to_owned(),
+                "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+            ],
+            ..identity_source("acme-ca", planes)
+        };
+        let refused =
+            identifier(vec![carved, spiffe("acme-spire", &[planes])], 2).expect_err("not admitted");
+        assert!(
+            format!("{refused:#}").contains("does not admit"),
+            "{refused:#}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host composed with

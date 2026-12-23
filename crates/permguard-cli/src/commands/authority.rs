@@ -1,38 +1,37 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard authority …` (`req1-iam-community.md` Authority Plane): the Authority Plane's
-//! service accounts by tenant, its tokens and its trusted authorities, at the address the Platform
-//! Plane publishes for it; offline, the bootstrap bundle on a stopped server's volume. Permguard
-//! keeps no secret of any identity: no command makes or prints one.
+//! `permguard authority …` (`req1-iam-community.md` Authority Plane, CLI): the Authority Plane's
+//! Identity Sources and identities by tenant, the permission catalogue, its tokens and plans, at
+//! the address the Platform Plane publishes for it; offline, the bootstrap bundle on a stopped
+//! server's volume. Permguard keeps no secret of any identity: no command makes or prints one.
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use permguard_client::authority::{
-    Anchor, AuthoritiesDocument, Authority, AuthorityTerms, Crl, GrantTerms, RightsDocument,
-    TrustedAuthority,
+    ApplyTerms, Attach, Detached, EVERY_TENANT, IdentitiesDocument, IdentityFilter, IdentitySource,
+    IdentitySourcesDocument, IdentityUpdate, Management, NewIdentity, Removal, SourceTerms,
 };
 use permguard_client::tls::Credential;
-use serde::Deserialize;
 
 use super::host::{Reserved, idempotency_key, render_json, rooted_file, volume_of};
 use crate::args::{
-    AttestationsAction, AuthorityAction, AuthorityPlansAction, Globals, PlanArgs, RightsAction,
-    RolesAction, ServiceAccountsAction, TokenAction, TokensAction,
+    AuthorityAction, AuthorityPlansAction, Globals, IdentitiesAction, IdentityPermissionsAction,
+    IdentitySourcesAction, PermissionsAction, PlanArgs, RightsAction, TokenAction, TokensAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
 
-/// The largest authority file, anchor or CRL the CLI reads.
+/// The largest source file, anchor, CRL or bundle the CLI reads.
 const MOST_READ: usize = 1024 * 1024;
 
-/// The Authority Plane, as the configured client: its own connection, showing the client's
-/// credential and its token toward the Authority Plane, or the token a file gives.
+/// The Authority Plane's management, as the configured client: its own connection, showing the
+/// client's credential and its token toward the Authority Plane, or the token a file gives.
 fn authority(
     globals: &Globals,
     trace: &Trace,
-) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
+) -> Result<Box<dyn Management + Send + Sync>, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let mut tls = crate::client_token::authority_tls(globals, &store, trace)?;
     match crate::client_token::configured(globals, &store, trace)? {
@@ -49,21 +48,21 @@ fn authority(
     authority_over(globals, &store, tls, trace)
 }
 
-/// The Authority Plane the Platform Plane names, over `tls`, its server proved as the Platform
-/// Plane's anchor says.
+/// The Authority Plane's management the Platform Plane names, over `tls`, its server proved as the
+/// Platform Plane's anchor says.
 fn authority_over(
     globals: &Globals,
     store: &crate::settings::Store,
     tls: permguard_client::tls::TlsOptions,
     trace: &Trace,
-) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
+) -> Result<Box<dyn Management + Send + Sync>, Failure> {
     let (record, anchored) = crate::client_token::authority_plane(globals, store, trace)?;
     let tls = permguard_client::tls::TlsOptions {
         server_trust: anchored.server_trust,
         expect_identifier: anchored.expect_identifier,
         ..tls
     };
-    permguard_client::authority::client(
+    permguard_client::authority::management(
         &record.authority().url,
         &tls,
         crate::narrator::for_run(globals.verbose),
@@ -112,10 +111,11 @@ fn destination(resource: Option<String>) -> Result<Option<String>, Failure> {
         .transpose()
 }
 
-/// `authority whoami [--resource <identifier>]` (`req1-iam-community.md` CLI, Roles: Who reads the
-/// role): the token toward the destination, `--token-file`'s or the client's, kept or obtained
-/// now; its `sub`, `permguard_tenant`, attestation, destination and elements, and, from the
-/// caller's own entry, which it reads without `identities.read`, the roles that give them.
+/// `authority whoami [--resource <identifier>]` (`req1-iam-community.md` CLI, Permissions: Who
+/// reads the permission): the token toward the destination, `--token-file`'s or the client's, kept
+/// or obtained now; its `sub`, `permguard_tenant`, the Identity Source that proved it, destination
+/// and elements, and, from the caller's own identity, the identity that applies to its `sub` in
+/// its tenant, the permissions that give them.
 fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let resource = destination(resource)?;
@@ -141,30 +141,31 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
             None => return Err(no_client()),
         };
     let claims = claims_of(&token)?;
-    // The scopes that give the elements, from the caller's own entry: an entry that cannot be
-    // read fails the command, never an answer without the roles shown as complete.
+    // The permissions that give the elements, from the caller's own identity: one that cannot be
+    // read fails the command, never an answer without the permissions shown as complete.
     let (Some(subject), Some(audience)) = (claims["sub"].as_str(), claims["aud"].as_str()) else {
         return Err(Failure::usage(
-            "the token names no `sub` or no `aud`: no entry can be read for it",
+            "the token names no `sub` or no `aud`: no identity can be read for it",
         )
         .named(
             "validation",
             permguard_core::codes::common::INVALID_ARGUMENT,
         ));
     };
-    let own_entry = explaining
-        .explain_right(subject, audience)
-        .map_err(|failure| {
-            let read = Failure::from_client(&failure);
-            Failure {
-                message: format!(
-                    "the roles of {subject} toward {audience} could not be read from its own \
-                     entry: {}",
-                    read.message
-                ),
-                ..read
-            }
-        })?;
+    let tenant = claims[permguard_authority_contract::claims::TENANT]["id"]
+        .as_str()
+        .unwrap_or("administration");
+    let own = own_identity(explaining.as_ref(), tenant, subject, audience).map_err(|failure| {
+        let read = Failure::from_client(&failure);
+        Failure {
+            message: format!(
+                "the permissions of {subject} toward {audience} could not be read from its own \
+                 identity: {}",
+                read.message
+            ),
+            ..read
+        }
+    })?;
     // The token in use once the entry is read: a kept token refused there was dropped and
     // another asked (D-WP41-3), and that one is what this command names.
     let (claims, kept_in) = match &client {
@@ -190,13 +191,13 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
         &WhoamiReport {
             subject: claims["sub"].clone(),
             tenant: claims[permguard_authority_contract::claims::TENANT].clone(),
-            attestation: claims[permguard_authority_contract::claims::IDENTITY_SOURCE].clone(),
+            identity_source: claims[permguard_authority_contract::claims::IDENTITY_SOURCE].clone(),
             client_id: claims["client_id"].clone(),
             resource: claims["aud"].clone(),
             authorization_details: details.clone(),
             operations,
-            entry: own_entry.entry,
-            scopes: own_entry.scopes,
+            identity: own.identifier,
+            permissions: own.permissions,
             jti: claims["jti"].clone(),
             issuer: claims["iss"].clone(),
             issued_at: time_of(&claims, "iat"),
@@ -219,18 +220,59 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// What the caller's own identity gives toward a destination: the identity that applies to its
+/// `sub` in `tenant`, the longest that covers it, and the permissions its destination for
+/// `audience` holds.
+struct OwnIdentity {
+    identifier: String,
+    permissions: Vec<String>,
+}
+
+/// The caller's own identity, read as `identities list --identifier <sub>` and `identities explain`
+/// read it (`req1-iam-community.md` Identities and permissions, Its own identity).
+fn own_identity(
+    authority: &(dyn Management + Send + Sync),
+    tenant: &str,
+    subject: &str,
+    audience: &str,
+) -> Result<OwnIdentity, permguard_client::failure::Failure> {
+    let filter = IdentityFilter {
+        identifier: Some(subject.to_owned()),
+        source: None,
+    };
+    let listed = authority.identities(tenant, &filter, None)?;
+    let applying = listed
+        .tenants
+        .iter()
+        .flat_map(|held| &held.identities)
+        .find(|identity| identity.longest_match);
+    let Some(applying) = applying else {
+        return Err(permguard_client::failure::Failure {
+            class: "not_found".to_owned(),
+            reason: permguard_core::codes::common::NOT_FOUND.to_owned(),
+            detail: format!("no identity of {tenant} covers {subject}"),
+            usage: true,
+        });
+    };
+    let explained = authority.explain_identity(tenant, &applying.name, audience)?;
+    Ok(OwnIdentity {
+        identifier: applying.identifier.clone(),
+        permissions: explained.permissions,
+    })
+}
+
 /// What `whoami` answers.
 #[derive(Debug, serde::Serialize)]
 struct WhoamiReport {
     subject: serde_json::Value,
     tenant: serde_json::Value,
-    attestation: serde_json::Value,
+    identity_source: serde_json::Value,
     client_id: serde_json::Value,
     resource: serde_json::Value,
     authorization_details: serde_json::Value,
     operations: Vec<String>,
-    entry: String,
-    scopes: Vec<String>,
+    identity: String,
+    permissions: Vec<String>,
     jti: serde_json::Value,
     issuer: serde_json::Value,
     issued_at: Option<String>,
@@ -243,30 +285,30 @@ struct WhoamiReport {
 impl crate::output::Report for WhoamiReport {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         let text = |value: &serde_json::Value| value.as_str().unwrap_or("none").to_owned();
-        writeln!(out, "sub:        {}", text(&self.subject))?;
+        writeln!(out, "sub:         {}", text(&self.subject))?;
         let tenant = match (self.tenant["id"].as_str(), self.tenant["type"].as_str()) {
             (Some(id), Some(kind)) => format!("{id}, type {kind}"),
             _ => "none: a workload".to_owned(),
         };
-        writeln!(out, "tenant:     {tenant}")?;
-        let attested = match (
-            self.attestation["authority"].as_str(),
-            self.attestation["method"].as_str(),
+        writeln!(out, "tenant:      {tenant}")?;
+        let source = match (
+            self.identity_source["name"].as_str(),
+            self.identity_source["method"].as_str(),
         ) {
-            (Some(authority), Some(method)) => format!("{authority}, {method}"),
+            (Some(name), Some(method)) => format!("{name}, {method}"),
             _ => text(&self.client_id),
         };
-        writeln!(out, "attested:   {attested}")?;
-        writeln!(out, "resource:   {}", text(&self.resource))?;
-        // An entry that gives nothing toward the destination: toward the Authority Plane its
-        // token reads only this entry (Rights, Its own entry).
-        let scopes = if self.scopes.is_empty() {
-            format!("none: {} gives nothing here", self.entry)
+        writeln!(out, "source:      {source}")?;
+        writeln!(out, "resource:    {}", text(&self.resource))?;
+        // An identity that gives nothing toward the destination: toward the Authority Plane its
+        // token reads only its own identity (Identities and permissions, Its own identity).
+        let permissions = if self.permissions.is_empty() {
+            format!("none: {} gives nothing here", self.identity)
         } else {
-            self.scopes.join(", ")
+            self.permissions.join(", ")
         };
-        writeln!(out, "scopes:     {scopes}")?;
-        writeln!(out, "operations: {}", self.operations.join(", "))
+        writeln!(out, "permissions: {permissions}")?;
+        writeln!(out, "operations:  {}", self.operations.join(", "))
     }
 }
 
@@ -359,11 +401,24 @@ pub fn authority_command(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     match action {
-        AuthorityAction::ServiceAccounts { action } => accounts(globals, action, trace),
+        AuthorityAction::IdentitySources { action } => identity_sources(globals, action, trace),
+        AuthorityAction::Identities { action } => identities(globals, action, trace),
+        AuthorityAction::Permissions { action } => permissions(globals, action, trace),
         AuthorityAction::Tokens { action } => tokens(globals, action, trace),
-        AuthorityAction::Attestations { action } => attestations(globals, action, trace),
-        AuthorityAction::Rights { action } => rights(globals, action, trace),
-        AuthorityAction::Roles { action } => roles(globals, action, trace),
+        AuthorityAction::Rights {
+            action:
+                RightsAction::Bootstrap {
+                    server_config,
+                    identifier,
+                    authority,
+                },
+        } => bootstrap(
+            globals,
+            server_config.as_deref(),
+            &identifier,
+            authority.as_deref(),
+            trace,
+        ),
         AuthorityAction::Plans { action } => plans(globals, action, trace),
         AuthorityAction::Whoami { resource } => whoami(globals, resource, trace),
         AuthorityAction::Token {
@@ -384,69 +439,6 @@ pub fn authority_command(
             token(globals, resource, lifetime, &out, trace)
         }
     }
-}
-
-fn accounts(
-    globals: &Globals,
-    action: ServiceAccountsAction,
-    trace: &Trace,
-) -> Result<ExitCode, Failure> {
-    let authority = authority(globals, trace)?;
-    match action {
-        ServiceAccountsAction::List { tenant } => {
-            let accounts = every_page(|page| {
-                let listed = authority.service_accounts(tenant.as_deref(), page)?;
-                Ok((listed.accounts, listed.next_page_token))
-            })?;
-            render_json(&accounts, globals, trace)?;
-        }
-        ServiceAccountsAction::Get { name, tenant } => {
-            render_json(
-                &authority.service_account(&tenant, &name).map_err(failed)?,
-                globals,
-                trace,
-            )?;
-        }
-        ServiceAccountsAction::Create {
-            name,
-            tenant,
-            description,
-        } => {
-            let created = authority
-                .create_service_account(&idempotency_key(), &tenant, &name, &description)
-                .map_err(failed)?;
-            render_json(&created, globals, trace)?;
-        }
-        ServiceAccountsAction::Update {
-            name,
-            tenant,
-            description,
-        } => {
-            let updated = authority
-                .update_service_account(&idempotency_key(), &tenant, &name, &description)
-                .map_err(failed)?;
-            render_json(&updated, globals, trace)?;
-        }
-        ServiceAccountsAction::Suspend { name, tenant } => {
-            let changed = authority
-                .set_suspended(&idempotency_key(), &tenant, &name, true)
-                .map_err(failed)?;
-            render_json(&changed, globals, trace)?;
-        }
-        ServiceAccountsAction::Resume { name, tenant } => {
-            let changed = authority
-                .set_suspended(&idempotency_key(), &tenant, &name, false)
-                .map_err(failed)?;
-            render_json(&changed, globals, trace)?;
-        }
-        ServiceAccountsAction::Delete { name, tenant } => {
-            let deleted = authority
-                .delete_service_account(&idempotency_key(), &tenant, &name)
-                .map_err(failed)?;
-            render_json(&deleted, globals, trace)?;
-        }
-    }
-    Ok(ExitCode::from(EXIT_READY))
 }
 
 /// Every item of a listing, page after page, until the page that names no next one.
@@ -486,13 +478,17 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
     let authority = authority(globals, trace)?;
     match action {
         TokensAction::List {
-            account,
+            identity,
             tenant,
             status,
         } => {
-            let account = tenant.as_deref().zip(account.as_deref());
             let tokens = every_page(|page| {
-                let listed = authority.tokens(account, status.as_deref(), page)?;
+                let listed = match tenant.as_deref().zip(identity.as_deref()) {
+                    Some((tenant, identity)) => {
+                        authority.identity_tokens(tenant, identity, status.as_deref(), page)?
+                    }
+                    None => authority.tokens(status.as_deref(), page)?,
+                };
                 Ok((listed.tokens, listed.next_page_token))
             })?;
             render_json(&tokens, globals, trace)?;
@@ -599,57 +595,75 @@ fn authority_space(
     })
 }
 
-/// An anchor or a CRL as an authority file names it: a file the CLI reads and sends, its `pem`
-/// as `export` wrote it, or, for a CRL, the `url` the fetcher reads.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Material {
-    #[serde(default)]
-    file: Option<std::path::PathBuf>,
-    #[serde(default)]
-    pem: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
+/// A member of a source file that names a file, `{ file }`, read and sent in its place as
+/// `{ pem }`; one written `{ pem }` or `{ url }` is sent as it is.
+fn material(base: &Path, member: &mut serde_json::Value, label: &str) -> Result<(), Failure> {
+    let Some(named) = member.as_object() else {
+        return Ok(());
+    };
+    let Some(file) = named.get("file") else {
+        return Ok(());
+    };
+    let (Some(file), 1) = (file.as_str(), named.len()) else {
+        return Err(Failure::usage(format!(
+            "`{label}` is one of `{{ file }}`, `{{ pem }}` or `{{ url }}`"
+        )));
+    };
+    let pem = pem_of(base, Path::new(file), label)?;
+    *member = serde_json::json!({ "pem": pem });
+    Ok(())
 }
 
-/// A SPIFFE trust domain's bundle endpoint, as an authority file names it: its first bundle, for
-/// `https_spiffe`, a file the CLI reads and sends.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BundleFile {
-    url: String,
-    #[serde(default)]
-    profile: Option<String>,
-    #[serde(default)]
-    endpoint_spiffe_id: Option<String>,
-    #[serde(default)]
-    initial: Option<std::path::PathBuf>,
-    /// Seconds.
-    #[serde(default)]
-    max_age: Option<u64>,
+/// The Identity Source `path` holds, as `identity-sources create` and `update` read it: `name`,
+/// `kind` and the members of its kind's settings, sent as they are written, so any kind the
+/// Authority Plane's discovery declares is written the same way; but for the files it names, each
+/// read and sent in place of its path: `anchor: { file }`, each `crl`'s `{ file }` and
+/// `bundle.initial`.
+fn source_file(globals: &Globals, path: &Path) -> Result<IdentitySource, Failure> {
+    let path = rooted_file(globals, path);
+    let bytes = crate::confirm::read_named(&path, "--file", "Identity Source", MOST_READ)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
+    let mut source: IdentitySource = serde_norway::from_str(text)
+        .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let named = |failure: Failure| Failure {
+        message: format!("{}: {}", path.display(), failure.message),
+        ..failure
+    };
+    if let Some(anchor) = source.settings.get_mut("anchor") {
+        material(base, anchor, "anchor").map_err(named)?;
+    }
+    match source.settings.get_mut("crl") {
+        Some(serde_json::Value::Array(crls)) => {
+            for crl in crls {
+                material(base, crl, "CRL").map_err(named)?;
+            }
+        }
+        Some(crl) => material(base, crl, "CRL").map_err(named)?,
+        None => {}
+    }
+    if let Some(initial) = source
+        .settings
+        .get_mut("bundle")
+        .and_then(|bundle| bundle.get_mut("initial"))
+        && let Some(file) = initial.as_str()
+    {
+        let file = Path::new(file);
+        let named_file = if file.is_absolute() {
+            file.to_owned()
+        } else {
+            base.join(file)
+        };
+        let bytes = crate::confirm::read_named(&named_file, "--file", "first bundle", MOST_READ)?;
+        *initial = serde_json::Value::String(String::from_utf8(bytes).map_err(|_| {
+            Failure::usage(format!("{}: the bundle is not UTF-8", named_file.display()))
+        })?);
+    }
+    Ok(source)
 }
 
-/// One authority, as `attestations set` reads it: `x509`, its anchor and CRL; or `spiffe`, its
-/// trust domain, its bundle endpoint or a fixed root as its anchor, and its `map`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AuthorityFile {
-    id: String,
-    format: String,
-    #[serde(default)]
-    anchor: Option<Material>,
-    #[serde(default)]
-    crl: Option<Material>,
-    prefixes: Vec<String>,
-    #[serde(default)]
-    trust_domain: Option<String>,
-    #[serde(default)]
-    bundle: Option<BundleFile>,
-    #[serde(default)]
-    map: Vec<permguard_authority_contract::published::MapRule>,
-}
-
-/// The PEM text of `file`, named relative to the authority file's folder `base`; a CRL in DER is
+/// The PEM text of `file`, named relative to the source file's folder `base`; a CRL in DER is
 /// sent as PEM.
 fn pem_of(base: &Path, file: &Path, label: &str) -> Result<String, Failure> {
     let path = if file.is_absolute() {
@@ -681,360 +695,481 @@ fn pem_of(base: &Path, file: &Path, label: &str) -> Result<String, Failure> {
     ))
 }
 
-/// The authority `path` holds, its anchor and CRL files read.
-fn authority_file(globals: &Globals, path: &Path) -> Result<TrustedAuthority, Failure> {
+/// A file `export` wrote, as `apply` reads it, of the tenant `--tenant` names.
+fn document_file<T: serde::de::DeserializeOwned>(
+    globals: &Globals,
+    path: &Path,
+    label: &str,
+    tenant: &str,
+    tenant_of: impl Fn(&T) -> &str,
+) -> Result<T, Failure> {
     let path = rooted_file(globals, path);
-    let bytes = crate::confirm::read_named(&path, "--file", "authority", MOST_READ)?;
+    let bytes = crate::confirm::read_named(&path, "--file", label, MOST_READ)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
-    let file: AuthorityFile = serde_norway::from_str(text)
+    let document: T = serde_norway::from_str(text)
         .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let anchor = match &file.anchor {
-        None => None,
-        Some(anchor) => Some(match (&anchor.file, &anchor.pem, &anchor.url) {
-            (Some(anchor), None, None) => pem_of(base, anchor, "anchor")?,
-            (None, Some(pem), None) => pem.clone(),
-            _ => {
-                return Err(Failure::usage(format!(
-                    "{}: `anchor` is `{{ file }}` or `{{ pem }}`",
-                    path.display()
-                )));
-            }
-        }),
-    };
-    let bundle = match file.bundle {
-        None => None,
-        Some(bundle) => {
-            let initial = match &bundle.initial {
-                None => None,
-                Some(initial) => {
-                    let named = if initial.is_absolute() {
-                        initial.clone()
-                    } else {
-                        base.join(initial)
-                    };
-                    let bytes =
-                        crate::confirm::read_named(&named, "--file", "first bundle", MOST_READ)?;
-                    Some(String::from_utf8(bytes).map_err(|_| {
-                        Failure::usage(format!("{}: the bundle is not UTF-8", named.display()))
-                    })?)
-                }
-            };
-            Some(permguard_client::authority::Bundle {
-                url: bundle.url,
-                profile: bundle.profile,
-                endpoint_spiffe_id: bundle.endpoint_spiffe_id,
-                initial,
-                max_age: bundle.max_age,
-            })
-        }
-    };
-    let crl = match file.crl {
-        None => None,
-        Some(Material {
-            file: Some(crl),
-            pem: None,
-            url: None,
-        }) => Some(Crl {
-            url: None,
-            pem: Some(pem_of(base, &crl, "CRL")?),
-        }),
-        Some(Material {
-            file: None,
-            pem,
-            url,
-        }) if pem.is_some() != url.is_some() => Some(Crl { url, pem }),
-        Some(_) => {
-            return Err(Failure::usage(format!(
-                "{}: `crl` is one of `{{ url }}`, `{{ file }}` or `{{ pem }}`",
-                path.display()
-            )));
-        }
-    };
-    Ok(TrustedAuthority {
-        id: file.id,
-        owner: None,
-        state: None,
-        format: file.format,
-        anchor: anchor.map(|pem| Anchor { pem }),
-        crl,
-        prefixes: file.prefixes,
-        trust_domain: file.trust_domain,
-        bundle,
-        map: file.map,
-    })
+    if tenant_of(&document) != tenant {
+        return Err(Failure::usage(format!(
+            "{} holds the {label} of `{}`, not of `{tenant}`",
+            path.display(),
+            tenant_of(&document)
+        )));
+    }
+    Ok(document)
 }
 
-/// `authority attestations …`.
-fn attestations(
+/// Writes what `export` answered to a new file, the file claimed first so the answer has
+/// somewhere to go, and says what it wrote.
+fn exported<T: serde::Serialize>(
     globals: &Globals,
-    action: AttestationsAction,
+    out: &Path,
+    export: impl FnOnce() -> Result<T, permguard_client::failure::Failure>,
+    said: impl FnOnce(&T) -> serde_json::Value,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    let reserved = Reserved::claim(&rooted_file(globals, out))?;
+    let document = export().map_err(failed)?;
+    let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
+    reserved.fill(text.as_bytes())?;
+    let mut summary = said(&document);
+    summary["file"] = serde_json::Value::String(out.display().to_string());
+    render_json(&summary, globals, trace)
+}
+
+/// `authority identity-sources …`.
+fn identity_sources(
+    globals: &Globals,
+    action: IdentitySourcesAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
-    let terms = |tenant: Option<String>,
-                 expected_revision: Option<u64>,
-                 allow_widen: bool,
-                 plan: PlanArgs| AuthorityTerms {
-        tenant,
+    let terms = |expected_revision: Option<u64>, plan: PlanArgs| SourceTerms {
         expected_revision,
-        allow_widen,
         plan: plan.plan,
     };
     match action {
-        AttestationsAction::List { tenant } => {
-            let listed = authority
-                .authorities(tenant.as_deref(), None)
-                .map_err(failed)?;
-            render_json(&listed, globals, trace)?;
+        IdentitySourcesAction::List { tenant } => {
+            let tenant = tenant.as_deref().unwrap_or(EVERY_TENANT);
+            let sources = every_page(|page| {
+                let listed = authority.identity_sources(tenant, page)?;
+                Ok((listed.identity_sources, listed.next_page_token))
+            })?;
+            render_json(&sources, globals, trace)?;
         }
-        AttestationsAction::Get { id, tenant } => {
-            let got = authority
-                .authority(&id, tenant.as_deref())
-                .map_err(failed)?;
+        IdentitySourcesAction::Get { name, tenant } => {
+            let got = authority.identity_source(&tenant, &name).map_err(failed)?;
             render_json(&got, globals, trace)?;
         }
-        AttestationsAction::Set {
+        IdentitySourcesAction::Create {
             file,
             tenant,
             expected_revision,
-            allow_widen,
             plan,
         } => {
-            let set = authority_file(globals, &file)?;
-            let answer = authority
-                .set_authority(
+            let source = source_file(globals, &file)?;
+            let created = authority
+                .create_identity_source(
                     &idempotency_key(),
-                    &set,
-                    &terms(tenant, expected_revision, allow_widen, plan),
+                    &tenant,
+                    &source,
+                    &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&answer, globals, trace)?;
+            render_json(&created, globals, trace)?;
         }
-        AttestationsAction::Disable {
-            id,
+        IdentitySourcesAction::Update {
+            file,
             tenant,
             expected_revision,
             plan,
         } => {
-            let answer = authority
-                .set_authority_state(
+            let source = source_file(globals, &file)?;
+            let updated = authority
+                .update_identity_source(
                     &idempotency_key(),
-                    &id,
+                    &tenant,
+                    &source,
+                    &terms(expected_revision, plan),
+                )
+                .map_err(failed)?;
+            render_json(&updated, globals, trace)?;
+        }
+        IdentitySourcesAction::Disable {
+            name,
+            tenant,
+            expected_revision,
+            plan,
+        } => {
+            let disabled = authority
+                .set_identity_source_enabled(
+                    &idempotency_key(),
+                    &tenant,
+                    &name,
                     false,
-                    &terms(tenant, expected_revision, false, plan),
+                    &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&answer, globals, trace)?;
+            render_json(&disabled, globals, trace)?;
         }
-        AttestationsAction::Enable {
-            id,
+        IdentitySourcesAction::Enable {
+            name,
             tenant,
             expected_revision,
             plan,
         } => {
-            let answer = authority
-                .set_authority_state(
+            let enabled = authority
+                .set_identity_source_enabled(
                     &idempotency_key(),
-                    &id,
+                    &tenant,
+                    &name,
                     true,
-                    &terms(tenant, expected_revision, false, plan),
+                    &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&answer, globals, trace)?;
+            render_json(&enabled, globals, trace)?;
         }
-        AttestationsAction::Retire {
-            id,
+        IdentitySourcesAction::Retire {
+            name,
             tenant,
-            release,
-            allow_widen,
             expected_revision,
             plan,
         } => {
-            let answer = authority
-                .retire_authority(
+            let retired = authority
+                .retire_identity_source(
                     &idempotency_key(),
-                    &id,
-                    release,
-                    &terms(tenant, expected_revision, allow_widen, plan),
+                    &tenant,
+                    &name,
+                    &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&answer, globals, trace)?;
+            render_json(&retired, globals, trace)?;
         }
-        AttestationsAction::Export { out, tenant } => {
-            // The file first: what the Authority Plane answers has somewhere to go.
-            let reserved = Reserved::claim(&rooted_file(globals, &out))?;
-            let document = authority
-                .export_authorities(tenant.as_deref())
-                .map_err(failed)?;
-            let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
-            reserved.fill(text.as_bytes())?;
-            render_json(
-                &serde_json::json!({
-                    "owner": document.owner,
-                    "revision": document.revision,
-                    "authorities": document.authorities.len(),
-                    "file": out.display().to_string(),
-                }),
+        IdentitySourcesAction::Export { out, tenant } => {
+            exported(
                 globals,
+                &out,
+                || authority.export_identity_sources(&tenant),
+                |document| {
+                    serde_json::json!({
+                        "tenant": document.tenant,
+                        "revision": document.revision,
+                        "identity_sources": document.identity_sources.len(),
+                    })
+                },
                 trace,
             )?;
         }
-        AttestationsAction::Apply {
+        IdentitySourcesAction::Apply {
             file,
             tenant,
             prune,
             dry_run,
-            allow_widen,
             plan,
         } => {
-            let path = rooted_file(globals, &file);
-            let bytes = crate::confirm::read_named(&path, "--file", "authorities", MOST_READ)?;
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
-            let document: AuthoritiesDocument = serde_norway::from_str(text)
-                .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
-            let answer = authority
-                .apply_authorities(
+            let document: IdentitySourcesDocument = document_file(
+                globals,
+                &file,
+                "Identity Sources",
+                &tenant,
+                |document: &IdentitySourcesDocument| &document.tenant,
+            )?;
+            let applied = authority
+                .apply_identity_sources(
                     &idempotency_key(),
                     &document,
-                    &terms(tenant, None, allow_widen, plan),
-                    prune,
-                    dry_run,
+                    &ApplyTerms {
+                        prune,
+                        dry_run,
+                        allow_widen: false,
+                        plan: plan.plan,
+                    },
                 )
                 .map_err(failed)?;
-            render_json(&answer, globals, trace)?;
+            render_json(&applied, globals, trace)?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
 }
 
-/// `authority rights …`.
-fn rights(globals: &Globals, action: RightsAction, trace: &Trace) -> Result<ExitCode, Failure> {
-    if let RightsAction::Bootstrap {
-        server_config,
-        identifier,
-        authority,
-    } = action
-    {
-        return bootstrap(
-            globals,
-            server_config.as_deref(),
-            &identifier,
-            authority.as_deref(),
-            trace,
-        );
-    }
+/// `authority identities …`.
+fn identities(
+    globals: &Globals,
+    action: IdentitiesAction,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
     match action {
-        RightsAction::List { identifier } => {
-            let listed = authority
-                .rights(identifier.as_deref(), None)
-                .map_err(failed)?;
-            render_json(&listed, globals, trace)?;
-        }
-        RightsAction::Get { identifier } => {
-            let got = authority.rights_entry(&identifier).map_err(failed)?;
-            render_json(&got, globals, trace)?;
-        }
-        RightsAction::Set {
+        IdentitiesAction::List {
+            tenant,
             identifier,
+            source,
+        } => {
+            let tenant = tenant.as_deref().unwrap_or(EVERY_TENANT);
+            let filter = IdentityFilter { identifier, source };
+            let tenants = every_page(|page| {
+                let listed = authority.identities(tenant, &filter, page)?;
+                Ok((listed.tenants, listed.next_page_token))
+            })?;
+            render_json(&tenants, globals, trace)?;
+        }
+        IdentitiesAction::Get { name, tenant } => {
+            render_json(
+                &authority.identity(&tenant, &name).map_err(failed)?,
+                globals,
+                trace,
+            )?;
+        }
+        IdentitiesAction::Create {
+            name,
+            tenant,
+            sources,
+            subject,
+            identifier,
+            description,
+        } => {
+            let created = authority
+                .create_identity(
+                    &idempotency_key(),
+                    &tenant,
+                    &NewIdentity {
+                        name,
+                        description,
+                        sources,
+                        subject,
+                        identifier,
+                    },
+                )
+                .map_err(failed)?;
+            render_json(&created, globals, trace)?;
+        }
+        IdentitiesAction::Update {
+            name,
+            tenant,
+            description,
+            sources,
+            expected_revision,
+        } => {
+            let updated = authority
+                .update_identity(
+                    &idempotency_key(),
+                    &tenant,
+                    &name,
+                    &IdentityUpdate {
+                        description,
+                        sources: (!sources.is_empty()).then_some(sources),
+                        expected_revision,
+                    },
+                )
+                .map_err(failed)?;
+            render_json(&updated, globals, trace)?;
+        }
+        IdentitiesAction::Suspend {
+            name,
+            tenant,
+            expected_revision,
+        } => {
+            let suspended = authority
+                .set_identity_suspended(&idempotency_key(), &tenant, &name, true, expected_revision)
+                .map_err(failed)?;
+            render_json(&suspended, globals, trace)?;
+        }
+        IdentitiesAction::Resume {
+            name,
+            tenant,
+            expected_revision,
+        } => {
+            let resumed = authority
+                .set_identity_suspended(
+                    &idempotency_key(),
+                    &tenant,
+                    &name,
+                    false,
+                    expected_revision,
+                )
+                .map_err(failed)?;
+            render_json(&resumed, globals, trace)?;
+        }
+        IdentitiesAction::Delete {
+            name,
+            tenant,
+            expected_revision,
+            allow_widen,
+        } => {
+            let deleted = authority
+                .delete_identity(
+                    &idempotency_key(),
+                    &tenant,
+                    &name,
+                    Removal {
+                        expected_revision,
+                        allow_widen,
+                    },
+                )
+                .map_err(failed)?;
+            render_json(&deleted, globals, trace)?;
+        }
+        IdentitiesAction::Explain {
+            name,
+            tenant,
             resource,
-            scopes,
+        } => {
+            let explained = authority
+                .explain_identity(&tenant, &name, &resource)
+                .map_err(failed)?;
+            render_json(&explained, globals, trace)?;
+        }
+        IdentitiesAction::Permissions { action } => {
+            identity_permissions(authority.as_ref(), globals, action, trace)?;
+        }
+        IdentitiesAction::Export { out, tenant } => {
+            exported(
+                globals,
+                &out,
+                || authority.export_identities(&tenant),
+                |document| {
+                    serde_json::json!({
+                        "tenant": document.tenant,
+                        "revision": document.revision,
+                        "identities": document.identities.len(),
+                    })
+                },
+                trace,
+            )?;
+        }
+        IdentitiesAction::Apply {
+            file,
+            tenant,
+            prune,
+            dry_run,
+            allow_widen,
+        } => {
+            let document: IdentitiesDocument = document_file(
+                globals,
+                &file,
+                "identities",
+                &tenant,
+                |document: &IdentitiesDocument| &document.tenant,
+            )?;
+            let applied = authority
+                .apply_identities(
+                    &idempotency_key(),
+                    &document,
+                    &ApplyTerms {
+                        prune,
+                        dry_run,
+                        allow_widen,
+                        plan: None,
+                    },
+                )
+                .map_err(failed)?;
+            render_json(&applied, globals, trace)?;
+        }
+    }
+    Ok(ExitCode::from(EXIT_READY))
+}
+
+/// `authority identities permissions …`.
+fn identity_permissions(
+    authority: &(dyn Management + Send + Sync),
+    globals: &Globals,
+    action: IdentityPermissionsAction,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    match action {
+        IdentityPermissionsAction::List { name, tenant } => {
+            let listed = authority.assignments(&tenant, &name).map_err(failed)?;
+            render_json(&listed, globals, trace)
+        }
+        IdentityPermissionsAction::Attach {
+            name,
+            tenant,
+            resource,
+            assignments,
             expected_revision,
             barrier,
             expire_after,
             max_session,
             plan,
         } => {
-            let terms = GrantTerms {
-                expected_revision,
-                barrier,
-                expire_after: expire_after.map(|duration| duration.as_secs()),
-                max_session: max_session.map(|duration| duration.as_secs()),
-                plan: plan.plan,
-            };
-            let set = authority
-                .set_grant(&idempotency_key(), &identifier, &resource, &scopes, &terms)
+            let attached = authority
+                .attach_permission(
+                    &idempotency_key(),
+                    &tenant,
+                    &name,
+                    &Attach {
+                        resource,
+                        assignments,
+                        expected_revision,
+                        barrier,
+                        expire_after: expire_after.map(|duration| duration.as_secs()),
+                        max_session: max_session.map(|duration| duration.as_secs()),
+                        plan: plan.plan,
+                    },
+                )
                 .map_err(failed)?;
-            render_json(&set, globals, trace)?;
+            render_json(&attached, globals, trace)
         }
-        RightsAction::Delete {
-            identifier,
+        IdentityPermissionsAction::Detach {
+            name,
+            tenant,
+            id,
             resource,
             expected_revision,
             allow_widen,
         } => {
-            let deleted = authority
-                .delete_grant(
+            let detached = match (id, resource) {
+                (Some(id), _) => Detached::Assignment(id),
+                (None, Some(resource)) => Detached::Destination(resource),
+                (None, None) => {
+                    return Err(Failure::usage(
+                        "name what is detached: one assignment with --id, or a destination with \
+                         --resource",
+                    ));
+                }
+            };
+            let answered = authority
+                .detach_permission(
                     &idempotency_key(),
-                    &identifier,
-                    resource.as_deref(),
-                    expected_revision,
-                    allow_widen,
+                    &tenant,
+                    &name,
+                    &detached,
+                    Removal {
+                        expected_revision,
+                        allow_widen,
+                    },
                 )
                 .map_err(failed)?;
-            render_json(&deleted, globals, trace)?;
+            render_json(&answered, globals, trace)
         }
-        RightsAction::Explain {
-            identifier,
-            resource,
-        } => {
-            let explained = authority
-                .explain_right(&identifier, &resource)
-                .map_err(failed)?;
-            render_json(&explained, globals, trace)?;
-        }
-        RightsAction::Export { out } => {
-            // The file first: what the Authority Plane answers has somewhere to go.
-            let reserved = Reserved::claim(&rooted_file(globals, &out))?;
-            let document = authority.export_rights().map_err(failed)?;
-            let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
-            reserved.fill(text.as_bytes())?;
-            render_json(
-                &serde_json::json!({
-                    "revision": document.revision,
-                    "entries": document.rights.len(),
-                    "file": out.display().to_string(),
-                }),
-                globals,
-                trace,
-            )?;
-        }
-        RightsAction::Apply {
-            file,
-            prune,
-            dry_run,
-            allow_widen,
-        } => {
-            let path = rooted_file(globals, &file);
-            let bytes = crate::confirm::read_named(&path, "--file", "rights", MOST_READ)?;
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
-            let document: RightsDocument = serde_norway::from_str(text)
-                .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
-            let applied = authority
-                .apply_rights(&idempotency_key(), &document, prune, dry_run, allow_widen)
-                .map_err(failed)?;
-            render_json(&applied, globals, trace)?;
-        }
-        RightsAction::Bootstrap { .. } => unreachable!("run offline above"),
     }
-    Ok(ExitCode::from(EXIT_READY))
 }
 
-/// `authority roles …`.
-fn roles(globals: &Globals, action: RolesAction, trace: &Trace) -> Result<ExitCode, Failure> {
+/// `authority permissions …`.
+fn permissions(
+    globals: &Globals,
+    action: PermissionsAction,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
     match action {
-        RolesAction::List => {
-            let listed = authority.roles(None).map_err(failed)?;
+        PermissionsAction::List => {
+            let listed = every_page(|page| {
+                let listed = authority.permissions(page)?;
+                Ok((listed.permissions, listed.next_page_token))
+            })?;
             render_json(&listed, globals, trace)?;
         }
-        RolesAction::Get { role } => {
-            let got = authority.role(&role).map_err(failed)?;
+        PermissionsAction::Get { permission } => {
+            let got = authority.permission(&permission).map_err(failed)?;
             render_json(&got, globals, trace)?;
+        }
+        PermissionsAction::Holders { permission, tenant } => {
+            let holders = every_page(|page| {
+                let listed = authority.holders(&permission, tenant.as_deref(), page)?;
+                Ok((listed.holders, listed.next_page_token))
+            })?;
+            render_json(&holders, globals, trace)?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
@@ -1074,37 +1209,19 @@ fn bootstrap(
     let trusted = match authority_path {
         None => None,
         Some(path) => {
-            let file = authority_file(globals, path)?;
-            if file.format != identity_sources::X509 {
+            let source = source_file(globals, path)?;
+            if source.kind != identity_sources::X509 {
                 return Err(Failure::usage(format!(
                     "{}: `authority rights bootstrap` sets the source that proves a person, an \
                      `x509` one: an SVID never proves a person",
                     path.display()
                 )));
             }
-            let mut settings = identity_sources::Settings::new();
-            if let Some(anchor) = file.anchor {
-                settings.insert(
-                    "anchor".to_owned(),
-                    serde_json::json!({ "pem": anchor.pem }),
-                );
-            }
-            if let Some(crl) = file.crl {
-                settings.insert(
-                    "crl".to_owned(),
-                    serde_json::json!([{ "url": crl.url, "pem": crl.pem }]),
-                );
-                if let Some(serde_json::Value::Array(crls)) = settings.get_mut("crl")
-                    && let Some(serde_json::Value::Object(entry)) = crls.first_mut()
-                {
-                    entry.retain(|_, value| !value.is_null());
-                }
-            }
             Some(SourceBody {
-                name: file.id,
-                kind: file.format,
+                name: source.name,
+                kind: source.kind,
                 state: None,
-                settings,
+                settings: source.settings,
             })
         }
     };
@@ -1352,10 +1469,12 @@ mod tests {
         cli.globals
     }
 
+    /// `req1-iam-community.md` Register the CA as an Identity Source: a source file sends its
+    /// anchor and its CRLs, each file read, never its path; a CRL given by `url` is sent as it is;
+    /// a member naming a file beside a `pem` is refused.
     #[test]
-    fn an_authority_file_sends_its_anchor_and_its_crl_never_their_paths() {
-        let dir =
-            std::env::temp_dir().join(format!("permguard-cli-authority-{}", std::process::id()));
+    fn a_source_file_sends_its_anchor_and_its_crls_never_their_paths() {
+        let dir = std::env::temp_dir().join(format!("permguard-cli-source-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a folder");
         std::fs::write(
             dir.join("acme-ca.pem"),
@@ -1365,44 +1484,57 @@ mod tests {
         std::fs::write(dir.join("acme-ca.crl"), [0x30, 0x03, 0x02, 0x01, 0x01]).expect("written");
         std::fs::write(
             dir.join("acme-ca.yml"),
-            "id: acme-ca\nformat: x509\nanchor: { file: ./acme-ca.pem }\ncrl: { file: acme-ca.crl }\n\
-             prefixes:\n  - permguard://acme.com/global/eu-west-1/\n",
+            "name: acme-ca\nkind: x509\nanchor: { file: ./acme-ca.pem }\ncrl:\n  - { file: acme-ca.crl }\n  \
+             - { url: https://pki.acme.com/acme-ca.crl }\n",
         )
         .expect("written");
-        let read = authority_file(&globals_in(&dir), Path::new("acme-ca.yml"))
+        let read = source_file(&globals_in(&dir), Path::new("acme-ca.yml"))
             .unwrap_or_else(|_| unreachable!("the file reads"));
-        assert!(
-            read.anchor
-                .is_some_and(|anchor| anchor.pem.starts_with("-----BEGIN CERTIFICATE-----"))
-        );
-        let crl = read.crl.unwrap_or_else(|| unreachable!("a CRL"));
-        assert_eq!(crl.url, None);
-        assert!(crl.pem.is_some_and(|pem| pem.contains("BEGIN X509 CRL")));
         assert_eq!(
-            read.prefixes,
-            vec!["permguard://acme.com/global/eu-west-1/"]
+            (read.name.as_str(), read.kind.as_str()),
+            ("acme-ca", "x509")
+        );
+        assert!(
+            read.settings["anchor"]["pem"]
+                .as_str()
+                .is_some_and(|pem| pem.starts_with("-----BEGIN CERTIFICATE-----"))
+        );
+        assert!(
+            read.settings["crl"][0]["pem"]
+                .as_str()
+                .is_some_and(|pem| pem.contains("BEGIN X509 CRL"))
+        );
+        assert_eq!(
+            read.settings["crl"][1],
+            serde_json::json!({ "url": "https://pki.acme.com/acme-ca.crl" })
+        );
+        assert!(
+            !serde_json::to_string(&read)
+                .unwrap_or_default()
+                .contains("acme-ca.pem")
         );
 
         std::fs::write(
             dir.join("both.yml"),
-            "id: acme-ca\nformat: x509\nanchor: { file: acme-ca.pem, pem: x }\nprefixes: []\n",
+            "name: acme-ca\nkind: x509\nanchor: { file: acme-ca.pem, pem: x }\n",
         )
         .expect("written");
-        assert!(authority_file(&globals_in(&dir), Path::new("both.yml")).is_err());
-        std::fs::write(
-            dir.join("unknown.yml"),
-            "id: acme-ca\nformat: x509\nanchor: { pem: x }\nprefixes: []\nowner: platform\n",
-        )
-        .expect("written");
-        assert!(authority_file(&globals_in(&dir), Path::new("unknown.yml")).is_err());
+        let refused = source_file(&globals_in(&dir), Path::new("both.yml"))
+            .err()
+            .unwrap_or_else(|| unreachable!("a file beside a pem"));
+        assert!(
+            refused.message.contains("`anchor` is one of"),
+            "{}",
+            refused.message
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `req1-iam-community.md` Federation: a `spiffe` authority file names its trust domain, its
-    /// bundle endpoint and profile, and its `map`; its first bundle is a file the CLI reads and
-    /// sends, never its path.
+    /// `req1-iam-community.md` Federation, Register an `oidc` issuer as an Identity Source: a
+    /// `spiffe` source sends its first bundle, a file read, never its path; the settings of any
+    /// kind, its rules among them, are sent as they are written.
     #[test]
-    fn a_spiffe_authority_file_sends_its_first_bundle_never_its_path() {
+    fn a_source_file_sends_its_first_bundle_and_any_kind_s_settings() {
         let dir = std::env::temp_dir().join(format!("permguard-cli-spiffe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a folder");
         std::fs::write(
@@ -1412,29 +1544,35 @@ mod tests {
         .expect("written");
         std::fs::write(
             dir.join("acme-spire.yml"),
-            "id: acme-spire\nformat: spiffe\ntrust_domain: acme.com\n\
+            "name: acme-spire\nkind: spiffe\ntrust_domain: acme.com\n\
              bundle:\n  url: https://spire.acme.com:8443\n  profile: https_spiffe\n  \
              endpoint_spiffe_id: spiffe://acme.com/spire/server\n  initial: acme.bundle\n  \
              max_age: 3600\n\
-             prefixes:\n  - permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01\n\
              map:\n  - spiffe: spiffe://acme.com/ns/payments/sa/{name}\n    \
              permguard: permguard://acme.com/global/eu-west-1/data-plane/{name}\n",
         )
         .expect("written");
-        let read = authority_file(&globals_in(&dir), Path::new("acme-spire.yml"))
+        let read = source_file(&globals_in(&dir), Path::new("acme-spire.yml"))
             .unwrap_or_else(|_| unreachable!("the file reads"));
-        assert_eq!(read.format, "spiffe");
-        assert!(read.anchor.is_none());
-        assert_eq!(read.trust_domain.as_deref(), Some("acme.com"));
-        let bundle = read
-            .bundle
-            .unwrap_or_else(|| unreachable!("a bundle endpoint"));
+        assert_eq!(read.kind, "spiffe");
+        assert_eq!(read.settings["trust_domain"], "acme.com");
         assert_eq!(
-            bundle.initial.as_deref(),
-            Some(r#"{"keys":[],"spiffe_sequence":1}"#)
+            read.settings["bundle"]["initial"],
+            r#"{"keys":[],"spiffe_sequence":1}"#
         );
-        assert_eq!(bundle.max_age, Some(3600));
-        assert_eq!(read.map.len(), 1);
+        assert_eq!(read.settings["bundle"]["max_age"], 3600);
+        assert_eq!(
+            read.settings["map"][0]["permguard"],
+            "permguard://acme.com/global/eu-west-1/data-plane/{name}"
+        );
+        std::fs::write(
+            dir.join("corp-idp.yml"),
+            "name: corp-idp\nkind: oidc\nissuer: https://idp.acme.com\naudience: permguard\n",
+        )
+        .expect("written");
+        let read = source_file(&globals_in(&dir), Path::new("corp-idp.yml"))
+            .unwrap_or_else(|_| unreachable!("the file reads"));
+        assert_eq!(read.settings["issuer"], "https://idp.acme.com");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

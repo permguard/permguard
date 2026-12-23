@@ -1,13 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! An X.509 credential checked against the anchors of an authority (`req1-iam-community.md`
+//! An X.509 credential checked against the anchors of an Identity Source (`req1-iam-community.md`
 //! Credential, Exchange it for a token, Who the server is): the certificate chains to an anchor,
-//! within every validity, its name constraints holding, not revoked by the authority's CRL, and its
-//! one URI SAN the workload's identifier. The Authority Plane checks a client's at `/token`
-//! ([`verify`]); a Host checks a server's, the Platform Plane's and the Authority Plane's under
-//! `platform.anchor` and a peer's under the authorities the Authority Plane publishes
-//! ([`verify_server`]).
+//! within every validity, its name constraints holding, not revoked by the source's CRLs, and its
+//! one URI SAN the workload's identifier, or its names mapped by the source's rules. The Authority
+//! Plane checks a client's at `/token` ([`verify`], [`verify_named`]); a Host checks a server's,
+//! the Platform Plane's and the Authority Plane's under `platform.anchor` ([`verify_server`]) and
+//! a peer's under the Identity Sources the Authority Plane publishes ([`verify_server_named`]).
 //!
 //! | Check                     | Rule                                                              |
 //! | ------------------------- | ----------------------------------------------------------------- |
@@ -16,7 +16,7 @@
 //! | name constraints          | URI and DNS subtrees, as RFC 5280 4.2.1.10 reads them; any other form refuses the chain |
 //! | critical extensions       | one this verifier does not read refuses the chain                 |
 //! | the CRL                   | signed by the anchor, its `nextUpdate` not passed, the serial not in it |
-//! | the identity              | exactly one URI SAN, an identifier in its canonical form; for an X.509-SVID ([`verify_svid`]), a SPIFFE ID, which its authority's mapping turns into the identifier |
+//! | the identity              | exactly one URI SAN, an identifier in its canonical form; for an X.509-SVID ([`verify_svid`]), a SPIFFE ID, which its source's rules map to the identifier |
 //!
 //! The verifier is Permguard's own, not `webpki`'s: it reads the chain a client presents at `/token`
 //! and the credential a server shows, and names the identifier it proves. A CA configured as an
@@ -24,8 +24,8 @@
 //! rustls verifies a server with, implements none and refuses every certificate with a URI SAN
 //! under one, so a listener serving a credential under such a CA could be reached by no such
 //! client (`req1-iam-community.md` Credentials, 1. Create the CA). The domain's CA is limited to
-//! the organisation's domain by a DNS subtree, and the identifiers it attests by its authority's
-//! prefixes.
+//! the organisation's domain by a DNS subtree, and the identifiers it proves by the identities
+//! that admit its source.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -80,7 +80,7 @@ fn refused(why: impl Into<String>) -> Refused {
 }
 
 // conformance: boundary
-/// The CRL `bytes` hold, as the trust fetcher reads it from an authority's `url`: DER, or one
+/// The CRL `bytes` hold, as the trust fetcher reads it from a source's `url`: DER, or one
 /// `X509 CRL` PEM block, which reads as a CRL; answered as DER.
 pub fn crl_of(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.starts_with(b"-----BEGIN ") {
@@ -139,14 +139,14 @@ pub fn pem_crl(pem: &str) -> Result<Vec<u8>, String> {
     Ok(block.contents)
 }
 
-/// Checks that `der` is a CA certificate an authority may hold as its anchor: a CA, constraining
+/// Checks that `der` is a CA certificate an Identity Source may hold as its anchor: a CA, constraining
 /// no URI names ([`check_no_uri_subtree`]).
 pub fn check_anchor(der: &[u8]) -> Result<(), String> {
     let (_, certificate) = X509Certificate::from_der(der)
         .map_err(|error| format!("an anchor does not read: {error}"))?;
     if !is_ca(&certificate) {
         return Err(format!(
-            "`{}` is not a CA certificate: an anchor is the certificate of the authority that \
+            "`{}` is not a CA certificate: an anchor is the certificate of the CA that \
              signs the credentials",
             certificate.subject()
         ));
@@ -183,8 +183,8 @@ pub fn check_no_uri_subtree(der: &[u8]) -> Result<(), String> {
              among them, refuse every certificate with a URI SAN under it \
              (NameConstraintViolation), so no listener serving a credential could be reached; \
              limit the CA to the organisation's domain with a DNS subtree, \
-             `nameConstraints=critical,permitted;DNS:<domain>`, and the identifiers it attests \
-             with its authority's prefixes",
+             `nameConstraints=critical,permitted;DNS:<domain>`, and the identifiers it proves \
+             with the identities that admit its source",
             certificate.subject()
         ));
     }
@@ -244,7 +244,7 @@ enum End {
 }
 
 /// Verifies `chain`, the end entity first and the intermediates the client sent after it,
-/// against `anchors`, at `now`; `crl`, when the authority holds one, revokes by serial.
+/// against `anchors`, at `now`; `crl`, when the source holds one, revokes by serial.
 pub fn verify(
     chain: &[Vec<u8>],
     anchors: &[Vec<u8>],
@@ -267,19 +267,6 @@ pub fn verify_server(
     verify_end(End::Server, chain, anchors, Revocation::of(crl), now)?.identified()
 }
 
-// conformance: boundary
-/// Verifies `chain`, a server's, as [`verify_server`] does, every certificate of the chain checked
-/// against the CRL of the CA that issued it among `crls`, as [`verify_named`] checks a client's: a
-/// peer under an `x509` Identity Source whose CRLs the published document carries.
-pub fn verify_server_crls(
-    chain: &[Vec<u8>],
-    anchors: &[Vec<u8>],
-    crls: &[Vec<u8>],
-    now: u64,
-) -> Result<Proved, Refused> {
-    verify_end(End::Server, chain, anchors, Revocation::Chain(crls), now)?.identified()
-}
-
 /// What an X.509-SVID's chain proved: its SPIFFE ID, and what a [`Proved`] keeps beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Svid {
@@ -289,7 +276,7 @@ pub struct Svid {
 }
 
 impl Svid {
-    /// What the chain proved, for the identifier the SPIFFE ID's authority maps it to.
+    /// What the chain proved, for the identifier the SPIFFE ID's source maps it to.
     pub fn proved(&self, identifier: Identifier) -> Proved {
         self.chain.clone().proved(identifier)
     }
@@ -302,9 +289,9 @@ impl Svid {
 
 // conformance: boundary
 /// Verifies `chain`, an X.509-SVID the end entity first, against `roots`, the bundle of the trust
-/// domain the authority holds, at `now` (`req1-iam-community.md` Authority Plane and SPIFFE): the
+/// domain the source holds, at `now` (`req1-iam-community.md` Authority Plane and SPIFFE): the
 /// path and dates as [`verify`] checks them, no CRL, the one URI SAN a SPIFFE ID of that trust
-/// domain. The mapping that turns it into an identifier is its authority's.
+/// domain. The rules that map it to an identifier are its source's.
 pub fn verify_svid(chain: &[Vec<u8>], roots: &[Vec<u8>], now: u64) -> Result<Svid, Refused> {
     svid_of(verify_end(
         End::Client,
@@ -359,6 +346,29 @@ pub fn verify_named(
     })
 }
 
+// conformance: boundary
+/// Verifies `chain`, a server's, as [`verify_named`] does a client's: its end entity's extended
+/// key usage, when it states one, allows server authentication; its SAN names answered unread,
+/// for an `x509` Identity Source whose rules map a peer's SAN URI or DNS name (`req1-iam-community.md`
+/// Who the server is).
+pub fn verify_server_named(
+    chain: &[Vec<u8>],
+    anchors: &[Vec<u8>],
+    crls: Option<&[Vec<u8>]>,
+    now: u64,
+) -> Result<Named, Refused> {
+    let revocation = match crls {
+        None => Revocation::None,
+        Some(crls) => Revocation::Chain(crls),
+    };
+    let chained = verify_end(End::Server, chain, anchors, revocation, now)?;
+    Ok(Named {
+        uris: chained.uris.clone(),
+        dns: chained.dns.clone(),
+        chain: chained,
+    })
+}
+
 /// What a client's chain proved with its SAN names unread: the URIs and the DNS names its end
 /// entity holds, and what a [`Proved`] keeps beside them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,6 +382,11 @@ impl Named {
     /// What the chain proved of its holder, whatever its names map to.
     pub fn proof(&self) -> Proof {
         self.chain.proof()
+    }
+
+    /// What the chain proved, for the identifier its source maps one of its names to.
+    pub fn proved(&self, identifier: Identifier) -> Proved {
+        self.chain.clone().proved(identifier)
     }
 }
 
@@ -540,7 +555,7 @@ fn verify_end(
             issuer.subject().as_raw() == current.issuer().as_raw()
                 && current.verify_signature(Some(issuer.public_key())).is_ok()
         }) else {
-            return Err(refused("it chains to no anchor of the authority"));
+            return Err(refused("it chains to no anchor of the source"));
         };
         issuer_holds(issuer, depth, &below, now)?;
         if let Revocation::Chain(crls) = revocation {
@@ -882,21 +897,20 @@ fn not_revoked(
     now: u64,
 ) -> Result<(), Refused> {
     let (_, list) = CertificateRevocationList::from_der(crl)
-        .map_err(|error| refused(format!("the authority's CRL does not read: {error}")))?;
-    list.verify_signature(anchor.public_key()).map_err(|_| {
-        refused("the authority's CRL is not signed by the anchor the chain ends at")
-    })?;
+        .map_err(|error| refused(format!("the source's CRL does not read: {error}")))?;
+    list.verify_signature(anchor.public_key())
+        .map_err(|_| refused("the source's CRL is not signed by the anchor the chain ends at"))?;
     let fresh = list
         .next_update()
         .is_some_and(|next| i64::try_from(now).unwrap_or(i64::MAX) < next.timestamp());
     if !fresh {
-        return Err(refused("the authority's CRL is past its nextUpdate"));
+        return Err(refused("the source's CRL is past its nextUpdate"));
     }
     if list
         .iter_revoked_certificates()
         .any(|revoked| revoked.raw_serial() == leaf.raw_serial())
     {
-        return Err(refused("the certificate is revoked by the authority's CRL"));
+        return Err(refused("the certificate is revoked by the source's CRL"));
     }
     Ok(())
 }
@@ -1136,6 +1150,17 @@ pub mod testing {
 
         /// A credential a server shows: `uri` and the DNS names `dns`, for client and server
         /// authentication, as a space that serves with it holds.
+        /// A server's certificate holding only DNS names, as an external PKI issues it.
+        pub fn attest_server_dns(&self, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+            let certificate = self.certify_names(
+                &[],
+                dns,
+                &[rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+                &key,
+            );
+            (certificate, key)
+        }
         pub fn attest_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
             self.attest_for(
                 uri,

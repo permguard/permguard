@@ -84,6 +84,17 @@ is cut.
   The token's claim `permguard_attestation` is `permguard_identity_source`, with `name`, `tenant`, `method` and, when it is not `sub`, the `subject` the source's rules mapped; every token records the source that proved it, `<tenant>/<name>`.
   The rights table and `authority rights bootstrap` give way to identities, their assignments and the bootstrap bundle.
   The audit actions are `authority.identities.*`, each change recorded whole as `authority.identities.recorded`.
+- **A Host proves a peer by the published Identity Sources as the identities admit them.**
+  The identity that applies to the identifier a Host expects, the longest the document names, admits one or more sources, a CA beside a SPIFFE trust domain among them, and a peer is proved by any of them that is `active`: by a certificate whose SAN URI is the identifier, or whose SAN URI or DNS name the source's rules map to it, or by an SVID whose SPIFFE ID they map to it; a shorter identity's sources are never tried in its place.
+  A space proved by an SVID takes the identifier its source's rules give its SPIFFE ID only when the identity that covers it admits that source.
+  What a Host keeps of the published document, in `host/authority/keys.json` and in PostgreSQL, is named `identity_sources`: one kept before reads as none, and the key sets and the Authority Plane's Host identity are taken again at first contact, as the first setup of this release does.
+  The log events are `authz.identity_sources_held` and `authz.identity_sources_conflict`.
+- **The client library speaks the Authority Plane's two levels: `authority::client` its runtime, `authority::management` its management.**
+  The management calls are per tenant, `/authority/v1/tenants/{tenant}/identity-sources` and `…/identities` with their `permissions`, `tokens`, `:explain`, `:export` and `:apply`, `/authority/v1/permissions` with its `holders`, `/authority/v1/tokens` with `{jti}:revoke`, and the plans; an Identity Source carries its kind's settings as they are written, so a kind the Authority Plane declares is carried unchanged.
+  Both levels answer the same over REST and over gRPC, the management level through `IdentitySourceService`, `IdentityService`, `PermissionService`, `TokenService` and `PlanService`.
+- The command line's `permguard authority` groups follow the client: `identity-sources list · get · create · update · disable · enable · retire · export · apply`, `identities list · get · create · update · suspend · resume · delete · explain · export · apply` with `identities permissions list · attach · detach`, `permissions list · get · holders`, and `tokens list --tenant <t> --identity <name>`.
+  Without `--tenant`, `list` lists every tenant the caller manages.
+  A source file is the source's `name`, `kind` and settings, each `{ file }` it names read and sent; `whoami` prints `source:` and `permissions:`, read from the caller's own identity.
 
 ### Removed
 

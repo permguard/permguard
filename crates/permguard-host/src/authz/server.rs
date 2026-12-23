@@ -8,27 +8,27 @@
 //! | Server                                         | Proved by                                                   |
 //! | ---------------------------------------------- | ----------------------------------------------------------- |
 //! | the Platform Plane, and each Plane it names    | its credential chained to `platform.anchor`, its one URI SAN the identifier expected ([`UnderAnchor`]) |
-//! | a peer: Host to Host, Plane to Plane           | its credential chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], [`UnderPublished`], on the authorities [`AuthorityTrust::authorities`] holds): its one URI SAN the identifier expected, or, under a SPIFFE trust domain's authority, its SPIFFE ID mapped to it by the authority's rules |
+//! | a peer: Host to Host, Plane to Plane           | its credential from an Identity Source the identity expected admits, that identity the longest the published document names that covers the identifier expected, the source `active`, under a document still in force ([`verify_peer`], [`UnderPublished`], on the Identity Sources [`AuthorityTrust::identity_sources`] holds): a SAN URI equal to the identifier expected, or a SAN URI, a DNS name or a SPIFFE ID that source's rules map to it |
 //!
-//! Every Host roots that trust in one setting, `platform.anchor`: the certificate of the authority
-//! that attests the Platform Plane and the Authority Plane ([`PlatformAnchor`]). The name the
-//! caller dialled is never what proves who answers: an address says where, never who. A server
-//! shows its credential with `serverAuth` when its extended key usage is stated.
+//! Every Host roots that trust in one setting, `platform.anchor`: the certificate of the CA under
+//! which the Platform Plane and the Authority Plane prove themselves ([`PlatformAnchor`]). The
+//! name the caller dialled is never what proves who answers: an address says where, never who. A
+//! server shows its credential with `serverAuth` when its extended key usage is stated.
 //!
-//! [`AuthorityTrust::authorities`]: super::authority::AuthorityTrust::authorities
+//! [`AuthorityTrust::identity_sources`]: super::authority::AuthorityTrust::identity_sources
 
 use std::path::Path;
 use std::sync::Arc;
 
-use permguard_authority_contract::published::PublishedIdentitySource;
+use permguard_authority_contract::published::{PublishedIdentitySource, RuleForm};
 use permguard_core::identifier::{Identifier, Prefix};
 use permguard_core::tls::ServerTrust;
 
 use super::published::PublishedDocument;
 use crate::x509;
 
-/// The certificates of `platform.anchor`: the authority that attests the Platform Plane and the
-/// Authority Plane, every Host's one root of who answers. A CA rotates by adding its new
+/// The certificates of `platform.anchor`: the CA under which the Platform Plane and the Authority
+/// Plane prove themselves, every Host's one root of who answers. A CA rotates by adding its new
 /// certificate first, so the file holds one or more.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformAnchor {
@@ -91,7 +91,7 @@ impl ServerTrust for UnderAnchor {
     }
 }
 
-/// A peer reached under the authorities the Authority Plane publishes, as the Host holds them
+/// A peer reached under the Identity Sources the Authority Plane publishes, as the Host holds them
 /// now: a Control Plane a space follows, its server the identifier its `control.identifier` names
 /// ([`verify_peer`]).
 #[derive(Clone)]
@@ -117,7 +117,7 @@ impl UnderPublished {
 impl ServerTrust for UnderPublished {
     fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
         verify_peer(
-            self.trust.authorities(now).as_ref(),
+            self.trust.identity_sources(now).as_ref(),
             chain,
             &self.expected,
             now,
@@ -127,11 +127,12 @@ impl ServerTrust for UnderPublished {
 }
 
 /// Whether `chain`, a peer server's, proves `expected` at `now` under `document`, the published
-/// authorities in force: refused with none, since no new peer connection is accepted under a
-/// document past its `expires_at`; then the one authority whose prefix is the longest that covers
-/// `expected`, which must be `active`, never a shorter one in its place; then the chain to one of
-/// its anchors, its CRL when the document carries it, and its one URI SAN `expected`, or, for a
-/// SPIFFE trust domain's authority, its SPIFFE ID mapped to `expected`.
+/// Identity Sources in force: refused with none, since no new peer connection is accepted under a
+/// document past its `expires_at`; then the identity that applies to `expected`, the longest that
+/// covers it, and the sources it admits, never a shorter identity's in their place; proved when one
+/// of them, `active`, proves the chain: it chains to one of the source's anchors, its CRLs when
+/// the document carries them, and its SAN URI is `expected`, or a SAN URI, a DNS name or a SPIFFE
+/// ID the source's rules map to it.
 pub fn verify_peer(
     document: Option<&PublishedDocument>,
     chain: &[Vec<u8>],
@@ -141,83 +142,125 @@ pub fn verify_peer(
     let document = document
         .filter(|document| document.in_force(now))
         .ok_or_else(|| {
-            "no published authorities in force are held: no new peer connection is accepted"
+            "no published Identity Sources in force are held: no new peer connection is accepted"
                 .to_owned()
         })?;
-    let authority = longest(&document.authorities.identity_sources, expected).ok_or_else(|| {
-        format!("no authority the Authority Plane publishes attests `{expected}`")
-    })?;
-    if authority.state != "active" || !matches!(authority.kind.as_str(), "x509" | "spiffe") {
+    let admitted = admitting(&document.claims.identity_sources, expected);
+    if admitted.is_empty() {
         return Err(format!(
-            "`{expected}` is proved by the {} `{}` source `{}` of {}, which proves nothing",
-            authority.state, authority.kind, authority.name, authority.tenant
+            "no identity the Authority Plane publishes covers `{expected}`"
         ));
     }
-    let anchors = authority
+    let mut refusals = Vec::with_capacity(admitted.len());
+    for source in admitted {
+        match prove(source, chain, expected, now) {
+            Ok(proved) => return Ok(proved),
+            Err(why) => refusals.push(why),
+        }
+    }
+    Err(refusals.join("; "))
+}
+
+/// Whether `source`, one the identity of `expected` admits, proves `chain` as `expected`.
+fn prove(
+    source: &PublishedIdentitySource,
+    chain: &[Vec<u8>],
+    expected: &Identifier,
+    now: u64,
+) -> Result<x509::Proved, String> {
+    let named = || format!("the source `{}` of {}", source.name, source.tenant);
+    if source.state != "active" || !matches!(source.kind.as_str(), "x509" | "spiffe") {
+        return Err(format!(
+            "`{expected}` is admitted through the {} `{}` source `{}` of {}, which proves nothing",
+            source.state, source.kind, source.name, source.tenant
+        ));
+    }
+    let anchors = source
         .anchors
         .iter()
         .map(|pem| x509::pem_certificates(pem))
         .collect::<Result<Vec<_>, _>>()?
         .concat();
-    if authority.kind == "spiffe" {
-        return verify_svid_peer(authority, &anchors, chain, expected, now);
+    if source.kind == "spiffe" {
+        return verify_svid_peer(source, &anchors, chain, expected, now);
     }
-    let crls = authority
+    let crls = source
         .crls
         .iter()
         .map(|crl| {
-            crl.pem.as_deref().map(x509::pem_crl).unwrap_or_else(|| {
-                Err(format!(
-                    "a CRL of the source `{}` of {} is not read yet",
-                    authority.name, authority.tenant
-                ))
-            })
+            crl.pem
+                .as_deref()
+                .map(x509::pem_crl)
+                .unwrap_or_else(|| Err(format!("a CRL of {} is not read yet", named())))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let verified = if crls.is_empty() {
-        x509::verify_server(chain, &anchors, None, now)
+    let crls = (!crls.is_empty()).then_some(crls.as_slice());
+    let verified = x509::verify_server_named(chain, &anchors, crls, now)
+        .map_err(|refused| format!("it does not chain to {}: {refused}", named()))?;
+    // Without rules, the certificate's one SAN URI is its Permguard ID; with them, the one name
+    // exactly one rule maps (An external PKI).
+    let identifier = if source.map.is_empty() {
+        match verified.uris.as_slice() {
+            [uri] => Identifier::parse(uri)
+                .map_err(|error| format!("its SAN URI is not an identifier: {error}"))?,
+            uris => {
+                return Err(format!(
+                    "{} SAN URIs and no rule of {}: it holds exactly one, its Permguard ID",
+                    uris.len(),
+                    named()
+                ));
+            }
+        }
     } else {
-        x509::verify_server_crls(chain, &anchors, &crls, now)
+        let subjects: Vec<(RuleForm, &str)> = verified
+            .uris
+            .iter()
+            .map(|uri| (RuleForm::Uri, uri.as_str()))
+            .chain(verified.dns.iter().map(|dns| (RuleForm::Dns, dns.as_str())))
+            .collect();
+        crate::rules::map(&source.map, &subjects)
+            .map(|(_, identifier)| identifier)
+            .map_err(|why| format!("{}: {why}", named()))?
     };
-    let proved = verified.map_err(|refused| {
-        format!(
-            "it does not chain to the source `{}` of {}: {refused}",
-            authority.name, authority.tenant
-        )
-    })?;
-    proves(proved, expected)
+    if identifier != *expected {
+        return Err(format!(
+            "it is proved as `{identifier}` by {}, not `{expected}`",
+            named()
+        ));
+    }
+    Ok(verified.proved(identifier))
 }
 
-/// A peer that shows an X.509-SVID, under `authority`, a SPIFFE trust domain's (`req1-iam-community.md`
-/// Who the server is: "a SPIFFE ID the authority's mapping turns into it"): its bundle fresh, the
-/// chain to one of its roots, the SPIFFE ID of its trust domain, and the one rule that maps it
-/// giving `expected`.
+/// A peer that shows an X.509-SVID, under `source`, a SPIFFE trust domain's
+/// (`req1-iam-community.md` Who the server is: "a SPIFFE ID that source's rules map to it"): its
+/// bundle fresh, the chain to one of its roots, the SPIFFE ID of its trust domain, and the one
+/// rule that maps it giving `expected`.
 fn verify_svid_peer(
-    authority: &PublishedIdentitySource,
+    source: &PublishedIdentitySource,
     roots: &[Vec<u8>],
     chain: &[Vec<u8>],
     expected: &Identifier,
     now: u64,
 ) -> Result<x509::Proved, String> {
-    let named = || format!("the source `{}` of {}", authority.name, authority.tenant);
-    if let Some(bundle) = &authority.bundle
+    let named = || format!("the source `{}` of {}", source.name, source.tenant);
+    if let Some(bundle) = &source.bundle
         && bundle.fresh_until.is_none_or(|until| now >= until)
     {
         return Err(format!(
-            "{} holds no bundle fresh enough to attest anything",
+            "{} holds no bundle fresh enough to prove anything",
             named()
         ));
     }
     let svid = x509::verify_svid_server(chain, roots, now)
         .map_err(|refused| format!("it does not chain to {}: {refused}", named()))?;
-    if Some(svid.spiffe_id.trust_domain()) != authority.trust_domain.as_deref() {
+    if Some(svid.spiffe_id.trust_domain()) != source.trust_domain.as_deref() {
         return Err(format!(
             "its SPIFFE ID `{}` is not of the trust domain of {}",
             svid.spiffe_id,
             named()
         ));
     }
-    let mapped = crate::rules::map_spiffe(&authority.map, &svid.spiffe_id)?;
+    let mapped = crate::rules::map_spiffe(&source.map, &svid.spiffe_id)?;
     if mapped != *expected {
         return Err(format!(
             "its SPIFFE ID `{}` maps to `{mapped}`, not `{expected}`",
@@ -227,27 +270,25 @@ fn verify_svid_peer(
     Ok(svid.proved(mapped))
 }
 
-/// The identifier of a space of `kind` attested by `chain`, an X.509-SVID, under `document`, the
-/// published authorities in force (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
-/// space): the one `active` authority of the SVID's trust domain whose bundle is fresh and whose
-/// roots the chain verifies under maps its SPIFFE ID, by exactly one of its rules, to an
-/// identifier of `kind` it is the longest authority of, as `/token` maps it. None, or two
-/// authorities that would, refuse it, naming no owner.
+/// The identifier of a space of `kind` proved by `chain`, an X.509-SVID, under `document`, the
+/// published Identity Sources in force (`req1-iam-community.md` Authority Plane and SPIFFE, One
+/// SVID per space): the one `active` source of the SVID's trust domain whose bundle is fresh and
+/// whose roots the chain verifies under maps its SPIFFE ID, by exactly one of its rules, to an
+/// identifier of `kind` whose identity, the longest that covers it, admits that source, as `/token`
+/// maps it. None, or two sources that would, refuse it, naming no owner.
 pub fn mapped_identifier(
     document: &PublishedDocument,
     chain: &[Vec<u8>],
     kind: permguard_core::identifier::Kind,
     now: u64,
 ) -> Result<Identifier, String> {
-    let authorities = &document.authorities.identity_sources;
+    let sources = &document.claims.identity_sources;
     let mut mapped = Vec::new();
-    let mut last = "no authority of its trust domain is published".to_owned();
-    for authority in authorities.iter().filter(|authority| {
-        authority.state == "active"
-            && authority.kind == "spiffe"
-            && authority.trust_domain.is_some()
+    let mut last = "no Identity Source of its trust domain is published".to_owned();
+    for source in sources.iter().filter(|source| {
+        source.state == "active" && source.kind == "spiffe" && source.trust_domain.is_some()
     }) {
-        if authority
+        if source
             .bundle
             .as_ref()
             .is_some_and(|bundle| bundle.fresh_until.is_none_or(|until| now >= until))
@@ -255,20 +296,20 @@ pub fn mapped_identifier(
             last = "the bundle of its trust domain is not fresh".to_owned();
             continue;
         }
-        let roots = authority
+        let roots = source
             .anchors
             .iter()
             .map(|pem| x509::pem_certificates(pem))
             .collect::<Result<Vec<_>, _>>()?
             .concat();
         let Ok(svid) = x509::verify_svid(chain, &roots, now) else {
-            last = "it chains to no root of an authority of its trust domain".to_owned();
+            last = "it chains to no root of an Identity Source of its trust domain".to_owned();
             continue;
         };
-        if Some(svid.spiffe_id.trust_domain()) != authority.trust_domain.as_deref() {
+        if Some(svid.spiffe_id.trust_domain()) != source.trust_domain.as_deref() {
             continue;
         }
-        let identifier = match crate::rules::map_spiffe(&authority.map, &svid.spiffe_id) {
+        let identifier = match crate::rules::map_spiffe(&source.map, &svid.spiffe_id) {
             Ok(identifier) => identifier,
             Err(why) => {
                 last = why;
@@ -282,11 +323,13 @@ pub fn mapped_identifier(
             );
             continue;
         }
-        let longest = longest(authorities, &identifier)
-            .is_some_and(|by| by.tenant == authority.tenant && by.name == authority.name);
-        if !longest {
+        let admits = admitting(sources, &identifier)
+            .iter()
+            .any(|by| by.tenant == source.tenant && by.name == source.name);
+        if !admits {
             last = format!(
-                "`{identifier}` is not under the longest prefix of the authority that maps it"
+                "the identity that covers `{identifier}` does not admit the Identity Source that \
+                 maps it"
             );
             continue;
         }
@@ -295,37 +338,46 @@ pub fn mapped_identifier(
     match mapped.as_slice() {
         [one] => Ok(one.clone()),
         [] => Err(last),
-        _ => Err("two authorities map its SPIFFE ID".to_owned()),
+        _ => Err("two Identity Sources map its SPIFFE ID".to_owned()),
     }
 }
 
-/// The one authority whose prefix is the longest that covers `identifier`: a prefix without a
-/// trailing `/` is one identifier, with it everything below it, segment by segment.
-fn longest<'a>(
-    authorities: &'a [PublishedIdentitySource],
+/// The sources the identity that applies to `identifier` admits: of the identities the document
+/// names beside its sources, the longest that covers it, an exact one before a prefix of the same
+/// depth, and every source published with it. A prefix without a trailing `/` is one identifier,
+/// with it everything below it, segment by segment.
+fn admitting<'a>(
+    sources: &'a [PublishedIdentitySource],
     identifier: &Identifier,
-) -> Option<&'a PublishedIdentitySource> {
-    authorities
-        .iter()
-        .filter_map(|authority| {
-            authority
-                .identities
-                .iter()
-                .filter_map(|prefix| depth_covering(prefix, identifier))
-                .max()
-                .map(|depth| (depth, authority))
+) -> Vec<&'a PublishedIdentitySource> {
+    let covering = |source: &'a PublishedIdentitySource| {
+        source.identities.iter().filter_map(move |identity| {
+            depth_covering(identity, identifier).map(|depth| (depth, identity.as_str(), source))
         })
-        .max_by_key(|(depth, _)| *depth)
-        .map(|(_, authority)| authority)
+    };
+    let Some((depth, identity)) = sources
+        .iter()
+        .flat_map(covering)
+        .map(|(depth, identity, _)| (depth, identity))
+        .max_by_key(|(depth, identity)| (*depth, !identity.ends_with('/')))
+    else {
+        return Vec::new();
+    };
+    sources
+        .iter()
+        .flat_map(covering)
+        .filter(|(at, named, _)| *at == depth && *named == identity)
+        .map(|(_, _, source)| source)
+        .collect()
 }
 
-/// How many segments `prefix` names below the partition, when it covers `identifier`.
-fn depth_covering(prefix: &str, identifier: &Identifier) -> Option<usize> {
-    if prefix.ends_with('/') {
-        let prefix = Prefix::parse(prefix).ok()?;
+/// How many segments `identity` names below the partition, when it covers `identifier`.
+fn depth_covering(identity: &str, identifier: &Identifier) -> Option<usize> {
+    if identity.ends_with('/') {
+        let prefix = Prefix::parse(identity).ok()?;
         prefix.covers(identifier).then(|| prefix.segments().len())
     } else {
-        let one = Identifier::parse(prefix).ok()?;
+        let one = Identifier::parse(identity).ok()?;
         (one == *identifier).then(|| one.path().len())
     }
 }
@@ -334,7 +386,7 @@ fn depth_covering(prefix: &str, identifier: &Identifier) -> Option<usize> {
 fn proves(proved: x509::Proved, expected: &Identifier) -> Result<x509::Proved, String> {
     if proved.identifier != *expected {
         return Err(format!(
-            "it is attested as `{}`, not `{expected}`",
+            "it is proved as `{}`, not `{expected}`",
             proved.identifier
         ));
     }
@@ -362,10 +414,10 @@ mod tests {
         permguard_core::time::unix_now()
     }
 
-    fn authority(id: &str, state: &str, ca: &Ca, prefixes: &[&str]) -> PublishedIdentitySource {
+    fn source(name: &str, state: &str, ca: &Ca, identities: &[&str]) -> PublishedIdentitySource {
         PublishedIdentitySource {
             tenant: "administration".to_owned(),
-            name: id.to_owned(),
+            name: name.to_owned(),
             kind: "x509".to_owned(),
             state: state.to_owned(),
             anchors: vec![ca.pem()],
@@ -373,13 +425,16 @@ mod tests {
             trust_domain: None,
             bundle: None,
             map: Vec::new(),
-            identities: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+            identities: identities
+                .iter()
+                .map(|identity| (*identity).to_owned())
+                .collect(),
         }
     }
 
-    fn document(authorities: Vec<PublishedIdentitySource>, issued_at: u64) -> PublishedDocument {
+    fn document(sources: Vec<PublishedIdentitySource>, issued_at: u64) -> PublishedDocument {
         PublishedDocument {
-            authorities: published::document(&id(AUTHORITY_PLANE), 1, issued_at, authorities)
+            claims: published::document(&id(AUTHORITY_PLANE), 1, issued_at, sources)
                 .expect("a document"),
             token: String::new(),
         }
@@ -423,16 +478,16 @@ mod tests {
         );
     }
 
-    /// A peer is checked under the authority whose prefix is the longest that covers the
-    /// identifier expected, never a shorter one: a disabled authority refuses what its prefixes
-    /// cover, and a CA trusted for one prefix vouches for no server outside it.
+    /// A peer is checked under the sources of the identity that is the longest to cover the
+    /// identifier expected, never a shorter one's: a disabled source refuses what only it proves,
+    /// and a CA admitted by one prefix vouches for no server outside it.
     #[test]
-    fn a_peer_is_proved_by_the_longest_authority_only() {
+    fn a_peer_is_proved_by_the_sources_of_the_longest_identity_only() {
         let region = Ca::new("acme region CA", None);
         let carve = Ca::new("billing CA", None);
         let (billing, _) = region.attest_server(CONTROL_PLANE, &["cp.billing.acme.internal"]);
         let held = document(
-            vec![authority(
+            vec![source(
                 "acme-ca",
                 "active",
                 &region,
@@ -446,16 +501,16 @@ mod tests {
             &id(CONTROL_PLANE),
             now(),
         )
-        .expect("attested by the region's authority");
+        .expect("proved by the region's source");
         let carved = document(
             vec![
-                authority(
+                source(
                     "acme-ca",
                     "active",
                     &region,
                     &["permguard://acme.com/global/eu-west-1/"],
                 ),
-                authority("billing-ca", "disabled", &carve, &[CONTROL_PLANE]),
+                source("billing-ca", "disabled", &carve, &[CONTROL_PLANE]),
             ],
             now(),
         );
@@ -465,10 +520,10 @@ mod tests {
             &id(CONTROL_PLANE),
             now(),
         )
-        .expect_err("the longest authority is disabled");
+        .expect_err("the longest identity's one source is disabled");
         assert!(refused.contains("billing-ca"), "{refused}");
         let elsewhere = document(
-            vec![authority(
+            vec![source(
                 "acme-ca",
                 "active",
                 &region,
@@ -495,15 +550,15 @@ mod tests {
     }
 
     /// `req1-iam-community.md` Who the server is: no new peer connection is accepted under a
-    /// document past its `expires_at`, nor with none held; a certificate its authority's CRL
-    /// revokes is refused.
+    /// document past its `expires_at`, nor with none held; a certificate its source's CRL revokes
+    /// is refused.
     #[test]
     fn no_peer_is_accepted_past_the_document_s_expiry_or_once_revoked() {
         let region = Ca::new("acme region CA", None);
         let (billing, _) = region.attest_server(CONTROL_PLANE, &[]);
         let prefixes = ["permguard://acme.com/global/eu-west-1/"];
         let stale = document(
-            vec![authority("acme-ca", "active", &region, &prefixes)],
+            vec![source("acme-ca", "active", &region, &prefixes)],
             now() - 3_700,
         );
         let refused = verify_peer(
@@ -523,7 +578,7 @@ mod tests {
             )
             .is_err()
         );
-        let mut revoking = authority("acme-ca", "active", &region, &prefixes);
+        let mut revoking = source("acme-ca", "active", &region, &prefixes);
         revoking.crls = vec![PublishedCrl {
             url: None,
             pem: Some(region.crl_pem(&[&billing])),
@@ -537,7 +592,7 @@ mod tests {
     }
 
     /// `req1-iam-community.md` Who the server is: a peer that shows an X.509-SVID is proved by its
-    /// SPIFFE ID, which the authority's mapping turns into the identifier expected, under the
+    /// SPIFFE ID, which the source's rules map to the identifier expected, under the
     /// bundle the document holds while it is fresh; an SVID of another trust domain, one mapped
     /// elsewhere, and a bundle past `bundle.max_age` are refused.
     #[test]
@@ -560,7 +615,7 @@ mod tests {
                 subject: None,
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],
-            ..authority("acme-spire", "active", &spire, &[CONTROL_PLANE])
+            ..source("acme-spire", "active", &spire, &[CONTROL_PLANE])
         };
         let held = document(vec![spiffe(now() + 3_600)], now());
         let proved = verify_peer(
@@ -595,17 +650,17 @@ mod tests {
         );
     }
 
-    /// SEC-030, Authority Plane and SPIFFE (One SVID per space): a space attested by an X.509-SVID
-    /// takes the identifier its longest authority's rules give its SPIFFE ID, as `/token` maps it;
-    /// an identifier of another kind, one outside the authority's prefixes, and a bundle past its
-    /// max_age are refused.
+    /// SEC-030, Authority Plane and SPIFFE (One SVID per space): a space proved by an X.509-SVID
+    /// takes the identifier its source's rules give its SPIFFE ID when the identity that covers it
+    /// admits that source, as `/token` maps it; an identifier of another kind, one no identity
+    /// admitting the source covers, and a bundle past its max_age are refused.
     #[test]
-    fn sec_030_an_svid_space_takes_the_identifier_its_longest_authority_maps() {
+    fn sec_030_an_svid_space_takes_the_identifier_its_source_maps() {
         use permguard_core::identifier::Kind;
         let spire = Ca::new("acme SPIRE", None);
         let (svid, _) =
             spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
-        let spiffe = |id: &str, prefixes: &[&str], fresh_until: u64| PublishedIdentitySource {
+        let spiffe = |name: &str, identities: &[&str], fresh_until: u64| PublishedIdentitySource {
             kind: "spiffe".to_owned(),
             trust_domain: Some("acme.com".to_owned()),
             bundle: Some(PublishedBundle {
@@ -620,7 +675,7 @@ mod tests {
                 subject: None,
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],
-            ..authority(id, "active", &spire, prefixes)
+            ..source(name, "active", &spire, identities)
         };
         let held = document(
             vec![spiffe("acme-spire", &[CONTROL_PLANE], now() + 3_600)],
@@ -636,6 +691,34 @@ mod tests {
                 .expect_err("another kind")
                 .contains("not an identifier of a data-plane space")
         );
+        // The infrastructure's prefix identity admits the CA and the trust domain alike (D29).
+        let planes = "permguard://acme.com/global/eu-west-1/control-plane/";
+        let ca = Ca::new("acme CA", None);
+        let both = document(
+            vec![
+                source("acme-ca", "active", &ca, &[planes]),
+                spiffe("acme-spire", &[planes], now() + 3_600),
+            ],
+            now(),
+        );
+        assert_eq!(
+            mapped_identifier(&both, chain, Kind::ControlPlane, now()).expect("mapped"),
+            id(CONTROL_PLANE)
+        );
+        // A longer identity that admits only the CA leaves the SVID unproved, never mapped by the
+        // shorter identity's trust domain in its place.
+        let carved = document(
+            vec![
+                source("acme-ca", "active", &ca, &[planes, CONTROL_PLANE]),
+                spiffe("acme-spire", &[planes], now() + 3_600),
+            ],
+            now(),
+        );
+        assert!(
+            mapped_identifier(&carved, chain, Kind::ControlPlane, now())
+                .expect_err("the longest identity does not admit the trust domain")
+                .contains("does not admit")
+        );
         let outside = document(
             vec![spiffe(
                 "acme-spire",
@@ -646,8 +729,8 @@ mod tests {
         );
         assert!(
             mapped_identifier(&outside, chain, Kind::ControlPlane, now())
-                .expect_err("outside its prefixes")
-                .contains("longest prefix")
+                .expect_err("no identity admitting it covers the identifier")
+                .contains("does not admit")
         );
         let stale = document(
             vec![spiffe("acme-spire", &[CONTROL_PLANE], now() - 1)],
@@ -657,6 +740,96 @@ mod tests {
             mapped_identifier(&stale, chain, Kind::ControlPlane, now())
                 .expect_err("a bundle past its max_age")
                 .contains("fresh")
+        );
+    }
+
+    /// D29, Who the server is: a prefix identity of the infrastructure admits more than one
+    /// source, so a peer under it is proved by a certificate of the CA or by an SVID of the trust
+    /// domain alike; a source the identity does not admit proves nothing for it, even one that
+    /// would chain the certificate.
+    #[test]
+    fn a_peer_is_proved_by_any_source_its_identity_admits() {
+        let planes = "permguard://acme.com/global/eu-west-1/control-plane/";
+        let ca = Ca::new("acme CA", None);
+        let spire = Ca::new("acme SPIRE", None);
+        let stranger = Ca::new("another CA", None);
+        let spiffe = PublishedIdentitySource {
+            kind: "spiffe".to_owned(),
+            trust_domain: Some("acme.com".to_owned()),
+            map: vec![MapRule {
+                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                uri: None,
+                dns: None,
+                subject: None,
+                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+            }],
+            ..source("acme-spire", "active", &spire, &[planes])
+        };
+        let held = document(
+            vec![
+                source("acme-ca", "active", &ca, &[planes]),
+                spiffe,
+                source("other-ca", "active", &stranger, &[]),
+            ],
+            now(),
+        );
+        let (certificate, _) = ca.attest_server(CONTROL_PLANE, &[]);
+        let (svid, _) =
+            spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &[]);
+        for (shown, chain) in [("a certificate", certificate), ("an SVID", svid)] {
+            let proved = verify_peer(Some(&held), &[chain], &id(CONTROL_PLANE), now())
+                .unwrap_or_else(|why| panic!("{shown}: {why}"));
+            assert_eq!(proved.identifier, id(CONTROL_PLANE), "{shown}");
+        }
+        let (foreign, _) = stranger.attest_server(CONTROL_PLANE, &[]);
+        let refused = verify_peer(Some(&held), &[foreign], &id(CONTROL_PLANE), now())
+            .expect_err("a source the identity does not admit");
+        assert!(refused.contains("acme-ca"), "{refused}");
+        assert!(!refused.contains("other-ca"), "{refused}");
+    }
+
+    /// An external PKI (A DNS rule), Who the server is: an `x509` source with rules proves a peer
+    /// by the one name a rule maps, a DNS name here, to the identifier expected; a name mapped to
+    /// another identifier, and one no rule maps, are refused.
+    #[test]
+    fn a_peer_of_an_external_pki_is_proved_by_the_name_its_rules_map() {
+        let pki = Ca::new("corp PKI", None);
+        let corp = PublishedIdentitySource {
+            map: vec![MapRule {
+                spiffe: None,
+                uri: None,
+                dns: Some("{name}.cp.acme.internal".to_owned()),
+                subject: None,
+                permguard: "permguard://acme.com/global/eu-west-1/control-plane/{name}".to_owned(),
+            }],
+            ..source(
+                "corp-pki",
+                "active",
+                &pki,
+                &["permguard://acme.com/global/eu-west-1/control-plane/"],
+            )
+        };
+        let held = document(vec![corp], now());
+        let (billing, _) = pki.attest_server_dns(&["billing.cp.acme.internal"]);
+        let proved = verify_peer(
+            Some(&held),
+            std::slice::from_ref(&billing),
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect("its DNS name maps to the identifier expected");
+        assert_eq!(proved.identifier, id(CONTROL_PLANE));
+        let (payments, _) = pki.attest_server_dns(&["payments.cp.acme.internal"]);
+        assert!(
+            verify_peer(Some(&held), &[payments], &id(CONTROL_PLANE), now())
+                .expect_err("mapped to another identifier")
+                .contains("control-plane/payments"),
+        );
+        let (unmapped, _) = pki.attest_server_dns(&["billing.elsewhere.example"]);
+        assert!(
+            verify_peer(Some(&held), &[unmapped], &id(CONTROL_PLANE), now())
+                .expect_err("no rule maps it")
+                .contains("no rule maps"),
         );
     }
 }

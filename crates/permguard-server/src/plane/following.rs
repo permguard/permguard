@@ -9,7 +9,7 @@
 //! | Rule        | Here                                                                         |
 //! | ----------- | ---------------------------------------------------------------------------- |
 //! | where       | `control.url`, the Control Plane's Peer API                                   |
-//! | who         | `control.identifier`, proved by the server's credential under the authorities the Authority Plane publishes, before anything is sent ([`UnderPublished`]) |
+//! | who         | `control.identifier`, proved by the server's credential under the Identity Sources the Authority Plane publishes, before anything is sent ([`UnderPublished`]) |
 //! | with what   | the Host's own token, and the space's, each from its credential, toward that Control Plane alone (D-236) |
 
 use std::sync::Arc;
@@ -46,7 +46,7 @@ fn following(
         .ok_or("the Data Plane has no space of its own")?;
     let trust = context
         .extension::<AuthorityTrust>()
-        .ok_or("the Host holds no published authorities")?;
+        .ok_or("the Host holds no published Identity Sources")?;
     let registrants = Arc::new(Registrants::made(&Parts::of(context))?);
     let coordinator = PeerCoordinator::new(
         control.identifier.clone(),

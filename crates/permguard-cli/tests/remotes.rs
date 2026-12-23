@@ -135,7 +135,7 @@ fn recorded(router: Router, by: &'static str, log: Log) -> Router {
 /// every request it receives recorded in `log`.
 fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
     let authority = Arc::new(TestAuthority::new());
-    let published = authority.authorities(
+    let published = authority.identity_sources(
         1,
         permguard_core::time::unix_now(),
         vec![PublishedIdentitySource {

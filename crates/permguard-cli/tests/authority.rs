@@ -1790,7 +1790,7 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
     std::fs::write(
         &authority,
         format!(
-            "id: localhost-ca\nformat: x509\nanchor: {{ file: {} }}\nprefixes:\n  - {AUTHORITY_PLANE}/tenants/administration/identity/\n",
+            "name: localhost-ca\nkind: x509\nanchor: {{ file: {} }}\n",
             ca.display()
         ),
     )
@@ -2002,7 +2002,7 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
     // Once, as the administrator: the Authority Plane trusts acme-ca for its operators, the
     // administrator's token asked and sent by the client library, as a Host's would be.
     {
-        use permguard_client::authority::{Anchor, AuthorityTerms, TrustedAuthority};
+        use permguard_client::authority::{IdentitySource, SourceTerms};
         use permguard_client::narrate::Silent;
         use permguard_client::tls::{Credential, TlsOptions};
         let endpoint = format!("https://localhost:{}", address.port());
@@ -2011,7 +2011,12 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
             ..TlsOptions::default()
         };
         let token = admin_token(&endpoint, &ca, &dir);
-        permguard_client::authority::client(
+        let mut settings = serde_json::Map::new();
+        settings.insert(
+            "anchor".to_owned(),
+            serde_json::json!({ "pem": std::fs::read_to_string(&acme).expect("the CA reads") }),
+        );
+        permguard_client::authority::management(
             &endpoint,
             &TlsOptions {
                 token: Some(Credential::new(token.into_bytes())),
@@ -2019,28 +2024,19 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
             },
             Box::new(Silent),
         )
-        .expect("the Authority Plane's client")
-        .set_authority(
+        .expect("the Authority Plane's management")
+        .create_identity_source(
             "",
-            &TrustedAuthority {
-                id: "acme-ca".to_owned(),
-                owner: None,
+            "administration",
+            &IdentitySource {
+                name: "acme-ca".to_owned(),
+                kind: "x509".to_owned(),
                 state: None,
-                format: "x509".to_owned(),
-                anchor: Some(Anchor {
-                    pem: std::fs::read_to_string(&acme).expect("the CA reads"),
-                }),
-                crl: None,
-                prefixes: vec![format!(
-                    "{AUTHORITY_PLANE}/tenants/administration/identity/"
-                )],
-                trust_domain: None,
-                bundle: None,
-                map: Vec::new(),
+                settings,
             },
-            &AuthorityTerms::default(),
+            &SourceTerms::default(),
         )
-        .unwrap_or_else(|failure| panic!("acme-ca is trusted: {}", failure.detail));
+        .unwrap_or_else(|failure| panic!("acme-ca is registered: {}", failure.detail));
     }
 
     let thumbprint = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -2104,12 +2100,12 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `req1-iam-community.md` CLI (`authority whoami`: "from its own entry, the roles that give
-/// them"): an entry that cannot be read fails the command, with why, its status the Authority
-/// Plane's absence; nothing is printed as if the answer were whole. The Platform Plane answers,
-/// naming an Authority Plane that does not.
+/// `req1-iam-community.md` CLI (`authority whoami`: the permissions read from the caller's own
+/// identity): an identity that cannot be read fails the command, with why, its status the
+/// Authority Plane's absence; nothing is printed as if the answer were whole. The Platform Plane
+/// answers, naming an Authority Plane that does not.
 #[test]
-fn whoami_fails_when_its_own_entry_cannot_be_read() {
+fn whoami_fails_when_its_own_identity_cannot_be_read() {
     use base64::Engine as _;
     let dir = scratch("whoami-unread");
     let encode = |value: serde_json::Value| {
@@ -2176,7 +2172,7 @@ fn whoami_fails_when_its_own_entry_cannot_be_read() {
         failure["message"]
             .as_str()
             .unwrap_or_default()
-            .contains(&format!("the roles of {subject}")),
+            .contains(&format!("the permissions of {subject}")),
         "{failure}"
     );
 }
@@ -2209,18 +2205,14 @@ fn admin_token(endpoint: &str, ca: &str, dir: &Path) -> String {
     .access_token
 }
 
-/// An authority file of the format `attestations set --file` reads, `x509`, its anchor `anchor`
-/// next to it: written as `<id>.yml` under `dir`.
-fn authority_yaml(dir: &Path, id: &str, anchor: &Path, prefixes: &[&str]) -> PathBuf {
-    let prefixes: String = prefixes
-        .iter()
-        .map(|prefix| format!("  - {prefix}\n"))
-        .collect();
-    let file = dir.join(format!("{id}.yml"));
+/// An `x509` Identity Source file, as `identity-sources create --file` reads it: its name and its
+/// anchor `anchor`, a file the CLI reads.
+fn authority_yaml(dir: &Path, name: &str, anchor: &Path) -> PathBuf {
+    let file = dir.join(format!("{name}.yml"));
     std::fs::write(
         &file,
         format!(
-            "id: {id}\nformat: x509\nanchor: {{ file: {} }}\nprefixes:\n{prefixes}",
+            "name: {name}\nkind: x509\nanchor: {{ file: {} }}\n",
             anchor.display()
         ),
     )
@@ -2239,7 +2231,7 @@ fn authority_yaml(dir: &Path, id: &str, anchor: &Path, prefixes: &[&str]) -> Pat
 #[test]
 #[ignore = "WP-07: the CLI's and the client's source commands speak the Identity Sources' routes and bodies of WP-03"]
 fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_transports() {
-    use permguard_client::authority::{AuthorityTerms, TrustedAuthority};
+    use permguard_client::authority::{ApplyTerms, IdentitySource, SourceTerms};
     use permguard_host::x509::testing::Ca;
     let dir = scratch("attestations");
     let (ca, certificate, key) = pki(&dir);
@@ -2248,7 +2240,6 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let (acme, _, _, _) = acme_ca(&dir);
     let operators = format!("{AUTHORITY_PLANE}/tenants/administration/identity/");
-    let administration = format!("{AUTHORITY_PLANE}/tenants/administration/");
     let endpoint = format!("https://localhost:{}", address.port());
     let run = |args: &[&str]| {
         let mut full = vec![
@@ -2288,12 +2279,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
         "attestations",
         "set",
         "--file",
-        &path(&authority_yaml(
-            &dir,
-            "acme-root",
-            &root_pem,
-            &[&administration],
-        )),
+        &path(&authority_yaml(&dir, "acme-root", &root_pem)),
     ]);
     assert_eq!(set["answer"]["state"], "committed", "{set}");
     let set = ok(&[
@@ -2301,7 +2287,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
         "attestations",
         "set",
         "--file",
-        &path(&authority_yaml(&dir, "acme-ca", &acme, &[&operators])),
+        &path(&authority_yaml(&dir, "acme-ca", &acme)),
     ]);
     assert_eq!(set["authority"]["state"], "active", "{set}");
     let revision = set["answer"]["revision"].as_u64().expect("a revision");
@@ -2353,12 +2339,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
             "attestations",
             "set",
             "--file",
-            &path(&authority_yaml(
-                &dir,
-                "corporate-ca",
-                &root_pem,
-                &[&format!("{AUTHORITY_PLANE_ROOT}/data-plane/")],
-            )),
+            &path(&authority_yaml(&dir, "corporate-ca", &root_pem)),
             "--tenant",
             "application",
         ],
@@ -2436,9 +2417,9 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
         "apply never brings it back",
     );
 
-    // Over gRPC, through the client library: the same routes, the same answers.
+    // Over gRPC, through the client library: the same calls, the same answers.
     let token = admin_token(&endpoint, &ca, &dir);
-    let grpc = permguard_client::authority::client(
+    let grpc = permguard_client::authority::management(
         &format!("grpcs://localhost:{}", address.port()),
         &permguard_client::tls::TlsOptions {
             ca_file: Some(PathBuf::from(&ca)),
@@ -2448,109 +2429,116 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
         Box::new(permguard_client::narrate::Silent),
     )
     .expect("the Authority Plane over gRPC");
-    let listed = grpc.authorities(None, None).expect("listed over gRPC");
+    let listed = grpc
+        .identity_sources("administration", None)
+        .expect("listed over gRPC");
     let states: Vec<(&str, Option<&str>)> = listed
-        .authorities
+        .identity_sources
         .iter()
-        .map(|authority| (authority.id.as_str(), authority.state.as_deref()))
+        .map(|source| {
+            (
+                source.identity_source.name.as_str(),
+                source.identity_source.state.as_deref(),
+            )
+        })
         .collect();
     assert!(states.contains(&("acme-ca", Some("retired"))), "{states:?}");
     assert!(
         states.contains(&("acme-root", Some("active"))),
         "{states:?}"
     );
-    let narrow = TrustedAuthority {
-        id: "acme-grpc".to_owned(),
-        owner: None,
+    let mut settings = serde_json::Map::new();
+    settings.insert(
+        "anchor".to_owned(),
+        serde_json::json!({ "pem": Ca::new("acme grpc", None).pem() }),
+    );
+    let narrow = IdentitySource {
+        name: "acme-grpc".to_owned(),
+        kind: "x509".to_owned(),
         state: None,
-        format: "x509".to_owned(),
-        anchor: Some(permguard_client::authority::Anchor {
-            pem: Ca::new("acme grpc", None).pem(),
-        }),
-        crl: None,
-        prefixes: vec![format!("{operators}grpc-")],
-        trust_domain: None,
-        bundle: None,
-        map: Vec::new(),
+        settings,
     };
     let set = grpc
-        .set_authority("grpc-set-1", &narrow, &AuthorityTerms::default())
-        .expect("set over gRPC");
+        .create_identity_source(
+            "grpc-set-1",
+            "administration",
+            &narrow,
+            &SourceTerms::default(),
+        )
+        .expect("created over gRPC");
     assert_eq!(set.answer.state, "committed");
-    let got = grpc.authority("acme-grpc", None).expect("got over gRPC");
-    assert_eq!(got.authority.prefixes, narrow.prefixes);
+    let got = grpc
+        .identity_source("administration", "acme-grpc")
+        .expect("got over gRPC");
+    assert_eq!(
+        got.identity_source.settings["anchor"],
+        narrow.settings["anchor"]
+    );
     let disabled = grpc
-        .set_authority_state(
+        .set_identity_source_enabled(
             "grpc-disable-1",
+            "administration",
             "acme-grpc",
             false,
-            &AuthorityTerms::default(),
+            &SourceTerms::default(),
         )
         .expect("disabled over gRPC");
-    assert_eq!(disabled.authority.state.as_deref(), Some("disabled"));
+    assert_eq!(disabled.identity_source.state.as_deref(), Some("disabled"));
     let stale = grpc
-        .set_authority_state(
+        .set_identity_source_enabled(
             "grpc-enable-1",
+            "administration",
             "acme-grpc",
             true,
-            &AuthorityTerms {
+            &SourceTerms {
                 expected_revision: Some(got.revision),
-                ..AuthorityTerms::default()
+                ..SourceTerms::default()
             },
         )
         .expect_err("a revision moved on");
     assert_eq!(stale.reason, "revision_conflict", "{}", stale.detail);
-    let widening = grpc
-        .retire_authority(
-            "grpc-retire-1",
-            "acme-grpc",
-            true,
-            &AuthorityTerms::default(),
-        )
-        .expect_err("its prefix passes to the shorter one");
-    assert_eq!(widening.reason, "trust_widening", "{}", widening.detail);
     let forbidden = grpc
-        .set_authority(
+        .create_identity_source(
             "grpc-set-2",
-            &TrustedAuthority {
-                id: "corporate-ca".to_owned(),
-                prefixes: vec![format!("{AUTHORITY_PLANE_ROOT}/host/")],
+            "application",
+            &IdentitySource {
+                name: "corporate-ca".to_owned(),
                 ..narrow.clone()
             },
-            &AuthorityTerms {
-                tenant: Some("application".to_owned()),
-                ..AuthorityTerms::default()
-            },
+            &SourceTerms::default(),
         )
-        .expect_err("outside its tenant");
-    assert_eq!(
-        forbidden.reason, "identity_source_forbidden",
+        .expect_err("the same CA in another tenant names no identifier of it");
+    assert!(
+        matches!(
+            forbidden.reason.as_str(),
+            "identity_source_forbidden" | "forbidden"
+        ),
         "{}",
         forbidden.detail
     );
-    let document = grpc.export_authorities(None).expect("exported over gRPC");
-    assert_eq!(document.owner, "platform");
+    let document = grpc
+        .export_identity_sources("administration")
+        .expect("exported over gRPC");
+    assert_eq!(document.tenant, "administration");
     let mut pruned = document.clone();
     pruned
-        .authorities
-        .retain(|authority| authority.id != "acme-grpc");
+        .identity_sources
+        .retain(|source| source.name != "acme-grpc");
     let applied = grpc
-        .apply_authorities(
+        .apply_identity_sources(
             "grpc-apply-1",
             &pruned,
-            &AuthorityTerms {
-                allow_widen: true,
-                ..AuthorityTerms::default()
+            &ApplyTerms {
+                prune: true,
+                ..ApplyTerms::default()
             },
-            true,
-            false,
         )
         .expect("applied over gRPC");
     assert!(
         applied
             .changes
             .iter()
-            .any(|change| change.id == "acme-grpc" && change.action == "retired"),
+            .any(|change| change.name == "acme-grpc" && change.action == "retired"),
         "{applied:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -2641,14 +2629,7 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
     );
 
     // The change, planned and refused, naming its plan.
-    let file = authority_yaml(
-        &dir,
-        "acme-ca",
-        &acme,
-        &[&format!(
-            "{AUTHORITY_PLANE}/tenants/administration/identity/"
-        )],
-    );
+    let file = authority_yaml(&dir, "acme-ca", &acme);
     let file = file.to_str().expect("a UTF-8 path");
     let planned = run(
         &admin_access_key,
@@ -3046,12 +3027,11 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
     );
     let token = issued.access_token;
     let jti = jti_of(&token);
-    let admin = format!("{AUTHORITY_PLANE}/tenants/administration/workload/admin");
     for url in [
         endpoint.clone(),
         format!("grpcs://localhost:{}", address.port()),
     ] {
-        let authority = permguard_client::authority::client(
+        let authority = permguard_client::authority::management(
             &url,
             &TlsOptions {
                 ca_file: Some(PathBuf::from(&ca)),
@@ -3060,38 +3040,68 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
             },
             Box::new(Silent),
         )
-        .expect("the Authority Plane's client");
+        .expect("the Authority Plane's management");
+        let mine = permguard_client::authority::IdentityFilter {
+            identifier: Some(reader.clone()),
+            source: None,
+        };
+        let listed = authority
+            .identities("application", &mine, None)
+            .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
+        let name = listed
+            .tenants
+            .iter()
+            .flat_map(|tenant| &tenant.identities)
+            .find(|identity| identity.longest_match)
+            .map(|identity| identity.name.clone())
+            .unwrap_or_else(|| panic!("{url}: its own identity applies"));
         let own = authority
-            .explain_right(&reader, AUTHORITY_PLANE)
-            .unwrap_or_else(|failure| panic!("{url}: its own entry: {failure:?}"));
-        assert_eq!(own.entry, reader, "{url}");
-        assert!(own.destination.is_empty() && own.scopes.is_empty(), "{url}");
+            .explain_identity("application", &name, AUTHORITY_PLANE)
+            .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
+        assert_eq!(own.identifier, reader, "{url}");
+        assert!(
+            own.destination.is_empty() && own.permissions.is_empty(),
+            "{url}"
+        );
         let there = authority
-            .explain_right(&reader, DATA_PLANE)
-            .unwrap_or_else(|failure| panic!("{url}: its own entry: {failure:?}"));
+            .explain_identity("application", &name, DATA_PLANE)
+            .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
         assert_eq!(there.destination, dataplanes, "{url}");
-        assert_eq!(there.scopes, vec![scope.to_owned()], "{url}");
+        assert_eq!(there.permissions, vec![scope.to_owned()], "{url}");
         authority
-            .rights_entry(&reader)
-            .unwrap_or_else(|failure| panic!("{url}: its own entry by key: {failure:?}"));
+            .identity("application", &name)
+            .unwrap_or_else(|failure| panic!("{url}: its own identity by name: {failure:?}"));
         let refusals = [
-            ("another's entry", authority.rights_entry(&admin).map(drop)),
+            (
+                "another's identity",
+                authority.identity("administration", "admin").map(drop),
+            ),
             (
                 "another's explanation",
-                authority.explain_right(&admin, AUTHORITY_PLANE).map(drop),
+                authority
+                    .explain_identity("administration", "admin", AUTHORITY_PLANE)
+                    .map(drop),
             ),
-            ("the table", authority.rights(None, None).map(drop)),
-            ("the export", authority.export_rights().map(drop)),
-            ("the roles", authority.roles(None).map(drop)),
-            ("a role", authority.role("evaluator").map(drop)),
             (
-                "the accounts",
-                authority.service_accounts(None, None).map(drop),
+                "the identities",
+                authority
+                    .identities(
+                        "administration",
+                        &permguard_client::authority::IdentityFilter::default(),
+                        None,
+                    )
+                    .map(drop),
             ),
-            ("the tokens", authority.tokens(None, None, None).map(drop)),
             (
-                "the authorities",
-                authority.authorities(None, None).map(drop),
+                "the export",
+                authority.export_identities("application").map(drop),
+            ),
+            ("the catalogue", authority.permissions(None).map(drop)),
+            ("a permission", authority.permission("evaluator").map(drop)),
+            ("the tokens", authority.tokens(None, None).map(drop)),
+            (
+                "the Identity Sources",
+                authority.identity_sources("administration", None).map(drop),
             ),
             (
                 "its own token's revocation",

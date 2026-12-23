@@ -34,6 +34,8 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# The published Identity Sources a test's Host holds, as the Authority Plane writes them.
+permguard-authority-contract.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 # The collaborators a build hands a composition, in memory.
 permguard-std = { workspace = true, features = ["audit", "keys", "storage"] }

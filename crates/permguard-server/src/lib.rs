@@ -39,7 +39,7 @@ pub mod plane;
 pub mod prestop;
 #[cfg(feature = "signals")]
 pub mod signal;
-/// A space's X.509-SVID and the published authorities that name it, read by the client library.
+/// A space's X.509-SVID and the published Identity Sources that name it, read by the client library.
 #[cfg(feature = "authority-refresh")]
 pub mod svid;
 

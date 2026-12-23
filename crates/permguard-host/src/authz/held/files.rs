@@ -7,7 +7,7 @@
 //! host/authority/
 //! ├── keys.json        the Authority Plane's Host identity trusted, and the last good key sets
 //! │                    bound to it, with the issuer they were taken for and the published
-//! │                    authorities held under them
+//! │                    Identity Sources held under them
 //! └── lists/           every status list held, a signed statuslist+jwt each
 //! ```
 //!

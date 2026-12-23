@@ -1,21 +1,28 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Authority Plane, as a client sees it (`req1-iam-community.md` Authority Plane): the service
-//! accounts of each tenant, the tokens it issued, the trusted authorities,
-//! and the token endpoint; one facade over REST and gRPC, the scheme of one URL deciding which
-//! (`https` or `grpcs`, `http` or `grpc` on a loopback).
+//! The Authority Plane, as a client sees it (`req1-iam-community.md` The contract of an Authority
+//! Plane, Manage identities and permissions, Register the CA as an Identity Source): its two
+//! levels, each a facade over REST and gRPC, the scheme of one URL deciding which (`https` or
+//! `grpcs`, `http` or `grpc` on a loopback).
 //!
-//! The answers are the same views whichever transport carried them, and a refusal the same
-//! `{class, code, message}`. Permguard keeps no secret of any identity: a token is asked with the
-//! credential the TLS options present.
+//! | Level      | Facade         | Calls                                                                     |
+//! | ---------- | -------------- | ------------------------------------------------------------------------- |
+//! | runtime    | [`Authority`]  | the OAuth metadata, `/keys`, `/token`                                     |
+//! | management | [`Management`] | identities with their permissions and tokens, Identity Sources, the permission catalogue, the tokens issued, the plans |
+//!
+//! Every resource of the management level is under its tenant, `/authority/v1/tenants/{tenant}/…`,
+//! named by its name within it; an identifier, which holds `://` and `/`, goes in the query or the
+//! body, never in the path; every action is a `:verb` method. The answers are the same views
+//! whichever transport carried them, and a refusal the same `{class, code, message}`. Permguard
+//! keeps no secret of any identity: a token is asked with the credential the TLS options present,
+//! and no answer carries a credential.
 
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
 use permguard_authority_contract::claims::AuthorizationDetail;
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
-use permguard_authority_contract::published::MapRule;
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, JWT_BEARER, TokenAnswer};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -33,19 +40,469 @@ use crate::tls::TlsOptions;
 /// The token endpoint's path.
 pub const TOKEN_PATH: &str = "/authority/v1/token";
 
-/// One service account, of one tenant.
+/// The tenant a list names to list every tenant the caller manages: never a tenant's name.
+pub const EVERY_TENANT: &str = "-";
+
+/// What a token is asked with: the credential the TLS options present, `client_id` the identifier
+/// it proves, or an SVID's SPIFFE ID (RFC 8705); or a JWT of an `oidc` source as a client
+/// assertion, with the DPoP proof the TLS options' authorizer sends (RFC 7523, `private_key_jwt`).
+#[derive(Clone, Default)]
+pub struct TokenAsk {
+    /// The identifier the certificate proves, or the SVID's SPIFFE ID.
+    pub client_id: String,
+    /// Operations, space separated, narrowing what the identity's permissions give.
+    pub scope: Option<String>,
+    pub lifetime: Option<u64>,
+    /// The destination's identifier (RFC 8707); the Authority Plane when `None`.
+    pub resource: Option<String>,
+    /// Elements of the scope type, as JSON (RFC 9396), narrowing what the permissions give.
+    pub authorization_details: Option<String>,
+    /// A JWT of an `oidc` source, sent as `client_assertion`; empty for any other credential.
+    pub client_assertion: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for TokenAsk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenAsk")
+            .field("client_id", &self.client_id)
+            .field("scope", &self.scope)
+            .field("lifetime", &self.lifetime)
+            .field("resource", &self.resource)
+            .field("assertion", &!self.client_assertion.is_empty())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What every change of a management API answers (Management APIs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServiceAccount {
+pub struct ManagementAnswer {
+    pub operation_id: String,
+    /// `committed`, or `dry_run`.
+    pub state: String,
+    pub revision: u64,
+    pub tokens_revoked: u64,
+    pub propagation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounded_at: Option<String>,
+    pub witnessed: bool,
+}
+
+// ---- Identity Sources -------------------------------------------------------------------------
+
+/// One Identity Source as the API carries it: its `name`, its `kind`, its `state`, and the members
+/// of its kind's settings, certificates whole, as the kind's schema in discovery describes them,
+/// so a kind this client does not know is carried unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySource {
+    pub name: String,
+    /// `x509`, `spiffe`, `oidc`, or a kind the Authority Plane's discovery declares.
+    pub kind: String,
+    /// `active`, `disabled` or `retired`: answered, and read by `apply`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(flatten)]
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One Identity Source listed, with its tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantIdentitySource {
+    pub tenant: String,
+    #[serde(flatten)]
+    pub identity_source: IdentitySource,
+}
+
+/// One page of a tenant's Identity Sources, with its revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourceList {
+    pub identity_sources: Vec<TenantIdentitySource>,
+    pub revision: u64,
+    /// Empty on the last page.
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+/// One Identity Source, with its tenant's revision, and an `oidc` source's JWKS in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourceGot {
+    pub identity_source: IdentitySource,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<Jwks>,
+}
+
+/// An `oidc` source's JWKS as the Authority Plane holds it: where it is read, each key in force,
+/// when it was read and until when it serves. Nothing of a JWT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Jwks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Whether the URL came from the issuer's discovery document.
+    pub from_discovery: bool,
+    pub keys: Vec<JwksKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serves_until: Option<u64>,
+    /// Whether it serves now: when not, no token is issued under the source.
+    pub fresh: bool,
+}
+
+/// One key of a JWKS in force: its `kid`, its type, and its RFC 7638 thumbprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JwksKey {
+    pub kid: String,
+    pub kty: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crv: Option<String>,
+    pub thumbprint: String,
+}
+
+/// What a change of one Identity Source answers: how far it went, and the source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourceAnswer {
+    pub answer: ManagementAnswer,
+    pub identity_source: IdentitySource,
+}
+
+/// What a source's `DELETE` answers: the source emptied, its name kept by its tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourceDeleted {
+    pub answer: ManagementAnswer,
+    pub name: String,
+}
+
+/// One tenant's Identity Sources as `export` writes them and `apply` reads them: version 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourcesDocument {
+    pub version: u64,
+    pub tenant: String,
+    /// The tenant's revision at export, which `apply` compares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    pub identity_sources: Vec<IdentitySource>,
+}
+
+/// One source an apply adds, changes or retires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourceChange {
+    pub name: String,
+    /// `added`, `changed` or `retired`.
+    pub action: String,
+}
+
+/// What an apply of Identity Sources answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourcesApplied {
+    pub answer: ManagementAnswer,
+    pub changes: Vec<IdentitySourceChange>,
+}
+
+/// How an Identity Source is changed: against which revision of its tenant, and, under
+/// `operations.dual_control`, the plan another principal approved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceTerms {
+    pub expected_revision: Option<u64>,
+    pub plan: Option<String>,
+}
+
+// ---- Identities ---------------------------------------------------------------------------------
+
+/// One assignment: its id, a UUID kept until it is detached, and `<permission>@<selector>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub id: String,
+    pub assignment: String,
+}
+
+/// The assignments of an identity toward one destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Destination {
+    pub resource: String,
+    pub assignments: Vec<Assignment>,
+}
+
+/// One identity: exact, its Permguard ID and the subject it maps from, or a prefix ending with
+/// `/`; the sources it admits, its state and its permissions by destination. Never a credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
     pub tenant: String,
     pub name: String,
-    /// The `sub` of its tokens.
     pub identifier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// A bare name for its tenant's source, `administration/<name>` for the platform's.
+    pub sources: Vec<String>,
+    /// `active` or `suspended`.
+    pub state: String,
     pub description: String,
-    pub status: String,
+    pub permissions: Vec<Destination>,
     pub created_at: String,
     pub updated_at: String,
+    /// Its tenant's revision.
     pub revision: u64,
 }
+
+/// One identity as a list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySummary {
+    pub name: String,
+    pub identifier: String,
+    pub sources: Vec<String>,
+    pub state: String,
+    pub assignments: usize,
+    /// Asked by identifier: whether it is the longest match, the one that applies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub longest_match: bool,
+}
+
+/// The identities of one tenant, with its revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantIdentities {
+    pub tenant: String,
+    pub revision: u64,
+    pub identities: Vec<IdentitySummary>,
+}
+
+/// One page of identities, by tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityList {
+    pub tenants: Vec<TenantIdentities>,
+    /// Empty on the last page.
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+/// Which identities a list keeps: those that cover an identifier, longest first, and those that
+/// admit a source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdentityFilter {
+    pub identifier: Option<String>,
+    pub source: Option<String>,
+}
+
+/// A new identity: its input by the kind of its source, `subject` for an exact identity, the
+/// prefix `identifier` for a prefix one (Identities and permissions, One way to create).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewIdentity {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+}
+
+/// A change of an identity: its description, the sources a prefix identity admits, against its
+/// tenant's revision. Never its identifier, its subject or an exact identity's source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+}
+
+/// What a change of one identity answers: how far it went, and the identity as it left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityAnswer {
+    pub answer: ManagementAnswer,
+    pub identity: Identity,
+}
+
+/// One destination of one identity a change adds, removes or changes, before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityChange {
+    pub action: String,
+    pub identity: String,
+    pub identifier: String,
+    pub resource: String,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    /// What a shorter identity gives in its place, when one does (Widening).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub replaced_by: String,
+}
+
+/// What a change that removes, or applies a file, answers: how far it went, and each change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitiesAnswer {
+    pub answer: ManagementAnswer,
+    pub changes: Vec<IdentityChange>,
+}
+
+/// What a removal is taken against: the tenant's revision, and whether what a shorter identity
+/// would reach in its place is let through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Removal {
+    pub expected_revision: Option<u64>,
+    pub allow_widen: bool,
+}
+
+/// An identity's assignments by destination, each with its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentList {
+    pub identity: String,
+    pub identifier: String,
+    pub permissions: Vec<Destination>,
+    pub revision: u64,
+}
+
+/// Permissions attached toward `resource`, one assignment for each `<permission>@<selector>`; for
+/// a moved Data Plane's new Control Plane, its barrier (Moving a Data Plane to another cluster).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attach {
+    pub resource: String,
+    pub assignments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    /// `stopped` or `expired`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barrier: Option<String>,
+    /// With `expired`: seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expire_after: Option<u64>,
+    /// Seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session: Option<u64>,
+    /// Under `operations.dual_control`, the plan of a `stopped` barrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+/// What attaching answers: the destination, the assignments the identity holds there and their
+/// operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachAnswer {
+    pub answer: ManagementAnswer,
+    pub identity: String,
+    pub identifier: String,
+    pub resource: String,
+    pub assignments: Vec<Assignment>,
+    pub operations: Vec<String>,
+}
+
+/// What a detach takes away: one assignment by its id, or every assignment toward a destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detached {
+    Assignment(String),
+    Destination(String),
+}
+
+/// An operation standing alone, and the permissions of the catalogue that give exactly it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Equivalent {
+    pub operation: String,
+    pub permissions: Vec<String>,
+}
+
+/// Which destination of an identity covers a resource, the permissions a token would carry and
+/// their operations; changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Explained {
+    pub identity: String,
+    pub identifier: String,
+    /// The longest destination that covers the resource; empty when none does.
+    pub destination: String,
+    pub permissions: Vec<String>,
+    pub authorization_details: Vec<AuthorizationDetail>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub equivalents: Vec<Equivalent>,
+}
+
+/// One destination of an identity in a file: `<permission>@<selector>` each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DestinationDocument {
+    pub resource: String,
+    pub assignments: Vec<String>,
+}
+
+/// One identity in a file, as `export` writes it and `apply` reads it: no credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityDocument {
+    pub name: String,
+    pub identifier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<DestinationDocument>,
+}
+
+/// One tenant's identities in a file, version 1: `export` writes the tenant's revision, which
+/// `apply` compares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentitiesDocument {
+    pub version: u32,
+    pub tenant: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    pub identities: Vec<IdentityDocument>,
+}
+
+/// How a file is applied: with `prune` what the tenant holds and the file lacks is removed; with
+/// `dry_run` the difference, nothing applied; `allow_widen` lets a shorter identity apply in a
+/// removed one's place; `plan`, under `operations.dual_control`, for Identity Sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApplyTerms {
+    pub prune: bool,
+    pub dry_run: bool,
+    pub allow_widen: bool,
+    pub plan: Option<String>,
+}
+
+// ---- Permissions ------------------------------------------------------------------------------
+
+/// One permission of the catalogue: its class, `zone`, `member` or `platform`, its operations and
+/// what it is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permission {
+    pub name: String,
+    pub class: String,
+    pub operations: Vec<String>,
+    pub description: String,
+}
+
+/// One page of the catalogue, with its version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionList {
+    pub version: String,
+    pub permissions: Vec<Permission>,
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+/// One identity whose assignments name a permission, toward one destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub tenant: String,
+    pub name: String,
+    pub identifier: String,
+    pub resource: String,
+    pub assignment: String,
+}
+
+/// One page of a permission's holders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HolderList {
+    pub permission: String,
+    pub holders: Vec<Holder>,
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+// ---- Tokens and plans --------------------------------------------------------------------------
 
 /// One token the Authority Plane issued; never the token itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,29 +513,15 @@ pub struct Token {
     pub tenant: Option<String>,
     pub audience: String,
     pub authorization_details: Vec<AuthorizationDetail>,
+    /// The Identity Source that proved its credential, `<tenant>/<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<String>,
+    pub identity_source: Option<String>,
     pub issued_at: String,
     pub expires_at: String,
+    /// `valid`, `invalid` or `suspended`.
     pub status: String,
     pub status_list: String,
     pub index: u64,
-}
-
-/// One page of service accounts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountList {
-    pub accounts: Vec<ServiceAccount>,
-    /// Empty on the last page.
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
-/// What a change of a service account answers: how far it went, and the account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountAnswer {
-    pub answer: ManagementAnswer,
-    pub account: ServiceAccount,
 }
 
 /// One page of tokens.
@@ -87,13 +530,6 @@ pub struct TokenList {
     pub tokens: Vec<Token>,
     #[serde(default)]
     pub next_page_token: String,
-}
-
-/// What an account's deletion answers: what it revoked is in `answer`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Deleted {
-    pub answer: ManagementAnswer,
-    pub name: String,
 }
 
 /// What a token's revocation answers.
@@ -128,412 +564,170 @@ pub struct Plan {
     pub status: String,
 }
 
-/// What a token is asked with: the credential the TLS options present, `client_id` the identifier
-/// it attests, or an SVID's SPIFFE ID (RFC 8705); or a JWT of an `oidc` source as a client
-/// assertion, with the DPoP proof the TLS options' authorizer sends (RFC 7523, `private_key_jwt`).
-#[derive(Clone, Default)]
-pub struct TokenAsk {
-    /// The identifier the certificate attests, or the SVID's SPIFFE ID.
-    pub client_id: String,
-    /// Operations, space separated, narrowing what the rights give.
-    pub scope: Option<String>,
-    pub lifetime: Option<u64>,
-    /// The destination's identifier (RFC 8707); the Authority Plane when `None`.
-    pub resource: Option<String>,
-    /// Elements of the scope type, as JSON (RFC 9396), narrowing what the rights give.
-    pub authorization_details: Option<String>,
-    /// A JWT of an `oidc` source, sent as `client_assertion`; empty for any other credential.
-    pub client_assertion: Zeroizing<String>,
-}
+// ---- The two levels ---------------------------------------------------------------------------
 
-impl std::fmt::Debug for TokenAsk {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenAsk")
-            .field("client_id", &self.client_id)
-            .field("scope", &self.scope)
-            .field("lifetime", &self.lifetime)
-            .field("resource", &self.resource)
-            .field("assertion", &!self.client_assertion.is_empty())
-            .finish_non_exhaustive()
-    }
-}
-
-/// An authority's certificates, one PEM text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Anchor {
-    pub pem: String,
-}
-
-/// An authority's CRL: a `url` the fetcher reads, or its `pem`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Crl {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pem: Option<String>,
-}
-
-/// A SPIFFE trust domain's bundle endpoint (`req1-iam-community.md` Federation).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Bundle {
-    pub url: String,
-    /// `https_web`, the default, or `https_spiffe`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-    /// With `https_spiffe`: the endpoint's SPIFFE ID.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint_spiffe_id: Option<String>,
-    /// With `https_spiffe`: the first bundle, handed over once.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub initial: Option<String>,
-    /// Seconds; 24 hours when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_age: Option<u64>,
-}
-
-/// One trusted authority, as the attestations API carries it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrustedAuthority {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
-    /// `x509` or `spiffe`.
-    pub format: String,
-    /// An `x509` authority's CA certificates, or a `spiffe` one's fixed root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anchor: Option<Anchor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crl: Option<Crl>,
-    pub prefixes: Vec<String>,
-    /// With `spiffe`: its trust domain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trust_domain: Option<String>,
-    /// With `spiffe`: its bundle endpoint, unless a fixed root is its anchor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle: Option<Bundle>,
-    /// With `spiffe`: the rules that map each SPIFFE ID to its identifier.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub map: Vec<MapRule>,
-}
-
-/// One page of authorities.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorityList {
-    pub authorities: Vec<TrustedAuthority>,
-    pub revision: u64,
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
-/// One authority, with its owner's revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorityGot {
-    pub authority: TrustedAuthority,
-    pub revision: u64,
-}
-
-/// What every change of a management API answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagementAnswer {
-    pub operation_id: String,
-    pub state: String,
-    pub revision: u64,
-    pub tokens_revoked: u64,
-    pub propagation: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bounded_at: Option<String>,
-    pub witnessed: bool,
-}
-
-/// A prefix whose authority a change moves: `<owner>/<id>` before and after.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrefixChange {
-    pub prefix: String,
-    pub before: String,
-    pub after: String,
-}
-
-/// What a change of one authority answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorityAnswer {
-    pub answer: ManagementAnswer,
-    pub authority: TrustedAuthority,
-    pub prefixes: Vec<PrefixChange>,
-}
-
-/// One owner's authorities as `export` writes them and `apply` reads them: version 1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthoritiesDocument {
-    pub version: u64,
-    pub owner: String,
-    pub revision: u64,
-    pub authorities: Vec<TrustedAuthority>,
-}
-
-/// One authority an apply adds, changes or retires.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorityChange {
-    pub id: String,
-    pub action: String,
-}
-
-/// What an apply answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApplyAnswer {
-    pub answer: ManagementAnswer,
-    pub changes: Vec<AuthorityChange>,
-    pub prefixes: Vec<PrefixChange>,
-}
-
-/// How an authority is changed: by whom it is owned, against which revision, and whether a
-/// prefix taken away may pass to a shorter authority.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AuthorityTerms {
-    /// The tenant owning it; the platform when `None`.
-    pub tenant: Option<String>,
-    pub expected_revision: Option<u64>,
-    pub allow_widen: bool,
-    /// Under `operations.dual_control`, the plan another principal approved for the change.
-    pub plan: Option<String>,
-}
-
-/// One destination of a rights entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RightsGrant {
-    pub resource: String,
-    pub scopes: Vec<String>,
-}
-
-/// One entry of the rights table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RightsEntry {
-    pub identifier: String,
-    pub grants: Vec<RightsGrant>,
-}
-
-/// One page of the rights table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RightsList {
-    pub entries: Vec<RightsEntry>,
-    pub revision: u64,
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
-/// One entry, with its owner's revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RightsGot {
-    pub entry: RightsEntry,
-    pub revision: u64,
-}
-
-/// What `rights set` answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantSet {
-    pub answer: ManagementAnswer,
-    pub entry: RightsEntry,
-}
-
-/// One key a change adds, removes or changes toward one destination, before and after.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RightsChange {
-    pub action: String,
-    pub identifier: String,
-    pub resource: String,
-    pub before: Vec<String>,
-    pub after: Vec<String>,
-    #[serde(default)]
-    pub replaced_by: String,
-}
-
-/// What `rights delete` and `rights apply` answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RightsAnswer {
-    pub answer: ManagementAnswer,
-    pub changes: Vec<RightsChange>,
-}
-
-/// An operation standing alone, and the built-in roles that give it alone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperationRoles {
-    pub operation: String,
-    pub roles: Vec<String>,
-}
-
-/// Which entry and destination apply to an identifier, and what a token would carry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Explained {
-    pub entry: String,
-    pub destination: String,
-    pub scopes: Vec<String>,
-    pub authorization_details: Vec<AuthorizationDetail>,
-    pub alternatives: Vec<OperationRoles>,
-}
-
-/// The rights table as `export` writes it and `apply` reads it: version 1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RightsDocument {
-    pub version: u64,
-    pub revision: u64,
-    pub rights: Vec<RightsEntry>,
-}
-
-/// A built-in role.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Role {
-    pub name: String,
-    pub operations: Vec<String>,
-    pub class: String,
-}
-
-/// One page of the built-in roles.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoleList {
-    pub roles: Vec<Role>,
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
-/// How a destination is set: against which revision, and for a moved Data Plane its barrier.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GrantTerms {
-    pub expected_revision: Option<u64>,
-    /// `stopped` or `expired`.
-    pub barrier: Option<String>,
-    pub expire_after: Option<u64>,
-    pub max_session: Option<u64>,
-    /// With `stopped` under `operations.dual_control`, the plan another principal approved.
-    pub plan: Option<String>,
-}
-
-/// Every call the Authority Plane answers.
+/// The runtime level every Authority Plane serves, what every Plane and client needs.
 pub trait Authority {
-    /// The RFC 8414 metadata: the issuer, the edition and what it serves.
+    /// The RFC 8414 metadata: the issuer and what it serves.
     fn metadata(&self) -> Result<AuthorizationServerMetadata, Failure>;
     /// The `authority.tokens` key set.
     fn keys(&self) -> Result<serde_json::Value, Failure>;
     /// A token for one destination, for the credential the connection presents.
     fn issue_token(&self, ask: &TokenAsk) -> Result<TokenAnswer, Failure>;
-    /// One page of one tenant's accounts, or of every tenant's the caller reads when `None`.
-    fn service_accounts(
+}
+
+/// The management level, what Permguard Admin and the CLI use; an Authority Plane may leave it
+/// out, and says so in discovery. A change takes its idempotency key, sent as `Idempotency-Key`,
+/// none when empty.
+pub trait Management {
+    /// One page of `tenant`'s Identity Sources, or of every tenant's the caller manages for
+    /// [`EVERY_TENANT`].
+    fn identity_sources(
         &self,
-        tenant: Option<&str>,
+        tenant: &str,
         page_token: Option<&str>,
-    ) -> Result<AccountList, Failure>;
-    fn service_account(&self, tenant: &str, name: &str) -> Result<ServiceAccount, Failure>;
-    fn create_service_account(
+    ) -> Result<IdentitySourceList, Failure>;
+    fn identity_source(&self, tenant: &str, name: &str) -> Result<IdentitySourceGot, Failure>;
+    fn create_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        source: &IdentitySource,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure>;
+    fn update_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        source: &IdentitySource,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure>;
+    /// `:enable` when `enabled`, else `:disable`.
+    fn set_identity_source_enabled(
         &self,
         idempotency_key: &str,
         tenant: &str,
         name: &str,
-        description: &str,
-    ) -> Result<AccountAnswer, Failure>;
-    fn update_service_account(
+        enabled: bool,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure>;
+    fn retire_identity_source(
         &self,
         idempotency_key: &str,
         tenant: &str,
         name: &str,
-        description: &str,
-    ) -> Result<AccountAnswer, Failure>;
-    fn delete_service_account(
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure>;
+    /// Empties a `retired` source no identity admits, its name kept by its tenant.
+    fn delete_identity_source(
         &self,
         idempotency_key: &str,
         tenant: &str,
         name: &str,
-    ) -> Result<Deleted, Failure>;
-    fn set_suspended(
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceDeleted, Failure>;
+    fn export_identity_sources(&self, tenant: &str) -> Result<IdentitySourcesDocument, Failure>;
+    fn apply_identity_sources(
+        &self,
+        idempotency_key: &str,
+        document: &IdentitySourcesDocument,
+        terms: &ApplyTerms,
+    ) -> Result<IdentitySourcesApplied, Failure>;
+
+    /// One page of `tenant`'s identities, or of every tenant's the caller manages for
+    /// [`EVERY_TENANT`], those `filter` keeps.
+    fn identities(
+        &self,
+        tenant: &str,
+        filter: &IdentityFilter,
+        page_token: Option<&str>,
+    ) -> Result<IdentityList, Failure>;
+    fn identity(&self, tenant: &str, name: &str) -> Result<Identity, Failure>;
+    fn create_identity(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        identity: &NewIdentity,
+    ) -> Result<IdentityAnswer, Failure>;
+    fn update_identity(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        update: &IdentityUpdate,
+    ) -> Result<IdentityAnswer, Failure>;
+    /// `:suspend` when `suspended`, else `:resume`.
+    fn set_identity_suspended(
         &self,
         idempotency_key: &str,
         tenant: &str,
         name: &str,
         suspended: bool,
-    ) -> Result<AccountAnswer, Failure>;
-    /// One page of one account's tokens, `(tenant, name)`, or of every token when `None`.
-    fn tokens(
+        expected_revision: Option<u64>,
+    ) -> Result<IdentityAnswer, Failure>;
+    fn delete_identity(
         &self,
-        account: Option<(&str, &str)>,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        removal: Removal,
+    ) -> Result<IdentitiesAnswer, Failure>;
+    /// Which destination of the identity covers `resource`, and what a token would carry.
+    fn explain_identity(
+        &self,
+        tenant: &str,
+        name: &str,
+        resource: &str,
+    ) -> Result<Explained, Failure>;
+    fn assignments(&self, tenant: &str, name: &str) -> Result<AssignmentList, Failure>;
+    fn attach_permission(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        attach: &Attach,
+    ) -> Result<AttachAnswer, Failure>;
+    fn detach_permission(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        detached: &Detached,
+        removal: Removal,
+    ) -> Result<IdentitiesAnswer, Failure>;
+    /// One page of the tokens of the identity, those whose `sub` it is the longest match for.
+    fn identity_tokens(
+        &self,
+        tenant: &str,
+        name: &str,
         status: Option<&str>,
         page_token: Option<&str>,
     ) -> Result<TokenList, Failure>;
-    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure>;
-    /// A plan of a change under `operations.dual_control`.
-    fn plan(&self, id: &str) -> Result<Plan, Failure>;
-    /// Approves a plan: the caller is another principal than its planner.
-    fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure>;
-    /// One page of one owner's authorities, or every owner's for a platform caller naming none.
-    fn authorities(
+    fn export_identities(&self, tenant: &str) -> Result<IdentitiesDocument, Failure>;
+    fn apply_identities(
         &self,
+        idempotency_key: &str,
+        document: &IdentitiesDocument,
+        terms: &ApplyTerms,
+    ) -> Result<IdentitiesAnswer, Failure>;
+
+    /// One page of the permission catalogue.
+    fn permissions(&self, page_token: Option<&str>) -> Result<PermissionList, Failure>;
+    fn permission(&self, name: &str) -> Result<Permission, Failure>;
+    /// One page of the identities whose assignments name `name`, of `tenant` or of every tenant
+    /// the caller manages.
+    fn holders(
+        &self,
+        name: &str,
         tenant: Option<&str>,
         page_token: Option<&str>,
-    ) -> Result<AuthorityList, Failure>;
-    fn authority(&self, id: &str, tenant: Option<&str>) -> Result<AuthorityGot, Failure>;
-    fn set_authority(
-        &self,
-        idempotency_key: &str,
-        authority: &TrustedAuthority,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure>;
-    /// Disables the authority, or enables it again.
-    fn set_authority_state(
-        &self,
-        idempotency_key: &str,
-        id: &str,
-        enable: bool,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure>;
-    fn retire_authority(
-        &self,
-        idempotency_key: &str,
-        id: &str,
-        release: bool,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure>;
-    fn export_authorities(&self, tenant: Option<&str>) -> Result<AuthoritiesDocument, Failure>;
-    fn apply_authorities(
-        &self,
-        idempotency_key: &str,
-        document: &AuthoritiesDocument,
-        terms: &AuthorityTerms,
-        prune: bool,
-        dry_run: bool,
-    ) -> Result<ApplyAnswer, Failure>;
-    /// One page of the rights table; `identifier` keeps the entries that match it.
-    fn rights(
-        &self,
-        identifier: Option<&str>,
-        page_token: Option<&str>,
-    ) -> Result<RightsList, Failure>;
-    fn rights_entry(&self, identifier: &str) -> Result<RightsGot, Failure>;
-    fn set_grant(
-        &self,
-        idempotency_key: &str,
-        identifier: &str,
-        resource: &str,
-        scopes: &[String],
-        terms: &GrantTerms,
-    ) -> Result<GrantSet, Failure>;
-    fn delete_grant(
-        &self,
-        idempotency_key: &str,
-        identifier: &str,
-        resource: Option<&str>,
-        expected_revision: Option<u64>,
-        allow_widen: bool,
-    ) -> Result<RightsAnswer, Failure>;
-    fn explain_right(&self, identifier: &str, resource: &str) -> Result<Explained, Failure>;
-    fn export_rights(&self) -> Result<RightsDocument, Failure>;
-    fn apply_rights(
-        &self,
-        idempotency_key: &str,
-        document: &RightsDocument,
-        prune: bool,
-        dry_run: bool,
-        allow_widen: bool,
-    ) -> Result<RightsAnswer, Failure>;
-    fn roles(&self, page_token: Option<&str>) -> Result<RoleList, Failure>;
-    fn role(&self, name: &str) -> Result<Role, Failure>;
+    ) -> Result<HolderList, Failure>;
+
+    /// One page of every token issued.
+    fn tokens(&self, status: Option<&str>, page_token: Option<&str>) -> Result<TokenList, Failure>;
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure>;
+    fn plan(&self, id: &str) -> Result<Plan, Failure>;
+    fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure>;
 }
 
 #[cfg(feature = "http")]
@@ -546,8 +740,9 @@ fn usage(detail: impl Into<String>) -> Failure {
     }
 }
 
-/// The client of the Authority Plane at `url`: REST for `https`/`http`, gRPC for
-/// `grpcs`/`grpc`. A bearer the options carry is sent on every call but the token endpoint's.
+/// The runtime level of the Authority Plane at `url`: REST for `https`/`http`, gRPC for
+/// `grpcs`/`grpc`. The token endpoint is reached without the bearer the options carry: its proof
+/// is the credential they present.
 pub fn client(
     url: &str,
     tls: &TlsOptions,
@@ -563,24 +758,29 @@ pub fn client(
         return Err(crate::transport::no_grpc(url));
     }
     #[cfg(feature = "http")]
-    {
-        let client = Client::new(
-            std::time::Duration::from_secs(30),
-            tls.clone(),
-            endpoint.is_tls(),
-        )
-        .map_err(|error| error.to_string())?
-        .with_narrator(narrator);
-        // The token endpoint is reached without the bearer: its proof is the credential the
-        // options present.
-        let mut bare = tls.clone();
-        bare.token = None;
-        Ok(Box::new(RestAuthority {
-            client,
-            bare,
-            endpoint,
-        }))
+    return Ok(Box::new(RestAuthority::new(endpoint, tls, narrator)?));
+    #[cfg(not(feature = "http"))]
+    return Err(crate::transport::no_http(url));
+}
+
+/// The management level of the Authority Plane at `url`: REST for `https`/`http`, gRPC for
+/// `grpcs`/`grpc`, the bearer the options carry sent on every call.
+pub fn management(
+    url: &str,
+    tls: &TlsOptions,
+    narrator: Box<dyn crate::narrate::Narrator>,
+) -> Result<Box<dyn Management + Send + Sync>, String> {
+    let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
+    if endpoint.is_grpc() {
+        #[cfg(feature = "grpc")]
+        return Ok(Box::new(GrpcAuthority(GrpcChannel::connect(
+            url, tls, narrator,
+        )?)));
+        #[cfg(not(feature = "grpc"))]
+        return Err(crate::transport::no_grpc(url));
     }
+    #[cfg(feature = "http")]
+    return Ok(Box::new(RestAuthority::new(endpoint, tls, narrator)?));
     #[cfg(not(feature = "http"))]
     return Err(crate::transport::no_http(url));
 }
@@ -618,8 +818,54 @@ struct RestAuthority {
     endpoint: Endpoint,
 }
 
+/// `rest` under `/authority/v1/tenants/{tenant}/`.
+#[cfg(feature = "http")]
+fn tenant_path(tenant: &str, rest: &str) -> Result<String, Failure> {
+    Ok(format!("/authority/v1/tenants/{}/{rest}", segment(tenant)?))
+}
+
+/// `path` with `query`'s members that are given, each encoded.
+#[cfg(feature = "http")]
+fn queried(path: String, query: &[(&str, Option<String>)]) -> String {
+    let members: Vec<String> = query
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("{name}={}", crate::encode::value(value)))
+        })
+        .collect();
+    if members.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", members.join("&"))
+    }
+}
+
 #[cfg(feature = "http")]
 impl RestAuthority {
+    fn new(
+        endpoint: Endpoint,
+        tls: &TlsOptions,
+        narrator: Box<dyn crate::narrate::Narrator>,
+    ) -> Result<Self, String> {
+        let client = Client::new(
+            std::time::Duration::from_secs(30),
+            tls.clone(),
+            endpoint.is_tls(),
+        )
+        .map_err(|error| error.to_string())?
+        .with_narrator(narrator);
+        let mut bare = tls.clone();
+        bare.token = None;
+        Ok(Self {
+            client,
+            bare,
+            endpoint,
+        })
+    }
+
     fn call<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
@@ -634,7 +880,7 @@ impl RestAuthority {
         &self,
         method: &str,
         path: &str,
-        body: &str,
+        body: &impl Serialize,
         idempotency_key: &str,
     ) -> Result<T, Failure> {
         crate::rest::call_keyed(
@@ -642,27 +888,46 @@ impl RestAuthority {
             &self.endpoint,
             method,
             path,
-            Some(body),
+            Some(&json(body)?),
             idempotency_key,
         )
     }
 
-    /// The path of `tenant`'s account `name`, and what follows it.
-    fn account_path(tenant: &str, name: &str, rest: &str) -> Result<String, Failure> {
-        Ok(format!(
-            "/authority/v1/tenants/{}/service-accounts/{}{rest}",
-            segment(tenant)?,
-            segment(name)?
-        ))
+    /// `tenant`'s Identity Source `name`, and what follows it.
+    fn source_path(tenant: &str, name: &str, rest: &str) -> Result<String, Failure> {
+        tenant_path(
+            tenant,
+            &format!("identity-sources/{}{rest}", segment(name)?),
+        )
+    }
+
+    /// `tenant`'s identity `name`, and what follows it.
+    fn identity_path(tenant: &str, name: &str, rest: &str) -> Result<String, Failure> {
+        tenant_path(tenant, &format!("identities/{}{rest}", segment(name)?))
     }
 }
 
-/// `?tenant=…` when one is named.
+/// The body of a change that carries its revision and, under dual control, its plan.
 #[cfg(feature = "http")]
-fn tenant_query(tenant: Option<&str>) -> String {
-    tenant.map_or_else(String::new, |tenant| {
-        format!("?tenant={}", crate::encode::value(tenant))
-    })
+fn terms_body(terms: &SourceTerms) -> serde_json::Value {
+    serde_json::json!({ "expected_revision": terms.expected_revision, "plan": terms.plan })
+}
+
+/// The query of a removal: its revision and whether it may widen.
+#[cfg(feature = "http")]
+fn removal_query(removal: Removal) -> Vec<(&'static str, Option<String>)> {
+    vec![
+        (
+            "expected_revision",
+            removal
+                .expected_revision
+                .map(|revision| revision.to_string()),
+        ),
+        (
+            "allow_widen",
+            removal.allow_widen.then(|| "true".to_owned()),
+        ),
+    ]
 }
 
 #[cfg(feature = "http")]
@@ -806,119 +1071,368 @@ impl Authority for RestAuthority {
             usage: false,
         })
     }
+}
 
-    fn service_accounts(
+#[cfg(feature = "http")]
+impl Management for RestAuthority {
+    fn identity_sources(
         &self,
-        tenant: Option<&str>,
+        tenant: &str,
         page_token: Option<&str>,
-    ) -> Result<AccountList, Failure> {
-        let path = match tenant {
-            Some(tenant) => format!(
-                "/authority/v1/tenants/{}/service-accounts",
-                segment(tenant)?
-            ),
-            None => "/authority/v1/service-accounts".to_owned(),
-        };
+    ) -> Result<IdentitySourceList, Failure> {
+        self.call(
+            "GET",
+            &paged(tenant_path(tenant, "identity-sources")?, page_token),
+            None,
+        )
+    }
+
+    fn identity_source(&self, tenant: &str, name: &str) -> Result<IdentitySourceGot, Failure> {
+        self.call("GET", &Self::source_path(tenant, name, "")?, None)
+    }
+
+    fn create_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        source: &IdentitySource,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let mut body = terms_body(terms);
+        body["identity_source"] =
+            serde_json::to_value(source).map_err(|error| usage(error.to_string()))?;
+        self.change(
+            "POST",
+            &tenant_path(tenant, "identity-sources")?,
+            &body,
+            idempotency_key,
+        )
+    }
+
+    fn update_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        source: &IdentitySource,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let mut body = terms_body(terms);
+        body["identity_source"] =
+            serde_json::to_value(source).map_err(|error| usage(error.to_string()))?;
+        self.change(
+            "PATCH",
+            &Self::source_path(tenant, &source.name, "")?,
+            &body,
+            idempotency_key,
+        )
+    }
+
+    fn set_identity_source_enabled(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        enabled: bool,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let action = if enabled { ":enable" } else { ":disable" };
+        self.change(
+            "POST",
+            &Self::source_path(tenant, name, action)?,
+            &terms_body(terms),
+            idempotency_key,
+        )
+    }
+
+    fn retire_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        self.change(
+            "POST",
+            &Self::source_path(tenant, name, ":retire")?,
+            &terms_body(terms),
+            idempotency_key,
+        )
+    }
+
+    fn delete_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceDeleted, Failure> {
+        self.change(
+            "DELETE",
+            &Self::source_path(tenant, name, "")?,
+            &terms_body(terms),
+            idempotency_key,
+        )
+    }
+
+    fn export_identity_sources(&self, tenant: &str) -> Result<IdentitySourcesDocument, Failure> {
+        self.call(
+            "GET",
+            &tenant_path(tenant, "identity-sources:export")?,
+            None,
+        )
+    }
+
+    fn apply_identity_sources(
+        &self,
+        idempotency_key: &str,
+        document: &IdentitySourcesDocument,
+        terms: &ApplyTerms,
+    ) -> Result<IdentitySourcesApplied, Failure> {
+        let body = serde_json::json!({
+            "document": document,
+            "prune": terms.prune,
+            "dry_run": terms.dry_run,
+            "plan": terms.plan,
+        });
+        self.change(
+            "POST",
+            &tenant_path(&document.tenant, "identity-sources:apply")?,
+            &body,
+            idempotency_key,
+        )
+    }
+
+    fn identities(
+        &self,
+        tenant: &str,
+        filter: &IdentityFilter,
+        page_token: Option<&str>,
+    ) -> Result<IdentityList, Failure> {
+        let path = queried(
+            tenant_path(tenant, "identities")?,
+            &[
+                ("identifier", filter.identifier.clone()),
+                ("source", filter.source.clone()),
+            ],
+        );
         self.call("GET", &paged(path, page_token), None)
     }
 
-    fn service_account(&self, tenant: &str, name: &str) -> Result<ServiceAccount, Failure> {
-        self.call("GET", &Self::account_path(tenant, name, "")?, None)
+    fn identity(&self, tenant: &str, name: &str) -> Result<Identity, Failure> {
+        self.call("GET", &Self::identity_path(tenant, name, "")?, None)
     }
 
-    fn create_service_account(
+    fn create_identity(
         &self,
         idempotency_key: &str,
         tenant: &str,
-        name: &str,
-        description: &str,
-    ) -> Result<AccountAnswer, Failure> {
-        let body = json(&serde_json::json!({
-            "name": name, "description": description,
-        }))?;
+        identity: &NewIdentity,
+    ) -> Result<IdentityAnswer, Failure> {
         self.change(
             "POST",
-            &format!(
-                "/authority/v1/tenants/{}/service-accounts",
-                segment(tenant)?
-            ),
-            &body,
+            &tenant_path(tenant, "identities")?,
+            identity,
             idempotency_key,
         )
     }
 
-    fn update_service_account(
+    fn update_identity(
         &self,
         idempotency_key: &str,
         tenant: &str,
         name: &str,
-        description: &str,
-    ) -> Result<AccountAnswer, Failure> {
-        let body = json(&serde_json::json!({
-            "description": description,
-        }))?;
+        update: &IdentityUpdate,
+    ) -> Result<IdentityAnswer, Failure> {
         self.change(
             "PATCH",
-            &Self::account_path(tenant, name, "")?,
-            &body,
+            &Self::identity_path(tenant, name, "")?,
+            update,
             idempotency_key,
         )
     }
 
-    fn delete_service_account(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-    ) -> Result<Deleted, Failure> {
-        let body = json(&serde_json::json!({}))?;
-        self.change(
-            "DELETE",
-            &Self::account_path(tenant, name, "")?,
-            &body,
-            idempotency_key,
-        )
-    }
-
-    fn set_suspended(
+    fn set_identity_suspended(
         &self,
         idempotency_key: &str,
         tenant: &str,
         name: &str,
         suspended: bool,
-    ) -> Result<AccountAnswer, Failure> {
-        let body = json(&serde_json::json!({}))?;
-        let verb = if suspended { "/suspend" } else { "/resume" };
+        expected_revision: Option<u64>,
+    ) -> Result<IdentityAnswer, Failure> {
+        let action = if suspended { ":suspend" } else { ":resume" };
         self.change(
             "POST",
-            &Self::account_path(tenant, name, verb)?,
+            &Self::identity_path(tenant, name, action)?,
+            &serde_json::json!({ "expected_revision": expected_revision }),
+            idempotency_key,
+        )
+    }
+
+    fn delete_identity(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        removal: Removal,
+    ) -> Result<IdentitiesAnswer, Failure> {
+        let path = queried(
+            Self::identity_path(tenant, name, "")?,
+            &removal_query(removal),
+        );
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            "DELETE",
+            &path,
+            None,
+            idempotency_key,
+        )
+    }
+
+    fn explain_identity(
+        &self,
+        tenant: &str,
+        name: &str,
+        resource: &str,
+    ) -> Result<Explained, Failure> {
+        let path = queried(
+            Self::identity_path(tenant, name, ":explain")?,
+            &[("resource", Some(resource.to_owned()))],
+        );
+        self.call("GET", &path, None)
+    }
+
+    fn assignments(&self, tenant: &str, name: &str) -> Result<AssignmentList, Failure> {
+        self.call(
+            "GET",
+            &Self::identity_path(tenant, name, "/permissions")?,
+            None,
+        )
+    }
+
+    fn attach_permission(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        attach: &Attach,
+    ) -> Result<AttachAnswer, Failure> {
+        self.change(
+            "POST",
+            &Self::identity_path(tenant, name, "/permissions")?,
+            attach,
+            idempotency_key,
+        )
+    }
+
+    fn detach_permission(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        detached: &Detached,
+        removal: Removal,
+    ) -> Result<IdentitiesAnswer, Failure> {
+        let mut query = removal_query(removal);
+        let path = match detached {
+            Detached::Assignment(id) => {
+                Self::identity_path(tenant, name, &format!("/permissions/{}", segment(id)?))?
+            }
+            Detached::Destination(resource) => {
+                query.insert(0, ("resource", Some(resource.clone())));
+                Self::identity_path(tenant, name, "/permissions")?
+            }
+        };
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            "DELETE",
+            &queried(path, &query),
+            None,
+            idempotency_key,
+        )
+    }
+
+    fn identity_tokens(
+        &self,
+        tenant: &str,
+        name: &str,
+        status: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<TokenList, Failure> {
+        let path = queried(
+            Self::identity_path(tenant, name, "/tokens")?,
+            &[("status", status.map(str::to_owned))],
+        );
+        self.call("GET", &paged(path, page_token), None)
+    }
+
+    fn export_identities(&self, tenant: &str) -> Result<IdentitiesDocument, Failure> {
+        self.call("GET", &tenant_path(tenant, "identities:export")?, None)
+    }
+
+    fn apply_identities(
+        &self,
+        idempotency_key: &str,
+        document: &IdentitiesDocument,
+        terms: &ApplyTerms,
+    ) -> Result<IdentitiesAnswer, Failure> {
+        let body = serde_json::json!({
+            "document": document,
+            "prune": terms.prune,
+            "dry_run": terms.dry_run,
+            "allow_widen": terms.allow_widen,
+        });
+        self.change(
+            "POST",
+            &tenant_path(&document.tenant, "identities:apply")?,
             &body,
             idempotency_key,
         )
     }
 
-    fn tokens(
+    fn permissions(&self, page_token: Option<&str>) -> Result<PermissionList, Failure> {
+        self.call(
+            "GET",
+            &paged("/authority/v1/permissions".to_owned(), page_token),
+            None,
+        )
+    }
+
+    fn permission(&self, name: &str) -> Result<Permission, Failure> {
+        self.call(
+            "GET",
+            &format!("/authority/v1/permissions/{}", segment(name)?),
+            None,
+        )
+    }
+
+    fn holders(
         &self,
-        account: Option<(&str, &str)>,
-        status: Option<&str>,
+        name: &str,
+        tenant: Option<&str>,
         page_token: Option<&str>,
-    ) -> Result<TokenList, Failure> {
-        let mut path = match account {
-            Some((tenant, name)) => Self::account_path(tenant, name, "/tokens")?,
-            None => "/authority/v1/tokens".to_owned(),
-        };
-        if let Some(status) = status {
-            path.push_str(&format!("?status={}", crate::encode::value(status)));
-        }
+    ) -> Result<HolderList, Failure> {
+        let path = queried(
+            format!("/authority/v1/permissions/{}/holders", segment(name)?),
+            &[("tenant", tenant.map(str::to_owned))],
+        );
+        self.call("GET", &paged(path, page_token), None)
+    }
+
+    fn tokens(&self, status: Option<&str>, page_token: Option<&str>) -> Result<TokenList, Failure> {
+        let path = queried(
+            "/authority/v1/tokens".to_owned(),
+            &[("status", status.map(str::to_owned))],
+        );
         self.call("GET", &paged(path, page_token), None)
     }
 
     fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure> {
-        let body = json(&serde_json::json!({}))?;
         self.change(
             "POST",
-            &format!("/authority/v1/tokens/{}/revoke", segment(jti)?),
-            &body,
+            &format!("/authority/v1/tokens/{}:revoke", segment(jti)?),
+            &serde_json::json!({}),
             idempotency_key,
         )
     }
@@ -937,274 +1451,13 @@ impl Authority for RestAuthority {
         struct Approved {
             plan: Plan,
         }
-        let body = json(&serde_json::json!({}))?;
         self.change::<Approved>(
             "POST",
             &format!("/authority/v1/plans/{}:approve", segment(id)?),
-            &body,
+            &serde_json::json!({}),
             idempotency_key,
         )
         .map(|approved| approved.plan)
-    }
-
-    fn authorities(
-        &self,
-        tenant: Option<&str>,
-        page_token: Option<&str>,
-    ) -> Result<AuthorityList, Failure> {
-        let mut query = Vec::new();
-        if let Some(tenant) = tenant {
-            query.push(format!("tenant={}", crate::encode::value(tenant)));
-        }
-        if let Some(page) = page_token.filter(|page| !page.is_empty()) {
-            query.push(format!("page_token={}", crate::encode::value(page)));
-        }
-        let path = if query.is_empty() {
-            "/authority/v1/attestations".to_owned()
-        } else {
-            format!("/authority/v1/attestations?{}", query.join("&"))
-        };
-        self.call("GET", &path, None)
-    }
-
-    fn authority(&self, id: &str, tenant: Option<&str>) -> Result<AuthorityGot, Failure> {
-        self.call(
-            "GET",
-            &format!(
-                "/authority/v1/attestations/{}{}",
-                segment(id)?,
-                tenant_query(tenant)
-            ),
-            None,
-        )
-    }
-
-    fn set_authority(
-        &self,
-        idempotency_key: &str,
-        authority: &TrustedAuthority,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure> {
-        let body = json(&serde_json::json!({
-            "authority": authority,
-            "tenant": terms.tenant,
-            "expected_revision": terms.expected_revision,
-            "allow_widen": terms.allow_widen,
-            "plan": terms.plan,
-        }))?;
-        self.change(
-            "PUT",
-            &format!("/authority/v1/attestations/{}", segment(&authority.id)?),
-            &body,
-            idempotency_key,
-        )
-    }
-
-    fn set_authority_state(
-        &self,
-        idempotency_key: &str,
-        id: &str,
-        enable: bool,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure> {
-        let body = json(&serde_json::json!({
-            "tenant": terms.tenant,
-            "expected_revision": terms.expected_revision,
-            "plan": terms.plan,
-        }))?;
-        let action = if enable { "enable" } else { "disable" };
-        self.change(
-            "POST",
-            &format!("/authority/v1/attestations/{}:{action}", segment(id)?),
-            &body,
-            idempotency_key,
-        )
-    }
-
-    fn retire_authority(
-        &self,
-        idempotency_key: &str,
-        id: &str,
-        release: bool,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure> {
-        let body = json(&serde_json::json!({
-            "tenant": terms.tenant,
-            "release": release,
-            "allow_widen": terms.allow_widen,
-            "expected_revision": terms.expected_revision,
-            "plan": terms.plan,
-        }))?;
-        self.change(
-            "POST",
-            &format!("/authority/v1/attestations/{}:retire", segment(id)?),
-            &body,
-            idempotency_key,
-        )
-    }
-
-    fn export_authorities(&self, tenant: Option<&str>) -> Result<AuthoritiesDocument, Failure> {
-        self.call(
-            "GET",
-            &format!("/authority/v1/attestations:export{}", tenant_query(tenant)),
-            None,
-        )
-    }
-
-    fn apply_authorities(
-        &self,
-        idempotency_key: &str,
-        document: &AuthoritiesDocument,
-        terms: &AuthorityTerms,
-        prune: bool,
-        dry_run: bool,
-    ) -> Result<ApplyAnswer, Failure> {
-        let body = json(&serde_json::json!({
-            "document": document,
-            "tenant": terms.tenant,
-            "prune": prune,
-            "dry_run": dry_run,
-            "allow_widen": terms.allow_widen,
-            "plan": terms.plan,
-        }))?;
-        self.change(
-            "POST",
-            "/authority/v1/attestations:apply",
-            &body,
-            idempotency_key,
-        )
-    }
-
-    fn rights(
-        &self,
-        identifier: Option<&str>,
-        page_token: Option<&str>,
-    ) -> Result<RightsList, Failure> {
-        let mut query = Vec::new();
-        if let Some(identifier) = identifier.filter(|text| !text.is_empty()) {
-            query.push(format!("identifier={}", crate::encode::value(identifier)));
-        }
-        if let Some(page) = page_token.filter(|page| !page.is_empty()) {
-            query.push(format!("page_token={}", crate::encode::value(page)));
-        }
-        let path = if query.is_empty() {
-            "/authority/v1/rights".to_owned()
-        } else {
-            format!("/authority/v1/rights?{}", query.join("&"))
-        };
-        self.call("GET", &path, None)
-    }
-
-    fn rights_entry(&self, identifier: &str) -> Result<RightsGot, Failure> {
-        self.call(
-            "GET",
-            &format!(
-                "/authority/v1/rights/entry?identifier={}",
-                crate::encode::value(identifier)
-            ),
-            None,
-        )
-    }
-
-    fn set_grant(
-        &self,
-        idempotency_key: &str,
-        identifier: &str,
-        resource: &str,
-        scopes: &[String],
-        terms: &GrantTerms,
-    ) -> Result<GrantSet, Failure> {
-        let body = json(&serde_json::json!({
-            "identifier": identifier,
-            "resource": resource,
-            "scopes": scopes,
-            "expected_revision": terms.expected_revision,
-            "barrier": terms.barrier,
-            "expire_after": terms.expire_after,
-            "max_session": terms.max_session,
-            "plan": terms.plan,
-        }))?;
-        self.change("PUT", "/authority/v1/rights/entry", &body, idempotency_key)
-    }
-
-    fn delete_grant(
-        &self,
-        idempotency_key: &str,
-        identifier: &str,
-        resource: Option<&str>,
-        expected_revision: Option<u64>,
-        allow_widen: bool,
-    ) -> Result<RightsAnswer, Failure> {
-        let mut query = vec![format!("identifier={}", crate::encode::value(identifier))];
-        if let Some(resource) = resource {
-            query.push(format!("resource={}", crate::encode::value(resource)));
-        }
-        if let Some(revision) = expected_revision {
-            query.push(format!("expected_revision={revision}"));
-        }
-        if allow_widen {
-            query.push("allow_widen=true".to_owned());
-        }
-        crate::rest::call_keyed(
-            &self.client,
-            &self.endpoint,
-            "DELETE",
-            &format!("/authority/v1/rights/entry?{}", query.join("&")),
-            None,
-            idempotency_key,
-        )
-    }
-
-    fn explain_right(&self, identifier: &str, resource: &str) -> Result<Explained, Failure> {
-        self.call(
-            "GET",
-            &format!(
-                "/authority/v1/rights/explain?identifier={}&resource={}",
-                crate::encode::value(identifier),
-                crate::encode::value(resource)
-            ),
-            None,
-        )
-    }
-
-    fn export_rights(&self) -> Result<RightsDocument, Failure> {
-        self.call("GET", "/authority/v1/rights/export", None)
-    }
-
-    fn apply_rights(
-        &self,
-        idempotency_key: &str,
-        document: &RightsDocument,
-        prune: bool,
-        dry_run: bool,
-        allow_widen: bool,
-    ) -> Result<RightsAnswer, Failure> {
-        let body = json(&serde_json::json!({
-            "document": document,
-            "prune": prune,
-            "dry_run": dry_run,
-            "allow_widen": allow_widen,
-        }))?;
-        self.change("POST", "/authority/v1/rights/apply", &body, idempotency_key)
-    }
-
-    fn roles(&self, page_token: Option<&str>) -> Result<RoleList, Failure> {
-        let path = match page_token.filter(|page| !page.is_empty()) {
-            Some(page) => format!(
-                "/authority/v1/roles?page_token={}",
-                crate::encode::value(page)
-            ),
-            None => "/authority/v1/roles".to_owned(),
-        };
-        self.call("GET", &path, None)
-    }
-
-    fn role(&self, name: &str) -> Result<Role, Failure> {
-        self.call(
-            "GET",
-            &format!("/authority/v1/roles/{}", segment(name)?),
-            None,
-        )
     }
 }
 
@@ -1243,165 +1496,6 @@ fn detail_in(detail: proto::AuthorizationDetail) -> AuthorizationDetail {
 }
 
 #[cfg(feature = "grpc")]
-fn missing(what: &str) -> Failure {
-    Failure {
-        class: "internal".to_owned(),
-        reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
-        detail: format!("the Authority Plane answered no {what}"),
-        usage: false,
-    }
-}
-
-#[cfg(feature = "grpc")]
-fn account_in(account: Option<proto::ServiceAccount>) -> Result<ServiceAccount, Failure> {
-    let account = account.ok_or_else(|| missing("account"))?;
-    Ok(ServiceAccount {
-        tenant: account.tenant,
-        name: account.name,
-        identifier: account.identifier,
-        description: account.description,
-        status: account.status,
-        created_at: account.created_at,
-        updated_at: account.updated_at,
-        revision: account.revision,
-    })
-}
-
-#[cfg(feature = "grpc")]
-fn token_in(token: proto::TokenSummary) -> Token {
-    let given = |text: String| (!text.is_empty()).then_some(text);
-    Token {
-        jti: token.jti,
-        subject: token.subject,
-        tenant: given(token.tenant),
-        audience: token.audience,
-        authorization_details: token
-            .authorization_details
-            .into_iter()
-            .map(detail_in)
-            .collect(),
-        authority: given(token.authority),
-        issued_at: token.issued_at,
-        expires_at: token.expires_at,
-        status: token.status,
-        status_list: token.status_list,
-        index: token.index,
-    }
-}
-
-#[cfg(feature = "grpc")]
-fn authority_in(authority: Option<proto::Authority>) -> Result<TrustedAuthority, Failure> {
-    let authority = authority.ok_or_else(|| missing("authority"))?;
-    let given = |text: String| (!text.is_empty()).then_some(text);
-    Ok(TrustedAuthority {
-        id: authority.id,
-        owner: given(authority.owner),
-        state: given(authority.state),
-        format: authority.format,
-        anchor: authority.anchor.map(|anchor| Anchor { pem: anchor.pem }),
-        crl: authority.crl.map(|crl| Crl {
-            url: crl.url,
-            pem: crl.pem,
-        }),
-        prefixes: authority.prefixes,
-        trust_domain: authority.trust_domain,
-        bundle: authority.bundle.map(|bundle| Bundle {
-            url: bundle.url,
-            profile: given(bundle.profile),
-            endpoint_spiffe_id: bundle.endpoint_spiffe_id,
-            initial: bundle.initial,
-            max_age: bundle.max_age,
-        }),
-        map: authority
-            .mappings
-            .into_iter()
-            .map(|rule| MapRule {
-                spiffe: Some(rule.spiffe),
-                uri: None,
-                dns: None,
-                subject: None,
-                permguard: rule.permguard,
-            })
-            .collect(),
-    })
-}
-
-#[cfg(feature = "grpc")]
-fn authority_out(authority: &TrustedAuthority) -> proto::Authority {
-    proto::Authority {
-        id: authority.id.clone(),
-        owner: authority.owner.clone().unwrap_or_default(),
-        state: authority.state.clone().unwrap_or_default(),
-        format: authority.format.clone(),
-        anchor: authority
-            .anchor
-            .as_ref()
-            .map(|anchor| proto::AuthorityAnchor {
-                pem: anchor.pem.clone(),
-            }),
-        crl: authority.crl.as_ref().map(|crl| proto::AuthorityCrl {
-            url: crl.url.clone(),
-            pem: crl.pem.clone(),
-        }),
-        trust_domain: authority.trust_domain.clone(),
-        bundle: authority
-            .bundle
-            .as_ref()
-            .map(|bundle| proto::AuthorityBundle {
-                url: bundle.url.clone(),
-                profile: bundle.profile.clone().unwrap_or_default(),
-                endpoint_spiffe_id: bundle.endpoint_spiffe_id.clone(),
-                initial: bundle.initial.clone(),
-                max_age: bundle.max_age,
-            }),
-        prefixes: authority.prefixes.clone(),
-        mappings: authority
-            .map
-            .iter()
-            .map(|rule| proto::SpiffeMapping {
-                spiffe: rule.spiffe.clone().unwrap_or_default(),
-                permguard: rule.permguard.clone(),
-            })
-            .collect(),
-    }
-}
-
-#[cfg(feature = "grpc")]
-fn answer_in(answer: Option<proto::ManagementAnswer>) -> Result<ManagementAnswer, Failure> {
-    let answer = answer.ok_or_else(|| missing("answer"))?;
-    Ok(ManagementAnswer {
-        operation_id: answer.operation_id,
-        state: answer.state,
-        revision: answer.revision,
-        tokens_revoked: answer.tokens_revoked,
-        propagation: answer.propagation,
-        bounded_at: answer.bounded_at,
-        witnessed: answer.witnessed,
-    })
-}
-
-#[cfg(feature = "grpc")]
-fn prefixes_in(prefixes: Vec<proto::PrefixChange>) -> Vec<PrefixChange> {
-    prefixes
-        .into_iter()
-        .map(|change| PrefixChange {
-            prefix: change.prefix,
-            before: change.before,
-            after: change.after,
-        })
-        .collect()
-}
-
-#[cfg(feature = "grpc")]
-fn authority_answer_in(answer: proto::AuthorityResponse) -> Result<AuthorityAnswer, Failure> {
-    Ok(AuthorityAnswer {
-        answer: answer_in(answer.answer)?,
-        authority: authority_in(answer.authority)?,
-        prefixes: prefixes_in(answer.prefixes),
-    })
-}
-
-#[cfg(feature = "grpc")]
 fn decoded<T: for<'de> Deserialize<'de>>(what: &str, text: &str) -> Result<T, Failure> {
     serde_json::from_str(text).map_err(|error| Failure {
         class: "internal".to_owned(),
@@ -1417,61 +1511,6 @@ impl GrpcAuthority {
         &self,
     ) -> proto::token_service_client::TokenServiceClient<crate::grpc::AuthChannel> {
         proto::token_service_client::TokenServiceClient::new(self.0.channel())
-    }
-
-    fn accounts_client(
-        &self,
-    ) -> proto::service_account_service_client::ServiceAccountServiceClient<crate::grpc::AuthChannel>
-    {
-        proto::service_account_service_client::ServiceAccountServiceClient::new(self.0.channel())
-    }
-
-    fn attestations_client(
-        &self,
-    ) -> proto::attestation_service_client::AttestationServiceClient<crate::grpc::AuthChannel> {
-        proto::attestation_service_client::AttestationServiceClient::new(self.0.channel())
-    }
-
-    fn rights_client(
-        &self,
-    ) -> proto::rights_service_client::RightsServiceClient<crate::grpc::AuthChannel> {
-        proto::rights_service_client::RightsServiceClient::new(self.0.channel())
-    }
-
-    fn roles_client(
-        &self,
-    ) -> proto::roles_service_client::RolesServiceClient<crate::grpc::AuthChannel> {
-        proto::roles_service_client::RolesServiceClient::new(self.0.channel())
-    }
-
-    fn account(
-        &self,
-        rpc: &str,
-        future: impl std::future::Future<
-            Output = Result<tonic::Response<proto::ServiceAccountResponse>, tonic::Status>,
-        >,
-    ) -> Result<AccountAnswer, Failure> {
-        let answer = self.0.run(rpc, future).map_err(crate::grpc::failure_of)?;
-        Ok(AccountAnswer {
-            answer: answer_in(answer.answer)?,
-            account: account_in(answer.account)?,
-        })
-    }
-
-    fn plans_client(
-        &self,
-    ) -> proto::plan_service_client::PlanServiceClient<crate::grpc::AuthChannel> {
-        proto::plan_service_client::PlanServiceClient::new(self.0.channel())
-    }
-
-    fn authority_change(
-        &self,
-        rpc: &str,
-        future: impl std::future::Future<
-            Output = Result<tonic::Response<proto::AuthorityResponse>, tonic::Status>,
-        >,
-    ) -> Result<AuthorityAnswer, Failure> {
-        authority_answer_in(self.0.run(rpc, future).map_err(crate::grpc::failure_of)?)
     }
 }
 
@@ -1545,601 +1584,274 @@ impl Authority for GrpcAuthority {
                 .collect(),
         })
     }
+}
 
-    fn service_accounts(
-        &self,
-        tenant: Option<&str>,
-        page_token: Option<&str>,
-    ) -> Result<AccountList, Failure> {
-        let mut client = self.accounts_client();
-        let answer = self
-            .0
-            .run(
-                "ListServiceAccounts",
-                client.list_service_accounts(proto::ListServiceAccountsRequest {
-                    tenant: tenant.unwrap_or_default().to_owned(),
-                    page_size: 0,
-                    page_token: page_token.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(AccountList {
-            accounts: answer
-                .accounts
-                .into_iter()
-                .map(|account| account_in(Some(account)))
-                .collect::<Result<_, _>>()?,
-            next_page_token: answer.next_page_token,
+#[cfg(feature = "grpc")]
+fn answer_in(answer: Option<proto::ManagementAnswer>) -> Result<ManagementAnswer, Failure> {
+    let answer = answer.ok_or_else(|| missing("answer"))?;
+    Ok(ManagementAnswer {
+        operation_id: answer.operation_id,
+        state: answer.state,
+        revision: answer.revision,
+        tokens_revoked: answer.tokens_revoked,
+        propagation: answer.propagation,
+        bounded_at: answer.bounded_at,
+        witnessed: answer.witnessed,
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn missing(what: &str) -> Failure {
+    Failure {
+        class: "internal".to_owned(),
+        reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
+        detail: format!("the Authority Plane answered no {what}"),
+        usage: false,
+    }
+}
+
+/// A source's settings as the service carries them, a JSON object.
+#[cfg(feature = "grpc")]
+fn settings_in(
+    what: &str,
+    text: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, Failure> {
+    if text.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    decoded(what, text)
+}
+
+#[cfg(feature = "grpc")]
+fn settings_out(source: &IdentitySource) -> Result<String, Failure> {
+    serde_json::to_string(&source.settings).map_err(|error| Failure {
+        class: "validation".to_owned(),
+        reason: permguard_core::codes::client::USAGE.to_owned(),
+        detail: error.to_string(),
+        usage: true,
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn given(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(feature = "grpc")]
+fn source_in(source: Option<proto::IdentitySource>) -> Result<IdentitySource, Failure> {
+    let source = source.ok_or_else(|| missing("Identity Source"))?;
+    Ok(IdentitySource {
+        settings: settings_in("Identity Source's settings", &source.settings_json)?,
+        name: source.name,
+        kind: source.kind,
+        state: given(source.state),
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn source_out(source: &IdentitySource) -> Result<proto::IdentitySource, Failure> {
+    Ok(proto::IdentitySource {
+        name: source.name.clone(),
+        kind: source.kind.clone(),
+        state: source.state.clone().unwrap_or_default(),
+        settings_json: settings_out(source)?,
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn sources_document_in(
+    document: proto::IdentitySourcesDocument,
+) -> Result<IdentitySourcesDocument, Failure> {
+    Ok(IdentitySourcesDocument {
+        version: document.version,
+        tenant: document.tenant,
+        revision: document.revision,
+        identity_sources: document
+            .identity_sources
+            .into_iter()
+            .map(|source| source_in(Some(source)))
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn sources_document_out(
+    document: &IdentitySourcesDocument,
+) -> Result<proto::IdentitySourcesDocument, Failure> {
+    Ok(proto::IdentitySourcesDocument {
+        version: document.version,
+        tenant: document.tenant.clone(),
+        revision: document.revision,
+        identity_sources: document
+            .identity_sources
+            .iter()
+            .map(source_out)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn destinations_in(destinations: Vec<proto::Destination>) -> Vec<Destination> {
+    destinations
+        .into_iter()
+        .map(|destination| Destination {
+            resource: destination.resource,
+            assignments: assignments_in(destination.assignments),
         })
-    }
+        .collect()
+}
 
-    fn service_account(&self, tenant: &str, name: &str) -> Result<ServiceAccount, Failure> {
-        let mut client = self.accounts_client();
-        let answer = self
-            .0
-            .run(
-                "GetServiceAccount",
-                client.get_service_account(proto::GetServiceAccountRequest {
-                    tenant: tenant.to_owned(),
-                    name: name.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        account_in(answer.account)
-    }
-
-    fn create_service_account(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        description: &str,
-    ) -> Result<AccountAnswer, Failure> {
-        let mut client = self.accounts_client();
-        self.account(
-            "CreateServiceAccount",
-            client.create_service_account(proto::CreateServiceAccountRequest {
-                idempotency_key: idempotency_key.to_owned(),
-                tenant: tenant.to_owned(),
-                name: name.to_owned(),
-                description: description.to_owned(),
-            }),
-        )
-    }
-
-    fn update_service_account(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        description: &str,
-    ) -> Result<AccountAnswer, Failure> {
-        let mut client = self.accounts_client();
-        self.account(
-            "UpdateServiceAccount",
-            client.update_service_account(proto::UpdateServiceAccountRequest {
-                idempotency_key: idempotency_key.to_owned(),
-                tenant: tenant.to_owned(),
-                name: name.to_owned(),
-                description: description.to_owned(),
-                expected_revision: None,
-            }),
-        )
-    }
-
-    fn delete_service_account(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-    ) -> Result<Deleted, Failure> {
-        let mut client = self.accounts_client();
-        let answer = self
-            .0
-            .run(
-                "DeleteServiceAccount",
-                client.delete_service_account(proto::DeleteServiceAccountRequest {
-                    idempotency_key: idempotency_key.to_owned(),
-                    tenant: tenant.to_owned(),
-                    name: name.to_owned(),
-                    expected_revision: None,
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(Deleted {
-            answer: answer_in(answer.answer)?,
-            name: answer.name,
+#[cfg(feature = "grpc")]
+fn assignments_in(assignments: Vec<proto::Assignment>) -> Vec<Assignment> {
+    assignments
+        .into_iter()
+        .map(|assignment| Assignment {
+            id: assignment.id,
+            assignment: assignment.assignment,
         })
-    }
+        .collect()
+}
 
-    fn set_suspended(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        suspended: bool,
-    ) -> Result<AccountAnswer, Failure> {
-        let mut client = self.accounts_client();
-        let request = proto::ServiceAccountStatusRequest {
-            idempotency_key: idempotency_key.to_owned(),
-            tenant: tenant.to_owned(),
-            name: name.to_owned(),
-            expected_revision: None,
-        };
-        if suspended {
-            self.account(
-                "SuspendServiceAccount",
-                client.suspend_service_account(request),
-            )
-        } else {
-            self.account(
-                "ResumeServiceAccount",
-                client.resume_service_account(request),
-            )
-        }
-    }
+#[cfg(feature = "grpc")]
+fn identity_in(identity: Option<proto::Identity>) -> Result<Identity, Failure> {
+    let identity = identity.ok_or_else(|| missing("identity"))?;
+    Ok(Identity {
+        tenant: identity.tenant,
+        name: identity.name,
+        identifier: identity.identifier,
+        subject: identity.subject,
+        sources: identity.sources,
+        state: identity.state,
+        description: identity.description,
+        permissions: destinations_in(identity.permissions),
+        created_at: identity.created_at,
+        updated_at: identity.updated_at,
+        revision: identity.revision,
+    })
+}
 
-    fn tokens(
-        &self,
-        account: Option<(&str, &str)>,
-        status: Option<&str>,
-        page_token: Option<&str>,
-    ) -> Result<TokenList, Failure> {
-        let mut client = self.tokens_client();
-        let (tenant, name) = account.unwrap_or_default();
-        self.0
-            .run(
-                "ListTokens",
-                client.list_tokens(proto::ListTokensRequest {
-                    account: name.to_owned(),
-                    status: status.unwrap_or_default().to_owned(),
-                    tenant: tenant.to_owned(),
-                    page_size: 0,
-                    page_token: page_token.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map(|answer| TokenList {
-                tokens: answer.tokens.into_iter().map(token_in).collect(),
-                next_page_token: answer.next_page_token,
+#[cfg(feature = "grpc")]
+fn identity_answer_in(answer: proto::IdentityResponse) -> Result<IdentityAnswer, Failure> {
+    Ok(IdentityAnswer {
+        answer: answer_in(answer.answer)?,
+        identity: identity_in(answer.identity)?,
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn changes_in(answer: proto::IdentitiesChangeResponse) -> Result<IdentitiesAnswer, Failure> {
+    Ok(IdentitiesAnswer {
+        answer: answer_in(answer.answer)?,
+        changes: answer
+            .changes
+            .into_iter()
+            .map(|change| IdentityChange {
+                action: change.action,
+                identity: change.identity,
+                identifier: change.identifier,
+                resource: change.resource,
+                before: change.before,
+                after: change.after,
+                replaced_by: change.replaced_by,
             })
-            .map_err(crate::grpc::failure_of)
-    }
+            .collect(),
+    })
+}
 
-    fn plan(&self, id: &str) -> Result<Plan, Failure> {
-        let mut client = self.plans_client();
-        let answer = self
-            .0
-            .run(
-                "GetPlan",
-                client.get_plan(proto::GetPlanRequest {
-                    plan_id: id.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        plan_in(answer.plan)
+#[cfg(feature = "grpc")]
+fn identities_document_in(document: proto::IdentitiesDocument) -> IdentitiesDocument {
+    IdentitiesDocument {
+        version: u32::try_from(document.version).unwrap_or(u32::MAX),
+        tenant: document.tenant,
+        revision: document.revision,
+        identities: document
+            .identities
+            .into_iter()
+            .map(|identity| IdentityDocument {
+                name: identity.name,
+                identifier: identity.identifier,
+                subject: identity.subject,
+                sources: identity.sources,
+                state: identity.state,
+                description: identity.description,
+                permissions: identity
+                    .permissions
+                    .into_iter()
+                    .map(|destination| DestinationDocument {
+                        resource: destination.resource,
+                        assignments: destination.assignments,
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
+}
 
-    fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure> {
-        let mut client = self.plans_client();
-        let answer = self
-            .0
-            .run(
-                "ApprovePlan",
-                client.approve_plan(proto::ApprovePlanRequest {
-                    idempotency_key: idempotency_key.to_owned(),
-                    plan_id: id.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        plan_in(answer.plan)
+#[cfg(feature = "grpc")]
+fn identities_document_out(document: &IdentitiesDocument) -> proto::IdentitiesDocument {
+    proto::IdentitiesDocument {
+        version: u64::from(document.version),
+        tenant: document.tenant.clone(),
+        revision: document.revision,
+        identities: document
+            .identities
+            .iter()
+            .map(|identity| proto::IdentityDocument {
+                name: identity.name.clone(),
+                identifier: identity.identifier.clone(),
+                subject: identity.subject.clone(),
+                sources: identity.sources.clone(),
+                state: identity.state.clone(),
+                description: identity.description.clone(),
+                permissions: identity
+                    .permissions
+                    .iter()
+                    .map(|destination| proto::DestinationDocument {
+                        resource: destination.resource.clone(),
+                        assignments: destination.assignments.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
+}
 
-    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure> {
-        let mut client = self.tokens_client();
-        let answer = self
-            .0
-            .run(
-                "RevokeToken",
-                client.revoke_token(proto::RevokeTokenRequest {
-                    jti: jti.to_owned(),
-                    idempotency_key: idempotency_key.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(TokenRevoked {
-            answer: answer_in(answer.answer)?,
-            token: answer.token.map(token_in).ok_or_else(|| missing("token"))?,
-        })
+#[cfg(feature = "grpc")]
+fn permission_in(permission: proto::Permission) -> Permission {
+    Permission {
+        name: permission.name,
+        class: permission.class,
+        operations: permission.operations,
+        description: permission.description,
     }
+}
 
-    fn authorities(
-        &self,
-        tenant: Option<&str>,
-        page_token: Option<&str>,
-    ) -> Result<AuthorityList, Failure> {
-        let mut client = self.attestations_client();
-        let answer = self
-            .0
-            .run(
-                "ListAuthorities",
-                client.list_authorities(proto::ListAuthoritiesRequest {
-                    tenant: tenant.unwrap_or_default().to_owned(),
-                    page_size: 0,
-                    page_token: page_token.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(AuthorityList {
-            authorities: answer
-                .authorities
-                .into_iter()
-                .map(|authority| authority_in(Some(authority)))
-                .collect::<Result<_, _>>()?,
-            revision: answer.revision,
-            next_page_token: answer.next_page_token,
-        })
+#[cfg(feature = "grpc")]
+fn token_in(token: proto::TokenSummary) -> Token {
+    Token {
+        jti: token.jti,
+        subject: token.subject,
+        tenant: given(token.tenant),
+        audience: token.audience,
+        authorization_details: token
+            .authorization_details
+            .into_iter()
+            .map(detail_in)
+            .collect(),
+        identity_source: given(token.identity_source),
+        issued_at: token.issued_at,
+        expires_at: token.expires_at,
+        status: token.status,
+        status_list: token.status_list,
+        index: token.index,
     }
+}
 
-    fn authority(&self, id: &str, tenant: Option<&str>) -> Result<AuthorityGot, Failure> {
-        let mut client = self.attestations_client();
-        let answer = self
-            .0
-            .run(
-                "GetAuthority",
-                client.get_authority(proto::GetAuthorityRequest {
-                    id: id.to_owned(),
-                    tenant: tenant.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(AuthorityGot {
-            authority: authority_in(answer.authority)?,
-            revision: answer.revision,
-        })
-    }
-
-    fn set_authority(
-        &self,
-        idempotency_key: &str,
-        authority: &TrustedAuthority,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure> {
-        let mut client = self.attestations_client();
-        self.authority_change(
-            "SetAuthority",
-            client.set_authority(proto::SetAuthorityRequest {
-                id: authority.id.clone(),
-                authority: Some(authority_out(authority)),
-                tenant: terms.tenant.clone().unwrap_or_default(),
-                expected_revision: terms.expected_revision,
-                allow_widen: terms.allow_widen,
-                idempotency_key: idempotency_key.to_owned(),
-                plan: terms.plan.clone().unwrap_or_default(),
-            }),
-        )
-    }
-
-    fn set_authority_state(
-        &self,
-        idempotency_key: &str,
-        id: &str,
-        enable: bool,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure> {
-        let mut client = self.attestations_client();
-        let request = proto::AuthorityStateRequest {
-            id: id.to_owned(),
-            tenant: terms.tenant.clone().unwrap_or_default(),
-            expected_revision: terms.expected_revision,
-            idempotency_key: idempotency_key.to_owned(),
-            plan: terms.plan.clone().unwrap_or_default(),
-        };
-        if enable {
-            self.authority_change("EnableAuthority", client.enable_authority(request))
-        } else {
-            self.authority_change("DisableAuthority", client.disable_authority(request))
-        }
-    }
-
-    fn retire_authority(
-        &self,
-        idempotency_key: &str,
-        id: &str,
-        release: bool,
-        terms: &AuthorityTerms,
-    ) -> Result<AuthorityAnswer, Failure> {
-        let mut client = self.attestations_client();
-        self.authority_change(
-            "RetireAuthority",
-            client.retire_authority(proto::RetireAuthorityRequest {
-                id: id.to_owned(),
-                tenant: terms.tenant.clone().unwrap_or_default(),
-                release,
-                allow_widen: terms.allow_widen,
-                expected_revision: terms.expected_revision,
-                idempotency_key: idempotency_key.to_owned(),
-                plan: terms.plan.clone().unwrap_or_default(),
-            }),
-        )
-    }
-
-    fn export_authorities(&self, tenant: Option<&str>) -> Result<AuthoritiesDocument, Failure> {
-        let mut client = self.attestations_client();
-        let answer = self
-            .0
-            .run(
-                "ExportAuthorities",
-                client.export_authorities(proto::ExportAuthoritiesRequest {
-                    tenant: tenant.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(AuthoritiesDocument {
-            version: answer.version,
-            owner: answer.owner,
-            revision: answer.revision,
-            authorities: answer
-                .authorities
-                .into_iter()
-                .map(|authority| authority_in(Some(authority)))
-                .collect::<Result<_, _>>()?,
-        })
-    }
-
-    fn apply_authorities(
-        &self,
-        idempotency_key: &str,
-        document: &AuthoritiesDocument,
-        terms: &AuthorityTerms,
-        prune: bool,
-        dry_run: bool,
-    ) -> Result<ApplyAnswer, Failure> {
-        let mut client = self.attestations_client();
-        let answer = self
-            .0
-            .run(
-                "ApplyAuthorities",
-                client.apply_authorities(proto::ApplyAuthoritiesRequest {
-                    document: Some(proto::AuthoritiesDocument {
-                        version: document.version,
-                        owner: document.owner.clone(),
-                        revision: document.revision,
-                        authorities: document.authorities.iter().map(authority_out).collect(),
-                    }),
-                    tenant: terms.tenant.clone().unwrap_or_default(),
-                    prune,
-                    dry_run,
-                    allow_widen: terms.allow_widen,
-                    idempotency_key: idempotency_key.to_owned(),
-                    plan: terms.plan.clone().unwrap_or_default(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(ApplyAnswer {
-            answer: answer_in(answer.answer)?,
-            changes: answer
-                .changes
-                .into_iter()
-                .map(|change| AuthorityChange {
-                    id: change.id,
-                    action: change.action,
-                })
-                .collect(),
-            prefixes: prefixes_in(answer.prefixes),
-        })
-    }
-
-    fn rights(
-        &self,
-        identifier: Option<&str>,
-        page_token: Option<&str>,
-    ) -> Result<RightsList, Failure> {
-        let mut client = self.rights_client();
-        let answer = self
-            .0
-            .run(
-                "ListRights",
-                client.list_rights(proto::ListRightsRequest {
-                    identifier: identifier.unwrap_or_default().to_owned(),
-                    page_size: 0,
-                    page_token: page_token.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(RightsList {
-            entries: answer.entries.into_iter().map(entry_in).collect(),
-            revision: answer.revision,
-            next_page_token: answer.next_page_token,
-        })
-    }
-
-    fn rights_entry(&self, identifier: &str) -> Result<RightsGot, Failure> {
-        let mut client = self.rights_client();
-        let answer = self
-            .0
-            .run(
-                "GetRights",
-                client.get_rights(proto::GetRightsRequest {
-                    identifier: identifier.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(RightsGot {
-            entry: entry_in(answer.entry.ok_or_else(|| missing("entry"))?),
-            revision: answer.revision,
-        })
-    }
-
-    fn set_grant(
-        &self,
-        idempotency_key: &str,
-        identifier: &str,
-        resource: &str,
-        scopes: &[String],
-        terms: &GrantTerms,
-    ) -> Result<GrantSet, Failure> {
-        let mut client = self.rights_client();
-        let answer = self
-            .0
-            .run(
-                "SetGrant",
-                client.set_grant(proto::SetGrantRequest {
-                    identifier: identifier.to_owned(),
-                    resource: resource.to_owned(),
-                    scopes: scopes.to_vec(),
-                    expected_revision: terms.expected_revision,
-                    barrier: terms.barrier.clone(),
-                    expire_after: terms.expire_after,
-                    max_session: terms.max_session,
-                    idempotency_key: idempotency_key.to_owned(),
-                    plan: terms.plan.clone().unwrap_or_default(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(GrantSet {
-            answer: answer_in(answer.answer)?,
-            entry: entry_in(answer.entry.ok_or_else(|| missing("entry"))?),
-        })
-    }
-
-    fn delete_grant(
-        &self,
-        idempotency_key: &str,
-        identifier: &str,
-        resource: Option<&str>,
-        expected_revision: Option<u64>,
-        allow_widen: bool,
-    ) -> Result<RightsAnswer, Failure> {
-        let mut client = self.rights_client();
-        let answer = self
-            .0
-            .run(
-                "DeleteGrant",
-                client.delete_grant(proto::DeleteGrantRequest {
-                    identifier: identifier.to_owned(),
-                    resource: resource.map(str::to_owned),
-                    expected_revision,
-                    allow_widen,
-                    idempotency_key: idempotency_key.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(RightsAnswer {
-            answer: answer_in(answer.answer)?,
-            changes: answer.changes.into_iter().map(change_in).collect(),
-        })
-    }
-
-    fn explain_right(&self, identifier: &str, resource: &str) -> Result<Explained, Failure> {
-        let mut client = self.rights_client();
-        let answer = self
-            .0
-            .run(
-                "ExplainRight",
-                client.explain_right(proto::ExplainRightRequest {
-                    identifier: identifier.to_owned(),
-                    resource: resource.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(Explained {
-            entry: answer.entry,
-            destination: answer.destination,
-            scopes: answer.scopes,
-            authorization_details: answer
-                .authorization_details
-                .into_iter()
-                .map(detail_in)
-                .collect(),
-            alternatives: answer
-                .alternatives
-                .into_iter()
-                .map(|alternative| OperationRoles {
-                    operation: alternative.operation,
-                    roles: alternative.roles,
-                })
-                .collect(),
-        })
-    }
-
-    fn export_rights(&self) -> Result<RightsDocument, Failure> {
-        let mut client = self.rights_client();
-        let answer = self
-            .0
-            .run(
-                "ExportRights",
-                client.export_rights(proto::ExportRightsRequest {}),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(RightsDocument {
-            version: answer.version,
-            revision: answer.revision,
-            rights: answer.rights.into_iter().map(entry_in).collect(),
-        })
-    }
-
-    fn apply_rights(
-        &self,
-        idempotency_key: &str,
-        document: &RightsDocument,
-        prune: bool,
-        dry_run: bool,
-        allow_widen: bool,
-    ) -> Result<RightsAnswer, Failure> {
-        let mut client = self.rights_client();
-        let answer = self
-            .0
-            .run(
-                "ApplyRights",
-                client.apply_rights(proto::ApplyRightsRequest {
-                    document: Some(proto::RightsDocument {
-                        version: document.version,
-                        revision: document.revision,
-                        rights: document.rights.iter().map(entry_out).collect(),
-                    }),
-                    prune,
-                    dry_run,
-                    allow_widen,
-                    idempotency_key: idempotency_key.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(RightsAnswer {
-            answer: answer_in(answer.answer)?,
-            changes: answer.changes.into_iter().map(change_in).collect(),
-        })
-    }
-
-    fn roles(&self, page_token: Option<&str>) -> Result<RoleList, Failure> {
-        let mut client = self.roles_client();
-        let answer = self
-            .0
-            .run(
-                "ListRoles",
-                client.list_roles(proto::ListRolesRequest {
-                    page_size: 0,
-                    page_token: page_token.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(RoleList {
-            roles: answer.roles.into_iter().map(role_in).collect(),
-            next_page_token: answer.next_page_token,
-        })
-    }
-
-    fn role(&self, name: &str) -> Result<Role, Failure> {
-        let mut client = self.roles_client();
-        let answer = self
-            .0
-            .run(
-                "GetRole",
-                client.get_role(proto::GetRoleRequest {
-                    role: name.to_owned(),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(role_in(answer.role.ok_or_else(|| missing("role"))?))
+#[cfg(feature = "grpc")]
+fn tokens_in(answer: proto::ListTokensResponse) -> TokenList {
+    TokenList {
+        tokens: answer.tokens.into_iter().map(token_in).collect(),
+        next_page_token: answer.next_page_token,
     }
 }
 
@@ -2170,53 +1882,700 @@ fn plan_in(plan: Option<proto::Plan>) -> Result<Plan, Failure> {
 }
 
 #[cfg(feature = "grpc")]
-fn entry_in(entry: proto::RightsEntry) -> RightsEntry {
-    RightsEntry {
-        identifier: entry.identifier,
-        grants: entry
-            .grants
-            .into_iter()
-            .map(|grant| RightsGrant {
-                resource: grant.resource,
-                scopes: grant.scopes,
-            })
-            .collect(),
+impl GrpcAuthority {
+    fn sources_client(
+        &self,
+    ) -> proto::identity_source_service_client::IdentitySourceServiceClient<crate::grpc::AuthChannel>
+    {
+        proto::identity_source_service_client::IdentitySourceServiceClient::new(self.0.channel())
+    }
+
+    fn identities_client(
+        &self,
+    ) -> proto::identity_service_client::IdentityServiceClient<crate::grpc::AuthChannel> {
+        proto::identity_service_client::IdentityServiceClient::new(self.0.channel())
+    }
+
+    fn permissions_client(
+        &self,
+    ) -> proto::permission_service_client::PermissionServiceClient<crate::grpc::AuthChannel> {
+        proto::permission_service_client::PermissionServiceClient::new(self.0.channel())
+    }
+
+    fn plans_client(
+        &self,
+    ) -> proto::plan_service_client::PlanServiceClient<crate::grpc::AuthChannel> {
+        proto::plan_service_client::PlanServiceClient::new(self.0.channel())
+    }
+
+    /// One call, its answer or the failure its status says.
+    fn run<T>(
+        &self,
+        rpc: &str,
+        future: impl std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+    ) -> Result<T, Failure> {
+        self.0.run(rpc, future).map_err(crate::grpc::failure_of)
+    }
+
+    fn source_change(
+        &self,
+        rpc: &str,
+        future: impl std::future::Future<
+            Output = Result<tonic::Response<proto::IdentitySourceResponse>, tonic::Status>,
+        >,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let answer = self.run(rpc, future)?;
+        Ok(IdentitySourceAnswer {
+            answer: answer_in(answer.answer)?,
+            identity_source: source_in(answer.identity_source)?,
+        })
+    }
+
+    fn source_action(
+        tenant: &str,
+        name: &str,
+        idempotency_key: &str,
+        terms: &SourceTerms,
+    ) -> proto::IdentitySourceActionRequest {
+        proto::IdentitySourceActionRequest {
+            tenant: tenant.to_owned(),
+            name: name.to_owned(),
+            expected_revision: terms.expected_revision,
+            plan: terms.plan.clone().unwrap_or_default(),
+            idempotency_key: idempotency_key.to_owned(),
+        }
     }
 }
 
 #[cfg(feature = "grpc")]
-fn entry_out(entry: &RightsEntry) -> proto::RightsEntry {
-    proto::RightsEntry {
-        identifier: entry.identifier.clone(),
-        grants: entry
-            .grants
-            .iter()
-            .map(|grant| proto::RightsGrant {
-                resource: grant.resource.clone(),
-                scopes: grant.scopes.clone(),
-            })
-            .collect(),
+impl Management for GrpcAuthority {
+    fn identity_sources(
+        &self,
+        tenant: &str,
+        page_token: Option<&str>,
+    ) -> Result<IdentitySourceList, Failure> {
+        let mut client = self.sources_client();
+        let answer = self.run(
+            "ListIdentitySources",
+            client.list_identity_sources(proto::ListIdentitySourcesRequest {
+                tenant: tenant.to_owned(),
+                page_size: 0,
+                page_token: page_token.unwrap_or_default().to_owned(),
+            }),
+        )?;
+        Ok(IdentitySourceList {
+            identity_sources: answer
+                .identity_sources
+                .into_iter()
+                .map(|listed| {
+                    Ok(TenantIdentitySource {
+                        identity_source: IdentitySource {
+                            settings: settings_in(
+                                "Identity Source's settings",
+                                &listed.settings_json,
+                            )?,
+                            name: listed.name,
+                            kind: listed.kind,
+                            state: given(listed.state),
+                        },
+                        tenant: listed.tenant,
+                    })
+                })
+                .collect::<Result<_, Failure>>()?,
+            revision: answer.revision,
+            next_page_token: answer.next_page_token,
+        })
     }
-}
 
-#[cfg(feature = "grpc")]
-fn change_in(change: proto::RightsChange) -> RightsChange {
-    RightsChange {
-        action: change.action,
-        identifier: change.identifier,
-        resource: change.resource,
-        before: change.before,
-        after: change.after,
-        replaced_by: change.replaced_by,
+    fn identity_source(&self, tenant: &str, name: &str) -> Result<IdentitySourceGot, Failure> {
+        let mut client = self.sources_client();
+        let answer = self.run(
+            "GetIdentitySource",
+            client.get_identity_source(proto::GetIdentitySourceRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+            }),
+        )?;
+        Ok(IdentitySourceGot {
+            identity_source: source_in(answer.identity_source)?,
+            revision: answer.revision,
+            jwks: answer.jwks.map(|jwks| Jwks {
+                url: jwks.url,
+                from_discovery: jwks.from_discovery,
+                keys: jwks
+                    .keys
+                    .into_iter()
+                    .map(|key| JwksKey {
+                        kid: key.kid,
+                        kty: key.kty,
+                        crv: key.crv,
+                        thumbprint: key.thumbprint,
+                    })
+                    .collect(),
+                fetched_at: jwks.fetched_at,
+                serves_until: jwks.serves_until,
+                fresh: jwks.fresh,
+            }),
+        })
     }
-}
 
-#[cfg(feature = "grpc")]
-fn role_in(role: proto::Role) -> Role {
-    Role {
-        name: role.name,
-        operations: role.operations,
-        class: role.class,
+    fn create_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        source: &IdentitySource,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let mut client = self.sources_client();
+        let request = proto::CreateIdentitySourceRequest {
+            tenant: tenant.to_owned(),
+            identity_source: Some(source_out(source)?),
+            expected_revision: terms.expected_revision,
+            plan: terms.plan.clone().unwrap_or_default(),
+            idempotency_key: idempotency_key.to_owned(),
+        };
+        self.source_change(
+            "CreateIdentitySource",
+            client.create_identity_source(request),
+        )
+    }
+
+    fn update_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        source: &IdentitySource,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let mut client = self.sources_client();
+        let request = proto::UpdateIdentitySourceRequest {
+            tenant: tenant.to_owned(),
+            name: source.name.clone(),
+            identity_source: Some(source_out(source)?),
+            expected_revision: terms.expected_revision,
+            plan: terms.plan.clone().unwrap_or_default(),
+            idempotency_key: idempotency_key.to_owned(),
+        };
+        self.source_change(
+            "UpdateIdentitySource",
+            client.update_identity_source(request),
+        )
+    }
+
+    fn set_identity_source_enabled(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        enabled: bool,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let mut client = self.sources_client();
+        let request = Self::source_action(tenant, name, idempotency_key, terms);
+        if enabled {
+            self.source_change(
+                "EnableIdentitySource",
+                client.enable_identity_source(request),
+            )
+        } else {
+            self.source_change(
+                "DisableIdentitySource",
+                client.disable_identity_source(request),
+            )
+        }
+    }
+
+    fn retire_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceAnswer, Failure> {
+        let mut client = self.sources_client();
+        let request = Self::source_action(tenant, name, idempotency_key, terms);
+        self.source_change(
+            "RetireIdentitySource",
+            client.retire_identity_source(request),
+        )
+    }
+
+    fn delete_identity_source(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        terms: &SourceTerms,
+    ) -> Result<IdentitySourceDeleted, Failure> {
+        let mut client = self.sources_client();
+        let request = Self::source_action(tenant, name, idempotency_key, terms);
+        let answer = self.run(
+            "DeleteIdentitySource",
+            client.delete_identity_source(request),
+        )?;
+        Ok(IdentitySourceDeleted {
+            answer: answer_in(answer.answer)?,
+            name: answer.name,
+        })
+    }
+
+    fn export_identity_sources(&self, tenant: &str) -> Result<IdentitySourcesDocument, Failure> {
+        let mut client = self.sources_client();
+        sources_document_in(self.run(
+            "ExportIdentitySources",
+            client.export_identity_sources(proto::ExportIdentitySourcesRequest {
+                tenant: tenant.to_owned(),
+            }),
+        )?)
+    }
+
+    fn apply_identity_sources(
+        &self,
+        idempotency_key: &str,
+        document: &IdentitySourcesDocument,
+        terms: &ApplyTerms,
+    ) -> Result<IdentitySourcesApplied, Failure> {
+        let mut client = self.sources_client();
+        let answer = self.run(
+            "ApplyIdentitySources",
+            client.apply_identity_sources(proto::ApplyIdentitySourcesRequest {
+                tenant: document.tenant.clone(),
+                document: Some(sources_document_out(document)?),
+                prune: terms.prune,
+                dry_run: terms.dry_run,
+                plan: terms.plan.clone().unwrap_or_default(),
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?;
+        Ok(IdentitySourcesApplied {
+            answer: answer_in(answer.answer)?,
+            changes: answer
+                .changes
+                .into_iter()
+                .map(|change| IdentitySourceChange {
+                    name: change.name,
+                    action: change.action,
+                })
+                .collect(),
+        })
+    }
+
+    fn identities(
+        &self,
+        tenant: &str,
+        filter: &IdentityFilter,
+        page_token: Option<&str>,
+    ) -> Result<IdentityList, Failure> {
+        let mut client = self.identities_client();
+        let answer = self.run(
+            "ListIdentities",
+            client.list_identities(proto::ListIdentitiesRequest {
+                tenant: tenant.to_owned(),
+                identifier: filter.identifier.clone().unwrap_or_default(),
+                source: filter.source.clone().unwrap_or_default(),
+                page_size: 0,
+                page_token: page_token.unwrap_or_default().to_owned(),
+            }),
+        )?;
+        Ok(IdentityList {
+            tenants: answer
+                .tenants
+                .into_iter()
+                .map(|tenant| TenantIdentities {
+                    tenant: tenant.tenant,
+                    revision: tenant.revision,
+                    identities: tenant
+                        .identities
+                        .into_iter()
+                        .map(|identity| IdentitySummary {
+                            name: identity.name,
+                            identifier: identity.identifier,
+                            sources: identity.sources,
+                            state: identity.state,
+                            assignments: usize::try_from(identity.assignments)
+                                .unwrap_or(usize::MAX),
+                            longest_match: identity.longest_match,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            next_page_token: answer.next_page_token,
+        })
+    }
+
+    fn identity(&self, tenant: &str, name: &str) -> Result<Identity, Failure> {
+        let mut client = self.identities_client();
+        let answer = self.run(
+            "GetIdentity",
+            client.get_identity(proto::GetIdentityRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+            }),
+        )?;
+        identity_in(answer.identity)
+    }
+
+    fn create_identity(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        identity: &NewIdentity,
+    ) -> Result<IdentityAnswer, Failure> {
+        let mut client = self.identities_client();
+        identity_answer_in(self.run(
+            "CreateIdentity",
+            client.create_identity(proto::CreateIdentityRequest {
+                tenant: tenant.to_owned(),
+                name: identity.name.clone(),
+                description: identity.description.clone(),
+                sources: identity.sources.clone(),
+                subject: identity.subject.clone(),
+                identifier: identity.identifier.clone(),
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?)
+    }
+
+    fn update_identity(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        update: &IdentityUpdate,
+    ) -> Result<IdentityAnswer, Failure> {
+        let mut client = self.identities_client();
+        identity_answer_in(self.run(
+            "UpdateIdentity",
+            client.update_identity(proto::UpdateIdentityRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+                description: update.description.clone(),
+                sources: update.sources.clone().unwrap_or_default(),
+                expected_revision: update.expected_revision,
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?)
+    }
+
+    fn set_identity_suspended(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        suspended: bool,
+        expected_revision: Option<u64>,
+    ) -> Result<IdentityAnswer, Failure> {
+        let mut client = self.identities_client();
+        let request = proto::IdentityStateRequest {
+            tenant: tenant.to_owned(),
+            name: name.to_owned(),
+            expected_revision,
+            idempotency_key: idempotency_key.to_owned(),
+        };
+        identity_answer_in(if suspended {
+            self.run("SuspendIdentity", client.suspend_identity(request))?
+        } else {
+            self.run("ResumeIdentity", client.resume_identity(request))?
+        })
+    }
+
+    fn delete_identity(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        removal: Removal,
+    ) -> Result<IdentitiesAnswer, Failure> {
+        let mut client = self.identities_client();
+        changes_in(self.run(
+            "DeleteIdentity",
+            client.delete_identity(proto::DeleteIdentityRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+                expected_revision: removal.expected_revision,
+                allow_widen: removal.allow_widen,
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?)
+    }
+
+    fn explain_identity(
+        &self,
+        tenant: &str,
+        name: &str,
+        resource: &str,
+    ) -> Result<Explained, Failure> {
+        let mut client = self.identities_client();
+        let answer = self.run(
+            "ExplainIdentity",
+            client.explain_identity(proto::ExplainIdentityRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+                resource: resource.to_owned(),
+            }),
+        )?;
+        Ok(Explained {
+            identity: answer.identity,
+            identifier: answer.identifier,
+            destination: answer.destination,
+            permissions: answer.permissions,
+            authorization_details: answer
+                .authorization_details
+                .into_iter()
+                .map(detail_in)
+                .collect(),
+            equivalents: answer
+                .equivalents
+                .into_iter()
+                .map(|equivalent| Equivalent {
+                    operation: equivalent.operation,
+                    permissions: equivalent.permissions,
+                })
+                .collect(),
+        })
+    }
+
+    fn assignments(&self, tenant: &str, name: &str) -> Result<AssignmentList, Failure> {
+        let mut client = self.identities_client();
+        let answer = self.run(
+            "ListAssignments",
+            client.list_assignments(proto::ListAssignmentsRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+            }),
+        )?;
+        Ok(AssignmentList {
+            identity: answer.identity,
+            identifier: answer.identifier,
+            permissions: destinations_in(answer.permissions),
+            revision: answer.revision,
+        })
+    }
+
+    fn attach_permission(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        attach: &Attach,
+    ) -> Result<AttachAnswer, Failure> {
+        let mut client = self.identities_client();
+        let answer = self.run(
+            "AttachPermission",
+            client.attach_permission(proto::AttachPermissionRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+                resource: attach.resource.clone(),
+                assignments: attach.assignments.clone(),
+                expected_revision: attach.expected_revision,
+                barrier: attach.barrier.clone(),
+                expire_after: attach.expire_after,
+                max_session: attach.max_session,
+                plan: attach.plan.clone().unwrap_or_default(),
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?;
+        Ok(AttachAnswer {
+            answer: answer_in(answer.answer)?,
+            identity: answer.identity,
+            identifier: answer.identifier,
+            resource: answer.resource,
+            assignments: assignments_in(answer.assignments),
+            operations: answer.operations,
+        })
+    }
+
+    fn detach_permission(
+        &self,
+        idempotency_key: &str,
+        tenant: &str,
+        name: &str,
+        detached: &Detached,
+        removal: Removal,
+    ) -> Result<IdentitiesAnswer, Failure> {
+        let mut client = self.identities_client();
+        let (id, resource) = match detached {
+            Detached::Assignment(id) => (Some(id.clone()), None),
+            Detached::Destination(resource) => (None, Some(resource.clone())),
+        };
+        changes_in(self.run(
+            "DetachPermission",
+            client.detach_permission(proto::DetachPermissionRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+                id,
+                resource,
+                expected_revision: removal.expected_revision,
+                allow_widen: removal.allow_widen,
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?)
+    }
+
+    fn identity_tokens(
+        &self,
+        tenant: &str,
+        name: &str,
+        status: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<TokenList, Failure> {
+        let mut client = self.identities_client();
+        self.run(
+            "ListIdentityTokens",
+            client.list_identity_tokens(proto::ListIdentityTokensRequest {
+                tenant: tenant.to_owned(),
+                name: name.to_owned(),
+                status: status.unwrap_or_default().to_owned(),
+                page_size: 0,
+                page_token: page_token.unwrap_or_default().to_owned(),
+            }),
+        )
+        .map(tokens_in)
+    }
+
+    fn export_identities(&self, tenant: &str) -> Result<IdentitiesDocument, Failure> {
+        let mut client = self.identities_client();
+        self.run(
+            "ExportIdentities",
+            client.export_identities(proto::ExportIdentitiesRequest {
+                tenant: tenant.to_owned(),
+            }),
+        )
+        .map(identities_document_in)
+    }
+
+    fn apply_identities(
+        &self,
+        idempotency_key: &str,
+        document: &IdentitiesDocument,
+        terms: &ApplyTerms,
+    ) -> Result<IdentitiesAnswer, Failure> {
+        let mut client = self.identities_client();
+        changes_in(self.run(
+            "ApplyIdentities",
+            client.apply_identities(proto::ApplyIdentitiesRequest {
+                tenant: document.tenant.clone(),
+                document: Some(identities_document_out(document)),
+                prune: terms.prune,
+                dry_run: terms.dry_run,
+                allow_widen: terms.allow_widen,
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?)
+    }
+
+    fn permissions(&self, page_token: Option<&str>) -> Result<PermissionList, Failure> {
+        let mut client = self.permissions_client();
+        let answer = self.run(
+            "ListPermissions",
+            client.list_permissions(proto::ListPermissionsRequest {
+                page_size: 0,
+                page_token: page_token.unwrap_or_default().to_owned(),
+            }),
+        )?;
+        Ok(PermissionList {
+            version: answer.version,
+            permissions: answer.permissions.into_iter().map(permission_in).collect(),
+            next_page_token: answer.next_page_token,
+        })
+    }
+
+    fn permission(&self, name: &str) -> Result<Permission, Failure> {
+        let mut client = self.permissions_client();
+        let answer = self.run(
+            "GetPermission",
+            client.get_permission(proto::GetPermissionRequest {
+                name: name.to_owned(),
+            }),
+        )?;
+        answer
+            .permission
+            .map(permission_in)
+            .ok_or_else(|| missing("permission"))
+    }
+
+    fn holders(
+        &self,
+        name: &str,
+        tenant: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<HolderList, Failure> {
+        let mut client = self.permissions_client();
+        let answer = self.run(
+            "ListHolders",
+            client.list_holders(proto::ListHoldersRequest {
+                name: name.to_owned(),
+                tenant: tenant.unwrap_or_default().to_owned(),
+                page_size: 0,
+                page_token: page_token.unwrap_or_default().to_owned(),
+            }),
+        )?;
+        Ok(HolderList {
+            permission: answer.permission,
+            holders: answer
+                .holders
+                .into_iter()
+                .map(|holder| Holder {
+                    tenant: holder.tenant,
+                    name: holder.name,
+                    identifier: holder.identifier,
+                    resource: holder.resource,
+                    assignment: holder.assignment,
+                })
+                .collect(),
+            next_page_token: answer.next_page_token,
+        })
+    }
+
+    fn tokens(&self, status: Option<&str>, page_token: Option<&str>) -> Result<TokenList, Failure> {
+        let mut client = self.tokens_client();
+        self.run(
+            "ListTokens",
+            client.list_tokens(proto::ListTokensRequest {
+                status: status.unwrap_or_default().to_owned(),
+                page_size: 0,
+                page_token: page_token.unwrap_or_default().to_owned(),
+            }),
+        )
+        .map(tokens_in)
+    }
+
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure> {
+        let mut client = self.tokens_client();
+        let answer = self.run(
+            "RevokeToken",
+            client.revoke_token(proto::RevokeTokenRequest {
+                jti: jti.to_owned(),
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?;
+        Ok(TokenRevoked {
+            answer: answer_in(answer.answer)?,
+            token: answer.token.map(token_in).ok_or_else(|| missing("token"))?,
+        })
+    }
+
+    fn plan(&self, id: &str) -> Result<Plan, Failure> {
+        let mut client = self.plans_client();
+        let answer = self.run(
+            "GetPlan",
+            client.get_plan(proto::GetPlanRequest {
+                plan_id: id.to_owned(),
+            }),
+        )?;
+        plan_in(answer.plan)
+    }
+
+    fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure> {
+        let mut client = self.plans_client();
+        let answer = self.run(
+            "ApprovePlan",
+            client.approve_plan(proto::ApprovePlanRequest {
+                idempotency_key: idempotency_key.to_owned(),
+                plan_id: id.to_owned(),
+            }),
+        )?;
+        plan_in(answer.plan)
     }
 }
 

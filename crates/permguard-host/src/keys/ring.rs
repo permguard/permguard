@@ -110,7 +110,7 @@ pub const DATA_ATTEST: &str = "data.attest";
 /// The key set of the Authority Plane's space that signs access tokens and status list tokens, by
 /// its kind.
 pub const AUTHORITY_TOKENS: &str = "authority.tokens";
-/// The key set of the Authority Plane's space that signs the authorities it publishes, never a
+/// The key set of the Authority Plane's space that signs the Identity Sources it publishes, never a
 /// token, by its kind.
 pub const AUTHORITY_TRUST: &str = "authority.trust";
 /// The kinds of key set this build registers: the Host's own two, and the sets a Plane's space

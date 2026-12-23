@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use permguard_authority_plane::state::files::FileTable;
-use permguard_client::authority::{Anchor, AuthorityTerms, TokenAsk, TrustedAuthority};
+use permguard_client::authority::{IdentitySource, NewIdentity, SourceTerms, TokenAsk};
 use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Listener};
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;
@@ -332,7 +332,7 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
             })
             .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
             .access_token;
-    let client = permguard_client::authority::client(
+    let client = permguard_client::authority::management(
         &endpoint,
         &TlsOptions {
             token: Some(Credential::new(token.into_bytes())),
@@ -341,26 +341,36 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
         Box::new(Silent),
     )
     .expect("the Authority Plane's client");
+    let mut settings = serde_json::Map::new();
+    settings.insert(
+        "anchor".to_owned(),
+        serde_json::json!({ "pem": std::fs::read_to_string(&pki.ca).expect("the CA reads") }),
+    );
     client
-        .set_authority(
+        .create_identity_source(
             "",
-            &TrustedAuthority {
-                id: "test-ca".to_owned(),
-                owner: None,
+            "administration",
+            &IdentitySource {
+                name: "test-ca".to_owned(),
+                kind: "x509".to_owned(),
                 state: None,
-                format: "x509".to_owned(),
-                anchor: Some(Anchor {
-                    pem: std::fs::read_to_string(&pki.ca).expect("the CA reads"),
-                }),
-                crl: None,
-                prefixes: vec![ATTESTED.to_owned()],
-                trust_domain: None,
-                bundle: None,
-                map: Vec::new(),
+                settings,
             },
-            &AuthorityTerms::default(),
+            &SourceTerms::default(),
         )
-        .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
+        .unwrap_or_else(|failure| panic!("the source is registered: {}", failure.detail));
+    client
+        .create_identity(
+            "",
+            "administration",
+            &NewIdentity {
+                name: "applications".to_owned(),
+                sources: vec!["test-ca".to_owned()],
+                identifier: Some(ATTESTED.to_owned()),
+                ..NewIdentity::default()
+            },
+        )
+        .unwrap_or_else(|failure| panic!("the identity admitting it: {}", failure.detail));
     drop(running);
 }
 
@@ -473,7 +483,7 @@ fn catalog(url: &str, tls: &TlsOptions) -> Box<dyn permguard_client::catalog::Ca
 }
 
 #[test]
-#[ignore = "WP-07: the client's source calls speak the Identity Sources' routes and bodies of WP-03"]
+#[ignore = "WP-07: the test reaches the Authority Plane as the administrator of `tls/administrator.key`, which no longer exists, and seeds identities admitting the development's source; the client's calls are the routes WP-04 serves"]
 fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
     let dir = std::env::temp_dir().join(format!("permguard-dpop-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

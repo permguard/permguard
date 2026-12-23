@@ -3167,7 +3167,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
     // A Platform Plane endpoint pointed at a plain listener is the operator's to fix, the whole URL
     // named (BUG-0369).
     let in_the_clear = format!("https://localhost:{}", plain.port());
-    let command = ["authority", "service-accounts", "list"];
+    let command = ["authority", "identities", "list"];
     let mut args = vec![
         "-o",
         "json",

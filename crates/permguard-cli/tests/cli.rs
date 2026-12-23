@@ -2228,7 +2228,7 @@ fn the_host_identity_members_and_authority_command_families_are_complete() {
         &["host", "members", "sessions", "--help"],
         &["host", "members", "verify", "--help"],
         &["host", "grants", "bootstrap", "--help"],
-        &["authority", "service-accounts", "create", "--help"],
+        &["authority", "identities", "create", "--help"],
         &["authority", "tokens", "revoke", "--help"],
     ] {
         let output = run(&dir, path);

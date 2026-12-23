@@ -480,19 +480,20 @@ fn removed_command(words: &[&str]) -> Option<String> {
     }
     if follows(&["authority", "scopes"]).is_some() {
         return Some(
-            "`authority scopes` is removed: one table gives rights, `permguard authority rights \
-             get …/authority-plane/tenants/<tenant>/workload/<account>` and `permguard \
-             authority rights set …/workload/<account> --resource <destination> --scope \
-             <roles>@<selector>`"
+            "`authority scopes` is removed: an identity's permissions are attached to it, \
+             `permguard authority identities permissions list <name> --tenant <tenant>` and \
+             `permguard authority identities permissions attach <name> --tenant <tenant> \
+             --resource <destination> --permission <permission>@<selector>`"
                 .to_owned(),
         );
     }
     if follows(&["authority", "service-accounts", "create"]).is_some() && flag("--scope") {
         return Some(
-            "`authority service-accounts create --scope` is removed: an account is created with \
-             `--tenant <tenant>` alone, and its rights given by `permguard authority rights set \
-             …/authority-plane/tenants/<tenant>/workload/<name> --resource <destination> \
-             --scope <roles>@<selector>`"
+            "`authority service-accounts create --scope` is removed: a tenant's workload is an \
+             identity, created with `permguard authority identities create <name> --tenant \
+             <tenant> --source <source> --subject <subject>`, and its permissions attached by \
+             `permguard authority identities permissions attach <name> --tenant <tenant> \
+             --resource <destination> --permission <permission>@<selector>`"
                 .to_owned(),
         );
     }

@@ -219,7 +219,7 @@ impl Authority {
             }
         };
         if let Some(trust) = &self.trust
-            && let Err(refusal) = trust.accept_authorities(&document, self.now())
+            && let Err(refusal) = trust.accept_identity_sources(&document, self.now())
         {
             tracing::warn!(
                 event.name = "authority.trust_identity_sources_refused",

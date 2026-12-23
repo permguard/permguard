@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! member ── TLS 1.3, the space's credential shown ── the server proved `control.identifier`
-//!           under the authorities the Authority Plane publishes, before any byte is sent
+//!           under the Identity Sources the Authority Plane publishes, before any byte is sent
 //!        ── authorization: Bearer <the space's token toward that Control Plane>
 //!        ── open { operation, membership, task, challenge, declared profile } ──────────▶
 //!        ◀── proved { first-contact proof, Host identity, key ring } ── checked
@@ -332,7 +332,7 @@ struct Endpoints {
 
 impl PeerConnector {
     /// A connector whose sessions carry the tokens of `sources`, each server proved under the
-    /// authorities `trust` holds, the member declaring `declared_assurance`.
+    /// Identity Sources `trust` holds, the member declaring `declared_assurance`.
     pub fn new(
         sources: Sources,
         trust: Arc<AuthorityTrust>,
@@ -939,8 +939,8 @@ async fn endpoint(address: &str) -> Result<(Vec<SocketAddr>, ServerName<'static>
 /// How the Host composed under `context` reaches the Control Planes its spaces follow: each
 /// session with the token of the space it acts for, the Host's own for `prove`, at the Authority
 /// Plane its platform record names, proved under `platform.anchor`; each server proved under the
-/// authorities that Authority Plane publishes; at the endpoints `host.coordinators` names besides
-/// the address of the Control Plane (WP-28.7). What a composition hands the membership side.
+/// Identity Sources that Authority Plane publishes; at the endpoints `host.coordinators` names
+/// besides the address of the Control Plane (WP-28.7). What a composition hands the membership side.
 pub fn connector(
     config: &permguard_core::Config,
     context: &permguard_core::ServerContext<'_>,
@@ -948,7 +948,7 @@ pub fn connector(
     let sources = Arc::new(SpaceSources::of(config, context).map_err(anyhow::Error::msg)?);
     let trust = context
         .extension::<AuthorityTrust>()
-        .context("the Host holds no published authorities")?;
+        .context("the Host holds no published Identity Sources")?;
     Ok(Arc::new(
         PeerConnector::new(
             Arc::new(move |space| sources.source(space)),

@@ -4,12 +4,12 @@
 //! What a Host keeps of the Authority Plane it verifies tokens of, so that a start decides at
 //! once: the contract of the store (`1-architecture/2` Stores).
 //!
-//! The key sets, the published authorities and the status lists are kept signed as they arrived.
+//! The key sets, the published Identity Sources and the status lists are kept signed as they arrived.
 //! What verifies a token is held in memory by
 //! [`AuthorityTrust`](super::authority::AuthorityTrust), verified again from this store at start:
 //! nothing read here is trusted before it verifies. Beside the key sets the store keeps the
 //! Authority Plane's Host identity this Host trusts and what the sets were verified to be, each
-//! set's epoch and digest and the authorities' revision, so no keep puts back what one before it
+//! set's epoch and digest and the Identity Sources' revision, so no keep puts back what one before it
 //! moved past, nor another identity than the one trusted, whichever instance keeps.
 //!
 //! | Backend            | Keeps them in     |
@@ -39,7 +39,7 @@ pub struct KeptKeys {
 }
 
 /// The key sets kept: what they were verified to be, the document that publishes them, and the
-/// published authorities held under them.
+/// published Identity Sources held under them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeptSets {
@@ -48,7 +48,7 @@ pub struct KeptSets {
     /// The key sets' document, as the Authority Plane published it.
     pub keys: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authorities: Option<KeptAuthorities>,
+    pub identity_sources: Option<KeptIdentitySources>,
 }
 
 /// One key set's place, as it verified: its epoch and the digest of its set, hex.
@@ -59,10 +59,10 @@ pub struct KeptSet {
     pub digest: String,
 }
 
-/// The published authorities held: their place, as they verified, and the signed document.
+/// The published Identity Sources held: their place, as they verified, and the signed document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct KeptAuthorities {
+pub struct KeptIdentitySources {
     pub revision: u64,
     pub issued_at: u64,
     pub digest: String,
@@ -73,7 +73,7 @@ impl KeptKeys {
     /// Whether these may be kept in place of `held`: under the same Host identity, whatever the
     /// issuer, since a new URL keeps the installation it reaches when its Host identity is the
     /// same; and never going back, a set below the epoch held or with another digest at it, or
-    /// authorities before the ones held by (`revision`, `issued_at`) or with another digest at
+    /// Identity Sources before the ones held by (`revision`, `issued_at`) or with another digest at
     /// their revision. Another identity is kept only by [`HeldStore::trust_identity`].
     pub fn replaces(&self, held: &KeptKeys) -> bool {
         if self.identity != held.identity {
@@ -86,7 +86,7 @@ impl KeptKeys {
             offered.epoch < kept.epoch
                 || (offered.epoch == kept.epoch && offered.digest != kept.digest)
         };
-        let authorities_back = match (&offered.authorities, &kept.authorities) {
+        let identity_sources_back = match (&offered.identity_sources, &kept.identity_sources) {
             (Some(offered), Some(kept)) => {
                 (offered.revision, offered.issued_at) < (kept.revision, kept.issued_at)
                     || (offered.revision == kept.revision && offered.digest != kept.digest)
@@ -95,7 +95,7 @@ impl KeptKeys {
         };
         !(set_back(&offered.tokens, &kept.tokens)
             || set_back(&offered.trust, &kept.trust)
-            || authorities_back)
+            || identity_sources_back)
     }
 }
 

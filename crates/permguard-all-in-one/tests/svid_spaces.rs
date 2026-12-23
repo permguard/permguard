@@ -10,10 +10,10 @@
 //! 1. given an SVID for its own space, the first Host stops at start before anything is read: its
 //!    Workload API is never asked, and the error names the rule and the certificate to give; with
 //!    its certificate instead it starts on the same volume;
-//! 2. a second Host, under the same local authority, runs the Control Plane `payments`, attested by
-//!    the SVID its Workload API gives: holding no published authorities yet, it reads them from the
-//!    Authority Plane the Platform Plane names, and its Control Plane takes the identifier the
-//!    mapping gives its SPIFFE ID.
+//! 2. a second Host, under the same development CA, runs the Control Plane `payments`, proved by
+//!    the SVID its Workload API gives: holding no published Identity Sources yet, it reads them
+//!    from the Authority Plane the Platform Plane names, and its Control Plane takes the identifier
+//!    the source's rules give its SPIFFE ID, which the identity of `payments` admits.
 
 #![allow(clippy::expect_used)]
 
@@ -101,7 +101,7 @@ fn refused(dir: &Path) -> String {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04, WP-05 and WP-07: it registers its SPIFFE source with `authority attestations set`, which WP-07 writes again on the Identity Sources' routes of WP-04, and its Hosts read the published `identity-sources` as WP-05 makes them"]
+#[ignore = "the Authority Plane: its published document is signed again only when the Identity Sources' revision moves, so the identity of `payments`, created after its source, is named beside it only at the next signing, 15 minutes later (D-208); the Host maps the SVID once it is"]
 fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svid() {
     let scratch = Scratch::new("svid-spaces");
     let (first, second) = (scratch.volume("first"), scratch.volume("second"));
@@ -144,20 +144,38 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         platform: ports.platform,
     };
 
-    // The Authority Plane maps the trust domain's SVIDs onto Control Planes, `payments` its prefix.
+    // The Authority Plane maps the trust domain's SVIDs onto Control Planes, and the identity of
+    // `payments` admits that source with its SPIFFE ID as its subject.
     std::fs::write(first.join("spire.pem"), spire.pem()).expect("written");
     std::fs::write(
         first.join("spire.yml"),
-        format!(
-            "id: spire\nformat: spiffe\ntrust_domain: localhost\nanchor: {{ file: spire.pem }}\n\
-             prefixes:\n  - {PAYMENTS}\n\
-             map:\n  - spiffe: \"spiffe://localhost/{{name}}\"\n    \
-             permguard: \"permguard://localhost/global/local/control-plane/{{name}}\"\n"
-        ),
+        "name: spire\nkind: spiffe\ntrust_domain: localhost\nanchor: { file: spire.pem }\n\
+         map:\n  - spiffe: \"spiffe://localhost/{name}\"\n    \
+         permguard: \"permguard://localhost/global/local/control-plane/{name}\"\n",
     )
     .expect("written");
     let file = first.join("spire.yml").display().to_string();
-    cli.ok(&["authority", "attestations", "set", "--file", &file]);
+    cli.ok(&[
+        "authority",
+        "identity-sources",
+        "create",
+        "--file",
+        &file,
+        "--tenant",
+        "administration",
+    ]);
+    cli.ok(&[
+        "authority",
+        "identities",
+        "create",
+        "payments",
+        "--tenant",
+        "administration",
+        "--source",
+        "spire",
+        "--subject",
+        PAYMENTS_SVID,
+    ]);
 
     // 2. A Host that runs neither Plane of the trust root starts its Control Plane on its SVID.
     hosts::share_authority(&first, &second);

@@ -194,20 +194,20 @@ pub fn jwk_of(ring: &str, pair: &Ed25519KeyPair) -> serde_json::Value {
     })
 }
 
-/// The authorities' document of `authorities` at `revision`, issued at `issued_at`, signed with
-/// `pair` as a key of `ring`: `authority.trust`, or another to see it refused.
-pub fn signed_authorities(
+/// The Identity Sources' document of `identity_sources` at `revision`, issued at `issued_at`,
+/// signed with `pair` as a key of `ring`: `authority.trust`, or another to see it refused.
+pub fn signed_identity_sources(
     pair: &Ed25519KeyPair,
     ring: &str,
     revision: u64,
     issued_at: u64,
-    authorities: Vec<PublishedIdentitySource>,
+    identity_sources: Vec<PublishedIdentitySource>,
 ) -> String {
     let document = published::document(
         &permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
         revision,
         issued_at,
-        authorities,
+        identity_sources,
     )
     .expect("a document");
     let header = URL_SAFE_NO_PAD.encode(
@@ -226,7 +226,7 @@ pub fn signed_authorities(
 }
 
 /// One `x509` source of `administration`, `id`, admitted by the identity `prefix`.
-pub fn authority(id: &str, prefix: &str) -> PublishedIdentitySource {
+pub fn identity_source(id: &str, prefix: &str) -> PublishedIdentitySource {
     PublishedIdentitySource {
         tenant: "administration".to_owned(),
         name: id.to_owned(),
@@ -382,8 +382,8 @@ pub struct TestAuthority {
     list: std::sync::Mutex<StatusList>,
     /// The list token last published, as the Authority Plane serves it.
     published: std::sync::Mutex<String>,
-    /// The authorities' document last published.
-    authorities_published: std::sync::Mutex<String>,
+    /// The Identity Sources' document last published.
+    identity_sources_published: std::sync::Mutex<String>,
     next: AtomicU64,
     iat: AtomicU64,
     /// How many times the key was rotated.
@@ -408,7 +408,7 @@ impl TestAuthority {
             trust,
             list: std::sync::Mutex::new(StatusList::new(2, ENTRIES).expect("a list")),
             published: std::sync::Mutex::new(String::new()),
-            authorities_published: std::sync::Mutex::new(String::new()),
+            identity_sources_published: std::sync::Mutex::new(String::new()),
             next: AtomicU64::new(0),
             iat: AtomicU64::new(permguard_core::time::unix_now().saturating_sub(10)),
             rotations: AtomicU64::new(0),
@@ -422,7 +422,7 @@ impl TestAuthority {
             )
             .expect("the key set is held");
         authority.publish();
-        authority.publish_authorities(1, permguard_core::time::unix_now(), Vec::new());
+        authority.publish_identity_sources(1, permguard_core::time::unix_now(), Vec::new());
         authority
     }
 
@@ -459,44 +459,45 @@ impl TestAuthority {
             .key_sets((key.0, &[&key.1]), (1, &[&self.trust_key]))
     }
 
-    /// The authorities' document of `authorities` at `revision`, issued at `issued_at`, signed
-    /// with the `trust` key, as `GET /authority/v1/authorities` answers it.
-    pub fn authorities(
+    /// The Identity Sources' document of `identity_sources` at `revision`, issued at
+    /// `issued_at`, signed with the `trust` key, as `GET /authority/v1/identity-sources` answers it.
+    pub fn identity_sources(
         &self,
         revision: u64,
         issued_at: u64,
-        authorities: Vec<PublishedIdentitySource>,
+        identity_sources: Vec<PublishedIdentitySource>,
     ) -> String {
-        signed_authorities(
+        signed_identity_sources(
             &self.trust_key,
             trust_ring(),
             revision,
             issued_at,
-            authorities,
+            identity_sources,
         )
     }
 
-    /// Publishes `authorities` at `revision`, issued at `issued_at`: what
-    /// [`Self::published_authorities`] answers from now on, handed to its own trust.
-    pub fn publish_authorities(
+    /// Publishes `identity_sources` at `revision`, issued at `issued_at`: what
+    /// [`Self::published_identity_sources`] answers from now on, handed to its own trust.
+    pub fn publish_identity_sources(
         &self,
         revision: u64,
         issued_at: u64,
-        authorities: Vec<PublishedIdentitySource>,
+        identity_sources: Vec<PublishedIdentitySource>,
     ) {
-        let document = self.authorities(revision, issued_at, authorities);
+        let document = self.identity_sources(revision, issued_at, identity_sources);
         let _ = self
             .trust
-            .accept_authorities(&document, permguard_core::time::unix_now());
+            .accept_identity_sources(&document, permguard_core::time::unix_now());
         *self
-            .authorities_published
+            .identity_sources_published
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = document;
     }
 
-    /// The authorities' document last published, as `GET /authority/v1/authorities` answers it.
-    pub fn published_authorities(&self) -> String {
-        self.authorities_published
+    /// The Identity Sources' document last published, as `GET /authority/v1/identity-sources`
+    /// answers it.
+    pub fn published_identity_sources(&self) -> String {
+        self.identity_sources_published
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -754,8 +755,8 @@ mod tests {
             )
             .expect("the key set is held");
         remote
-            .accept_authorities(&authority.published_authorities(), now())
-            .expect("the authorities, naming the Authority Plane, are held");
+            .accept_identity_sources(&authority.published_identity_sources(), now())
+            .expect("the Identity Sources, naming the Authority Plane, are held");
         remote
             .accept_list(&authority.list_token(), now())
             .expect("the list is held");

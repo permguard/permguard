@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use permguard_authority_plane::state::files::FileTable;
-use permguard_client::authority::{Anchor, AuthorityTerms, TrustedAuthority};
+use permguard_client::authority::{IdentitySource, NewIdentity, SourceTerms};
 use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
@@ -313,7 +313,7 @@ fn replace(pki: &Pki, (certificate, key, _): &(PathBuf, PathBuf, Vec<u8>)) {
 }
 
 #[test]
-#[ignore = "WP-07: the client's source calls speak the Identity Sources' routes and bodies of WP-03"]
+#[ignore = "WP-07: the test reaches the Authority Plane as the administrator of `tls/administrator.key`, which no longer exists, and seeds identities admitting the development's source; the client's calls are the routes WP-04 serves"]
 fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
     let dir = std::env::temp_dir().join(format!("permguard-rotation-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -408,7 +408,7 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
         key_file: Some(dir.join("tls").join("administrator.key")),
         ..none.clone()
     };
-    let admin = permguard_client::authority::client(
+    let admin = permguard_client::authority::management(
         &endpoint,
         &TlsOptions {
             token: Some(Credential::new(
@@ -431,26 +431,36 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
         Box::new(Silent),
     )
     .expect("the Authority Plane's client");
+    let mut settings = serde_json::Map::new();
+    settings.insert(
+        "anchor".to_owned(),
+        serde_json::json!({ "pem": std::fs::read_to_string(&pki.ca).expect("the CA reads") }),
+    );
     admin
-        .set_authority(
+        .create_identity_source(
             "",
-            &TrustedAuthority {
-                id: "test-ca".to_owned(),
-                owner: None,
+            "administration",
+            &IdentitySource {
+                name: "test-ca".to_owned(),
+                kind: "x509".to_owned(),
                 state: None,
-                format: "x509".to_owned(),
-                anchor: Some(Anchor {
-                    pem: std::fs::read_to_string(&pki.ca).expect("the CA reads"),
-                }),
-                crl: None,
-                prefixes: vec![ATTESTED.to_owned()],
-                trust_domain: None,
-                bundle: None,
-                map: Vec::new(),
+                settings,
             },
-            &AuthorityTerms::default(),
+            &SourceTerms::default(),
         )
-        .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
+        .unwrap_or_else(|failure| panic!("the source is registered: {}", failure.detail));
+    admin
+        .create_identity(
+            "",
+            "administration",
+            &NewIdentity {
+                name: "applications".to_owned(),
+                sources: vec!["test-ca".to_owned()],
+                identifier: Some(ATTESTED.to_owned()),
+                ..NewIdentity::default()
+            },
+        )
+        .unwrap_or_else(|failure| panic!("the identity admitting it: {}", failure.detail));
     drop(running);
 }
 

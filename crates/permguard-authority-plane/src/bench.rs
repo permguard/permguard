@@ -2873,7 +2873,7 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
         .identity_sources_document()
         .expect("the sources");
     let held = published::verify_document(&first, &sets.trust.keys, start).expect("signed");
-    let claims = &held.authorities;
+    let claims = &held.claims;
     assert_eq!(claims.authority_plane, AP);
     assert_eq!(
         claims.revision,
@@ -2927,9 +2927,9 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
     let later = start + published::REPUBLISH_EVERY;
     let refreshed =
         published::verify_document(&refreshed, &sets.trust.keys, later).expect("signed");
-    assert_eq!(refreshed.authorities.revision, claims.revision);
+    assert_eq!(refreshed.claims.revision, claims.revision);
     assert_eq!(
-        published::order(Some(claims), &refreshed.authorities),
+        published::order(Some(claims), &refreshed.claims),
         Ok(Order::Refresh),
         "the same revision and digest, issued later"
     );
@@ -2945,14 +2945,14 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
         .identity_sources_document()
         .expect("published");
     let changed = published::verify_document(&changed, &sets.trust.keys, later).expect("signed");
-    assert!(changed.authorities.revision > claims.revision);
-    assert_eq!(changed.authorities.identity_sources.len(), 2);
+    assert!(changed.claims.revision > claims.revision);
+    assert_eq!(changed.claims.identity_sources.len(), 2);
     assert_eq!(
-        published::order(Some(&refreshed.authorities), &changed.authorities),
+        published::order(Some(&refreshed.claims), &changed.claims),
         Ok(Order::Newer)
     );
     assert!(matches!(
-        published::order(Some(&changed.authorities), claims),
+        published::order(Some(&changed.claims), claims),
         Err(DocumentRefusal::Rollback { .. })
     ));
 }

@@ -29,7 +29,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations;
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_host::api::HostApi;
-use permguard_host::authz::testing::{TestAuthority, authority};
+use permguard_host::authz::testing::{TestAuthority, identity_source};
 use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper};
 use permguard_host::first_contact::Attesting;
 use permguard_host::identity::Identity;
@@ -122,11 +122,13 @@ impl Trusted {
             ca: permguard_host::x509::testing::Ca::new("acme-ca", None),
             coordinators: Mutex::new(Vec::new()),
         };
-        let mut published = authority("acme-ca", &format!("{PARTITION}/"));
+        let mut published = identity_source("acme-ca", &format!("{PARTITION}/"));
         published.anchors = vec![trusted.ca.pem()];
-        trusted
-            .authority
-            .publish_authorities(2, permguard_core::time::unix_now(), vec![published]);
+        trusted.authority.publish_identity_sources(
+            2,
+            permguard_core::time::unix_now(),
+            vec![published],
+        );
         Arc::new(trusted)
     }
 

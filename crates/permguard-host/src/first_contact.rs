@@ -21,8 +21,8 @@
 //! On the wire the proof is a compact JWS whose header names its own type, [`PROOF_TYPE`], and
 //! carries the credential's chain in `x5c` (RFC 7515, section 4.1.6): the signature is never
 //! valid as a token, a DPoP proof or anything else. The caller checks the chain against the
-//! authorities the Authority Plane publishes for the identifier it expects, the signature under
-//! the chain's end entity, and every member against what it sent and what it was presented.
+//! Identity Sources the Authority Plane publishes for the identifier it expects, the signature
+//! under the chain's end entity, and every member against what it sent and what it was presented.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -140,7 +140,7 @@ fn signed(
 }
 
 /// A proof verified under the end entity of the chain it carries: its claims and the chain, in
-/// DER, end entity first, for the caller to check against the authorities it trusts. Only the
+/// DER, end entity first, for the caller to check against the Identity Sources it trusts. Only the
 /// signature is checked here: who the chain proves, and every claim, are the caller's.
 pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
     if proof.len() > MAX_PROOF_BYTES {
@@ -224,7 +224,7 @@ pub struct SvidKeysOf(pub Arc<dyn SvidKeys>);
 #[derive(Clone)]
 pub struct Attesting {
     /// The identifier the space proves: for a certificate the one its URI SAN names; for an SVID
-    /// the one the published mapping gives its SPIFFE ID, as the Host read it at start.
+    /// the one the published Identity Sources map its SPIFFE ID to, as the Host read it at start.
     identifier: Option<Identifier>,
     material: Material,
 }

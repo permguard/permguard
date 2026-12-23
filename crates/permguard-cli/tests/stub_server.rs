@@ -2712,8 +2712,8 @@ fn refusal(output: &Output) -> (String, String) {
 
 /// `req1-iam-community.md` CL CLI ("Every form of today the table changes is refused with the
 /// target form in the message; nothing of today stays as an alias"; `authority scopes get`, `set`:
-/// "Removed: `authority rights`"; `service-accounts create` "takes no scope"), D-1042: each form
-/// exits 64 before anything is sent, naming what replaces it.
+/// an identity's permissions; `service-accounts create --scope`: a workload's identity), D-1042:
+/// each form exits 64 before anything is sent, naming what replaces it.
 #[test]
 fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
     let stub = serve_owned(HashMap::new());
@@ -2729,7 +2729,7 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
                 "get",
                 "billing",
             ],
-            "permguard authority rights",
+            "permguard authority identities permissions",
         ),
         (
             vec![
@@ -2742,7 +2742,7 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
                 "--scope",
                 "catalog.read",
             ],
-            "permguard authority rights set",
+            "permguard authority identities permissions attach",
         ),
         (
             vec![
@@ -2757,7 +2757,7 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
                 "--scope",
                 "catalog.read",
             ],
-            "`--tenant <tenant>` alone",
+            "permguard authority identities create",
         ),
         (
             vec!["--endpoint", &endpoint, "zones", "list"],

@@ -1,15 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Platform Plane's document, and the Authority Plane's key sets, published authorities and
-//! status lists it names, fetched by a Host (`req1-iam-community.md` Platform Plane, Who the server
-//! is; `2-security/8` Keys and lists on a Plane): tasks, never a request.
+//! The Platform Plane's document, and the Authority Plane's key sets, published Identity Sources
+//! and status lists it names, fetched by a Host (`req1-iam-community.md` Platform Plane, Who the
+//! server is; `2-security/8` Keys and lists on a Plane): tasks, never a request.
 //!
 //! | Rule        | Here                                                                                       |
 //! | ----------- | ------------------------------------------------------------------------------------------ |
 //! | platform    | `<platform.url>/.well-known/permguard-platform` at once, then every `platform.refresh` and when an Audit or Inventory Plane refused the Host; retried from 1 s while no record is held; offered to the platform record, which follows or refuses it (`permguard_host::platform`) |
 //! | key sets    | `<url>/authority/v1/keys` every `revocation.refresh`, and when a token or a list names an unknown `kid`, at most once a minute; held only bound to the Host identity held, never below the epoch held nor another set at it; a change of its keys logged |
-//! | authorities | `<url>/authority/v1/identity-sources` every `revocation.refresh`, under the held `trust` set, ordered by (`revision`, `issued_at`): an earlier one, or another digest at the revision held, refused and counted |
+//! | Identity Sources | `<url>/authority/v1/identity-sources` every `revocation.refresh`, under the held `trust` set, ordered by (`revision`, `issued_at`): an earlier one, or another digest at the revision held, refused and counted |
 //! | lists       | `<url>/authority/v1/status-lists`, then each list, every `revocation.refresh` (`req1-iam-community.md` Revocation) |
 //! | verified    | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
 //! | source      | the Authority Plane the platform record names, at the address it publishes now, so a new address applies at the next round |
@@ -100,10 +100,10 @@ pub const PLATFORM_CHANGED: permguard_core::Metric = permguard_core::Metric::gau
 /// `revocation.max_staleness`.
 pub const STALE: &str = "revocation.stale";
 
-/// The key sets and published authorities refused, by reason.
+/// The key sets and published Identity Sources refused, by reason.
 pub const PUBLISHED_REFUSED: permguard_core::Metric = permguard_core::Metric::counter(
     "permguard_authority_published_rejected_total",
-    "Key sets and published authorities of the Authority Plane this Host refused, by reason: \
+    "Key sets and published Identity Sources of the Authority Plane this Host refused, by reason: \
      keys, signature, malformed, expired, elsewhere, rollback, conflict.",
 );
 
@@ -384,9 +384,11 @@ async fn run(
             if trust.key_sets().is_none() {
                 return keys.and(Err("no key set is held to verify the lists with".to_owned()));
             }
-            let authorities = fetch_authorities(&trust, &reach, time.now_secs()).await;
+            let identity_sources = fetch_identity_sources(&trust, &reach, time.now_secs()).await;
             let lists = fetch_lists(&trust, &reach, time.now_secs()).await;
-            keys.and(authorities).and(lists).map(|()| source.refresh)
+            keys.and(identity_sources)
+                .and(lists)
+                .map(|()| source.refresh)
         }
         .await;
         let pause = match outcome {
@@ -476,25 +478,29 @@ async fn fetch_keys(trust: &AuthorityTrust, reach: &Reach, now: u64) -> Result<(
     Ok(())
 }
 
-/// Fetches the published authorities and holds them when they verify under the held `trust`
+/// Fetches the published Identity Sources and holds them when they verify under the held `trust`
 /// set and come after the ones held: a refusal is the round's failure, the held ones kept.
-async fn fetch_authorities(trust: &AuthorityTrust, reach: &Reach, now: u64) -> Result<(), String> {
+async fn fetch_identity_sources(
+    trust: &AuthorityTrust,
+    reach: &Reach,
+    now: u64,
+) -> Result<(), String> {
     let url = format!("{}{AUTHORITIES_PATH}", reach.url);
     let max = permguard_host::authz::published::MAX_DOCUMENT_BYTES;
     let document = get(&url, &reach.tls, max).await?;
     let document = String::from_utf8(document)
-        .map_err(|_| format!("the authorities at {url} are not text"))?;
-    match trust.accept_authorities(document.trim(), now) {
+        .map_err(|_| format!("the Identity Sources at {url} are not text"))?;
+    match trust.accept_identity_sources(document.trim(), now) {
         Ok(true) => {
             tracing::debug!(
-                event.name = "authz.authorities_held",
+                event.name = "authz.identity_sources_held",
                 component = "server",
-                "the Authority Plane's published authorities are held"
+                "the Authority Plane's published Identity Sources are held"
             );
             Ok(())
         }
         Ok(false) => Ok(()),
-        Err(refusal) => Err(format!("the authorities at {url}: {refusal}")),
+        Err(refusal) => Err(format!("the Identity Sources at {url}: {refusal}")),
     }
 }
 
@@ -610,10 +616,10 @@ fn connector(
     Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
 }
 
-/// The Authority Plane's published authorities, read once by a client that proves who answers at
-/// `url` with `trust` (`req1-iam-community.md` Workspace remotes, Resolution): the key sets, bound
-/// to the Host identity they present, then the authorities verified under their `trust` set at
-/// `now`, over https, with the bounds of every fetch here. On a runtime of its own: what a command
+/// The Authority Plane's published Identity Sources, read once by a client that proves who
+/// answers at `url` with `trust` (`req1-iam-community.md` Workspace remotes, Resolution): the key
+/// sets, bound to the Host identity they present, then the Identity Sources verified under their
+/// `trust` set at `now`, over https, with the bounds of every fetch here. On a runtime of its own: what a command
 /// line calls, outside any.
 pub fn published(
     url: &str,
@@ -664,11 +670,13 @@ async fn fetch_published(
         )
         .await?,
     )
-    .map_err(|_| format!("the authorities at {at} are not text"))?;
+    .map_err(|_| format!("the Identity Sources at {at} are not text"))?;
     let document = verify_document(document.trim(), &keys.trust.keys, now)
-        .map_err(|refusal| format!("the authorities at {at}: {refusal}"))?;
+        .map_err(|refusal| format!("the Identity Sources at {at}: {refusal}"))?;
     if !document.in_force(now) {
-        return Err(format!("the authorities at {at} are past their expiry"));
+        return Err(format!(
+            "the Identity Sources at {at} are past their expiry"
+        ));
     }
     Ok(document)
 }
@@ -894,7 +902,10 @@ mod tests {
                     let (status, body) = if path == KEYS_PATH {
                         ("200 OK", authority.key_set().to_string().into_bytes())
                     } else if path == AUTHORITIES_PATH {
-                        ("200 OK", authority.published_authorities().into_bytes())
+                        (
+                            "200 OK",
+                            authority.published_identity_sources().into_bytes(),
+                        )
                     } else if path == LISTS_PATH {
                         (
                             "200 OK",
@@ -1096,14 +1107,14 @@ mod tests {
         assert!(trust.anchor().is_some(), "the key set is held");
     }
 
-    /// SEC-013 at a Host elsewhere: the key sets and the published authorities are fetched over
-    /// HTTPS and held only as they come after the ones held: a later revision is held, an
+    /// SEC-013 at a Host elsewhere: the key sets and the published Identity Sources are fetched
+    /// over HTTPS and held only as they come after the ones held: a later revision is held, an
     /// earlier one, or another digest at the revision held, refused and the held one kept; a key
     /// set rotated in is held at its next epoch.
     #[tokio::test]
-    async fn sec_013_the_published_authorities_and_key_sets_are_fetched_and_never_go_back() {
+    async fn sec_013_the_published_identity_sources_and_key_sets_are_fetched_and_never_go_back() {
         use permguard_host::authz::published::DocumentRefusal;
-        use permguard_host::authz::testing::authority;
+        use permguard_host::authz::testing::identity_source;
 
         let publisher = Arc::new(TestAuthority::new());
         let fixture = Fixture::serving(Arc::clone(&publisher)).await;
@@ -1112,32 +1123,36 @@ mod tests {
         let now = permguard_core::time::unix_now();
         let trust = AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane());
         fetch_keys(&trust, &tls, now).await.expect("the key sets");
-        let acme = vec![authority(
+        let acme = vec![identity_source(
             "acme-ca",
             "permguard://acme.com/global/eu-west-1/",
         )];
-        publisher.publish_authorities(2, now - 10, acme.clone());
-        fetch_authorities(&trust, &tls, now)
+        publisher.publish_identity_sources(2, now - 10, acme.clone());
+        fetch_identity_sources(&trust, &tls, now)
             .await
-            .expect("the authorities");
-        let held = trust.authorities(now).expect("held");
-        assert_eq!(held.authorities.revision, 2);
-        assert_eq!(held.authorities.identity_sources, acme);
+            .expect("the Identity Sources");
+        let held = trust.identity_sources(now).expect("held");
+        assert_eq!(held.claims.revision, 2);
+        assert_eq!(held.claims.identity_sources, acme);
 
         // An earlier revision, then another digest at the revision held: refused, held kept.
-        publisher.publish_authorities(1, now, acme.clone());
-        let refused = fetch_authorities(&trust, &tls, now)
+        publisher.publish_identity_sources(1, now, acme.clone());
+        let refused = fetch_identity_sources(&trust, &tls, now)
             .await
             .expect_err("an earlier revision");
         assert!(refused.contains("rollback"), "{refused}");
-        publisher.publish_authorities(2, now, vec![authority("evil-ca", "permguard://acme.com/")]);
-        let refused = fetch_authorities(&trust, &tls, now)
+        publisher.publish_identity_sources(
+            2,
+            now,
+            vec![identity_source("evil-ca", "permguard://acme.com/")],
+        );
+        let refused = fetch_identity_sources(&trust, &tls, now)
             .await
             .expect_err("another digest at the revision");
         assert!(refused.contains("conflict"), "{refused}");
-        assert_eq!(trust.authorities(now).expect("held").token, held.token);
+        assert_eq!(trust.identity_sources(now).expect("held").token, held.token);
         assert!(matches!(
-            trust.accept_authorities(&publisher.published_authorities(), now),
+            trust.accept_identity_sources(&publisher.published_identity_sources(), now),
             Err(DocumentRefusal::Conflict { revision: 2 })
         ));
         let counted = trust.take_published_refused();
@@ -1324,9 +1339,9 @@ mod tests {
         let held = trust(&named, &contacts);
         let reach = Reach::of(&source).expect("reached");
         fetch_keys(&held, &reach, now).await.expect("the key sets");
-        fetch_authorities(&held, &reach, now)
+        fetch_identity_sources(&held, &reach, now)
             .await
-            .expect("the authorities");
+            .expect("the Identity Sources");
         let identity = held.identity().expect("trusted at first contact");
         assert_eq!(
             contacts.0.lock().expect("the record").as_slice(),
