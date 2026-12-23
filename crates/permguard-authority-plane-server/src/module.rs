@@ -12,7 +12,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use tonic::service::RoutesBuilder;
 
+use permguard_authority_contract::discovery::Discovery;
 use permguard_authority_plane::authority::Authority;
+use permguard_authority_plane::discovery;
 use permguard_authority_plane::plane::{self as domain, Composition};
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_host::composition::Declaration;
@@ -24,36 +26,12 @@ pub(crate) struct PlaneInfo {
     pub(crate) version: String,
     pub(crate) commit: String,
     pub(crate) health: permguard_core::PlaneHealth,
-    /// The discovery document, without its first two members.
-    rest: String,
+    issuer: String,
 }
 
 impl PlaneInfo {
     fn of(context: &PlaneContext<'_>, issuer: &str) -> Self {
         let disclose = context.config().disclose_build();
-        let rest = serde_json::json!({
-            "edition": permguard_authority_plane::authority::EDITION,
-            "issuer": issuer,
-            "jwks_uri": format!("{issuer}/authority/v1/keys"),
-            "token_endpoint": format!("{issuer}/authority/v1/token"),
-            "status_lists_endpoint": format!("{issuer}/authority/v1/status-lists"),
-            "service_accounts_endpoint": format!("{issuer}/authority/v1/service-accounts"),
-            "attestations_endpoint": format!("{issuer}/authority/v1/attestations"),
-            "authorization_server_metadata": format!("{issuer}/.well-known/oauth-authorization-server"),
-            "capabilities": [
-                "service_accounts",
-                "access_keys",
-                "tokens",
-                "status_lists",
-                "attestations",
-                "tls_client_auth",
-                "dpop",
-                "authorization_details",
-                "revocations",
-            ],
-            "transports": {"http": true, "grpc": true},
-        })
-        .to_string();
         Self {
             product: context.identity().product_name().to_owned(),
             version: if disclose {
@@ -67,17 +45,13 @@ impl PlaneInfo {
                 String::new()
             },
             health: context.health(),
-            rest: rest.trim_start_matches('{').to_owned(),
+            issuer: issuer.to_owned(),
         }
     }
 
     /// The discovery document: who the plane is and its phase, then what it serves.
-    pub(crate) fn document(&self) -> String {
-        format!(
-            "{{\"plane\":\"authority-plane\",\"state\":\"{}\",{}",
-            self.health.phase().as_str(),
-            self.rest
-        )
+    pub(crate) fn document(&self) -> Discovery {
+        discovery::document(&self.issuer, self.health.phase().as_str())
     }
 }
 
@@ -126,11 +100,7 @@ async fn health(State(plane): State<Arc<PlaneInfo>>) -> Response {
 }
 
 async fn configuration(State(plane): State<Arc<PlaneInfo>>) -> Response {
-    (
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
-        plane.document(),
-    )
-        .into_response()
+    Json(plane.document()).into_response()
 }
 
 impl PlaneModule for AuthorityPlaneModule {

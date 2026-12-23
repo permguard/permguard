@@ -52,6 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::Tenant;
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
@@ -65,7 +66,7 @@ use permguard_objects::cbor::Value;
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::rand::SecureRandom as _;
 
-use super::{BITS, IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
+use super::{IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
 use crate::cbor::{self, RecordError};
 use crate::tenants::{TenantJournals, merge};
 

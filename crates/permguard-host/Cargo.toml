@@ -23,6 +23,7 @@ crash-points = []
 test-support = ["dep:rcgen"]
 
 [dependencies]
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 # The volume its owner's alone on Windows, by a protected access list (BUG-0324).
 permguard-owner-only.workspace = true

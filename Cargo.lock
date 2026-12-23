@@ -2512,6 +2512,7 @@ dependencies = [
  "http",
  "permguard-audit-plane",
  "permguard-audit-plane-server",
+ "permguard-authority-contract",
  "permguard-authority-plane",
  "permguard-authority-plane-server",
  "permguard-cli",
@@ -2584,12 +2585,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-authority-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "permguard-authority-plane"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
  "base64 0.23.1",
+ "permguard-authority-contract",
  "permguard-core",
  "permguard-database",
  "permguard-host",
@@ -2621,6 +2631,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "permguard-authority-contract",
  "permguard-authority-plane",
  "permguard-contracts",
  "permguard-core",
@@ -2665,6 +2676,7 @@ dependencies = [
  "clap_complete",
  "globset",
  "permguard-audit-plane",
+ "permguard-authority-contract",
  "permguard-authority-plane",
  "permguard-authority-plane-server",
  "permguard-client",
@@ -2716,6 +2728,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "permguard-authority-contract",
  "permguard-client",
  "permguard-contracts",
  "permguard-core",
@@ -2756,6 +2769,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "permguard-authority-contract",
  "permguard-authority-plane",
  "permguard-client",
  "permguard-contracts",
@@ -2870,6 +2884,7 @@ name = "permguard-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "permguard-authority-contract",
  "serde",
  "serde_json",
  "serde_norway",
@@ -3069,6 +3084,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hmac",
+ "permguard-authority-contract",
  "permguard-canonical",
  "permguard-core",
  "permguard-objects",
@@ -3402,6 +3418,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "permguard-authority-contract",
  "permguard-client",
  "permguard-conformance",
  "permguard-contracts",

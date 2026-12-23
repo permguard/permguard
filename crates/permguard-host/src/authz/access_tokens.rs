@@ -27,9 +27,10 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::claims::{CRIT, CritError, SCOPE_TYPE, TENANT, check_crit};
 use permguard_core::authz::{
-    AuthorizationDetail, CRIT, Confirmation, CritError, ListenerProfile, MAX_TOKEN_SCOPES,
-    Principal, SCOPE_TYPE, TENANT, TenantClaim, TokenGrant, TokenScheme, check_crit,
+    AuthorizationDetail, Confirmation, ListenerProfile, MAX_TOKEN_SCOPES, Principal, TenantClaim,
+    TokenGrant, TokenScheme,
 };
 use permguard_core::identifier::Identifier;
 
@@ -546,8 +547,9 @@ pub fn verify(
         .and_then(|sub| Identifier::parse(&sub).ok())
         .ok_or_else(|| refused(4, "no identifier as its subject"))?;
     critical(&claims).map_err(|error| refused(4, error.sentence()))?;
-    let details = details_of(claims.get(permguard_core::authz::AUTHORIZATION_DETAILS))
-        .map_err(|why| refused(4, why))?;
+    let details =
+        details_of(claims.get(permguard_authority_contract::claims::AUTHORIZATION_DETAILS))
+            .map_err(|why| refused(4, why))?;
     let tenant = tenant_of(&claims, &subject).map_err(|why| refused(4, why))?;
     // 5. Time, each claim an integer when present.
     let number = |name: &str| -> Result<Option<u64>, Refused> {
@@ -925,7 +927,7 @@ mod tests {
             "iss": ISSUER, "sub": SUB, "client_id": "pgak_AAAAAAAAAAAAAAAAAAAA",
             "aud": AUD, "scope": "decision.evaluate",
             "authorization_details": [{
-                "type": permguard_core::authz::SCOPE_TYPE,
+                "type": permguard_authority_contract::claims::SCOPE_TYPE,
                 "selector": ZONE,
                 "actions": ["decision.evaluate"],
             }],
@@ -1138,7 +1140,7 @@ mod tests {
             &pair,
             header(),
             claims(json!({"authorization_details": [{
-                "type": permguard_core::authz::SCOPE_TYPE,
+                "type": permguard_authority_contract::claims::SCOPE_TYPE,
                 "selector": ZONE,
                 "actions": ["decision.evaluate", "event.submit"],
             }]})),
@@ -1333,8 +1335,8 @@ mod tests {
         );
         // An operation in one element and a selector in another are never joined.
         let split = verified(json!({"authorization_details": [
-            {"type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["event.submit"]},
-            {"type": permguard_core::authz::SCOPE_TYPE,
+            {"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["event.submit"]},
+            {"type": permguard_authority_contract::claims::SCOPE_TYPE,
              "selector": "plane/data/tenant/application/profile/native/zone/payroll/*",
              "actions": ["decision.evaluate"]},
         ]}))
@@ -1381,10 +1383,10 @@ mod tests {
         verified(json!({"permguard_tenant": {"id": "application", "type": "application", "plan": "gold"}}))
             .expect("an unknown member");
         let everywhere = json!({"authorization_details": [{
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": "plane/data/*",
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "plane/data/*",
             "actions": ["decision.evaluate"],
         }, {
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": "host",
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "host",
             "actions": ["keys.read"],
         }]});
         let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
@@ -1508,7 +1510,7 @@ mod tests {
         }
         // A scope element with a field it does not define refuses the token.
         let refused = verified(json!({"authorization_details": [{
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE,
             "actions": ["decision.evaluate"], "limit": 10,
         }]}))
         .expect_err("a field the scope type does not define");
@@ -1516,7 +1518,7 @@ mod tests {
         // An element of another type grants nothing, and refuses nothing.
         let other = verified(json!({"authorization_details": [
             {"type": "payment_initiation", "actions": ["initiate"], "locations": ["x"]},
-            {"type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["decision.evaluate"]},
+            {"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["decision.evaluate"]},
         ]}))
         .expect("another type is left out");
         assert_eq!(other.grant.details.len(), 1);
@@ -1572,7 +1574,7 @@ mod tests {
     #[test]
     fn arch_008_a_plane_authorizes_from_authorization_details_alone() {
         let refused = verified(json!({"authorization_details": [{
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE,
             "actions": ["decision.evaluate"], "roles": ["evaluator"],
         }]}))
         .expect_err("a role in an element");
@@ -1582,7 +1584,7 @@ mod tests {
             json!({"authorization_details": null,
                    "permguard_scopes": [{"operations": ["decision.evaluate"], "selector": ZONE}]}),
             json!({"authorization_details": []}),
-            json!({"authorization_details": {"type": permguard_core::authz::SCOPE_TYPE}}),
+            json!({"authorization_details": {"type": permguard_authority_contract::claims::SCOPE_TYPE}}),
         ] {
             assert_eq!(
                 verified(changes.clone()).expect_err("no elements").step,
@@ -1608,7 +1610,7 @@ mod tests {
     fn sec_048_an_element_covers_the_native_resource_segment_by_segment() {
         let element = |selector: &str| {
             json!({"authorization_details": [{
-                "type": permguard_core::authz::SCOPE_TYPE, "selector": selector,
+                "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": selector,
                 "actions": ["decision.evaluate"],
             }]})
         };
@@ -1689,9 +1691,9 @@ mod tests {
             json!({"authorization_details": null}),
             json!({"authorization_details": []}),
             json!({"permguard_scopes": [{"operations": ["x"], "selector": "host"}], "authorization_details": null}),
-            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "plane/data/*", "actions": []}]}),
-            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "nowhere/*", "actions": ["x"]}]}),
-            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "host", "actions": ["x"], "y": 1}]}),
+            json!({"authorization_details": [{"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "plane/data/*", "actions": []}]}),
+            json!({"authorization_details": [{"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "nowhere/*", "actions": ["x"]}]}),
+            json!({"authorization_details": [{"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "host", "actions": ["x"], "y": 1}]}),
             json!({"authorization_details": [{"selector": "host", "actions": ["x"]}]}),
             json!({"authorization_details": ["host"]}),
         ] {
@@ -1705,7 +1707,7 @@ mod tests {
         // and refused by the reading of step 4 on its own.
         let many: Vec<serde_json::Value> = (0..=MAX_TOKEN_SCOPES)
             .map(|_| {
-                json!({"type": permguard_core::authz::SCOPE_TYPE, "selector": "host", "actions": ["x"]})
+                json!({"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "host", "actions": ["x"]})
             })
             .collect();
         assert_eq!(

@@ -17,9 +17,8 @@
 
 use std::sync::PoisonError;
 
-use permguard_host::authz::published::{
-    self, Authorities, PublishedAuthority, PublishedBundle, PublishedCrl, REPUBLISH_EVERY,
-};
+use permguard_authority_contract::published::{PublishedAuthority, PublishedBundle, PublishedCrl};
+use permguard_host::authz::published::{self, REPUBLISH_EVERY};
 use permguard_host::composition::{AuthoritiesV1, Jws, RingPresentation, Signer};
 
 use serde::{Deserialize, Serialize};
@@ -188,9 +187,9 @@ impl Authority {
         issued_at: u64,
         authorities: Vec<PublishedAuthority>,
     ) -> Result<String, Refusal> {
-        let document =
-            Authorities::new(&self.own, revision, issued_at, authorities).map_err(unavailable)?;
-        let payload = document.payload().map_err(unavailable)?;
+        let document = published::document(&self.own, revision, issued_at, authorities)
+            .map_err(unavailable)?;
+        let payload = published::payload(&document).map_err(unavailable)?;
         let parts = publishing
             .signer
             .sign(&Jws::<AuthoritiesV1>::new(&payload))

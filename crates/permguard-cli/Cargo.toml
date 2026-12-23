@@ -28,6 +28,7 @@ base64.workspace = true
 clap.workspace = true
 # Shell completions, which only the official binary prints.
 clap_complete = { workspace = true, optional = true }
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 # The offline `authority admin-key`: the Authority Plane's accounts on a stopped server's volume.
 permguard-authority-plane.workspace = true

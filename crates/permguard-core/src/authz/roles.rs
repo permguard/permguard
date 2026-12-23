@@ -1,9 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Roles (`req1-iam-community.md` Roles): named sets of operations, built in and fixed in
-//! Community; the scopes of the rights table, `<roles>@<selector>`; and their resolution into the
-//! token's elements, one per selector, with no role in them.
+//! Roles (`req1-iam-community.md` Permissions): named sets of operations, the permissions of the
+//! contract's catalogue, built in and fixed in Community; the scopes of the rights table,
+//! `<roles>@<selector>`; and their resolution into the token's elements, one per selector, with no
+//! role in them. The catalogue is read from `permguard-authority-contract`, and held nowhere else.
 //!
 //! A role lives in the rights table and stops at the Authority Plane: a Plane reads only the
 //! operations of an element, so it checks a person, a workload and a member the same way.
@@ -11,191 +12,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::operations::{self as op, Reach};
+use permguard_authority_contract::permissions::{Permission, catalogue};
+
+use super::operations as op;
 use super::{AuthorizationDetail, ParseError, Selector};
 use crate::codes;
-
-/// A named set of operations: what a right gives on a selector.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Role {
-    pub name: &'static str,
-    pub operations: &'static [&'static str],
-}
-
-impl Role {
-    /// The built-in role named `name`.
-    pub fn find(name: &str) -> Option<&'static Role> {
-        BUILT_IN_ROLES.iter().find(|role| role.name == name)
-    }
-
-    /// The role's class, its operations': zone when every one is a zone operation, member when
-    /// every one is a member operation, platform otherwise.
-    pub fn class(&self) -> Reach {
-        let every = |reach| {
-            self.operations
-                .iter()
-                .all(|operation| op::reach(operation) == Some(reach))
-        };
-        if every(Reach::Zone) {
-            Reach::Zone
-        } else if every(Reach::Member) {
-            Reach::Member
-        } else {
-            Reach::Platform
-        }
-    }
-}
-
-const ZONE_MANAGER: &[&str] = &[op::ZONES_WRITE, op::TENANTS_FENCE, op::CATALOG_READ];
-const MEMBERSHIP_MANAGER: &[&str] = &[op::MEMBERS_GRANT, op::MEMBERS_APPROVE, op::MEMBERS_REVOKE];
-const AUTHORITY_ADMIN: &[&str] = &[
-    op::RIGHTS_READ,
-    op::RIGHTS_WRITE,
-    op::ATTESTATIONS_READ,
-    op::ATTESTATIONS_WRITE,
-    op::ACCOUNTS_READ,
-    op::ACCOUNTS_WRITE,
-    op::TOKENS_READ,
-    op::TOKENS_REVOKE,
-];
-const INVENTORY_READER: &[&str] = &[op::INVENTORY_READ];
-const OPERATOR: &[&str] = &[
-    op::LIFECYCLE_READ,
-    op::CONFIG_READ,
-    op::KEYS_READ,
-    op::KEYS_ADMIN,
-    op::IDENTITY_READ,
-    op::IDENTITY_ADMIN,
-    op::MEMBERSHIP_READ,
-    op::MEMBERSHIP_ADMIN,
-    op::STREAMS_READ,
-    op::AUDIT_READ,
-    op::BACKUP_READ,
-    op::BACKUP_MANAGE,
-    op::GC_MANAGE,
-];
-
-/// Community's roles, built in and never changed: no API writes one.
-pub const BUILT_IN_ROLES: &[Role] = &[
-    Role {
-        name: "ledger-reader",
-        operations: &[op::CATALOG_READ],
-    },
-    Role {
-        name: "ledger-pusher",
-        operations: &[op::CATALOG_READ, op::POLICY_PUSH],
-    },
-    Role {
-        name: "ledger-manager",
-        operations: &[op::CATALOG_READ, op::CATALOG_WRITE],
-    },
-    Role {
-        name: "evidence-reader",
-        operations: &[op::EVIDENCE_READ],
-    },
-    Role {
-        name: "evaluator",
-        operations: &[op::DECISION_EVALUATE],
-    },
-    Role {
-        name: "event-producer",
-        operations: &[op::EVENT_SUBMIT],
-    },
-    Role {
-        name: "auditor",
-        operations: &[op::AUDIT_READ],
-    },
-    Role {
-        name: "data-plane-member",
-        operations: &[
-            op::MEMBERS_JOIN,
-            op::POLICY_MIRROR,
-            op::EVENTS_IMPORT,
-            op::ZONE_SECRETS,
-            op::DECISIONS_SHIP,
-            op::EVENTS_SHIP,
-        ],
-    },
-    Role {
-        name: "audit-member",
-        operations: &[op::MEMBERS_JOIN, op::AUDIT_SHIP],
-    },
-    Role {
-        name: "host-member",
-        operations: &[
-            op::HOSTS_ENROLL,
-            op::MEMBERS_JOIN,
-            op::AUDIT_SHIP,
-            op::INVENTORY_REPORT,
-        ],
-    },
-    Role {
-        name: "key-reporter",
-        operations: &[op::KEYS_REPORT],
-    },
-    Role {
-        name: "zone-manager",
-        operations: ZONE_MANAGER,
-    },
-    Role {
-        name: "membership-manager",
-        operations: MEMBERSHIP_MANAGER,
-    },
-    Role {
-        name: "authority-admin",
-        operations: AUTHORITY_ADMIN,
-    },
-    Role {
-        name: "inventory-reader",
-        operations: INVENTORY_READER,
-    },
-    Role {
-        name: "operator",
-        operations: OPERATOR,
-    },
-    // Every operation of `zone-manager`, `membership-manager`, `authority-admin`,
-    // `inventory-reader` and `operator`: the built-in `admin` entry's.
-    Role {
-        name: "platform-admin",
-        operations: &[
-            op::ZONES_WRITE,
-            op::TENANTS_FENCE,
-            op::CATALOG_READ,
-            op::MEMBERS_GRANT,
-            op::MEMBERS_APPROVE,
-            op::MEMBERS_REVOKE,
-            op::RIGHTS_READ,
-            op::RIGHTS_WRITE,
-            op::ATTESTATIONS_READ,
-            op::ATTESTATIONS_WRITE,
-            op::ACCOUNTS_READ,
-            op::ACCOUNTS_WRITE,
-            op::TOKENS_READ,
-            op::TOKENS_REVOKE,
-            op::INVENTORY_READ,
-            op::LIFECYCLE_READ,
-            op::CONFIG_READ,
-            op::KEYS_READ,
-            op::KEYS_ADMIN,
-            op::IDENTITY_READ,
-            op::IDENTITY_ADMIN,
-            op::MEMBERSHIP_READ,
-            op::MEMBERSHIP_ADMIN,
-            op::STREAMS_READ,
-            op::AUDIT_READ,
-            op::BACKUP_READ,
-            op::BACKUP_MANAGE,
-            op::GC_MANAGE,
-        ],
-    },
-];
 
 /// What a scope gives on its selector: a built-in role, or a registered operation standing for a
 /// role that holds only it. A role's name never holds a `.` and an operation's always does, so the
 /// two never clash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grantable {
-    Role(&'static Role),
+    Role(&'static Permission),
     Operation(&'static str),
 }
 
@@ -208,13 +36,13 @@ impl Grantable {
                 .find(|operation| **operation == name)
                 .map(|operation| Self::Operation(operation))
         } else {
-            Role::find(name).map(Self::Role)
+            catalogue().find(name).map(Self::Role)
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Role(role) => role.name,
+            Self::Role(role) => &role.name,
             Self::Operation(operation) => operation,
         }
     }
@@ -222,10 +50,10 @@ impl Grantable {
     /// The operations it gives.
     pub fn operations(self) -> impl Iterator<Item = &'static str> {
         let (role, operation) = match self {
-            Self::Role(role) => (role.operations, None),
+            Self::Role(role) => (&role.operations[..], None),
             Self::Operation(operation) => (&[][..], Some(operation)),
         };
-        role.iter().copied().chain(operation)
+        role.iter().map(String::as_str).chain(operation)
     }
 }
 
@@ -379,13 +207,14 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::authz::operations::Reach;
 
     fn scope(text: &str) -> Scope {
         Scope::parse(text).expect("a scope")
     }
 
-    /// The table of Roles, whole: each role's exact operations, spelt as the specification writes
-    /// them, every one registered, and its class.
+    /// The table of Permissions, whole, as the contract's catalogue holds it: each role's exact
+    /// operations, every one registered, and its class, the one its operations give.
     #[test]
     fn the_built_in_roles_are_the_table_of_roles() {
         const ZONE_MANAGER: &[&str] = &["zones.write", "tenants.fence", "catalog.read"];
@@ -476,8 +305,8 @@ mod tests {
             ("platform-admin", &platform_admin, Reach::Platform),
         ];
         for (name, operations, class) in table {
-            let role = Role::find(name).expect(name);
-            let held: BTreeSet<&str> = role.operations.iter().copied().collect();
+            let role = catalogue().find(name).expect(name);
+            let held: BTreeSet<&str> = role.operations.iter().map(String::as_str).collect();
             let specified: BTreeSet<&str> = operations.iter().copied().collect();
             assert_eq!(held, specified, "{name}: its operations are the table's");
             assert_eq!(
@@ -485,19 +314,45 @@ mod tests {
                 operations.len(),
                 "{name}: no operation twice"
             );
-            assert_eq!(role.class(), class, "{name}");
+            assert_eq!(role.class.as_str(), class.as_str(), "{name}");
+            assert_eq!(
+                role.class.as_str(),
+                class_of(&role.operations).as_str(),
+                "{name}: its class is its operations'"
+            );
             assert!(!role.name.contains('.'), "{name}");
-            for operation in role.operations {
+            for operation in &role.operations {
                 assert!(op::is_registered(operation), "{name}: {operation}");
             }
         }
-        let names: BTreeSet<&str> = BUILT_IN_ROLES.iter().map(|role| role.name).collect();
+        let names: BTreeSet<&str> = catalogue()
+            .permissions
+            .iter()
+            .map(|role| role.name.as_str())
+            .collect();
         let specified: BTreeSet<&str> = table.iter().map(|(name, _, _)| *name).collect();
         assert_eq!(
             names, specified,
             "the built-in roles are the table's, and no other"
         );
-        assert_eq!(BUILT_IN_ROLES.len(), 17);
+        assert_eq!(catalogue().permissions.len(), 17);
+    }
+
+    /// A role's class, its operations': zone when every one is a zone operation, member when every
+    /// one is a member operation, platform otherwise.
+    fn class_of(operations: &[String]) -> Reach {
+        let every = |reach| {
+            operations
+                .iter()
+                .all(|operation| op::reach(operation) == Some(reach))
+        };
+        if every(Reach::Zone) {
+            Reach::Zone
+        } else if every(Reach::Member) {
+            Reach::Member
+        } else {
+            Reach::Platform
+        }
     }
 
     /// One form: roles comma separated, an operation standing for itself, then a selector.
@@ -568,7 +423,7 @@ mod tests {
             element
                 .actions
                 .iter()
-                .all(|action| op::is_registered(action) && Role::find(action).is_none())
+                .all(|action| op::is_registered(action) && catalogue().find(action).is_none())
         }));
 
         let narrowed = resolve(&scopes, |_, operation| operation == op::POLICY_PUSH);

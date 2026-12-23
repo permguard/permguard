@@ -39,7 +39,8 @@ use crate::key::Key;
 use crate::revocations::{Revocation, Revoked};
 use crate::state::{Item, Written};
 use crate::tokens::{IssuedToken, status};
-use permguard_host::spiffe::{self, Rule};
+use permguard_authority_contract::published::MapRule;
+use permguard_host::spiffe;
 use permguard_host::x509;
 
 /// An authority's certificates, as the API carries them: one PEM text, one or more CA
@@ -97,7 +98,7 @@ pub struct AuthorityBody {
     pub bundle: Option<BundleBody>,
     /// With `spiffe`: the rules that map each SPIFFE ID to its identifier.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub map: Vec<Rule>,
+    pub map: Vec<MapRule>,
 }
 
 impl AuthorityBody {

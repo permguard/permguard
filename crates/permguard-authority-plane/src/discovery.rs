@@ -1,0 +1,195 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What this Authority Plane declares at `GET /.well-known/server-configuration`
+//! (`req1-iam-community.md` The contract of an Authority Plane): where it serves the runtime
+//! level, the contract's version and levels, the grants it serves, and every kind of Identity
+//! Source with the JSON Schema (2020-12) of a source's settings, from which Permguard Admin draws
+//! its form. Nothing about the Plane is read from anywhere else.
+//!
+//! | Kind        | Settings                                                                    |
+//! | ----------- | --------------------------------------------------------------------------- |
+//! | `permguard` | none: Permguard's own credentials, access keys                              |
+//! | `x509`      | `anchor`, the CA certificates; `crl`, where the CRL is read or the CRL      |
+//! | `spiffe`    | `trust_domain`; `bundle`, its endpoint, or `anchor`, a fixed root; `map`    |
+//!
+//! Each schema is a file beside this module, embedded when the crate is built; the settings a
+//! source states are checked by the Plane when it is written, the schema describes them.
+
+use std::sync::LazyLock;
+
+use permguard_authority_contract::discovery::{
+    Contract, Discovery, IdentitySourceKind, Transports,
+};
+use permguard_authority_contract::token::CLIENT_CREDENTIALS;
+
+use crate::authorities::{SPIFFE, X509};
+use crate::authority::EDITION;
+
+/// The kind of Permguard's own credentials, access keys.
+pub const PERMGUARD: &str = "permguard";
+
+/// Each kind served and its schema as written, in the order discovery lists them.
+const SCHEMAS: [(&str, &str); 3] = [
+    (
+        PERMGUARD,
+        include_str!("identity_source_kinds/permguard.json"),
+    ),
+    (X509, include_str!("identity_source_kinds/x509.json")),
+    (SPIFFE, include_str!("identity_source_kinds/spiffe.json")),
+];
+
+static KINDS: LazyLock<Vec<IdentitySourceKind>> = LazyLock::new(|| {
+    SCHEMAS
+        .iter()
+        .map(|(kind, schema)| match serde_json::from_str(schema) {
+            Ok(settings_schema) => IdentitySourceKind {
+                kind: (*kind).to_owned(),
+                settings_schema,
+            },
+            // The bytes are fixed when the crate is built, and its tests read them: unreachable
+            // in a build that passed them, and never a kind declared without its schema.
+            Err(error) => panic!("the settings schema of the kind `{kind}` does not read: {error}"),
+        })
+        .collect()
+});
+
+/// Every kind of Identity Source this Authority Plane serves, with its settings' schema.
+pub fn identity_source_kinds() -> &'static [IdentitySourceKind] {
+    &KINDS
+}
+
+/// The discovery document of the Authority Plane `issuer`, in the lifecycle phase `state`: it
+/// serves both levels of the contract, the runtime and the management.
+pub fn document(issuer: &str, state: &str) -> Discovery {
+    Discovery {
+        plane: crate::COMPONENT.to_owned(),
+        state: state.to_owned(),
+        edition: EDITION.to_owned(),
+        issuer: issuer.to_owned(),
+        jwks_uri: format!("{issuer}/authority/v1/keys"),
+        token_endpoint: format!("{issuer}/authority/v1/token"),
+        status_lists_endpoint: format!("{issuer}/authority/v1/status-lists"),
+        authorization_server_metadata: format!("{issuer}/.well-known/oauth-authorization-server"),
+        grant_types_supported: vec![CLIENT_CREDENTIALS.to_owned()],
+        contract: Contract::managed(),
+        identity_source_kinds: identity_source_kinds().to_vec(),
+        transports: Transports {
+            http: true,
+            grpc: true,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_authority_contract::discovery::{JSON_SCHEMA_DIALECT, MANAGEMENT, RUNTIME};
+
+    use super::*;
+
+    const ISSUER: &str = "https://ap.acme.com:8443";
+
+    /// The document declares the runtime endpoints under the issuer, both levels at the version
+    /// this build writes, `client_credentials`, and what the reader of discovery checks passes.
+    #[test]
+    fn the_document_declares_both_levels_the_grant_and_the_endpoints() {
+        let document = document(ISSUER, "ready");
+        assert_eq!(document.plane, "authority-plane");
+        assert_eq!(document.state, "ready");
+        assert_eq!(document.edition, "community");
+        assert_eq!(document.contract.version, "1.0");
+        assert_eq!(document.contract.levels, [RUNTIME, MANAGEMENT]);
+        assert_eq!(document.contract.managed_at, None);
+        assert_eq!(document.grant_types_supported, ["client_credentials"]);
+        assert_eq!(
+            document.authorization_server_metadata,
+            "https://ap.acme.com:8443/.well-known/oauth-authorization-server"
+        );
+        assert_eq!(
+            document.token_endpoint,
+            "https://ap.acme.com:8443/authority/v1/token"
+        );
+        assert_eq!(document.check(), Ok(()));
+        let written = serde_json::to_value(&document).expect("written");
+        assert!(written["contract"].get("managed_at").is_none(), "{written}");
+        for management in [
+            "service_accounts_endpoint",
+            "attestations_endpoint",
+            "capabilities",
+        ] {
+            assert!(written.get(management).is_none(), "{management}: {written}");
+        }
+    }
+
+    /// Community's three kinds, in their order, each with an object schema of the dialect the
+    /// contract names, closed to a member it does not name.
+    #[test]
+    fn the_three_kinds_are_served_each_with_an_object_schema_of_2020_12() {
+        let kinds: Vec<&str> = identity_source_kinds()
+            .iter()
+            .map(|kind| kind.kind.as_str())
+            .collect();
+        assert_eq!(kinds, ["permguard", "x509", "spiffe"]);
+        for kind in identity_source_kinds() {
+            assert_eq!(kind.settings_schema["$schema"], JSON_SCHEMA_DIALECT);
+            assert_eq!(kind.settings_schema["type"], "object");
+            assert_eq!(kind.settings_schema["title"], kind.kind.as_str());
+            assert_eq!(kind.settings_schema["additionalProperties"], false);
+        }
+    }
+
+    /// Each schema names the settings the Plane reads of its kind today, and no other, with the
+    /// limits the Plane checks.
+    #[test]
+    fn each_schema_names_the_settings_of_its_kind() {
+        let document = document(ISSUER, "ready");
+        let schema = |kind: &str| {
+            &document
+                .identity_source_kind(kind)
+                .expect("served")
+                .settings_schema
+        };
+        let members = |kind: &str| -> Vec<String> {
+            let mut members: Vec<String> = schema(kind)["properties"]
+                .as_object()
+                .expect("properties")
+                .keys()
+                .cloned()
+                .collect();
+            members.sort();
+            members
+        };
+        assert!(members(PERMGUARD).is_empty());
+        assert_eq!(members(X509), ["anchor", "crl"]);
+        assert_eq!(schema(X509)["required"], serde_json::json!(["anchor"]));
+        assert_eq!(members(SPIFFE), ["anchor", "bundle", "map", "trust_domain"]);
+        assert_eq!(
+            schema(SPIFFE)["required"],
+            serde_json::json!(["trust_domain", "map"])
+        );
+        assert_eq!(
+            schema(SPIFFE)["properties"]["map"]["maxItems"],
+            u64::try_from(permguard_host::spiffe::MAX_RULES).expect("a count")
+        );
+        assert_eq!(
+            schema(SPIFFE)["properties"]["bundle"]["properties"]["profile"]["enum"],
+            serde_json::json!(["https_web", "https_spiffe"])
+        );
+        assert_eq!(
+            schema(SPIFFE)["properties"]["bundle"]["properties"]["max_age"]["minimum"],
+            1
+        );
+    }
+
+    /// The document written reads back the same through the contract's types.
+    #[test]
+    fn the_document_round_trips_through_the_contract() {
+        let document = document(ISSUER, "serving");
+        let written = serde_json::to_string(&document).expect("written");
+        let read: Discovery = serde_json::from_str(&written).expect("read");
+        assert_eq!(read, document);
+        assert_eq!(read.check(), Ok(()));
+    }
+}

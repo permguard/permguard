@@ -42,6 +42,9 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tikv-jemallocator.workspace = true
 
 [dev-dependencies]
+# The Authority Plane's contract: the permission catalogue the routes are checked against and the
+# element type a token carries (`tests/every_route.rs`, `tests/plane_resources.rs`).
+permguard-authority-contract.workspace = true
 # Transport parity (owner decision of 2026-11-15): every plane's documents read through the client
 # library's facade, over REST and over gRPC.
 permguard-client = { workspace = true, features = ["full"] }

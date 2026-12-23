@@ -21,13 +21,14 @@
 //! [`crate::state`] named [`STORE`]: no configuration holds one. What the trust fetcher reads, a
 //! bundle or a CRL, is the authority's material, [`Fetched`], kept in the same item.
 
+use permguard_authority_contract::published::MapRule;
 use permguard_core::extension::{AuthorityRef, Owner};
 use permguard_core::identifier::{Identifier, Tenant};
 use serde::{Deserialize, Serialize};
 
 use crate::key::{self, Key};
 use crate::state::{self, Item};
-use permguard_host::spiffe::{self, Rule};
+use permguard_host::spiffe;
 use permguard_host::x509;
 
 /// The table's name among the Authority Plane's state.
@@ -137,7 +138,7 @@ pub struct Spiffe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<BundleEndpoint>,
     /// The rules that map each SPIFFE ID to its identifier: exactly one maps it.
-    pub map: Vec<Rule>,
+    pub map: Vec<MapRule>,
 }
 
 /// What the trust fetcher read for an authority, its last good material: a bundle from its
@@ -455,8 +456,7 @@ fn check_spiffe(authority: &Trusted, own: &Identifier) -> Result<(), Invalid> {
         ));
     }
     for rule in &spiffe.map {
-        rule.check(&spiffe.trust_domain, own)
-            .map_err(Invalid::Argument)?;
+        spiffe::check_rule(rule, &spiffe.trust_domain, own).map_err(Invalid::Argument)?;
     }
     Ok(())
 }
@@ -728,7 +728,7 @@ mod tests {
             spiffe: Some(Spiffe {
                 trust_domain: "acme.com".to_owned(),
                 bundle,
-                map: vec![Rule {
+                map: vec![MapRule {
                     spiffe: "spiffe://acme.com/ns/payments/sa/{name}".to_owned(),
                     permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
                 }],

@@ -82,7 +82,7 @@ fn main() {
         "scope": "decision.evaluate event.submit",
         "permguard_tenant": {"id": "application", "type": "application"},
         "authorization_details": [{
-            "type": permguard_core::authz::SCOPE_TYPE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "actions": ["decision.evaluate", "event.submit"],
             "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
         }],

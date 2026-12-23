@@ -47,6 +47,7 @@ anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 permguard-authority-plane.workspace = true
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit

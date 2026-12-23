@@ -23,9 +23,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use permguard_authority_contract::permissions::catalogue;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations::{self, Reach};
-use permguard_core::authz::{AuthorizationDetail, Resource, Role, Selector, contained, resolve};
+use permguard_core::authz::{AuthorizationDetail, Resource, Selector, contained, resolve};
 use permguard_core::codes;
 use permguard_core::extension::{RolePolicy, TenantDirectory};
 use permguard_core::identifier::{Identifier, Kind, Principal, Tenant, TenantType};
@@ -132,8 +133,8 @@ fn management_allows(operation: &str) -> bool {
             "inventory-reader",
         ]
         .into_iter()
-        .filter_map(Role::find)
-        .any(|role| role.operations.contains(&operation))
+        .filter_map(|name| catalogue().find(name))
+        .any(|role| role.operations.iter().any(|held| held == operation))
 }
 
 /// Whether `selector` names a tenant other than `administration`, or every tenant but it.
@@ -335,8 +336,9 @@ impl Rules<'_> {
         let key = &entry.identifier;
         if management {
             let audit_member = grant.resource.kind() == Some(Kind::AuditPlane)
-                && Role::find("audit-member")
-                    .is_some_and(|role| role.operations.contains(&operation))
+                && catalogue()
+                    .find("audit-member")
+                    .is_some_and(|role| role.operations.iter().any(|held| held == operation))
                 && *selector == Selector::under(Resource::plane("audit"));
             if !audit_member && !(management_allows(operation) && names_a_managed_tenant(selector))
             {

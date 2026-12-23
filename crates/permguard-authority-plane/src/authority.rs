@@ -42,9 +42,7 @@ pub use plans::{
 pub use publication::{
     DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
 };
-pub use revocations::{
-    HostRevoked, KeysReported, ReportKeys, RevocationList, RevocationView, RevokeHost,
-};
+pub use revocations::{HostRevoked, KeysReported, ReportKeys, RevokeHost};
 pub use rights::actions as rights_actions;
 pub use rights::{
     ApplyRights, Bootstrapped, DEFAULT_MAX_SESSION, DeleteGrant, EntryBody, Explained, GrantBody,
@@ -57,6 +55,11 @@ use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use permguard_authority_contract::claims::SCOPE_TYPE;
+use permguard_authority_contract::dpop;
+use permguard_authority_contract::metadata::AuthorizationServerMetadata;
+use permguard_authority_contract::status::{StatusList, StatusListClaims};
+use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
 use permguard_core::extension::{Admission, CredentialVerifier, RolePolicy, TenantDirectory};
@@ -193,9 +196,6 @@ pub const CONCURRENT_HASHES: usize = 4;
 pub const MAX_TOKEN_BYTES: usize = permguard_host::authz::access_tokens::MAX_TOKEN_BYTES;
 /// The most bytes a list token takes.
 pub const MAX_LIST_TOKEN_BYTES: usize = permguard_host::authz::status_lists::MAX_LIST_TOKEN_BYTES;
-/// The only grant of the community edition: with an access key, or with an attestation
-/// (`tls_client_auth`, RFC 8705).
-pub const CLIENT_CREDENTIALS: &str = "client_credentials";
 /// The edition this build serves.
 pub const EDITION: &str = "community";
 
@@ -249,26 +249,6 @@ impl std::fmt::Debug for TokenRequest {
             .field("requested_lifetime", &self.requested_lifetime)
             .field("certificates", &self.chain.len())
             .field("dpop", &self.dpop.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-/// What the token endpoint answers (RFC 6749 §5.1), with the elements it granted (RFC 9396 §7).
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TokenAnswer {
-    pub access_token: String,
-    pub token_type: String,
-    pub expires_in: u64,
-    pub scope: String,
-    pub authorization_details: Vec<AuthorizationDetail>,
-}
-
-impl std::fmt::Debug for TokenAnswer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenAnswer")
-            .field("token_type", &self.token_type)
-            .field("expires_in", &self.expires_in)
-            .field("scope", &self.scope)
             .finish_non_exhaustive()
     }
 }
@@ -1268,25 +1248,30 @@ impl Authority {
     }
 
     /// The RFC 8414 authorization server metadata.
-    pub fn metadata(&self) -> serde_json::Value {
-        serde_json::json!({
-            "issuer": self.issuer,
-            "token_endpoint": format!("{}/authority/v1/token", self.issuer),
-            "jwks_uri": format!("{}/authority/v1/keys", self.issuer),
-            "grant_types_supported": [CLIENT_CREDENTIALS],
-            "token_endpoint_auth_methods_supported": self.methods(),
-            "tls_client_certificate_bound_access_tokens": true,
-            "dpop_signing_alg_values_supported": permguard_host::authz::dpop::ALGORITHMS,
-            "authorization_details_types_supported": [permguard_core::authz::SCOPE_TYPE],
-            "response_types_supported": [],
-            "scopes_supported": operations::ALL
+    pub fn metadata(&self) -> AuthorizationServerMetadata {
+        AuthorizationServerMetadata {
+            issuer: self.issuer.clone(),
+            token_endpoint: format!("{}/authority/v1/token", self.issuer),
+            jwks_uri: format!("{}/authority/v1/keys", self.issuer),
+            grant_types_supported: vec![CLIENT_CREDENTIALS.to_owned()],
+            token_endpoint_auth_methods_supported: self
+                .methods()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            tls_client_certificate_bound_access_tokens: true,
+            dpop_signing_alg_values_supported: dpop::ALGORITHMS.map(str::to_owned).into(),
+            authorization_details_types_supported: vec![SCOPE_TYPE.to_owned()],
+            response_types_supported: Vec::new(),
+            scopes_supported: operations::ALL
                 .iter()
                 .copied()
                 .chain(self.plane_operations.iter().map(String::as_str))
-                .collect::<Vec<_>>(),
-            "permguard_edition": EDITION,
-            "permguard_status_lists": format!("{}/authority/v1/status-lists", self.issuer),
-        })
+                .map(str::to_owned)
+                .collect(),
+            permguard_edition: EDITION.to_owned(),
+            permguard_status_lists: format!("{}/authority/v1/status-lists", self.issuer),
+        }
     }
 
     /// The id of every list a live token may name.
@@ -1368,14 +1353,17 @@ impl Authority {
             return Ok(None);
         };
         let lst = view.list.encode().map_err(unavailable)?;
-        let payload = serde_json::json!({
-            "iss": self.issuer,
-            "sub": self.list_uri(list_id),
-            "iat": iat,
-            "exp": iat.saturating_add(self.timing.lifetime),
-            "ttl": self.timing.ttl,
-            "status_list": {"bits": tokens::BITS, "lst": lst},
-        });
+        let payload = StatusListClaims {
+            iss: self.issuer.clone(),
+            sub: self.list_uri(list_id),
+            iat,
+            exp: iat.saturating_add(self.timing.lifetime),
+            ttl: self.timing.ttl,
+            status_list: StatusList {
+                bits: permguard_authority_contract::status::BITS,
+                lst,
+            },
+        };
         let bytes = serde_json::to_vec(&payload).map_err(unavailable)?;
         let parts = signer
             .sign(&Jws::<StatusListTokenV1>::new(&bytes))

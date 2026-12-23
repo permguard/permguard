@@ -244,7 +244,7 @@ fn token(
 /// One element of the scope type.
 fn element(selector: &str, actions: &[&str]) -> serde_json::Value {
     serde_json::json!([{
-        "type": permguard_core::authz::SCOPE_TYPE,
+        "type": permguard_authority_contract::claims::SCOPE_TYPE,
         "selector": selector,
         "actions": actions,
     }])

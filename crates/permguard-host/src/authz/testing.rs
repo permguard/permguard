@@ -13,12 +13,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::published::PublishedAuthority;
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 use super::access_tokens::{TokenAuthenticator, Trust};
 use super::authority::AuthorityTrust;
-use super::published::{self, Authorities, PublishedAuthority};
+use super::published;
 use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
@@ -190,7 +191,7 @@ pub fn signed_authorities(
     issued_at: u64,
     authorities: Vec<PublishedAuthority>,
 ) -> String {
-    let document = Authorities::new(
+    let document = published::document(
         &permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
         revision,
         issued_at,
@@ -206,7 +207,7 @@ pub fn signed_authorities(
     );
     let input = format!(
         "{header}.{}",
-        URL_SAFE_NO_PAD.encode(document.payload().expect("a payload"))
+        URL_SAFE_NO_PAD.encode(published::payload(&document).expect("a payload"))
     );
     let signature = URL_SAFE_NO_PAD.encode(pair.sign(input.as_bytes()));
     format!("{input}.{signature}")
@@ -598,7 +599,7 @@ impl TestAuthority {
             .iter()
             .map(|(operations, selector)| {
                 serde_json::json!({
-                    "type": permguard_core::authz::SCOPE_TYPE,
+                    "type": permguard_authority_contract::claims::SCOPE_TYPE,
                     "selector": selector,
                     "actions": operations,
                 })
@@ -643,7 +644,7 @@ impl TestAuthority {
             .iter()
             .map(|(operations, selector)| {
                 serde_json::json!({
-                    "type": permguard_core::authz::SCOPE_TYPE,
+                    "type": permguard_authority_contract::claims::SCOPE_TYPE,
                     "selector": selector,
                     "actions": operations,
                 })

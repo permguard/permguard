@@ -25,6 +25,7 @@ mod witnessed;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use permguard_authority_contract::token::CLIENT_CREDENTIALS;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{
     Actor, ActorContext, AuthorizationDetail, Confirmation, Credential, Principal, Scope, Selector,
@@ -51,9 +52,8 @@ use crate::accounts::files::FileAccounts;
 use crate::accounts::{self, AccessKey, Account, AccountStore, Status};
 use crate::authorities::{self, State, Trusted};
 use crate::authority::{
-    AnchorBody, ApplyAuthorities, AuthoritiesDocument, Authority, AuthorityBody,
-    CLIENT_CREDENTIALS, Change, Parts, Publishing, Refusal, RetireAuthority, SetAuthority,
-    StateChange, TokenRefusal, TokenRequest,
+    AnchorBody, ApplyAuthorities, AuthoritiesDocument, Authority, AuthorityBody, Change, Parts,
+    Publishing, Refusal, RetireAuthority, SetAuthority, StateChange, TokenRefusal, TokenRequest,
 };
 use crate::completion::complete_tokens;
 use crate::issuing::Issuing;
@@ -987,7 +987,7 @@ fn a_service_account_gets_a_token_of_its_identifier_for_one_destination() {
     assert_eq!(
         token["authorization_details"],
         serde_json::json!([{
-            "type": permguard_core::authz::SCOPE_TYPE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "selector": format!("plane/data/tenant/application/profile/native/zone/{ZONE}/*"),
             "actions": ["decision.evaluate"],
         }])
@@ -1023,7 +1023,7 @@ fn a_service_account_gets_a_token_of_its_identifier_for_one_destination() {
     assert_eq!(
         claims(&own.answer.access_token)["authorization_details"],
         serde_json::json!([{
-            "type": permguard_core::authz::SCOPE_TYPE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "selector": "plane/authority/tenant/application",
             "actions": [permguard_core::authz::WHOAMI],
         }])
@@ -1729,7 +1729,7 @@ fn arch_008_and_sec_048_no_role_travels_and_elements_are_native() {
     let mut asked = Bench::attested(&bench.ca, DP, Some(CP));
     asked.authorization_details = Some(
         serde_json::json!([{
-            "type": permguard_core::authz::SCOPE_TYPE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "selector": format!("plane/control/tenant/application/profile/iam/zone/{ZONE}/*"),
             "actions": ["policy.mirror"],
         }])
@@ -1741,7 +1741,7 @@ fn arch_008_and_sec_048_no_role_travels_and_elements_are_native() {
     ));
     asked.authorization_details = Some(
         serde_json::json!([{
-            "type": permguard_core::authz::SCOPE_TYPE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "selector": format!("plane/control/tenant/application/profile/native/zone/{ZONE}/*"),
             "actions": ["policy.mirror"],
         }])
@@ -2231,10 +2231,10 @@ fn the_token_endpoint_answers_the_registered_oauth_codes() {
 #[test]
 fn the_metadata_publishes_the_authorization_details_type() {
     let bench = bench("metadata");
-    let metadata = bench.authority.metadata();
+    let metadata = serde_json::to_value(bench.authority.metadata()).expect("JSON");
     assert_eq!(
         metadata["authorization_details_types_supported"],
-        serde_json::json!([permguard_core::authz::SCOPE_TYPE])
+        serde_json::json!([permguard_authority_contract::claims::SCOPE_TYPE])
     );
     assert!(
         metadata["token_endpoint_auth_methods_supported"]
@@ -2314,14 +2314,16 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
             &["ledger-reader@plane/control/tenant/application/profile/native/*"],
         )],
     ));
-    let community = bench.authority.metadata()["token_endpoint_auth_methods_supported"].clone();
     assert_eq!(
-        community,
-        serde_json::json!([
+        bench
+            .authority
+            .metadata()
+            .token_endpoint_auth_methods_supported,
+        [
             "client_secret_basic",
             "client_secret_post",
             "tls_client_auth"
-        ])
+        ]
     );
     let bench = bench.reopen(
         Authorization::permissive(),
@@ -2331,13 +2333,16 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
         },
     );
     assert_eq!(
-        bench.authority.metadata()["token_endpoint_auth_methods_supported"],
-        serde_json::json!([
+        bench
+            .authority
+            .metadata()
+            .token_endpoint_auth_methods_supported,
+        [
             "client_secret_basic",
             "client_secret_post",
             "tls_client_auth",
             "private_key_jwt"
-        ])
+        ]
     );
     let federated = |client_id: &str, secret: &str| TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
@@ -2367,7 +2372,7 @@ fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
     assert_eq!(
         token["authorization_details"],
         serde_json::json!([{
-            "type": permguard_core::authz::SCOPE_TYPE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "selector": "plane/control/tenant/application/profile/native/*",
             "actions": ["catalog.read"],
         }])

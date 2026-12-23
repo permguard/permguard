@@ -20,10 +20,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use permguard_authority_contract::published::PublishedAuthority;
 use permguard_core::identifier::{Identifier, Prefix};
 use permguard_core::tls::ServerTrust;
 
-use super::published::{PublishedAuthority, PublishedDocument};
+use super::published::PublishedDocument;
 use crate::x509;
 
 /// The certificates of `platform.anchor`: the authority that attests the Platform Plane and the
@@ -334,7 +335,9 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::authz::published::{Authorities, PublishedCrl};
+    use permguard_authority_contract::published::{MapRule, PublishedBundle, PublishedCrl};
+
+    use crate::authz::published;
     use crate::x509::testing::Ca;
 
     const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
@@ -365,7 +368,7 @@ mod tests {
 
     fn document(authorities: Vec<PublishedAuthority>, issued_at: u64) -> PublishedDocument {
         PublishedDocument {
-            authorities: Authorities::new(&id(AUTHORITY_PLANE), 1, issued_at, authorities)
+            authorities: published::document(&id(AUTHORITY_PLANE), 1, issued_at, authorities)
                 .expect("a document"),
             token: String::new(),
         }
@@ -534,12 +537,12 @@ mod tests {
         let spiffe = |fresh_until: u64| PublishedAuthority {
             format: "spiffe".to_owned(),
             trust_domain: Some("acme.com".to_owned()),
-            bundle: Some(crate::authz::published::PublishedBundle {
+            bundle: Some(PublishedBundle {
                 url: "https://spire.acme.com:8443".to_owned(),
                 sequence: Some(42),
                 fresh_until: Some(fresh_until),
             }),
-            map: vec![crate::spiffe::Rule {
+            map: vec![MapRule {
                 spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],
@@ -591,12 +594,12 @@ mod tests {
         let spiffe = |id: &str, prefixes: &[&str], fresh_until: u64| PublishedAuthority {
             format: "spiffe".to_owned(),
             trust_domain: Some("acme.com".to_owned()),
-            bundle: Some(crate::authz::published::PublishedBundle {
+            bundle: Some(PublishedBundle {
                 url: "https://spire.acme.com:8443".to_owned(),
                 sequence: Some(42),
                 fresh_until: Some(fresh_until),
             }),
-            map: vec![crate::spiffe::Rule {
+            map: vec![MapRule {
                 spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],

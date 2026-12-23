@@ -24,10 +24,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::dpop::ALGORITHMS;
 use permguard_core::{Metrics, codes};
 use permguard_host::authz::dpop::{
-    ALGORITHMS, Expected, IAT_WINDOW, Proved, Refusal, Replica, Settings, thumbprint, token_hash,
-    url_of,
+    Expected, IAT_WINDOW, Proved, Refusal, Replica, Settings, thumbprint, token_hash, url_of,
 };
 use serde_json::{Value, json};
 

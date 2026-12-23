@@ -282,8 +282,8 @@ fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves() {
     );
     // The metadata says which algorithms a proof may use (RFC 9449, section 5.1).
     assert_eq!(
-        bench.authority.metadata()["dpop_signing_alg_values_supported"],
-        serde_json::json!(dpop::ALGORITHMS)
+        bench.authority.metadata().dpop_signing_alg_values_supported,
+        permguard_authority_contract::dpop::ALGORITHMS
     );
 }
 
@@ -1216,7 +1216,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
         .authority
         .list_revocations(&revoker(), None, None)
         .expect("listed under tokens.read");
-    let kinds = |listed: &crate::authority::RevocationList| {
+    let kinds = |listed: &permguard_authority_contract::revocations::RevocationList| {
         listed
             .revocations
             .iter()

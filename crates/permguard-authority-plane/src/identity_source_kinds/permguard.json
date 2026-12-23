@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "permguard",
+  "description": "Permguard's own credentials, access keys: a source of this kind states no settings.",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}

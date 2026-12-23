@@ -16,6 +16,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
+use permguard_authority_contract::status::StatusListIds;
+use permguard_authority_contract::token::TokenAnswer;
 use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
 use permguard_transport::{ActorOf, Idempotent};
 
@@ -498,7 +500,7 @@ pub(crate) async fn issue(
     authority: &Arc<Authority>,
     request: TokenRequest,
     source: String,
-) -> Result<crate::authority::TokenAnswer, TokenRefusal> {
+) -> Result<TokenAnswer, TokenRefusal> {
     let client_id = request.client_id.clone();
     let Ok(_slot) = hashing_slot(&authority.hashing, &request) else {
         let refusal = TokenRefusal::SlowDown(1);
@@ -564,7 +566,7 @@ async fn authorities(State(served): State<Served>) -> Response {
 
 async fn status_lists(State(served): State<Served>) -> Response {
     match served.authority.list_ids() {
-        Ok(lists) => (StatusCode::OK, Json(serde_json::json!({ "lists": lists }))).into_response(),
+        Ok(lists) => (StatusCode::OK, Json(StatusListIds { lists })).into_response(),
         Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
     }
 }

@@ -1171,8 +1171,9 @@ mod tests {
         // A set the Host identity did not bind: the `tokens` statement of the held identity,
         // its binding taken from another Host's.
         let mut unbound = sets((3, &tokens_3), 1);
-        unbound[published::KEY_SETS]["tokens"] = TestIdentity::new(9)
-            .key_sets((3, &[&tokens_3]), (1, &[&trust]))[published::KEY_SETS]["tokens"]
+        unbound[permguard_authority_contract::keys::KEY_SETS]["tokens"] = TestIdentity::new(9)
+            .key_sets((3, &[&tokens_3]), (1, &[&trust]))
+            [permguard_authority_contract::keys::KEY_SETS]["tokens"]
             .clone();
         assert!(refused(&trust_held, &unbound, "an unbound set").contains("not bound"));
         // `keys` that are not the bound `tokens` set.

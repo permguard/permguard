@@ -5004,10 +5004,332 @@
       },
       "AuthorizationServerMetadata": {
         "type": "object",
-        "description": "RFC 8414's metadata: `issuer`, `token_endpoint`, `jwks_uri`, `grant_types_supported` (`client_credentials`), `token_endpoint_auth_methods_supported` (`client_secret_basic`, `client_secret_post`, `tls_client_auth`), `tls_client_certificate_bound_access_tokens`, `authorization_details_types_supported` (the scope type), `scopes_supported`, and `permguard_edition`, `permguard_status_lists`.",
-        "additionalProperties": true,
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "description": "The Authority Plane's issuer, its public URL."
+          },
+          "token_endpoint": {
+            "type": "string",
+            "description": "`<issuer>/authority/v1/token`."
+          },
+          "jwks_uri": {
+            "type": "string",
+            "description": "`<issuer>/authority/v1/keys`: the key sets' document."
+          },
+          "grant_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "client_credentials"
+              ]
+            },
+            "minItems": 1,
+            "description": "The grants served: `client_credentials`, with an access key or a credential (`tls_client_auth`, RFC 8705)."
+          },
+          "token_endpoint_auth_methods_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "How a client proves itself at the token endpoint: `client_secret_basic`, `client_secret_post`, `tls_client_auth`, and the methods an extension adds."
+          },
+          "tls_client_certificate_bound_access_tokens": {
+            "type": "boolean",
+            "description": "RFC 8705: a token may be bound to the certificate that obtained it, `cnf.x5t#S256`."
+          },
+          "dpop_signing_alg_values_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ES256",
+                "ES384",
+                "EdDSA",
+                "RS256",
+                "PS256"
+              ]
+            },
+            "minItems": 1,
+            "description": "RFC 9449: the asymmetric algorithms a DPoP proof may use."
+          },
+          "authorization_details_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "https://permguard.com/authorization-details/scope"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 1,
+            "description": "RFC 9396: the scope type, the only one Permguard defines."
+          },
+          "response_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 0,
+            "description": "None: the token endpoint is the only one."
+          },
+          "scopes_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The operations a token request may narrow to."
+          },
+          "permguard_edition": {
+            "type": "string",
+            "description": "The edition the Authority Plane serves."
+          },
+          "permguard_status_lists": {
+            "type": "string",
+            "description": "`<issuer>/authority/v1/status-lists`: where its status lists are listed."
+          }
+        },
+        "required": [
+          "issuer",
+          "token_endpoint",
+          "jwks_uri",
+          "grant_types_supported",
+          "token_endpoint_auth_methods_supported",
+          "tls_client_certificate_bound_access_tokens",
+          "dpop_signing_alg_values_supported",
+          "authorization_details_types_supported",
+          "response_types_supported",
+          "scopes_supported",
+          "permguard_edition",
+          "permguard_status_lists"
+        ],
+        "additionalProperties": false,
+        "description": "RFC 8414's metadata as the Authority Plane serves it, `permguard_authority_contract::metadata::AuthorizationServerMetadata`; a reader ignores a member it does not know.",
         "x-grpc-message": null,
         "x-grpc-note": "gRPC carries the document as JSON text, `GetMetadataResponse.document_json`."
+      },
+      "AuthorityPlaneConfiguration": {
+        "type": "object",
+        "properties": {
+          "plane": {
+            "type": "string",
+            "const": "authority-plane"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "bootstrap",
+              "load",
+              "initialize",
+              "ready",
+              "serving",
+              "draining",
+              "stopped",
+              "failed"
+            ],
+            "description": "The lifecycle phase when the document was answered (WP-7.4a)."
+          },
+          "edition": {
+            "type": "string",
+            "description": "The edition the Authority Plane serves."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "Its public URL, the `iss` of its tokens."
+          },
+          "jwks_uri": {
+            "type": "string",
+            "description": "`<issuer>/authority/v1/keys`: the key sets' document."
+          },
+          "token_endpoint": {
+            "type": "string",
+            "description": "`<issuer>/authority/v1/token`."
+          },
+          "status_lists_endpoint": {
+            "type": "string",
+            "description": "`<issuer>/authority/v1/status-lists`."
+          },
+          "authorization_server_metadata": {
+            "type": "string",
+            "description": "`<issuer>/.well-known/oauth-authorization-server`, RFC 8414."
+          },
+          "grant_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "client_credentials"
+              ]
+            },
+            "minItems": 1,
+            "description": "The grants served."
+          },
+          "contract": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "description": "The contract's version, `major.minor`: a minor version only adds; a reader refuses a major version it does not read, naming both."
+              },
+              "levels": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "runtime",
+                    "management"
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 2,
+                "description": "`runtime` always; `management` when it serves the management level."
+              },
+              "managed_at": {
+                "type": "string",
+                "description": "Present only without `management`: the `https` link where the identities, sources and permissions are managed."
+              }
+            },
+            "required": [
+              "version",
+              "levels"
+            ],
+            "additionalProperties": false,
+            "description": "The contract the Authority Plane serves: its version and its levels."
+          },
+          "identity_source_kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IdentitySourceKind"
+            },
+            "description": "Every kind of Identity Source it serves, each with its settings' schema."
+          },
+          "transports": {
+            "type": "object",
+            "properties": {
+              "http": {
+                "type": "boolean"
+              },
+              "grpc": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "http",
+              "grpc"
+            ],
+            "additionalProperties": false,
+            "description": "Which transports this plane serves."
+          }
+        },
+        "required": [
+          "plane",
+          "state",
+          "edition",
+          "issuer",
+          "jwks_uri",
+          "token_endpoint",
+          "status_lists_endpoint",
+          "authorization_server_metadata",
+          "grant_types_supported",
+          "contract",
+          "identity_source_kinds",
+          "transports"
+        ],
+        "additionalProperties": false,
+        "description": "The Authority Plane's discovery document, `permguard_authority_contract::discovery::Discovery`: what it serves, nothing about it read from anywhere else; a reader ignores a member it does not know.",
+        "x-grpc-message": null,
+        "x-grpc-note": "Carried as JSON text in `permguard.authority.v1.GetServerConfigurationResponse.document_json`, not as structured fields."
+      },
+      "IdentitySourceKind": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The kind: `permguard`, `x509` or `spiffe` for Permguard's Authority Plane, any other for one of another product."
+          },
+          "settings_schema": {
+            "type": "object",
+            "description": "The JSON Schema (2020-12) of a source's settings of this kind: an object schema, `$schema` naming the dialect, from which Permguard Admin draws its form."
+          }
+        },
+        "required": [
+          "kind",
+          "settings_schema"
+        ],
+        "additionalProperties": false,
+        "description": "One kind of Identity Source the Authority Plane serves, with its settings' schema.",
+        "x-grpc-message": null,
+        "x-grpc-note": "Part of the discovery document, carried as JSON text."
+      },
+      "PermissionCatalogue": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The catalogue's version, `major.minor`: a minor version only adds."
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "minItems": 1,
+            "description": "Every permission, each named once, in the order the specification lists them."
+          }
+        },
+        "required": [
+          "version",
+          "permissions"
+        ],
+        "additionalProperties": false,
+        "description": "The permission catalogue, `contracts/permissions.json`: a document of the contract, embedded in `permguard-authority-contract` and read by the Authority Plane in place of code, so an Authority Plane of another product writes `authorization_details` from the same permissions.",
+        "x-grpc-message": null,
+        "x-grpc-note": "A document of the contract, read from `permguard-authority-contract`; the roles API carries each permission as `Role`."
+      },
+      "Permission": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The permission's name: no `.`."
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "zone",
+              "member",
+              "platform"
+            ],
+            "description": "`zone` toward a zone's resources, `member` toward a Plane's or the Host's own, `platform` toward the platform."
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "description": "The operations it gives, each a registered one, each named once."
+          },
+          "description": {
+            "type": "string",
+            "description": "What it is for."
+          }
+        },
+        "required": [
+          "name",
+          "class",
+          "operations",
+          "description"
+        ],
+        "additionalProperties": false,
+        "description": "One permission of the catalogue.",
+        "x-grpc-message": null,
+        "x-grpc-note": "A member of the catalogue document; the roles API carries a permission as `Role`."
       },
       "AuthorizationDetail": {
         "type": "object",

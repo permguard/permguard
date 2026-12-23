@@ -594,7 +594,9 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
 /// the tokens the revocation left; each token keeps its certificate's serial and key.
 #[test]
 fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
-    use crate::authority::{CLIENT_CREDENTIALS, TokenRefusal, TokenRequest};
+    use permguard_authority_contract::token::CLIENT_CREDENTIALS;
+
+    use crate::authority::{TokenRefusal, TokenRequest};
     use crate::revocations::Revoked;
     use crate::state::Written;
 
@@ -713,7 +715,9 @@ fn sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql() {
 
     use crate::access_keys;
     use crate::accounts::{AccessKey, Account};
-    use crate::authority::{CLIENT_CREDENTIALS, Change, TokenRefusal, TokenRequest};
+    use permguard_authority_contract::token::CLIENT_CREDENTIALS;
+
+    use crate::authority::{Change, TokenRefusal, TokenRequest};
 
     let Some(server) = server("sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql")
     else {
@@ -1071,7 +1075,9 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
 /// store committed: a revocation that does not commit is in no list signed after it.
 #[test]
 fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_postgresql() {
-    use crate::authority::{CLIENT_CREDENTIALS, RevokeToken, TokenRefusal, TokenRequest};
+    use permguard_authority_contract::token::CLIENT_CREDENTIALS;
+
+    use crate::authority::{RevokeToken, TokenRefusal, TokenRequest};
     use crate::state::Written;
     use crate::tokens::uncommitted::Uncommitted;
 
@@ -1243,7 +1249,9 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
 
     use crate::access_keys;
     use crate::accounts::{AccessKey, Account, Status};
-    use crate::authority::{CLIENT_CREDENTIALS, Change, TokenRefusal, TokenRequest};
+    use permguard_authority_contract::token::CLIENT_CREDENTIALS;
+
+    use crate::authority::{Change, TokenRefusal, TokenRequest};
 
     const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
     let test =

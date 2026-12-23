@@ -14,11 +14,13 @@ use crate::authority::{
     AccountAnswer, AccountView, AnchorBody, ApplyAuthorities, ApplyRights, ApprovePlan,
     AuthoritiesDocument, Authority, AuthorityAnswer, AuthorityBody, BundleBody, Change,
     CreateAccount, CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, ReportKeys,
-    RetireAuthority, RevocationView, RevokeHost, RevokeToken, RightsChange, RightsDocument,
-    RoleView, SetAuthority, SetGrant, StateChange, TokenRefusal, TokenView, UpdateAccount,
+    RetireAuthority, RevokeHost, RevokeToken, RightsChange, RightsDocument, RoleView, SetAuthority,
+    SetGrant, StateChange, TokenRefusal, TokenView, UpdateAccount,
 };
 use crate::v1;
 use crate::wire;
+use permguard_authority_contract::claims;
+use permguard_authority_contract::revocations::RevocationView;
 use permguard_authority_plane::authorities::Crl;
 use permguard_authority_plane::authority::PlanView;
 use permguard_core::authz::AuthorizationDetail;
@@ -84,10 +86,14 @@ impl Served {
 }
 
 fn detail_out(detail: AuthorizationDetail) -> v1::AuthorizationDetail {
+    written_out(detail.written())
+}
+
+fn written_out(detail: claims::AuthorizationDetail) -> v1::AuthorizationDetail {
     v1::AuthorizationDetail {
-        r#type: permguard_core::authz::SCOPE_TYPE.to_owned(),
-        selector: detail.selector.to_string(),
-        actions: detail.actions.into_iter().collect(),
+        r#type: detail.detail_type,
+        selector: detail.selector,
+        actions: detail.actions,
     }
 }
 
@@ -199,7 +205,7 @@ fn authority_in(authority: Option<v1::Authority>) -> Result<AuthorityBody, Statu
         map: authority
             .mappings
             .into_iter()
-            .map(|rule| permguard_host::spiffe::Rule {
+            .map(|rule| permguard_authority_contract::published::MapRule {
                 spiffe: rule.spiffe,
                 permguard: rule.permguard,
             })
@@ -422,7 +428,8 @@ impl v1::authority_plane_server::AuthorityPlane for Served {
         _request: Request<v1::GetServerConfigurationRequest>,
     ) -> Answer<v1::GetServerConfigurationResponse> {
         Ok(Response::new(v1::GetServerConfigurationResponse {
-            document_json: self.plane.document(),
+            document_json: serde_json::to_string(&self.plane.document())
+                .map_err(|error| Status::internal(error.to_string()))?,
         }))
     }
 }
@@ -434,7 +441,8 @@ impl v1::token_service_server::TokenService for Served {
         _request: Request<v1::GetMetadataRequest>,
     ) -> Answer<v1::GetMetadataResponse> {
         Ok(Response::new(v1::GetMetadataResponse {
-            document_json: self.authority.metadata().to_string(),
+            document_json: serde_json::to_string(&self.authority.metadata())
+                .map_err(|error| Status::internal(error.to_string()))?,
         }))
     }
 
@@ -498,7 +506,7 @@ impl v1::token_service_server::TokenService for Served {
                     authorization_details: answer
                         .authorization_details
                         .into_iter()
-                        .map(detail_out)
+                        .map(written_out)
                         .collect(),
                 });
                 if proved && let Some(nonce) = self.nonce() {

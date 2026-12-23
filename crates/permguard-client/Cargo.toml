@@ -108,6 +108,7 @@ full = [
 [dependencies]
 # A secret key, wiped from memory once dropped.
 zeroize.workspace = true
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
 # The verified local mirror the pull verbs fill.

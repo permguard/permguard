@@ -12,6 +12,7 @@
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
+use permguard_authority_contract::revocations::{HOST, KEY, RevocationList, RevocationView};
 use permguard_core::authz::{Actor, operations};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Identifier, Kind, Tenant};
@@ -71,75 +72,43 @@ pub struct KeysReported {
 const MAX_PAGE: usize = 1_000;
 const DEFAULT_PAGE: usize = 100;
 
-/// A Host revoked or a key denied, as the API shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevocationView {
-    /// `host` or `key`.
-    pub revoked: String,
-    /// The Host's identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identifier: Option<String>,
-    /// The key's RFC 7638 thumbprint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thumbprint: Option<String>,
-    /// The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<String>,
-    /// That certificate's serial number, hex.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub serial: Option<String>,
-    /// RFC 3339.
-    pub revoked_at: String,
-}
-
-impl RevocationView {
-    fn of(revoked: Revoked) -> Self {
-        match revoked {
-            Revoked::Host { identifier, at } => Self {
-                revoked: "host".to_owned(),
-                identifier: Some(identifier.to_string()),
-                thumbprint: None,
-                authority: None,
-                serial: None,
-                revoked_at: super::rfc3339(at),
-            },
-            Revoked::Key {
-                thumbprint,
-                authority,
-                serial,
-                at,
-            } => Self {
-                revoked: "key".to_owned(),
-                identifier: None,
-                thumbprint: Some(thumbprint),
-                authority: Some(authority),
-                serial: Some(serial),
-                revoked_at: super::rfc3339(at),
-            },
-            Revoked::Reported {
-                thumbprint,
-                host,
-                at,
-            } => Self {
-                revoked: "key".to_owned(),
-                identifier: Some(host.to_string()),
-                thumbprint: Some(thumbprint),
-                authority: None,
-                serial: None,
-                revoked_at: super::rfc3339(at),
-            },
-        }
+/// `revoked` as the API shows it.
+fn view_of(revoked: Revoked) -> RevocationView {
+    match revoked {
+        Revoked::Host { identifier, at } => RevocationView {
+            revoked: HOST.to_owned(),
+            identifier: Some(identifier.to_string()),
+            thumbprint: None,
+            authority: None,
+            serial: None,
+            revoked_at: super::rfc3339(at),
+        },
+        Revoked::Key {
+            thumbprint,
+            authority,
+            serial,
+            at,
+        } => RevocationView {
+            revoked: KEY.to_owned(),
+            identifier: None,
+            thumbprint: Some(thumbprint),
+            authority: Some(authority),
+            serial: Some(serial),
+            revoked_at: super::rfc3339(at),
+        },
+        Revoked::Reported {
+            thumbprint,
+            host,
+            at,
+        } => RevocationView {
+            revoked: KEY.to_owned(),
+            identifier: Some(host.to_string()),
+            thumbprint: Some(thumbprint),
+            authority: None,
+            serial: None,
+            revoked_at: super::rfc3339(at),
+        },
     }
-}
-
-/// `GET /authority/v1/revocations`: one page of the Hosts revoked and the keys denied, by key,
-/// with the table's revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevocationList {
-    pub revision: u64,
-    pub revocations: Vec<RevocationView>,
-    /// Where the next page starts; empty on the last.
-    pub next_page_token: String,
 }
 
 /// What revoking a Host answers.
@@ -252,7 +221,7 @@ impl Authority {
         };
         Ok(RevocationList {
             revision,
-            revocations: held.into_iter().map(RevocationView::of).collect(),
+            revocations: held.into_iter().map(view_of).collect(),
             next_page_token,
         })
     }
@@ -365,7 +334,7 @@ impl Authority {
                             now,
                             false,
                         ),
-                        revocation: RevocationView::of(item.clone()),
+                        revocation: view_of(item.clone()),
                     },
                 })
             },
@@ -383,7 +352,7 @@ impl Authority {
                         now,
                         false,
                     ),
-                    revocation: RevocationView::of(held),
+                    revocation: view_of(held),
                 })
             },
         )?;
@@ -506,7 +475,7 @@ impl Authority {
                             now,
                             false,
                         ),
-                        denied: written.into_iter().map(RevocationView::of).collect(),
+                        denied: written.into_iter().map(view_of).collect(),
                     },
                 })
             },

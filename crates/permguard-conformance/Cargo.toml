@@ -50,6 +50,8 @@ tonic-prost.workspace = true
 # The DPoP vectors (`dpop_vectors`): proofs decoded, and signed with the vectors' Ed25519 test key
 # where a case names only a URL.
 base64.workspace = true
+# The algorithms a DPoP proof may use (`dpop_vectors`), as the Authority Plane's contract states them.
+permguard-authority-contract.workspace = true
 permguard-authority-plane.workspace = true
 permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["storage", "stream"] }

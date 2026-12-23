@@ -188,7 +188,7 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
         }
         None => (claims, kept_in),
     };
-    let details = &claims[permguard_core::authz::AUTHORIZATION_DETAILS];
+    let details = &claims[permguard_authority_contract::claims::AUTHORIZATION_DETAILS];
     let mut operations: Vec<String> = details
         .as_array()
         .into_iter()
@@ -203,8 +203,8 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
     crate::session::render(
         &WhoamiReport {
             subject: claims["sub"].clone(),
-            tenant: claims[permguard_core::authz::TENANT].clone(),
-            attestation: claims[permguard_core::authz::ATTESTATION].clone(),
+            tenant: claims[permguard_authority_contract::claims::TENANT].clone(),
+            attestation: claims[permguard_authority_contract::claims::ATTESTATION].clone(),
             client_id: claims["client_id"].clone(),
             resource: claims["aud"].clone(),
             authorization_details: details.clone(),
@@ -654,7 +654,7 @@ fn token(
                     .expires_at
                     .saturating_sub(permguard_core::time::unix_now()),
                 "scope": claims["scope"],
-                "authorization_details": claims[permguard_core::authz::AUTHORIZATION_DETAILS],
+                "authorization_details": claims[permguard_authority_contract::claims::AUTHORIZATION_DETAILS],
             })
         }
     };
@@ -780,7 +780,7 @@ struct AuthorityFile {
     #[serde(default)]
     bundle: Option<BundleFile>,
     #[serde(default)]
-    map: Vec<permguard_client::authority::MapRule>,
+    map: Vec<permguard_authority_contract::published::MapRule>,
 }
 
 /// The PEM text of `file`, named relative to the authority file's folder `base`; a CRL in DER is

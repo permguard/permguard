@@ -13,6 +13,10 @@
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
+use permguard_authority_contract::claims::AuthorizationDetail;
+use permguard_authority_contract::metadata::AuthorizationServerMetadata;
+use permguard_authority_contract::published::MapRule;
+use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -28,15 +32,6 @@ use crate::tls::TlsOptions;
 
 /// The token endpoint's path.
 pub const TOKEN_PATH: &str = "/authority/v1/token";
-
-/// One element of a token's `authorization_details` (RFC 9396): a selector and its operations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorizationDetail {
-    #[serde(rename = "type")]
-    pub detail_type: String,
-    pub selector: String,
-    pub actions: Vec<String>,
-}
 
 /// One access key; never its secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,26 +175,6 @@ pub struct Plan {
     pub status: String,
 }
 
-/// A token, as the endpoint answers it, with the elements it carries.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenAnswer {
-    pub access_token: String,
-    pub token_type: String,
-    pub expires_in: u64,
-    pub scope: String,
-    #[serde(default)]
-    pub authorization_details: Vec<AuthorizationDetail>,
-}
-
-impl std::fmt::Debug for TokenAnswer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenAnswer")
-            .field("expires_in", &self.expires_in)
-            .field("scope", &self.scope)
-            .finish_non_exhaustive()
-    }
-}
-
 /// What a token is asked with: an access key and its secret key, or, with no secret, the
 /// attestation the TLS options present, `client_id` the identifier it attests (RFC 8705).
 #[derive(Clone, Default)]
@@ -259,13 +234,6 @@ pub struct Bundle {
     /// Seconds; 24 hours when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_age: Option<u64>,
-}
-
-/// One rule that maps a SPIFFE ID to an identifier.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MapRule {
-    pub spiffe: String,
-    pub permguard: String,
 }
 
 /// One trusted authority, as the attestations API carries it.
@@ -488,7 +456,7 @@ pub struct GrantTerms {
 /// Every call the Authority Plane answers.
 pub trait Authority {
     /// The RFC 8414 metadata: the issuer, the edition and what it serves.
-    fn metadata(&self) -> Result<serde_json::Value, Failure>;
+    fn metadata(&self) -> Result<AuthorizationServerMetadata, Failure>;
     /// The `authority.tokens` key set.
     fn keys(&self) -> Result<serde_json::Value, Failure>;
     /// A token for one destination, for an access key or an attestation.
@@ -769,7 +737,7 @@ fn tenant_query(tenant: Option<&str>) -> String {
 fn token_form(ask: &TokenAsk) -> (String, Option<String>) {
     use base64::Engine as _;
     let form = crate::encode::value;
-    let mut body = "grant_type=client_credentials".to_owned();
+    let mut body = format!("grant_type={CLIENT_CREDENTIALS}");
     let given = |value: &Option<String>| {
         value
             .as_deref()
@@ -871,7 +839,7 @@ fn refused_token(error: &str, description: &str, ask: &TokenAsk) -> String {
 
 #[cfg(feature = "http")]
 impl Authority for RestAuthority {
-    fn metadata(&self) -> Result<serde_json::Value, Failure> {
+    fn metadata(&self) -> Result<AuthorizationServerMetadata, Failure> {
         self.call("GET", "/.well-known/oauth-authorization-server", None)
     }
 
@@ -1566,11 +1534,11 @@ fn authority_answer_in(answer: proto::AuthorityResponse) -> Result<AuthorityAnsw
 }
 
 #[cfg(feature = "grpc")]
-fn decoded(what: &str, text: &str) -> Result<serde_json::Value, Failure> {
+fn decoded<T: for<'de> Deserialize<'de>>(what: &str, text: &str) -> Result<T, Failure> {
     serde_json::from_str(text).map_err(|error| Failure {
         class: "internal".to_owned(),
         reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
-        detail: format!("the {what} the Authority Plane answered is not JSON: {error}"),
+        detail: format!("the {what} the Authority Plane answered does not read: {error}"),
         usage: false,
     })
 }
@@ -1641,7 +1609,7 @@ impl GrpcAuthority {
 
 #[cfg(feature = "grpc")]
 impl Authority for GrpcAuthority {
-    fn metadata(&self) -> Result<serde_json::Value, Failure> {
+    fn metadata(&self) -> Result<AuthorizationServerMetadata, Failure> {
         let mut client = self.tokens_client();
         let answer = self
             .0
@@ -1669,7 +1637,7 @@ impl Authority for GrpcAuthority {
             .run(
                 "IssueToken",
                 client.issue_token(proto::IssueTokenRequest {
-                    grant_type: "client_credentials".to_owned(),
+                    grant_type: CLIENT_CREDENTIALS.to_owned(),
                     client_id: ask.client_id.clone(),
                     client_secret: ask.secret_key.trim().to_owned(),
                     scope: ask.scope.clone().unwrap_or_default(),

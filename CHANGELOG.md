@@ -17,8 +17,17 @@ is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **The Authority Plane's runtime contract is a crate of its own, `permguard-authority-contract`, and its permissions a document, `contracts/permissions.json`.**
+  The crate holds what every Plane and client reads from the Authority Plane: the token's claims and `authorization_details` element, the token answer, the OAuth metadata, the discovery document, the key sets' document, the status lists, the published document of the sources and the revocations; it depends on no crate of the Authority Plane (ARCH-013).
+  The permission catalogue, version `1.0`, holds the built-in roles with their names, classes and operations unchanged, and what each is for; the Authority Plane reads it in place of code.
+
 ### Changed
 
+- The Authority Plane's discovery document, `/.well-known/server-configuration`, declares the contract it serves: `contract` with its `version` and `levels`, `grant_types_supported`, and `identity_source_kinds`, each kind with the JSON Schema (2020-12) of a source's settings.
+  It no longer lists `capabilities`, `service_accounts_endpoint` and `attestations_endpoint`: a reader that looked for the management endpoints reads `contract.levels`.
+  The document is `AuthorityPlaneConfiguration` in `contracts/openapi/authority.json`, and `AuthorizationServerMetadata` there names every member of the OAuth metadata.
 - A Host that runs the Platform Plane or the Authority Plane now refuses at start an X.509-SVID for any space it serves, its own included, and names the certificate to give instead (SEC-050).
   Such a Host read the mapping of its SVIDs from itself before it listened: it started only while the published authorities it held were in force, and once stopped for more than an hour it never started again.
   Give its spaces certificates under `platform.anchor`, or let `autogenerate` write the development ones, and keep SVIDs for the Hosts that run neither Plane.

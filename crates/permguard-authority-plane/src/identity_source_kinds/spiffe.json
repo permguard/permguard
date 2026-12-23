@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "spiffe",
+  "description": "A SPIFFE trust domain: its X.509-SVIDs are verified under its bundle, read from its endpoint, or under a fixed root, and each SPIFFE ID is mapped to its identifier by exactly one rule.",
+  "type": "object",
+  "properties": {
+    "trust_domain": {
+      "description": "The trust domain: lower-case letters, digits, `.`, `-` and `_`.",
+      "type": "string",
+      "pattern": "^[a-z0-9._-]+$"
+    },
+    "bundle": {
+      "description": "The bundle endpoint, unless a fixed root is the anchor.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "The endpoint: https, or http in development only.",
+          "type": "string",
+          "format": "uri"
+        },
+        "profile": {
+          "description": "How the endpoint is trusted: by a public TLS certificate, or by the endpoint's SPIFFE ID.",
+          "type": "string",
+          "enum": ["https_web", "https_spiffe"],
+          "default": "https_web"
+        },
+        "endpoint_spiffe_id": {
+          "description": "With `https_spiffe`: the endpoint's SPIFFE ID, of the trust domain.",
+          "type": "string"
+        },
+        "initial": {
+          "description": "With `https_spiffe`: the first bundle, in the SPIFFE trust bundle format, handed over once and never answered.",
+          "type": "string",
+          "writeOnly": true
+        },
+        "max_age": {
+          "description": "Seconds a bundle held stays in force without a fresh one: 24 hours when absent.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["url"],
+      "additionalProperties": false
+    },
+    "anchor": {
+      "description": "A fixed root, in place of a bundle endpoint.",
+      "type": "object",
+      "properties": {
+        "pem": {
+          "description": "One to 16 CA certificates, PEM.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["pem"],
+      "additionalProperties": false
+    },
+    "map": {
+      "description": "The rules that map each SPIFFE ID to its identifier.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "spiffe": {
+            "description": "`spiffe://<trust domain>/…`, each segment a literal or a `{name}`.",
+            "type": "string"
+          },
+          "permguard": {
+            "description": "The identifier it gives, the names of `spiffe` as whole segments.",
+            "type": "string"
+          }
+        },
+        "required": ["spiffe", "permguard"],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 64
+    }
+  },
+  "required": ["trust_domain", "map"],
+  "oneOf": [
+    { "required": ["bundle"], "not": { "required": ["anchor"] } },
+    { "required": ["anchor"], "not": { "required": ["bundle"] } }
+  ],
+  "additionalProperties": false
+}

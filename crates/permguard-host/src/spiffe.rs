@@ -7,7 +7,7 @@
 //! | Here          | What                                                                            |
 //! | ------------- | ------------------------------------------------------------------------------- |
 //! | [`SpiffeId`]  | `spiffe://<trust domain>/<path>`, the one URI SAN of an X.509-SVID (SPIFFE ID standard) |
-//! | [`Rule`]      | `spiffe` a pattern, each segment a literal or a `{name}`; `permguard` the identifier it gives, the same names as whole segments |
+//! | [`check_rule`] | a rule of the published document's `map`: `spiffe` a pattern, each segment a literal or a `{name}`; `permguard` the identifier it gives, the same names as whole segments |
 //! | [`map`]       | the identifier exactly one rule gives a SPIFFE ID; no rule, two rules, or one that gives no identifier in its canonical form, refused |
 //! | [`Bundle`]    | the SPIFFE trust bundle format: a JWK set whose `x509-svid` keys carry each a CA certificate, its `spiffe_sequence` and `spiffe_refresh_hint` |
 //!
@@ -18,8 +18,8 @@
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
+use permguard_authority_contract::published::MapRule;
 use permguard_core::identifier::Identifier;
-use serde::{Deserialize, Serialize};
 
 use crate::x509;
 
@@ -84,16 +84,6 @@ pub fn check_trust_domain(trust_domain: &str) -> Result<(), String> {
         })
 }
 
-/// One rule of an authority's mapping, as its file writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Rule {
-    /// `spiffe://<trust domain>/…`, each segment a literal or a `{name}`.
-    pub spiffe: String,
-    /// `permguard://<org>/<partition>/…`, the names of `spiffe` as whole segments.
-    pub permguard: String,
-}
-
 /// One segment of a rule's SPIFFE pattern.
 enum Pattern<'a> {
     Literal(&'a str),
@@ -114,147 +104,144 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-impl Rule {
-    /// Checks the rule as an authority of `trust_domain`, at the Authority Plane `own`, holds it:
-    /// its pattern of that trust domain, each segment a literal of a SPIFFE path or a `{name}`
-    /// named once; the identifier of `own`'s trust domain and partition, written literally, every
-    /// name it uses a whole segment the pattern names.
-    pub fn check(&self, trust_domain: &str, own: &Identifier) -> Result<(), String> {
-        let pattern = self.pattern().ok_or_else(|| {
-            format!(
-                "the rule `{}` is not `spiffe://<trust domain>/<path>`",
-                self.spiffe
-            )
-        })?;
-        if pattern.0 != trust_domain {
-            return Err(format!(
-                "the rule `{}` maps another trust domain than the authority's, `{trust_domain}`",
-                self.spiffe
-            ));
-        }
-        let mut names = Vec::new();
-        for segment in &pattern.1 {
-            match segment {
-                Pattern::Name(name) => {
-                    if !valid_name(name) || names.contains(name) {
-                        return Err(format!(
-                            "the rule `{}` names `{{{name}}}` badly: a name is lower-case \
-                             letters, digits and `_`, named once",
-                            self.spiffe
-                        ));
-                    }
-                    names.push(*name);
-                }
-                Pattern::Literal(literal) => {
-                    permguard_core::attestation::check_spiffe_id(&format!(
-                        "{SCHEME}{trust_domain}/{literal}"
-                    ))
-                    .map_err(|_| {
-                        format!(
-                            "the rule `{}` holds a segment that is no SPIFFE path segment: \
-                             `{literal}`",
-                            self.spiffe
-                        )
-                    })?;
-                }
-            }
-        }
-        let Some(target) = self
-            .permguard
-            .strip_prefix(permguard_core::identifier::SCHEME)
-        else {
-            return Err(format!(
-                "the rule's identifier `{}` is not `permguard://…`",
-                self.permguard
-            ));
-        };
-        let segments: Vec<&str> = target.split('/').collect();
-        let (org, partition) = (segments.first(), segments.get(1));
-        if org != Some(&own.org().as_str())
-            || partition != Some(&own.partition().to_string().as_str())
-        {
-            return Err(format!(
-                "the rule's identifier `{}` is outside this Authority Plane's trust domain and \
-                 partition, `{}{}/{}/`",
-                self.permguard,
-                permguard_core::identifier::SCHEME,
-                own.org(),
-                own.partition()
-            ));
-        }
-        for segment in &segments {
-            if let Some(name) = name_of(segment) {
-                if !names.contains(&name) {
+/// Checks `rule` as an authority of `trust_domain`, at the Authority Plane `own`, holds it:
+/// its pattern of that trust domain, each segment a literal of a SPIFFE path or a `{name}`
+/// named once; the identifier of `own`'s trust domain and partition, written literally, every
+/// name it uses a whole segment the pattern names.
+pub fn check_rule(rule: &MapRule, trust_domain: &str, own: &Identifier) -> Result<(), String> {
+    let pattern = pattern(rule).ok_or_else(|| {
+        format!(
+            "the rule `{}` is not `spiffe://<trust domain>/<path>`",
+            rule.spiffe
+        )
+    })?;
+    if pattern.0 != trust_domain {
+        return Err(format!(
+            "the rule `{}` maps another trust domain than the authority's, `{trust_domain}`",
+            rule.spiffe
+        ));
+    }
+    let mut names = Vec::new();
+    for segment in &pattern.1 {
+        match segment {
+            Pattern::Name(name) => {
+                if !valid_name(name) || names.contains(name) {
                     return Err(format!(
-                        "the rule's identifier `{}` uses `{{{name}}}`, which its SPIFFE pattern \
-                         does not name",
-                        self.permguard
+                        "the rule `{}` names `{{{name}}}` badly: a name is lower-case \
+                         letters, digits and `_`, named once",
+                        rule.spiffe
                     ));
                 }
-            } else if segment.contains(['{', '}']) {
+                names.push(*name);
+            }
+            Pattern::Literal(literal) => {
+                permguard_core::attestation::check_spiffe_id(&format!(
+                    "{SCHEME}{trust_domain}/{literal}"
+                ))
+                .map_err(|_| {
+                    format!(
+                        "the rule `{}` holds a segment that is no SPIFFE path segment: \
+                         `{literal}`",
+                        rule.spiffe
+                    )
+                })?;
+            }
+        }
+    }
+    let Some(target) = rule
+        .permguard
+        .strip_prefix(permguard_core::identifier::SCHEME)
+    else {
+        return Err(format!(
+            "the rule's identifier `{}` is not `permguard://…`",
+            rule.permguard
+        ));
+    };
+    let segments: Vec<&str> = target.split('/').collect();
+    let (org, partition) = (segments.first(), segments.get(1));
+    if org != Some(&own.org().as_str()) || partition != Some(&own.partition().to_string().as_str())
+    {
+        return Err(format!(
+            "the rule's identifier `{}` is outside this Authority Plane's trust domain and \
+             partition, `{}{}/{}/`",
+            rule.permguard,
+            permguard_core::identifier::SCHEME,
+            own.org(),
+            own.partition()
+        ));
+    }
+    for segment in &segments {
+        if let Some(name) = name_of(segment) {
+            if !names.contains(&name) {
                 return Err(format!(
-                    "the rule's identifier `{}` holds a name that is not a whole segment",
-                    self.permguard
+                    "the rule's identifier `{}` uses `{{{name}}}`, which its SPIFFE pattern \
+                     does not name",
+                    rule.permguard
                 ));
             }
+        } else if segment.contains(['{', '}']) {
+            return Err(format!(
+                "the rule's identifier `{}` holds a name that is not a whole segment",
+                rule.permguard
+            ));
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    /// The trust domain and the segments of its pattern.
-    fn pattern(&self) -> Option<(&str, Vec<Pattern<'_>>)> {
-        let rest = self.spiffe.strip_prefix(SCHEME)?;
-        let (trust_domain, path) = rest.split_once('/')?;
-        let segments = path
-            .split('/')
-            .map(|segment| match name_of(segment) {
-                Some(name) => Pattern::Name(name),
-                None => Pattern::Literal(segment),
-            })
-            .collect();
-        Some((trust_domain, segments))
+/// The trust domain of `rule` and the segments of its pattern.
+fn pattern(rule: &MapRule) -> Option<(&str, Vec<Pattern<'_>>)> {
+    let rest = rule.spiffe.strip_prefix(SCHEME)?;
+    let (trust_domain, path) = rest.split_once('/')?;
+    let segments = path
+        .split('/')
+        .map(|segment| match name_of(segment) {
+            Some(name) => Pattern::Name(name),
+            None => Pattern::Literal(segment),
+        })
+        .collect();
+    Some((trust_domain, segments))
+}
+
+/// The text of the identifier `rule` gives `id`, when its pattern matches it.
+fn apply(rule: &MapRule, id: &SpiffeId) -> Option<String> {
+    let (trust_domain, pattern) = pattern(rule)?;
+    if trust_domain != id.trust_domain() {
+        return None;
     }
-
-    /// The text of the identifier this rule gives `id`, when its pattern matches it.
-    fn apply(&self, id: &SpiffeId) -> Option<String> {
-        let (trust_domain, pattern) = self.pattern()?;
-        if trust_domain != id.trust_domain() {
-            return None;
-        }
-        let segments: Vec<&str> = id.segments().collect();
-        if segments.len() != pattern.len() {
-            return None;
-        }
-        let mut bound = BTreeMap::new();
-        for (segment, wanted) in segments.iter().zip(&pattern) {
-            match wanted {
-                Pattern::Literal(literal) if literal == segment => {}
-                Pattern::Literal(_) => return None,
-                Pattern::Name(name) => {
-                    bound.insert(*name, *segment);
-                }
+    let segments: Vec<&str> = id.segments().collect();
+    if segments.len() != pattern.len() {
+        return None;
+    }
+    let mut bound = BTreeMap::new();
+    for (segment, wanted) in segments.iter().zip(&pattern) {
+        match wanted {
+            Pattern::Literal(literal) if literal == segment => {}
+            Pattern::Literal(_) => return None,
+            Pattern::Name(name) => {
+                bound.insert(*name, *segment);
             }
         }
-        Some(
-            self.permguard
-                .split('/')
-                .map(|segment| match name_of(segment) {
-                    Some(name) => bound.get(name).copied().unwrap_or(segment),
-                    None => segment,
-                })
-                .collect::<Vec<_>>()
-                .join("/"),
-        )
     }
+    Some(
+        rule.permguard
+            .split('/')
+            .map(|segment| match name_of(segment) {
+                Some(name) => bound.get(name).copied().unwrap_or(segment),
+                None => segment,
+            })
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
 }
 
 /// The identifier `rules` give `id`: the one rule that matches it gives it, in canonical form. A
 /// SPIFFE ID no rule maps, that two rules map, or that a rule maps to no identifier, is refused;
 /// whether its authority's prefixes cover the identifier is the caller's to check.
-pub fn map(rules: &[Rule], id: &SpiffeId) -> Result<Identifier, String> {
-    let mut matched = rules.iter().filter_map(|rule| rule.apply(id));
+pub fn map(rules: &[MapRule], id: &SpiffeId) -> Result<Identifier, String> {
+    let mut matched = rules.iter().filter_map(|rule| apply(rule, id));
     let (Some(text), None) = (matched.next(), matched.next()) else {
-        return Err(if rules.iter().any(|rule| rule.apply(id).is_some()) {
+        return Err(if rules.iter().any(|rule| apply(rule, id).is_some()) {
             format!("two rules map `{id}`")
         } else {
             format!("no rule maps `{id}`")
@@ -377,15 +364,15 @@ mod tests {
         Identifier::parse(AP).expect("an identifier")
     }
 
-    fn rule(spiffe: &str, permguard: &str) -> Rule {
-        Rule {
+    fn rule(spiffe: &str, permguard: &str) -> MapRule {
+        MapRule {
             spiffe: spiffe.to_owned(),
             permguard: permguard.to_owned(),
         }
     }
 
     /// The specification's three rules and four SPIFFE IDs (Why a mapping).
-    fn rules() -> Vec<Rule> {
+    fn rules() -> Vec<MapRule> {
         vec![
             rule(
                 "spiffe://acme.com/{region}/{kind}/{name}",
@@ -409,7 +396,7 @@ mod tests {
     #[test]
     fn the_specifications_mapping_gives_its_identifiers() {
         for rule in rules() {
-            rule.check("acme.com", &own()).expect("a rule");
+            check_rule(&rule, "acme.com", &own()).expect("a rule");
         }
         assert_eq!(
             mapped("spiffe://acme.com/eu-west-1/data-plane/payments-dp-01").as_deref(),
@@ -486,7 +473,7 @@ mod tests {
             ),
         ] {
             assert!(
-                rule(spiffe, permguard).check("acme.com", &own()).is_err(),
+                check_rule(&rule(spiffe, permguard), "acme.com", &own()).is_err(),
                 "{spiffe} → {permguard}"
             );
         }

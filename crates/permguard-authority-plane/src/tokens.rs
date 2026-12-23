@@ -37,8 +37,6 @@ pub mod suite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod uncommitted;
 
-/// The bits per entry of every list.
-pub const BITS: u8 = permguard_host::authz::status_lists::BITS;
 /// How many lists are open at once: tokens issued side by side draw from different lists, so
 /// they do not wait on one counter (`req1-iam-community.md` Rights).
 pub const OPEN_LISTS: usize = 4;

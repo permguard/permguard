@@ -29,6 +29,7 @@ pub mod completion;
 pub mod database;
 pub mod deletion;
 pub mod development;
+pub mod discovery;
 pub mod fetcher;
 mod handles;
 #[cfg(test)]

@@ -17,18 +17,15 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::keys::{HOST, KEY_SETS, KeySetStatements, KeysDocument};
+use permguard_authority_contract::published::{Authorities, PublishedAuthority};
 use permguard_core::identifier::{Identifier, Kind};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::status_lists::{PinnedKey, keys_of};
 use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST, Continuity, continuity};
 use crate::membership::record::RingStatement;
 
-/// The member of the key sets' document holding the Host's presentation, base64url.
-pub const HOST: &str = "permguard_host";
-/// The member holding each set's ring statement, base64url, by purpose.
-pub const KEY_SETS: &str = "permguard_key_sets";
 /// The purposes the Authority Plane publishes a key set for, and the ring of each.
 pub const PURPOSES: [(&str, &str); 2] = [("tokens", AUTHORITY_TOKENS), ("trust", AUTHORITY_TRUST)];
 /// How long a published authorities document is valid: one hour from `issued_at`.
@@ -76,14 +73,15 @@ pub fn keys_document(
         .map(|text| serde_json::from_str::<serde_json::Value>(text))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    Ok(serde_json::json!({
-        "keys": keys,
-        HOST: URL_SAFE_NO_PAD.encode(presentation),
-        KEY_SETS: {
-            "tokens": URL_SAFE_NO_PAD.encode(tokens),
-            "trust": URL_SAFE_NO_PAD.encode(trust),
+    serde_json::to_value(KeysDocument {
+        keys,
+        permguard_host: URL_SAFE_NO_PAD.encode(presentation),
+        permguard_key_sets: KeySetStatements {
+            tokens: URL_SAFE_NO_PAD.encode(tokens),
+            trust: URL_SAFE_NO_PAD.encode(trust),
         },
-    }))
+    })
+    .map_err(|error| error.to_string())
 }
 
 /// Verifies the key sets' document at `now`: the Host's presentation, its identity chain walked
@@ -207,103 +205,28 @@ impl KeySets {
     }
 }
 
-/// One authority as the Authority Plane publishes it: by its owner and `id`, with its state, the
-/// roots in force, its prefixes and, for a SPIFFE trust domain, its mapping.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PublishedAuthority {
-    /// `platform`, or the tenant.
-    pub owner: String,
-    pub id: String,
-    /// `active`, `disabled` or `retired`: one that is not `active` attests nothing, and what its
-    /// prefixes cover is refused, never attested by a shorter one.
-    pub state: String,
-    /// `x509` or `spiffe`.
-    pub format: String,
-    /// The CA certificates in force, PEM: an `x509` authority's anchors; a `spiffe` one's fixed
-    /// root, or the roots of the bundle it last read from its endpoint.
-    pub anchors: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crl: Option<PublishedCrl>,
-    pub prefixes: Vec<String>,
-    /// A `spiffe` authority's trust domain: the one an SVID it attests names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trust_domain: Option<String>,
-    /// A `spiffe` authority's bundle endpoint, and the bundle it holds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle: Option<PublishedBundle>,
-    /// A `spiffe` authority's rules, mapping each SPIFFE ID to its identifier.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub map: Vec<crate::spiffe::Rule>,
+/// The document of `authorities` at `revision`, issued at `issued_at` for [`LIFETIME`].
+pub fn document(
+    authority_plane: &Identifier,
+    revision: u64,
+    issued_at: u64,
+    authorities: Vec<PublishedAuthority>,
+) -> Result<Authorities, String> {
+    let digest = digest_of(&serde_json::to_value(&authorities).map_err(|e| e.to_string())?)?;
+    Ok(Authorities {
+        authority_plane: authority_plane.to_string(),
+        revision,
+        issued_at,
+        expires_at: issued_at.saturating_add(LIFETIME),
+        authorities,
+        digest,
+    })
 }
 
-/// An authority's CRL, as it is held: where the fetcher reads it, the CRL itself, or both once
-/// the fetcher has read it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PublishedCrl {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pem: Option<String>,
-}
-
-/// A `spiffe` authority's bundle endpoint and the bundle held from it: its roots are the
-/// authority's `anchors`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PublishedBundle {
-    pub url: String,
-    /// The `spiffe_sequence` of the bundle held; none before the first one is read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<u64>,
-    /// Past it, without a fresh bundle, the authority attests nothing: `bundle.max_age` after the
-    /// bundle held was read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fresh_until: Option<u64>,
-}
-
-/// The authorities' document, its claims: what the Authority Plane signs with `trust`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Authorities {
-    /// The Authority Plane's identifier.
-    pub authority_plane: String,
-    /// The authorities' revision.
-    pub revision: u64,
-    pub issued_at: u64,
-    /// One hour after `issued_at`.
-    pub expires_at: u64,
-    /// Every authority, by owner and `id`.
-    pub authorities: Vec<PublishedAuthority>,
-    /// `sha256:<hex>` of the canonical authorities alone (RFC 8785).
-    pub digest: String,
-}
-
-impl Authorities {
-    /// The document of `authorities` at `revision`, issued at `issued_at` for [`LIFETIME`].
-    pub fn new(
-        authority_plane: &Identifier,
-        revision: u64,
-        issued_at: u64,
-        authorities: Vec<PublishedAuthority>,
-    ) -> Result<Self, String> {
-        let digest = digest_of(&serde_json::to_value(&authorities).map_err(|e| e.to_string())?)?;
-        Ok(Self {
-            authority_plane: authority_plane.to_string(),
-            revision,
-            issued_at,
-            expires_at: issued_at.saturating_add(LIFETIME),
-            authorities,
-            digest,
-        })
-    }
-
-    /// The payload signed: the claims in their canonical form (RFC 8785).
-    pub fn payload(&self) -> Result<Vec<u8>, String> {
-        let value = serde_json::to_value(self).map_err(|error| error.to_string())?;
-        permguard_canonical::jcs::canonicalize(&value).map_err(|error| error.to_string())
-    }
+/// The payload of `document` signed: its claims in their canonical form (RFC 8785).
+pub fn payload(document: &Authorities) -> Result<Vec<u8>, String> {
+    let value = serde_json::to_value(document).map_err(|error| error.to_string())?;
+    permguard_canonical::jcs::canonicalize(&value).map_err(|error| error.to_string())
 }
 
 /// `sha256:<hex>` of `authorities` in their canonical form (RFC 8785).

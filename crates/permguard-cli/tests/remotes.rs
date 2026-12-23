@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::routing::get;
+use permguard_authority_contract::published::PublishedAuthority;
 use permguard_client::v1 as proto;
 use permguard_client::v1::git_like_store_server::{GitLikeStore, GitLikeStoreServer};
 use permguard_core::TlsSettings;
-use permguard_host::authz::published::PublishedAuthority;
 use permguard_host::authz::testing::{TestAuthority, TestIdentity};
 use permguard_host::first_contact;
 use permguard_host::x509::testing::Ca;

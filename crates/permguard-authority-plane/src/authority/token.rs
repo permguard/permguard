@@ -18,8 +18,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use permguard_authority_contract::claims::{ATTESTATION, AUTHORIZATION_DETAILS, TENANT};
+use permguard_authority_contract::dpop::{BEARER, ConfirmationClaim, DPOP};
+use permguard_authority_contract::status::StatusClaim;
+use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{ATTESTATION, AUTHORIZATION_DETAILS, TENANT, TenantClaim};
+use permguard_core::authz::TenantClaim;
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
 use permguard_core::extension::{
     AdmissionRequest, Attested, AuthorityRef, Presented, TenantState, Unproved,
@@ -29,8 +33,8 @@ use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
 
 use super::{
-    Authority, CLIENT_CREDENTIALS, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenAnswer,
-    TokenRefusal, TokenRequest, max_lifetime, source_key,
+    Authority, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenRefusal, TokenRequest,
+    max_lifetime, source_key,
 };
 use crate::authorities;
 use crate::rights;
@@ -40,10 +44,6 @@ use crate::tokens::{IssuedToken, TokenDraft, status};
 pub const WORKLOAD_LIFETIME: u64 = 600;
 /// A person's or the CLI's token, as today.
 pub const DEFAULT_LIFETIME: u64 = 3_600;
-/// The `token_type` of a token bound to a DPoP key (RFC 9449, section 5).
-pub const DPOP: &str = "DPoP";
-/// The `token_type` of a bearer token, or of one bound to a certificate (RFC 8705).
-pub const BEARER: &str = "Bearer";
 
 /// The refusal a verifier's answer is.
 fn refusal(unproved: Unproved) -> TokenRefusal {
@@ -124,7 +124,7 @@ fn asked(
     let requested: Vec<AuthorizationDetail> = serde_json::from_str(text).map_err(|error| {
         TokenRefusal::InvalidAuthorizationDetails(format!(
             "`authorization_details` is an array of elements of the type `{}`: {error}",
-            permguard_core::authz::SCOPE_TYPE
+            permguard_authority_contract::claims::SCOPE_TYPE
         ))
     })?;
     if requested.is_empty() {
@@ -286,7 +286,7 @@ impl Authority {
             "nbf": now,
             "exp": token.expires_at,
             "jti": token.jti_text(),
-            "status": {"status_list": {"idx": token.index, "uri": self.list_uri(&token.list_id)}},
+            "status": StatusClaim::new(token.index, self.list_uri(&token.list_id)),
         });
         let mut attestation = serde_json::json!({ "method": proved_method });
         if let Some(authority) = &attested {
@@ -305,11 +305,11 @@ impl Authority {
         // proved the caller (RFC 8705 §3.1); never both.
         let token_type = match (&jkt, &token.certificate) {
             (Some(jkt), _) => {
-                claims["cnf"] = serde_json::json!({ "jkt": jkt });
+                claims["cnf"] = serde_json::json!(ConfirmationClaim::key(jkt));
                 DPOP
             }
             (None, Some(certificate)) => {
-                claims["cnf"] = serde_json::json!({ "x5t#S256": certificate });
+                claims["cnf"] = serde_json::json!(ConfirmationClaim::certificate(certificate));
                 BEARER
             }
             (None, None) => BEARER,
@@ -343,7 +343,11 @@ impl Authority {
                 token_type: token_type.to_owned(),
                 expires_in: token.expires_at.saturating_sub(now),
                 scope: scope_words(&token.details),
-                authorization_details: token.details.clone(),
+                authorization_details: token
+                    .details
+                    .iter()
+                    .map(AuthorizationDetail::written)
+                    .collect(),
             },
             subject: token.subject.clone(),
             client_id: request.client_id.clone(),
@@ -703,7 +707,7 @@ mod tests {
             Err(TokenRefusal::InvalidScope(_))
         ));
         let element = serde_json::json!([{
-            "type": permguard_core::authz::SCOPE_TYPE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "selector": ZONE,
             "actions": ["catalog.read"],
         }])
@@ -714,9 +718,9 @@ mod tests {
         );
         for refused in [
             serde_json::json!([{ "type": "payment_initiation", "selector": ZONE, "actions": ["catalog.read"] }]),
-            serde_json::json!([{ "type": permguard_core::authz::SCOPE_TYPE, "selector": "plane/data/*", "actions": ["catalog.read"] }]),
-            serde_json::json!([{ "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["policy.push"] }]),
-            serde_json::json!([{ "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["catalog.read"], "role": "x" }]),
+            serde_json::json!([{ "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "plane/data/*", "actions": ["catalog.read"] }]),
+            serde_json::json!([{ "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["policy.push"] }]),
+            serde_json::json!([{ "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["catalog.read"], "role": "x" }]),
             serde_json::json!({}),
             serde_json::json!([]),
         ] {

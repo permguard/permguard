@@ -8,6 +8,9 @@
 
 #![allow(clippy::expect_used)]
 
+use std::sync::LazyLock;
+
+use permguard_authority_contract::permissions::catalogue;
 use permguard_core::authz::{
     Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
 };
@@ -111,9 +114,16 @@ pub fn grant_of(actor: &Actor) -> TokenGrant {
 
 /// The operations `data-plane-member` gives: `members.join` and every task's.
 pub fn member_operations() -> &'static [&'static str] {
-    permguard_core::authz::Role::find("data-plane-member")
-        .expect("a built-in role")
-        .operations
+    static OPERATIONS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        catalogue()
+            .find("data-plane-member")
+            .expect("a built-in role")
+            .operations
+            .iter()
+            .map(String::as_str)
+            .collect()
+    });
+    &OPERATIONS
 }
 
 /// A space's token toward the Control Plane `audience`: `data-plane-member` under both Plane

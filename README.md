@@ -1060,6 +1060,7 @@ The Host never depends on a concrete plane.
 | Crate                              | Layer       | Purpose                                                                                                     |
 | ---------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
 | `permguard-core`                   | contracts   | Stable traits, identifiers, errors, canonical codecs and crypto primitives.                                 |
+| `permguard-authority-contract`     | contracts   | The Authority Plane's runtime contract: claims, discovery, metadata, published sources, permissions.        |
 | `permguard-host`                   | Host        | Identity, spaces, authorization, keys and secrets, audit, membership, storage, lifecycle and the Host API.  |
 | `permguard-canonical`              | codecs      | Canonical forms with no I/O: strict JCS, the Merkle root, RFC 3339 instants.                                |
 | `permguard-stream`                 | codecs      | The Host stream engine: signed batches, acknowledgements, cursors, retention and recovery.                  |

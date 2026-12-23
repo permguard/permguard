@@ -2067,7 +2067,9 @@ fn the_roles_are_the_built_in_ones_and_none_is_written() {
         .expect("listed");
     assert_eq!(
         listed.roles.len(),
-        permguard_core::authz::BUILT_IN_ROLES.len()
+        permguard_authority_contract::permissions::catalogue()
+            .permissions
+            .len()
     );
     let manager = bench
         .authority
@@ -2533,10 +2535,13 @@ fn arch_004_every_credential_and_token_is_in_its_standard_form() {
         let mut members: Vec<&String> = element.as_object().expect("an element").keys().collect();
         members.sort();
         assert_eq!(members, ["actions", "selector", "type"]);
-        assert_eq!(element["type"], permguard_core::authz::SCOPE_TYPE);
+        assert_eq!(
+            element["type"],
+            permguard_authority_contract::claims::SCOPE_TYPE
+        );
     }
     // RFC 8414 § 2, RFC 8705 § 3.3, RFC 9396 § 10.
-    let metadata = bench.authority.metadata();
+    let metadata = serde_json::to_value(bench.authority.metadata()).expect("JSON");
     for member in [
         "issuer",
         "token_endpoint",
@@ -2549,7 +2554,7 @@ fn arch_004_every_credential_and_token_is_in_its_standard_form() {
     assert_eq!(metadata["tls_client_certificate_bound_access_tokens"], true);
     assert_eq!(
         metadata["authorization_details_types_supported"],
-        serde_json::json!([permguard_core::authz::SCOPE_TYPE])
+        serde_json::json!([permguard_authority_contract::claims::SCOPE_TYPE])
     );
     assert!(
         metadata.get("permguard_authority_plane").is_none(),
@@ -2883,7 +2888,8 @@ fn a_tenant_reader_lists_its_tenant_and_a_tenant_manager_applies_its_entries() {
 /// token's revocation. Asking anything there is `invalid_target`, as is any token with no entry.
 #[test]
 fn a_principal_with_no_destination_at_the_authority_plane_reads_only_its_own_entry() {
-    use permguard_core::authz::{SCOPE_TYPE, WHOAMI};
+    use permguard_authority_contract::claims::SCOPE_TYPE;
+    use permguard_core::authz::WHOAMI;
 
     let bench = bench_with(
         "rights-own-entry",

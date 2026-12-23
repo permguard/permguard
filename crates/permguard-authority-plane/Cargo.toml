@@ -24,6 +24,7 @@ anyhow.workspace = true
 # Secret keys kept as Argon2id hashes, never in the clear.
 argon2.workspace = true
 base64.workspace = true
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
 permguard-owner-only.workspace = true

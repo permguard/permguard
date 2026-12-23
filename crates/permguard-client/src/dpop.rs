@@ -22,14 +22,12 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::dpop::PROOF_TYPE;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::pem::PemObject as _;
 use x509_parser::prelude::{FromDer as _, X509Certificate};
-
-/// The `typ` of a proof (RFC 9449, section 4.2).
-pub const PROOF_TYPE: &str = "dpop+jwt";
 
 /// The OID of an Ed25519 public key (RFC 8410).
 const ED25519: &str = "1.3.101.112";

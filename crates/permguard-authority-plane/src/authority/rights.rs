@@ -17,8 +17,9 @@
 
 use std::collections::BTreeMap;
 
+use permguard_authority_contract::permissions::{Permission, catalogue};
 use permguard_core::authz::Principal as Caller;
-use permguard_core::authz::{Actor, AuthorizationDetail, BUILT_IN_ROLES, Grantable, Role, Scope};
+use permguard_core::authz::{Actor, AuthorizationDetail, Grantable, Scope};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Identifier, Kind, Principal, Tenant};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
@@ -250,15 +251,11 @@ pub struct RoleView {
 }
 
 impl RoleView {
-    fn of(role: &Role) -> Self {
+    fn of(permission: &Permission) -> Self {
         Self {
-            name: role.name.to_owned(),
-            operations: role
-                .operations
-                .iter()
-                .map(|operation| (*operation).to_owned())
-                .collect(),
-            class: role.class().as_str().to_owned(),
+            name: permission.name.clone(),
+            operations: permission.operations.clone(),
+            class: permission.class.as_str().to_owned(),
         }
     }
 }
@@ -611,10 +608,11 @@ impl Authority {
             .filter_map(|grantable| match grantable {
                 Grantable::Operation(operation) => Some(OperationRoles {
                     operation: operation.to_owned(),
-                    roles: BUILT_IN_ROLES
+                    roles: catalogue()
+                        .permissions
                         .iter()
                         .filter(|role| role.operations == [operation])
-                        .map(|role| role.name.to_owned())
+                        .map(|role| role.name.clone())
                         .collect(),
                 }),
                 Grantable::Role(_) => None,
@@ -667,16 +665,16 @@ impl Authority {
         if size == 0 || size > MAX_PAGE {
             return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
         }
-        let mut roles: Vec<&Role> = BUILT_IN_ROLES.iter().collect();
-        roles.sort_by_key(|role| role.name);
+        let mut roles: Vec<&Permission> = catalogue().permissions.iter().collect();
+        roles.sort_by(|one, other| one.name.cmp(&other.name));
         if let Some(after) = page_token.filter(|token| !token.is_empty()) {
-            roles.retain(|role| role.name > after);
+            roles.retain(|role| role.name.as_str() > after);
         }
         let next_page_token = if roles.len() > size {
             roles.truncate(size);
             roles
                 .last()
-                .map(|role| role.name.to_owned())
+                .map(|role| role.name.clone())
                 .unwrap_or_default()
         } else {
             String::new()
@@ -690,7 +688,7 @@ impl Authority {
     /// `GET /authority/v1/roles/{role}`.
     pub fn get_role(&self, actor: &Actor, name: &str) -> Result<RoleView, Refusal> {
         self.admit_roles(actor)?;
-        Role::find(name).map(RoleView::of).ok_or_else(|| {
+        catalogue().find(name).map(RoleView::of).ok_or_else(|| {
             Refusal::Api(ApiError::new(
                 ErrorClass::Validation,
                 codes::iam::ROLE_UNKNOWN,

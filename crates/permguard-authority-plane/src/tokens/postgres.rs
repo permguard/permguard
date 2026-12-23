@@ -27,6 +27,7 @@
 
 use std::collections::BTreeMap;
 
+use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::Tenant;
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
@@ -38,7 +39,7 @@ use permguard_objects::status_list::{ENTRIES, StatusList};
 use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
 
 use super::files::random;
-use super::{BITS, IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
+use super::{IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
 
 /// The tokens of the Authority Plane's space `plane` of one database.
 #[derive(Debug, Clone)]

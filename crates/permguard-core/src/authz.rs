@@ -49,11 +49,8 @@ use crate::AccessDenial;
 use crate::codes;
 use crate::identifier::{Identifier, Tenant, TenantType};
 
-pub use claims::{
-    ATTESTATION, AUTHORIZATION_DETAILS, CRIT, CritError, ENFORCED_CLAIMS, TENANT, TenantClaim,
-    check_crit,
-};
-pub use roles::{BUILT_IN_ROLES, Grantable, Role, Scope, ScopeError, ScopeReason, resolve};
+pub use claims::TenantClaim;
+pub use roles::{Grantable, Scope, ScopeError, ScopeReason, resolve};
 
 /// The operations this release's routes check, closed: a grant naming another is refused at
 /// issue and ignored at load (owner decision, 2026-10-06). A later package adds the operations
@@ -1268,12 +1265,10 @@ pub enum Confirmation {
     Key(String),
 }
 
-/// The `type` of the token's element Permguard defines: its profile of RFC 9396.
-pub const SCOPE_TYPE: &str = "https://permguard.com/authorization-details/scope";
-
-/// One element of a token's `authorization_details` of the scope type (RFC 9396, section 9.1):
-/// a selector and the operations on it, never a role. A Plane allows an operation only when one
-/// element holds both it and a selector that covers the resource.
+/// One element of a token's `authorization_details` of the scope type (RFC 9396, section 9.1),
+/// read: a selector and the operations on it, never a role. A Plane allows an operation only when
+/// one element holds both it and a selector that covers the resource. It is written and read as
+/// the contract's element, `permguard_authority_contract::claims::AuthorizationDetail`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizationDetail {
     /// Where the operations apply.
@@ -1322,24 +1317,19 @@ pub fn reads_only_its_own_entry(details: &[AuthorizationDetail]) -> bool {
             .all(|detail| detail.actions.iter().all(|action| action == WHOAMI))
 }
 
-/// The element on the wire: exactly `type`, `selector` and `actions`.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireDetail {
-    #[serde(rename = "type")]
-    detail_type: String,
-    selector: String,
-    actions: Vec<String>,
+impl AuthorizationDetail {
+    /// The element as the contract writes it.
+    pub fn written(&self) -> permguard_authority_contract::claims::AuthorizationDetail {
+        permguard_authority_contract::claims::AuthorizationDetail::scope(
+            self.selector.to_string(),
+            self.actions.iter().cloned().collect(),
+        )
+    }
 }
 
 impl serde::Serialize for AuthorizationDetail {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        WireDetail {
-            detail_type: SCOPE_TYPE.to_owned(),
-            selector: self.selector.to_string(),
-            actions: self.actions.iter().cloned().collect(),
-        }
-        .serialize(serializer)
+        self.written().serialize(serializer)
     }
 }
 
@@ -1347,22 +1337,23 @@ impl serde::Serialize for AuthorizationDetail {
 /// selector that does not read and no action are each refused.
 impl<'de> serde::Deserialize<'de> for AuthorizationDetail {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use permguard_authority_contract::claims::{self, SCOPE_TYPE};
         use serde::de::Error as _;
 
-        let wire = WireDetail::deserialize(deserializer)?;
-        if wire.detail_type != SCOPE_TYPE {
+        let written = claims::AuthorizationDetail::deserialize(deserializer)?;
+        if written.detail_type != SCOPE_TYPE {
             return Err(D::Error::custom(format!(
                 "an element of type `{}`, not `{SCOPE_TYPE}`",
-                wire.detail_type
+                written.detail_type
             )));
         }
-        let selector = Selector::parse(&wire.selector).map_err(D::Error::custom)?;
-        if wire.actions.is_empty() {
+        let selector = Selector::parse(&written.selector).map_err(D::Error::custom)?;
+        if written.actions.is_empty() {
             return Err(D::Error::custom("an element with no action"));
         }
         Ok(Self {
             selector,
-            actions: wire.actions.into_iter().collect(),
+            actions: written.actions.into_iter().collect(),
         })
     }
 }
@@ -2189,6 +2180,8 @@ impl Authenticator for NoRules {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
+
+    use permguard_authority_contract::claims::SCOPE_TYPE;
 
     use super::*;
 

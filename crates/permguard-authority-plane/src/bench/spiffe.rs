@@ -13,7 +13,8 @@ use super::*;
 use crate::authorities::{BundleEndpoint, Crl, Fetched, Profile, SPIFFE, Spiffe};
 use crate::authority::{BundleBody, Kept, SetAuthority};
 use crate::fetcher::Read;
-use permguard_host::spiffe::{Bundle, Rule};
+use permguard_authority_contract::published::MapRule;
+use permguard_host::spiffe::Bundle;
 
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
 const CHECKOUT: &str = "permguard://acme.com/global/eu-west-1/application/checkout";
@@ -21,7 +22,7 @@ const PAYMENTS_CP: &str = "permguard://acme.com/global/eu-west-1/control-plane/p
 const SPIRE: &str = "platform/acme-spire";
 
 /// The specification's rules (Why a mapping).
-fn rules() -> Vec<Rule> {
+fn rules() -> Vec<MapRule> {
     [
         (
             "spiffe://acme.com/{region}/{kind}/{name}",
@@ -37,7 +38,7 @@ fn rules() -> Vec<Rule> {
         ),
     ]
     .into_iter()
-    .map(|(spiffe, permguard)| Rule {
+    .map(|(spiffe, permguard)| MapRule {
         spiffe: spiffe.to_owned(),
         permguard: permguard.to_owned(),
     })
@@ -214,7 +215,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
         .prefixes
         .push(Key::parse(lucia_prefix).expect("a prefix"));
     if let Some(spiffe) = &mut people.spiffe {
-        spiffe.map.push(Rule {
+        spiffe.map.push(MapRule {
             spiffe: "spiffe://acme.com/people/{name}".to_owned(),
             permguard: format!("{lucia_prefix}{{name}}"),
         });
@@ -481,7 +482,7 @@ fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority() {
     stale.prefixes = vec![Key::parse(partner_app).expect("a prefix")];
     if let Some(spiffe) = &mut stale.spiffe {
         spiffe.trust_domain = "partner.example".to_owned();
-        spiffe.map = vec![Rule {
+        spiffe.map = vec![MapRule {
             spiffe: "spiffe://partner.example/{name}".to_owned(),
             permguard: "permguard://acme.com/global/eu-west-1/application/{name}".to_owned(),
         }];
@@ -541,7 +542,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     let bench = bench("spiffe-api");
     let spire_ca = Ca::new("acme SPIRE root", None);
     bench.seed(payments_entry());
-    let body = |id: &str, map: Vec<Rule>| AuthorityBody {
+    let body = |id: &str, map: Vec<MapRule>| AuthorityBody {
         id: id.to_owned(),
         owner: None,
         state: None,
@@ -624,7 +625,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
         "still mapped to its sub"
     );
     // A rule that maps the mirrored ID elsewhere revokes its token too.
-    let elsewhere = Rule {
+    let elsewhere = MapRule {
         spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
         permguard: "permguard://acme.com/global/{region}/application/{name}".to_owned(),
     };
@@ -754,7 +755,7 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_authority() {
         other.prefixes = vec![Key::parse(partner_app).expect("a prefix")];
         if let Some(spiffe) = &mut other.spiffe {
             spiffe.trust_domain = "partner.example".to_owned();
-            spiffe.map = vec![Rule {
+            spiffe.map = vec![MapRule {
                 spiffe: "spiffe://partner.example/{name}".to_owned(),
                 permguard: "permguard://acme.com/global/eu-west-1/application/{name}".to_owned(),
             }];

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "x509",
+  "description": "A CA: the certificates it issued are verified under its anchor, and checked against its CRL.",
+  "type": "object",
+  "properties": {
+    "anchor": {
+      "description": "The CA certificates.",
+      "type": "object",
+      "properties": {
+        "pem": {
+          "description": "One to 16 CA certificates, PEM.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["pem"],
+      "additionalProperties": false
+    },
+    "crl": {
+      "description": "The CRL a certificate is checked against: where it is read, the CRL itself, or both.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "Where the CRL is read: https, or http in development only.",
+          "type": "string",
+          "format": "uri"
+        },
+        "pem": {
+          "description": "The CRL, PEM.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    }
+  },
+  "required": ["anchor"],
+  "additionalProperties": false
+}

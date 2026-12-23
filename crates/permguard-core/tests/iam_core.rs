@@ -11,9 +11,10 @@
 
 use std::collections::BTreeSet;
 
+use permguard_authority_contract::claims::{CritError, check_crit};
 use permguard_core::authz::{
-    ActorContext, AuthorizationDetail, Confirmation, CritError, Principal, Resource, Scope,
-    Selector, TokenGrant, check_crit, contained, operations, resolve,
+    ActorContext, AuthorizationDetail, Confirmation, Principal, Resource, Scope, Selector,
+    TokenGrant, contained, operations, resolve,
 };
 use permguard_core::codes;
 use permguard_core::extension::{
@@ -477,7 +478,14 @@ fn arch_001_community_s_extension_points_decide_with_nothing_outside_community()
     {
         let name = line.split('.').next().unwrap_or_default().trim();
         assert!(
-            ["anyhow", "serde", "serde_norway", "zeroize"].contains(&name),
+            [
+                "anyhow",
+                "permguard-authority-contract",
+                "serde",
+                "serde_norway",
+                "zeroize"
+            ]
+            .contains(&name),
             "the core depends on `{name}`"
         );
     }

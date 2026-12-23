@@ -27,6 +27,7 @@ clap = { workspace = true, optional = true }
 # `authority` and `http`: the tokens a coordinator in this process asks for the Host and its spaces
 # at the Authority Plane (`plane::in_process`).
 permguard-client = { workspace = true, features = ["peer", "authority", "http"] }
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 # A Plane's own database and its connection: feature `database`.
 permguard-database = { workspace = true, optional = true }

@@ -198,8 +198,10 @@ struct Route {
 
 /// Whether the built-in `admin` entry, `platform-admin`, holds what a route requires.
 fn held_by_admin(requires: &str) -> bool {
-    let role = permguard_core::authz::Role::find("platform-admin").expect("a built-in role");
-    let held = |operation: &str| role.operations.contains(&operation.trim());
+    let role = permguard_authority_contract::permissions::catalogue()
+        .find("platform-admin")
+        .expect("a built-in role");
+    let held = |operation: &str| role.operations.iter().any(|held| held == operation.trim());
     if requires.is_empty() {
         true
     } else if requires.contains('|') {
