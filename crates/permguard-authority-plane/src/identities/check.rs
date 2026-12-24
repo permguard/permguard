@@ -1524,9 +1524,10 @@ mod tests {
     }
 
     /// Effective details and Configure: toward a Control Plane, a selector of the Data Plane's tree
-    /// fits a member's operations, the grant operations and `membership.read`, and `streams.read`,
+    /// fits a member's operations, the grant operations and `membership.read`, and `frontier.read`,
     /// the frontier of the streams its members ship there, which the drain controller reads; no
-    /// other operation, and toward no other Plane. The check refuses at write exactly what `/token`
+    /// other operation, `streams.read`, which reads their records, neither, and toward no other
+    /// Plane. The check refuses at write exactly what `/token`
     /// would leave out of the token.
     #[test]
     fn toward_a_control_plane_the_data_planes_tree_fits_the_drain_controllers_reads() {
@@ -1559,7 +1560,7 @@ mod tests {
         let reads = [
             "membership.read@plane/control/tenant/application/profile/native/zone/z1/*".to_owned(),
             format!("membership.read@{data}"),
-            format!("streams.read@{data}"),
+            format!("frontier.read@{data}"),
         ];
         let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
         let drain = reclaim(control, &reads);
@@ -1573,7 +1574,7 @@ mod tests {
         let ledger =
             Resource::parse("plane/data/tenant/application/profile/native/zone/z1/ledger/main")
                 .expect("a ledger");
-        for operation in [operations::STREAMS_READ, operations::MEMBERSHIP_READ] {
+        for operation in [operations::FRONTIER_READ, operations::MEMBERSHIP_READ] {
             assert!(
                 token.iter().any(|detail| detail.covers(operation, &ledger)),
                 "`/token` carries {operation} on the Data Plane's tree: {token:?}"
@@ -1583,7 +1584,8 @@ mod tests {
         for (toward, written) in [
             (control, format!("audit.read@{data}")),
             (control, format!("gc.manage@{data}")),
-            (audit, format!("streams.read@{data}")),
+            (control, format!("streams.read@{data}")),
+            (audit, format!("frontier.read@{data}")),
         ] {
             let refused =
                 judge(&[reclaim(toward, &[written.as_str()])]).expect_err("off its destination");

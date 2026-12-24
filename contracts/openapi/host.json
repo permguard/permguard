@@ -4749,7 +4749,7 @@
       "get": {
         "operationId": "getStreamFrontier",
         "summary": "Where each run of a stream stands",
-        "description": "Under `streams.read` on `resource` (WP-5.7a). The producer's runs: open or ended, last sequence, sealed, the least required acknowledgement and the low watermark; and each run a consumer holds: its producer, `acked` and oldest retained.",
+        "description": "Under `streams.read` or `frontier.read` on `resource` (WP-5.7a, D-646): `frontier.read` reads this and no record. The producer's runs: open or ended, last sequence, sealed, the least required acknowledgement and the low watermark; and each run a consumer holds: its producer, `acked` and oldest retained.",
         "parameters": [
           {
             "name": "plane",
@@ -4778,7 +4778,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` before anything else the query names is read.",
+            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` or `frontier.read` before anything else the query names is read.",
             "x-grpc-field": "resource"
           }
         ],
@@ -4856,7 +4856,7 @@
           "plane": "host",
           "category": "streams",
           "credential": "access token",
-          "operation": "streams.read",
+          "operation": "streams.read | frontier.read",
           "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }

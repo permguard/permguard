@@ -223,17 +223,17 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Streams
 
-| Command                      | Grant              | State   | Why                                                           |
-| ---------------------------- | ------------------ | ------- | ------------------------------------------------------------- |
-| `host streams list`          | `streams.read`     | present |                                                               |
-| `host streams frontier`      | `streams.read`     | present |                                                               |
-| `host streams signers`       | `streams.read`     | present |                                                               |
-| `host streams runs`          | `streams.read`     | present |                                                               |
-| `host streams subscriptions` | `streams.read`     | present |                                                               |
-| `host streams gaps`          | `streams.read`     | present |                                                               |
-| `host streams anchors`       | `streams.read`     | present |                                                               |
-| `host imports gaps accept`   | `membership.admin` | present |                                                               |
-| `streams verify`             | offline            | blocked | no package of this plan schedules the offline stream verifier |
+| Command                      | Grant                             | State   | Why                                                           |
+| ---------------------------- | --------------------------------- | ------- | ------------------------------------------------------------- |
+| `host streams list`          | `streams.read`                    | present |                                                               |
+| `host streams frontier`      | `streams.read` or `frontier.read` | present |                                                               |
+| `host streams signers`       | `streams.read`                    | present |                                                               |
+| `host streams runs`          | `streams.read` or `frontier.read` | present |                                                               |
+| `host streams subscriptions` | `streams.read`                    | present |                                                               |
+| `host streams gaps`          | `streams.read`                    | present |                                                               |
+| `host streams anchors`       | `streams.read`                    | present |                                                               |
+| `host imports gaps accept`   | `membership.admin`                | present |                                                               |
+| `streams verify`             | offline                           | blocked | no package of this plan schedules the offline stream verifier |
 
 ## Audit Plane
 
@@ -265,15 +265,15 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Lifecycle
 
-| Command                  | Grant                                                                                                     | State   | Why                                                                                                     |
-| ------------------------ | --------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `host status`            | `lifecycle.read`                                                                                          | present |                                                                                                         |
-| `host drain`             | `lifecycle.manage`                                                                                        | blocked | the Operations API serves no drain route: its request and answer are not fixed by any package yet       |
-| `host maintenance enter` | `lifecycle.manage`                                                                                        | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
-| `host maintenance exit`  | `lifecycle.manage`                                                                                        | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
-| `host plans list`        | grant of the planned operation                                                                            | present |                                                                                                         |
-| `host plans approve`     | grant of the planned operation                                                                            | present |                                                                                                         |
-| `reclaim run`            | `membership.read`, `streams.read` on the coordinator's space (`--space`); the namespace's Kubernetes Role | present |                                                                                                         |
+| Command                  | Grant                                                                                                      | State   | Why                                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `host status`            | `lifecycle.read`                                                                                           | present |                                                                                                         |
+| `host drain`             | `lifecycle.manage`                                                                                         | blocked | the Operations API serves no drain route: its request and answer are not fixed by any package yet       |
+| `host maintenance enter` | `lifecycle.manage`                                                                                         | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
+| `host maintenance exit`  | `lifecycle.manage`                                                                                         | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
+| `host plans list`        | grant of the planned operation                                                                             | present |                                                                                                         |
+| `host plans approve`     | grant of the planned operation                                                                             | present |                                                                                                         |
+| `reclaim run`            | `membership.read`, `frontier.read` on the coordinator's space (`--space`); the namespace's Kubernetes Role | present |                                                                                                         |
 
 ## Backup, restore and migration
 

@@ -160,7 +160,7 @@ host,plans,GET,/host/v1/plans,access token,gc.manage | identity.admin | keys.adm
 host,plans,POST,/host/v1/plans/{id}/approve,access token,gc.manage | identity.admin | keys.admin | membership.admin,host
 host,streams,GET,/host/v1/streams,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
 host,streams,GET,/host/v1/streams/{plane}/{stream_type}/anchors,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
-host,streams,GET,/host/v1/streams/{plane}/{stream_type}/frontier,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,streams,GET,/host/v1/streams/{plane}/{stream_type}/frontier,access token,streams.read | frontier.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
 host,streams,GET,/host/v1/streams/{plane}/{stream_type}/gaps,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
 host,streams,GET,/host/v1/streams/{plane}/{stream_type}/records,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
 host,streams,GET,/host/v1/streams/{plane}/{stream_type}/signers,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]

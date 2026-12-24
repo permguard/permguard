@@ -355,8 +355,8 @@ pub fn plane_of(destination: Kind) -> Option<Option<&'static str>> {
 /// Effective details): the selector names the destination's Plane, or, toward a Control Plane, it
 /// is the selector of a membership task the Control Plane coordinates, on the Data Plane's tree: a
 /// member's operation; the grant, the approval, the revocation and the reading of the grants and
-/// memberships that carry such a task (Grants and delegation); or the reading of the streams its
-/// members ship there, whose frontier the drain controller reads (Configure).
+/// memberships that carry such a task (Grants and delegation); or the frontier of the streams its
+/// members ship there, which the drain controller reads, and no record of them (Configure).
 pub fn fits(destination: Kind, selector: &Selector, operation: &str) -> bool {
     let Some(plane) = plane_of(destination) else {
         return false;
@@ -368,7 +368,7 @@ pub fn fits(destination: Kind, selector: &Selector, operation: &str) -> bool {
             | operations::MEMBERS_REVOKE
             | operations::MEMBERSHIP_READ
             | operations::MEMBERSHIP_ADMIN
-            | operations::STREAMS_READ
+            | operations::FRONTIER_READ
     );
     selector.plane() == plane
         || (destination == Kind::ControlPlane

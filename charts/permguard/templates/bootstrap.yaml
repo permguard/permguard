@@ -81,7 +81,7 @@ an Authority Plane of another product imports it.
 {{- range $g := (include "permguard.dataPlaneGroups" . | fromJson).groups }}
 {{- if and $g.persistence.enabled $g.control.identifier }}
 {{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
-{{- $reads = append $reads (dict "resource" $g.control.identifier "assignments" (list (printf "membership.read@%s" $memberships.control.selector) (printf "membership.read@%s" $g.selector) (printf "streams.read@%s" $g.selector))) }}
+{{- $reads = append $reads (dict "resource" $g.control.identifier "assignments" (list (printf "membership.read@%s" $memberships.control.selector) (printf "membership.read@%s" $g.selector) (printf "frontier.read@%s" $g.selector))) }}
 {{- end }}
 {{- end }}
 {{- $exact = append $exact (list (regexFind "[^/]+$" $reclaim) $reclaim $reads) }}

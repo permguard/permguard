@@ -2909,7 +2909,7 @@ fn the_drain_controllers_assignments_are_in_the_bundle_toward_each_groups_contro
                 "assignments": [
                     "membership.read@plane/control/tenant/application/profile/native/zone/z1/*",
                     "membership.read@plane/data/tenant/application/profile/native/zone/z1/*",
-                    "streams.read@plane/data/tenant/application/profile/native/zone/z1/*"
+                    "frontier.read@plane/data/tenant/application/profile/native/zone/z1/*"
                 ]
             }]
         })
@@ -3896,7 +3896,7 @@ fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
             .iter()
             .any(|written| written
                 .as_str()
-                .is_some_and(|written| written.starts_with("streams.read@plane/data/"))),
+                .is_some_and(|written| written.starts_with("frontier.read@plane/data/"))),
         "{drained:#}"
     );
 }

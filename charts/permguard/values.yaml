@@ -476,8 +476,8 @@ dataPlane:
   #     certificate of an automated operator, a workload of `administration`
   #     (`…/authority-plane/tenants/administration/workload/<name>`) proved by an `x509` Identity
   #     Source; its assignments name what `permguard reclaim` asks and nothing more (D-1067):
-  #     `membership.read` on the groups it drains, and `membership.read` and `streams.read` on
-  #     their Data Plane selector, whose frontier it reads; no `members.revoke`, since revoking
+  #     `membership.read` on the groups it drains, and `membership.read` and `frontier.read` on
+  #     their Data Plane selector, whose frontier it reads and no record; no `members.revoke`, since revoking
   #     stays an operator's act; mounted read-only, root's and readable by the pod's group alone.
   #     Its tokens, bound to that certificate and asked for the Control Plane each group follows,
   #     are obtained at the Authority Plane the Platform Plane names (`platform`).

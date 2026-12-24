@@ -681,6 +681,7 @@ The partition's Audit Plane holds the same trails as shipped; [`audit`](#audit) 
 ## host streams
 
 The streams the Host produces and consumes, read through the Operations API, the token asked for the space `--space` names, under `streams.read`.
+`frontier` and `runs` are also read under `frontier.read`, which reads where each run stands and no record.
 
 ```sh
 permguard host --space <IDENTIFIER> streams list [OPTIONS]
@@ -1129,7 +1130,7 @@ permguard --host-endpoint https://pg-permguard-control-plane-host:5444 \
 ```
 
 The controller is an automated operator: a workload of `administration`, `…/tenants/administration/workload/reclaim`, proved by its certificate, never by a JWT.
-Its token is asked for the Control Plane the group follows, `--space`: it reads the group's memberships there under `membership.read`, and the frontier of their streams under `streams.read`, the operations its own identity's assignments name.
+Its token is asked for the Control Plane the group follows, `--space`: it reads the group's memberships there under `membership.read`, and the frontier of their streams under `frontier.read`, which reads no record, the operations its own identity's assignments name.
 
 Each removed replica's storage is drained first, and deleted only on proof.
 

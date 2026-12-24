@@ -110,6 +110,9 @@ pub mod operations {
     /// Read the Host's streams: their descriptors, frontiers, records, signers, subscriptions,
     /// gaps and anchors (WP-5.7).
     pub const STREAMS_READ: &str = "streams.read";
+    /// Read where each run of a stream stands, its sequences and acknowledgements, and no record:
+    /// what the drain controller reads of the streams its members ship (D-646).
+    pub const FRONTIER_READ: &str = "frontier.read";
     /// Read the decision and event evidence the Control Plane serves, on the exact ledger
     /// (WP-6.3c, `1-control-plane.md` plane public API).
     pub const EVIDENCE_READ: &str = "evidence.read";
@@ -183,6 +186,7 @@ pub mod operations {
         AUDIT_READ,
         AUDIT_CHECKPOINT,
         STREAMS_READ,
+        FRONTIER_READ,
         EVIDENCE_READ,
         BACKUP_MANAGE,
         BACKUP_READ,
@@ -267,6 +271,7 @@ pub mod operations {
             | MEMBERSHIP_READ
             | MEMBERSHIP_ADMIN
             | STREAMS_READ
+            | FRONTIER_READ
             | AUDIT_CHECKPOINT
             | BACKUP_READ
             | BACKUP_MANAGE
@@ -298,8 +303,10 @@ pub mod operations {
     pub fn class(operation: &str) -> Option<Class> {
         Some(match operation {
             CATALOG_READ | LIFECYCLE_READ | KEYS_READ | CONFIG_READ | IDENTITY_READ
-            | MEMBERSHIP_READ | AUDIT_READ | STREAMS_READ | EVIDENCE_READ | BACKUP_READ
-            | INVENTORY_READ | POLICY_MIRROR | EVENTS_IMPORT | ZONE_SECRETS => Class::Read,
+            | MEMBERSHIP_READ | AUDIT_READ | STREAMS_READ | FRONTIER_READ | EVIDENCE_READ
+            | BACKUP_READ | INVENTORY_READ | POLICY_MIRROR | EVENTS_IMPORT | ZONE_SECRETS => {
+                Class::Read
+            }
             DECISION_EVALUATE => Class::Decide,
             CATALOG_WRITE | POLICY_PUSH | EVENT_SUBMIT | ZONES_WRITE | MEMBERS_GRANT
             | MEMBERS_APPROVE | MEMBERS_REVOKE | MEMBERS_JOIN | HOSTS_ENROLL | KEYS_REPORT
@@ -1159,6 +1166,7 @@ pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
         op::KEYS_READ | op::AUDIT_READ | op::AUDIT_CHECKPOINT | op::STREAMS_READ => {
             host || plane(&[])
         }
+        op::FRONTIER_READ => plane(&[]),
         op::GC_MANAGE => plane(&[]),
         op::CATALOG_READ
         | op::CATALOG_WRITE
@@ -1493,6 +1501,7 @@ pub fn per_host_reach(operation: &str, resource: &Resource) -> bool {
             | op::AUDIT_READ
             | op::AUDIT_CHECKPOINT
             | op::STREAMS_READ
+            | op::FRONTIER_READ
             | op::GC_MANAGE
     ) && match resource {
         Resource::Host => operation_fits(operation, &Selector::exactly(Resource::Host)),

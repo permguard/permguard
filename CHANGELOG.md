@@ -62,6 +62,8 @@ Nothing yet.
   The Permguard ID is `--client-id` or the certificate's `permguard://` URI SAN, never the Authority Plane's answer: a certificate an external PKI names by its own names is given `--client-id`.
   It prints a line a check and exits `0` when all pass, `1` when one fails; it passes against Permguard's own Authority Plane by its URL.
 - `task check:vocabulary` (`make check-vocabulary`), in `task check` and in CI: no tracked file names a name this file lists as replaced, outside it, but where `crates/permguard-conformance/vocabulary.json` allows a word that keeps another meaning, each with its reason.
+- The operation `frontier.read`, of class read on a Plane's tree: it reads where each run of a stream stands, `GET /host/v1/streams/{plane}/{stream_type}/frontier` and `EvidenceService/GetStreamFrontier`, and no record, signer, subscription, gap or anchor, which `streams.read` alone reads.
+  The drain controller's assignments, the Helm chart's included, name `frontier.read` toward its group's Control Plane in place of `streams.read`.
 
 ### Changed
 
@@ -202,8 +204,8 @@ Nothing yet.
   Both refuse a file without their part, and any field but `version`, `tenant`, `revision`, `identity_sources` and `identities`: `identity-sources apply` ignored an unknown field, a misspelt `revision` among them.
 - A volume released by a process is free at once: the lock on `host/LOCK` is released before its descriptor is closed.
   A child another thread was starting held a copy of the descriptor until it ran its program, and with it the lock, so a claim right after a release could be refused as held by another process.
-- Toward a Control Plane, `streams.read` on a selector of the Data Plane's tree fits the destination, as a member's operations and the grant operations do: the frontier of the streams the group's members ship there is read there.
-  The Authority Plane refused the drain controller's `streams.read@<group selector>` toward its group's Control Plane, `invalid_selector`, so the Helm chart's bundle with `dataPlane.drainController` and a group that keeps a volume could not be bootstrapped or applied, and `/token` would have left the operation out of its token.
+- Toward a Control Plane, `frontier.read` on a selector of the Data Plane's tree fits the destination, as a member's operations and the grant operations do: the frontier of the streams the group's members ship there is read there, and no record of them.
+  The Authority Plane refused the drain controller's assignment toward its group's Control Plane, `invalid_selector`, so the Helm chart's bundle with `dataPlane.drainController` and a group that keeps a volume could not be bootstrapped or applied, and `/token` would have left the operation out of its token.
 - The Audit and the Inventory Plane serve on an SVID: each takes the identifier of its space, which its Host maps from its credential at start, as every other Plane but the trust root's does.
   Both read their identifier from their certificate's URI SAN and served nothing when their credential was an X.509-SVID or a certificate an external PKI names by its own names, and the Inventory Plane refused to start on one, so an infrastructure of SVIDs alone kept a certificate source for those two Planes.
 - The Helm chart's CI values, `ci/identities.yaml`, name the infrastructure's source the chart requires, so every shape the CI renders renders again; the chart's tests judge every bootstrap bundle they render as `authority bootstrap` does.

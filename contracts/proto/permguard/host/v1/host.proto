@@ -1307,8 +1307,8 @@ message StreamResource {
   string resource = 1;
   string state = 2;
 }
-// The query of a stream read (WP-5.7a), under `streams.read` on `resource`, which is authorized
-// before anything else is read.
+// The query of a stream's frontier (WP-5.7a), under `streams.read` or `frontier.read` on
+// `resource`, which is authorized before anything else is read.
 message GetStreamFrontierRequest {
   string plane = 1;
   string stream_type = 2;
