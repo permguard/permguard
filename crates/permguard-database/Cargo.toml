@@ -28,7 +28,6 @@ rustls-native-certs.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 sha2.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 permguard-postgres = { workspace = true, features = ["test-support"] }

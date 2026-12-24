@@ -1530,40 +1530,6 @@ fn status_of(answer: proto::GetStatusResponse) -> StatusView {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use super::*;
-
-    /// WP-5.7b: a stream read's path keeps the resource inside its query value whatever it
-    /// holds, and refuses a plane or type that is not one path segment.
-    #[test]
-    fn a_stream_path_escapes_the_resource_and_refuses_a_bad_name() {
-        let stream = StreamName {
-            plane: "data",
-            stream_type: "decisions",
-            resource: "plane/data/tenant/application/profile/native/zone/z%1/ledger/l#1?x=&y",
-        };
-        assert_eq!(
-            stream_path(&stream, "frontier").expect("a path"),
-            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Ftenant%2Fapplication%2Fprofile%2Fnative%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
-        );
-        for plane in ["a/b", "..", "", "a%2Fb", "a?b", "a b", "a\r\nX: y", "à"] {
-            let bad = StreamName { plane, ..stream };
-            assert!(stream_path(&bad, "frontier").is_err(), "{plane}");
-            assert!(checked(&bad).is_err(), "{plane}");
-        }
-        assert!(
-            checked(&StreamName {
-                stream_type: "x#y",
-                ..stream
-            })
-            .is_err()
-        );
-    }
-}
-
 /// Which change of a grant a call asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantChangeKind {
@@ -1633,5 +1599,39 @@ fn grant_changed_in(answer: proto::GrantResponse) -> GrantChanged {
         grant: grant_in(answer.grant.unwrap_or_default()),
         grants_affected: answer.grants_affected,
         memberships_affected: answer.memberships_affected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// WP-5.7b: a stream read's path keeps the resource inside its query value whatever it
+    /// holds, and refuses a plane or type that is not one path segment.
+    #[test]
+    fn a_stream_path_escapes_the_resource_and_refuses_a_bad_name() {
+        let stream = StreamName {
+            plane: "data",
+            stream_type: "decisions",
+            resource: "plane/data/tenant/application/profile/native/zone/z%1/ledger/l#1?x=&y",
+        };
+        assert_eq!(
+            stream_path(&stream, "frontier").expect("a path"),
+            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Ftenant%2Fapplication%2Fprofile%2Fnative%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
+        );
+        for plane in ["a/b", "..", "", "a%2Fb", "a?b", "a b", "a\r\nX: y", "à"] {
+            let bad = StreamName { plane, ..stream };
+            assert!(stream_path(&bad, "frontier").is_err(), "{plane}");
+            assert!(checked(&bad).is_err(), "{plane}");
+        }
+        assert!(
+            checked(&StreamName {
+                stream_type: "x#y",
+                ..stream
+            })
+            .is_err()
+        );
     }
 }

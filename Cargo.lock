@@ -2953,7 +2953,6 @@ dependencies = [
  "serde",
  "serde_norway",
  "sha2",
- "tracing",
 ]
 
 [[package]]
@@ -3156,7 +3155,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "stacker",
- "tracing",
 ]
 
 [[package]]

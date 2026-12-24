@@ -1776,614 +1776,6 @@ pub struct CheckArgs {
     pub ignore_workspace: bool,
 }
 
-#[cfg(test)]
-mod tests {
-
-    /// BUG-0112: a producer or instance written as a UUID, the spelling a Host batch uses, reads the
-    /// stream its records name in 32 hex digits; any other text is passed as written.
-    #[test]
-    fn a_stream_id_is_read_in_either_spelling() {
-        assert_eq!(
-            super::stream_id("01A1FA06-1CB8-71D9-9991-E7EA3FBFB1CA").as_deref(),
-            Ok("01a1fa061cb871d99991e7ea3fbfb1ca")
-        );
-        assert_eq!(
-            super::stream_id("01a1fa061cb871d99991e7ea3fbfb1ca").as_deref(),
-            Ok("01a1fa061cb871d99991e7ea3fbfb1ca")
-        );
-        assert_eq!(super::stream_id("peer-1").as_deref(), Ok("peer-1"));
-        assert_eq!(
-            super::stream_id("01a1fa06-1cb8-71d9-9991-e7ea3fbfb1cz").as_deref(),
-            Ok("01a1fa06-1cb8-71d9-9991-e7ea3fbfb1cz"),
-            "not hex: passed as written"
-        );
-    }
-    use super::*;
-
-    /// BUG-0292: every command's description, as its parent's `Commands:` list prints it, is one
-    /// sentence of bounded length; what more there is to say belongs to its own `--help`.
-    #[test]
-    fn every_command_description_is_one_sentence() {
-        fn walk(command: &clap::Command, path: &str, offenders: &mut Vec<String>) {
-            for sub in command.get_subcommands() {
-                let name = format!("{path} {}", sub.get_name());
-                let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
-                let body = about.trim().trim_end_matches('.');
-                let breaks = body.contains(". ") || body.contains(".\n") || body.contains("; ");
-                if about.is_empty() || breaks || about.chars().count() > MAX_ABOUT {
-                    offenders.push(format!("{name}: {about:?}"));
-                }
-                walk(sub, &name, offenders);
-            }
-        }
-        let mut offenders = Vec::new();
-        walk(&command(), "permguard", &mut offenders);
-        assert!(offenders.is_empty(), "{}", offenders.join("\n"));
-    }
-
-    /// How long one description may be, in characters: a line of a `Commands:` list.
-    const MAX_ABOUT: usize = 110;
-
-    /// Windows starts the program as `permguard.exe`; the help clap renders still names it
-    /// `permguard`, as the `help` command does (tests/cli.rs compares every spelling).
-    #[test]
-    fn the_help_names_the_program_whatever_the_executable_is_called() {
-        for argv in [
-            vec!["permguard.exe", "-h"],
-            vec!["permguard.exe", "--help"],
-            vec!["permguard.exe", "zones", "-h"],
-            vec!["permguard.exe", "zones", "create", "--help"],
-        ] {
-            let Err(error) = command().try_get_matches_from(&argv) else {
-                panic!("{argv:?}: help is answered as an early exit");
-            };
-            let help = error.render().to_string();
-            assert!(!help.contains("permguard.exe"), "{argv:?}: {help}");
-            assert!(help.contains("Usage: permguard"), "{argv:?}: {help}");
-        }
-    }
-
-    /// The tree as a command line actually sees it: `global = true` arguments reach the commands
-    /// that inherit them only once clap has built it, and it is the built tree that answers `-h`.
-    fn built() -> clap::Command {
-        let mut command = command();
-        command.build();
-
-        command
-    }
-
-    /// Every command in the tree, the root included.
-    fn walk(command: &clap::Command, visit: &mut dyn FnMut(&clap::Command)) {
-        visit(command);
-        for subcommand in command.get_subcommands() {
-            walk(subcommand, visit);
-        }
-    }
-
-    /// TC-2: the command tree is the inventory `ops/command-line.md` states, read from it: every
-    /// `present` row is a command and every command a `present` row, and no row that is not
-    /// `present` names a command.
-    /// TC-4: a ledger is named within its zone.
-    #[test]
-    fn test_gc_objects_names_a_ledger_within_its_zone() {
-        assert!(
-            command()
-                .try_get_matches_from([
-                    "permguard",
-                    "gc",
-                    "objects",
-                    "plan",
-                    "--ledger",
-                    "l1",
-                    "--out",
-                    "p"
-                ])
-                .is_err()
-        );
-        assert!(
-            command()
-                .try_get_matches_from([
-                    "permguard",
-                    "gc",
-                    "objects",
-                    "plan",
-                    "--zone",
-                    "z1",
-                    "--ledger",
-                    "l1",
-                    "--out",
-                    "p"
-                ])
-                .is_ok()
-        );
-    }
-
-    /// TC-2: `host config show` names the effective configuration, the one it prints.
-    #[test]
-    fn test_host_config_show_asks_for_the_effective_configuration() {
-        assert!(
-            command()
-                .try_get_matches_from(["permguard", "host", "config", "show"])
-                .is_err()
-        );
-        assert!(
-            command()
-                .try_get_matches_from(["permguard", "host", "config", "show", "--effective"])
-                .is_ok()
-        );
-    }
-
-    /// What `document`, the inventory, says against `tree`, the command paths: the commands it
-    /// does not list, the `present` rows no command answers, the other rows a command answers.
-    fn inventory_offences(
-        document: &str,
-        tree: &std::collections::BTreeSet<String>,
-    ) -> (Vec<String>, Vec<String>, Vec<String>, usize) {
-        let mut present = std::collections::BTreeSet::new();
-        let mut elsewhere = std::collections::BTreeSet::new();
-        for line in document.lines() {
-            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            // `| `command` | grant | state | why |`: the leading cell is empty.
-            let [_, command, _, state, why, ..] = cells.as_slice() else {
-                continue;
-            };
-            let Some(command) = command
-                .strip_prefix('`')
-                .and_then(|rest| rest.strip_suffix('`'))
-            else {
-                continue;
-            };
-            match *state {
-                "present" => assert!(present.insert(command.to_owned()), "`{command}` twice"),
-                "server" | "absent" | "blocked" => {
-                    assert!(
-                        *state == "server" || !why.is_empty(),
-                        "`{command}` is {state} without saying why"
-                    );
-                    assert!(elsewhere.insert(command.to_owned()), "`{command}` twice");
-                }
-                other => panic!("`{command}` has the state `{other}`"),
-            }
-        }
-        (
-            tree.difference(&present).cloned().collect(),
-            present.difference(tree).cloned().collect(),
-            elsewhere.intersection(tree).cloned().collect(),
-            present.len(),
-        )
-    }
-
-    /// The command paths of the tree.
-    fn tree_paths() -> std::collections::BTreeSet<String> {
-        fn leaves(
-            command: &clap::Command,
-            path: &str,
-            out: &mut std::collections::BTreeSet<String>,
-        ) {
-            let subcommands: Vec<&clap::Command> = command
-                .get_subcommands()
-                .filter(|subcommand| subcommand.get_name() != "help")
-                .collect();
-            // A command is one a user runs: a leaf, or one that runs alone beside its
-            // subcommands (`authority token --out` beside `authority token forget`).
-            if (subcommands.is_empty() || command.is_args_conflicts_with_subcommands_set())
-                && !path.is_empty()
-            {
-                out.insert(path.trim().to_owned());
-            }
-            for subcommand in subcommands {
-                leaves(
-                    subcommand,
-                    &format!("{path} {}", subcommand.get_name()),
-                    out,
-                );
-            }
-        }
-        let mut tree = std::collections::BTreeSet::new();
-        leaves(&command(), "", &mut tree);
-        tree
-    }
-
-    /// TC-2: the command tree is the inventory `ops/command-line.md` states, read from it: every
-    /// `present` row is a command and every command a `present` row, and no row that is not
-    /// `present` names a command.
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn test_the_command_tree_is_the_inventory() {
-        let document = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/command-line.md"),
-        )
-        .expect("the inventory is checked in");
-        let (unlisted, missing, answered, present) = inventory_offences(&document, &tree_paths());
-        assert!(present > 100, "only {present} present rows were read");
-        assert!(
-            unlisted.is_empty() && missing.is_empty() && answered.is_empty(),
-            "commands the inventory does not list: {unlisted:?}; present rows no command answers: \
-             {missing:?}; rows not present that a command answers: {answered:?}"
-        );
-    }
-
-    /// Each way the tree and the inventory can part is found.
-    #[test]
-    fn test_the_inventory_check_finds_each_difference() {
-        let document =
-            "| `a b` | g | present | |\n| `c` | g | absent | TC-9 |\n| `d` | g | present | |";
-        let tree: std::collections::BTreeSet<String> =
-            ["a b", "c", "e"].into_iter().map(str::to_owned).collect();
-        let (unlisted, missing, answered, present) = inventory_offences(document, &tree);
-        assert_eq!(unlisted, ["c", "e"]);
-        assert_eq!(missing, ["d"]);
-        assert_eq!(answered, ["c"]);
-        assert_eq!(present, 2);
-    }
-
-    #[test]
-    fn test_every_command_answers_h_and_help_the_same_way() {
-        let mut checked = 0;
-
-        walk(&command(), &mut |command| {
-            let help = command
-                .get_arguments()
-                .find(|arg| arg.get_id() == "help")
-                .unwrap_or_else(|| panic!("{} has no help flag", command.get_name()));
-
-            assert_eq!(help.get_short(), Some('h'), "{}", command.get_name());
-            assert_eq!(help.get_long(), Some("help"), "{}", command.get_name());
-            assert!(
-                matches!(help.get_action(), clap::ArgAction::HelpShort),
-                "{} answers -h with something other than the compact help",
-                command.get_name()
-            );
-            checked += 1;
-        });
-
-        // A tree that stopped being walked would pass every assertion above.
-        assert!(checked > 20, "only {checked} commands were checked");
-    }
-
-    #[test]
-    fn test_every_help_in_the_tree_carries_the_banner() {
-        // The uncoloured form: clap holds `before_help` as a styled string and
-        // drops the escapes when it renders it back, so the coloured banner and
-        // what clap returns are never equal in a terminal.
-        let banner = crate::banner::plain();
-        let mut checked = 0;
-
-        walk(&command(), &mut |command| {
-            for before in [command.get_before_help(), command.get_before_long_help()] {
-                let rendered = before.map(ToString::to_string).unwrap_or_else(|| {
-                    format!("{} has no banner above its help", command.get_name())
-                });
-
-                assert_eq!(rendered, banner, "{}", command.get_name());
-            }
-            checked += 1;
-        });
-
-        assert!(checked > 20, "only {checked} commands were checked");
-    }
-
-    /// The `help` subcommand is the third way of asking, and it has to be there to be answered.
-    #[test]
-    fn test_help_is_a_subcommand_of_every_command_that_has_subcommands() {
-        let mut checked = 0;
-
-        walk(&command(), &mut |command| {
-            let others = command
-                .get_subcommands()
-                .filter(|subcommand| subcommand.get_name() != "help")
-                .count();
-            let stand_in = command
-                .get_subcommands()
-                .any(|subcommand| subcommand.get_name() == "help");
-
-            assert_eq!(
-                stand_in,
-                others > 0,
-                "{} has {others} subcommands and {} a help subcommand",
-                command.get_name(),
-                if stand_in { "does have" } else { "has no" }
-            );
-            checked += 1;
-        });
-
-        assert!(checked > 20, "only {checked} commands were checked");
-    }
-
-    /// The flags that are the same everywhere are listed together, in the same order, and `-h`
-    /// closes the block — in every command, or the help stops reading the same way twice.
-    #[test]
-    fn test_the_global_flags_are_one_block_ending_in_help_everywhere() {
-        let mut expected: Option<Vec<String>> = None;
-        let mut checked = 0;
-
-        walk(&built(), &mut |command| {
-            let mut global: Vec<&clap::Arg> = command
-                .get_arguments()
-                .filter(|arg| arg.get_help_heading() == Some(GLOBAL_HEADING))
-                .collect();
-            global.sort_by_key(|arg| arg.get_display_order());
-
-            let names: Vec<String> = global
-                .iter()
-                .filter_map(|arg| arg.get_long())
-                // Only the root can be asked its version without naming a command.
-                .filter(|long| *long != "version")
-                .map(ToOwned::to_owned)
-                .collect();
-
-            assert_eq!(
-                names.last().map(String::as_str),
-                Some("help"),
-                "{} does not close its global block with --help",
-                command.get_name()
-            );
-
-            // A command's own flag of the same name stands in for the global one there:
-            // `tenants fence exclude --data-plane` names the replica excluded, never a target.
-            let own: Vec<&str> = command
-                .get_arguments()
-                .filter(|arg| arg.get_help_heading() != Some(GLOBAL_HEADING))
-                .filter_map(|arg| arg.get_long())
-                .collect();
-            match &expected {
-                None => expected = Some(names),
-                Some(first) => {
-                    let first: Vec<String> = first
-                        .iter()
-                        .filter(|name| !own.contains(&name.as_str()))
-                        .cloned()
-                        .collect();
-                    assert_eq!(first, names, "{}", command.get_name());
-                }
-            }
-
-            checked += 1;
-        });
-
-        assert!(checked > 20, "only {checked} commands were checked");
-    }
-
-    /// A flag or an argument with nothing beside it in the help is one the reader has to guess at.
-    #[test]
-    fn test_every_argument_in_the_tree_says_what_it_is() {
-        let mut checked = 0;
-
-        walk(&built(), &mut |command| {
-            for arg in command.get_arguments() {
-                assert!(
-                    arg.get_help().is_some(),
-                    "{} {} carries no description",
-                    command.get_name(),
-                    arg.get_id()
-                );
-                checked += 1;
-            }
-        });
-
-        assert!(checked > 100, "only {checked} arguments were checked");
-    }
-
-    /// One dialect for the environment: `[env: NAME]`, never `[env: NAME=whatever is set]`.
-    #[test]
-    fn test_no_help_in_the_tree_prints_the_value_of_an_environment_variable() {
-        let mut checked = 0;
-
-        walk(&built(), &mut |command| {
-            for arg in command.get_arguments() {
-                assert!(
-                    arg.is_hide_env_values_set(),
-                    "{} {} would print what its variable is set to",
-                    command.get_name(),
-                    arg.get_id()
-                );
-                checked += 1;
-            }
-        });
-
-        assert!(checked > 100, "only {checked} arguments were checked");
-    }
-
-    /// The `permguard …` part of an example: the stage of the pipeline that runs this CLI, up to a
-    /// redirection, split the way a shell would split it.
-    fn invocation(example: &str) -> Option<Vec<String>> {
-        let stage = example
-            .split('|')
-            .map(str::trim)
-            .find(|stage| stage.starts_with("permguard"))?;
-        let stage = stage.split('>').next().unwrap_or(stage).trim();
-
-        let mut argv = Vec::new();
-        let mut word = String::new();
-        let mut quoted = false;
-
-        for character in stage.chars() {
-            match character {
-                '"' => quoted = !quoted,
-                character if character.is_whitespace() && !quoted => {
-                    if !word.is_empty() {
-                        argv.push(std::mem::take(&mut word));
-                    }
-                }
-                character => word.push(character),
-            }
-        }
-
-        if !word.is_empty() {
-            argv.push(word);
-        }
-
-        Some(argv)
-    }
-
-    /// Examples belong to the commands that do something, and to those only: a group's help is
-    /// already the list of its subcommands, and examples put there duplicate the leaves and go
-    /// stale on their own.
-    #[test]
-    fn test_every_command_that_does_something_shows_examples() {
-        let mut leaves = 0;
-
-        walk(&command(), &mut |command| {
-            // The stand-in is a command of clap's tree, not of the CLI's vocabulary.
-            if command.get_name() == "help" {
-                return;
-            }
-
-            // A leaf, or a command that runs alone beside its subcommands.
-            let does_something = command
-                .get_subcommands()
-                .all(|subcommand| subcommand.get_name() == "help")
-                || command.is_args_conflicts_with_subcommands_set();
-            // What follows the help is the command's detail, when it has more to say than its one
-            // sentence (BUG-0292), then its examples: only the examples are checked here.
-            let examples = command.get_after_help().and_then(|text| {
-                let text = text.to_string();
-                text.find("Examples:\n").map(|at| text[at..].to_owned())
-            });
-
-            match (does_something, examples) {
-                (true, Some(text)) => {
-                    assert!(
-                        text.starts_with("Examples:\n"),
-                        "{} puts something other than examples after its help",
-                        command.get_name()
-                    );
-                    assert!(
-                        text.lines().skip(1).count() >= 2,
-                        "{} shows fewer than two examples",
-                        command.get_name()
-                    );
-                    leaves += 1;
-                }
-                (true, None) => panic!("{} shows no examples", command.get_name()),
-                (false, Some(_)) => panic!(
-                    "{} lists subcommands and carries examples of its own",
-                    command.get_name()
-                ),
-                (false, None) => {}
-            }
-        });
-
-        assert!(leaves > 30, "only {leaves} commands were checked");
-    }
-
-    /// Every example is a command line this CLI accepts. Without this, a renamed flag leaves the
-    /// examples that used it wrong, and wrong at a pace nobody notices.
-    #[test]
-    fn test_every_example_is_a_command_line_that_parses() {
-        let mut checked = 0;
-
-        walk(&command(), &mut |command| {
-            let Some(after) = command.get_after_help() else {
-                return;
-            };
-            // The detail before the examples is prose, not command lines (BUG-0292).
-            let after = after.to_string();
-            let Some(at) = after.find("Examples:\n") else {
-                return;
-            };
-
-            for line in after[at..].lines().skip(1) {
-                let Some(argv) = invocation(line) else {
-                    panic!(
-                        "{}: `{}` runs no permguard",
-                        command.get_name(),
-                        line.trim()
-                    )
-                };
-
-                assert!(
-                    super::command().try_get_matches_from(&argv).is_ok(),
-                    "{}: `{}` is not a command line this CLI accepts",
-                    command.get_name(),
-                    line.trim()
-                );
-                checked += 1;
-            }
-        });
-
-        assert!(checked > 60, "only {checked} examples were checked");
-    }
-
-    /// BUG-0225: every membership `--selector` an example passes is one the Host accepts, a resource of one
-    /// plane with its zone and ledger by id, so running the example is not refused for its grammar.
-    #[test]
-    fn test_every_example_selector_is_a_resource_selector() {
-        let mut checked = 0;
-
-        walk(&command(), &mut |command| {
-            let Some(after) = command.get_after_help() else {
-                return;
-            };
-            let after = after.to_string();
-            let Some(at) = after.find("Examples:\n") else {
-                return;
-            };
-            for line in after[at..].lines().skip(1) {
-                // A membership's selector: `--selector` elsewhere is a Kubernetes label selector.
-                let Some(argv) =
-                    invocation(line).filter(|argv| argv.iter().any(|a| a == "members"))
-                else {
-                    continue;
-                };
-                for pair in argv.windows(2) {
-                    if pair[0] == "--selector" {
-                        assert!(
-                            permguard_core::authz::Selector::parse(&pair[1]).is_ok(),
-                            "{}: `{}` is not a selector the Host accepts",
-                            command.get_name(),
-                            pair[1]
-                        );
-                        checked += 1;
-                    }
-                }
-            }
-        });
-
-        assert!(checked >= 3, "only {checked} selectors were checked");
-    }
-
-    #[test]
-    fn test_zone_answers_to_the_same_two_spellings_everywhere() {
-        let mut checked = 0;
-
-        walk(&command(), &mut |command| {
-            for arg in command.get_arguments() {
-                // Positionals cannot carry an alias, and do not need one.
-                if arg.get_id() != "zone" || arg.get_long().is_none() {
-                    continue;
-                }
-
-                let aliases = arg.get_all_aliases().unwrap_or_default();
-                assert!(
-                    aliases.contains(&"zone-id"),
-                    "{} takes --zone but not --zone-id",
-                    command.get_name()
-                );
-                checked += 1;
-            }
-        });
-
-        assert!(checked > 5, "only {checked} --zone flags were checked");
-    }
-
-    #[test]
-    fn test_no_option_is_reachable_by_a_short_name_alone() {
-        walk(&command(), &mut |command| {
-            for arg in command.get_arguments() {
-                if arg.get_short().is_some() {
-                    assert!(
-                        arg.get_long().is_some(),
-                        "{} has -{} with no long spelling",
-                        command.get_name(),
-                        arg.get_short().unwrap_or('?')
-                    );
-                }
-            }
-        });
-    }
-}
-
 /// What `permguard host` works on.
 #[derive(Debug, Subcommand)]
 pub enum HostAction {
@@ -4432,4 +3824,612 @@ pub enum PlatformAction {
         after_help = "Examples:\n  permguard platform show\n  permguard --platform-endpoint https://platform.acme.com:11443 platform show -o json"
     )]
     Show,
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// BUG-0112: a producer or instance written as a UUID, the spelling a Host batch uses, reads the
+    /// stream its records name in 32 hex digits; any other text is passed as written.
+    #[test]
+    fn a_stream_id_is_read_in_either_spelling() {
+        assert_eq!(
+            super::stream_id("01A1FA06-1CB8-71D9-9991-E7EA3FBFB1CA").as_deref(),
+            Ok("01a1fa061cb871d99991e7ea3fbfb1ca")
+        );
+        assert_eq!(
+            super::stream_id("01a1fa061cb871d99991e7ea3fbfb1ca").as_deref(),
+            Ok("01a1fa061cb871d99991e7ea3fbfb1ca")
+        );
+        assert_eq!(super::stream_id("peer-1").as_deref(), Ok("peer-1"));
+        assert_eq!(
+            super::stream_id("01a1fa06-1cb8-71d9-9991-e7ea3fbfb1cz").as_deref(),
+            Ok("01a1fa06-1cb8-71d9-9991-e7ea3fbfb1cz"),
+            "not hex: passed as written"
+        );
+    }
+    use super::*;
+
+    /// BUG-0292: every command's description, as its parent's `Commands:` list prints it, is one
+    /// sentence of bounded length; what more there is to say belongs to its own `--help`.
+    #[test]
+    fn every_command_description_is_one_sentence() {
+        fn walk(command: &clap::Command, path: &str, offenders: &mut Vec<String>) {
+            for sub in command.get_subcommands() {
+                let name = format!("{path} {}", sub.get_name());
+                let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+                let body = about.trim().trim_end_matches('.');
+                let breaks = body.contains(". ") || body.contains(".\n") || body.contains("; ");
+                if about.is_empty() || breaks || about.chars().count() > MAX_ABOUT {
+                    offenders.push(format!("{name}: {about:?}"));
+                }
+                walk(sub, &name, offenders);
+            }
+        }
+        let mut offenders = Vec::new();
+        walk(&command(), "permguard", &mut offenders);
+        assert!(offenders.is_empty(), "{}", offenders.join("\n"));
+    }
+
+    /// How long one description may be, in characters: a line of a `Commands:` list.
+    const MAX_ABOUT: usize = 110;
+
+    /// Windows starts the program as `permguard.exe`; the help clap renders still names it
+    /// `permguard`, as the `help` command does (tests/cli.rs compares every spelling).
+    #[test]
+    fn the_help_names_the_program_whatever_the_executable_is_called() {
+        for argv in [
+            vec!["permguard.exe", "-h"],
+            vec!["permguard.exe", "--help"],
+            vec!["permguard.exe", "zones", "-h"],
+            vec!["permguard.exe", "zones", "create", "--help"],
+        ] {
+            let Err(error) = command().try_get_matches_from(&argv) else {
+                panic!("{argv:?}: help is answered as an early exit");
+            };
+            let help = error.render().to_string();
+            assert!(!help.contains("permguard.exe"), "{argv:?}: {help}");
+            assert!(help.contains("Usage: permguard"), "{argv:?}: {help}");
+        }
+    }
+
+    /// The tree as a command line actually sees it: `global = true` arguments reach the commands
+    /// that inherit them only once clap has built it, and it is the built tree that answers `-h`.
+    fn built() -> clap::Command {
+        let mut command = command();
+        command.build();
+
+        command
+    }
+
+    /// Every command in the tree, the root included.
+    fn walk(command: &clap::Command, visit: &mut dyn FnMut(&clap::Command)) {
+        visit(command);
+        for subcommand in command.get_subcommands() {
+            walk(subcommand, visit);
+        }
+    }
+
+    /// TC-2: the command tree is the inventory `ops/command-line.md` states, read from it: every
+    /// `present` row is a command and every command a `present` row, and no row that is not
+    /// `present` names a command.
+    /// TC-4: a ledger is named within its zone.
+    #[test]
+    fn test_gc_objects_names_a_ledger_within_its_zone() {
+        assert!(
+            command()
+                .try_get_matches_from([
+                    "permguard",
+                    "gc",
+                    "objects",
+                    "plan",
+                    "--ledger",
+                    "l1",
+                    "--out",
+                    "p"
+                ])
+                .is_err()
+        );
+        assert!(
+            command()
+                .try_get_matches_from([
+                    "permguard",
+                    "gc",
+                    "objects",
+                    "plan",
+                    "--zone",
+                    "z1",
+                    "--ledger",
+                    "l1",
+                    "--out",
+                    "p"
+                ])
+                .is_ok()
+        );
+    }
+
+    /// TC-2: `host config show` names the effective configuration, the one it prints.
+    #[test]
+    fn test_host_config_show_asks_for_the_effective_configuration() {
+        assert!(
+            command()
+                .try_get_matches_from(["permguard", "host", "config", "show"])
+                .is_err()
+        );
+        assert!(
+            command()
+                .try_get_matches_from(["permguard", "host", "config", "show", "--effective"])
+                .is_ok()
+        );
+    }
+
+    /// What `document`, the inventory, says against `tree`, the command paths: the commands it
+    /// does not list, the `present` rows no command answers, the other rows a command answers.
+    fn inventory_offences(
+        document: &str,
+        tree: &std::collections::BTreeSet<String>,
+    ) -> (Vec<String>, Vec<String>, Vec<String>, usize) {
+        let mut present = std::collections::BTreeSet::new();
+        let mut elsewhere = std::collections::BTreeSet::new();
+        for line in document.lines() {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            // `| `command` | grant | state | why |`: the leading cell is empty.
+            let [_, command, _, state, why, ..] = cells.as_slice() else {
+                continue;
+            };
+            let Some(command) = command
+                .strip_prefix('`')
+                .and_then(|rest| rest.strip_suffix('`'))
+            else {
+                continue;
+            };
+            match *state {
+                "present" => assert!(present.insert(command.to_owned()), "`{command}` twice"),
+                "server" | "absent" | "blocked" => {
+                    assert!(
+                        *state == "server" || !why.is_empty(),
+                        "`{command}` is {state} without saying why"
+                    );
+                    assert!(elsewhere.insert(command.to_owned()), "`{command}` twice");
+                }
+                other => panic!("`{command}` has the state `{other}`"),
+            }
+        }
+        (
+            tree.difference(&present).cloned().collect(),
+            present.difference(tree).cloned().collect(),
+            elsewhere.intersection(tree).cloned().collect(),
+            present.len(),
+        )
+    }
+
+    /// The command paths of the tree.
+    fn tree_paths() -> std::collections::BTreeSet<String> {
+        fn leaves(
+            command: &clap::Command,
+            path: &str,
+            out: &mut std::collections::BTreeSet<String>,
+        ) {
+            let subcommands: Vec<&clap::Command> = command
+                .get_subcommands()
+                .filter(|subcommand| subcommand.get_name() != "help")
+                .collect();
+            // A command is one a user runs: a leaf, or one that runs alone beside its
+            // subcommands (`authority token --out` beside `authority token forget`).
+            if (subcommands.is_empty() || command.is_args_conflicts_with_subcommands_set())
+                && !path.is_empty()
+            {
+                out.insert(path.trim().to_owned());
+            }
+            for subcommand in subcommands {
+                leaves(
+                    subcommand,
+                    &format!("{path} {}", subcommand.get_name()),
+                    out,
+                );
+            }
+        }
+        let mut tree = std::collections::BTreeSet::new();
+        leaves(&command(), "", &mut tree);
+        tree
+    }
+
+    /// TC-2: the command tree is the inventory `ops/command-line.md` states, read from it: every
+    /// `present` row is a command and every command a `present` row, and no row that is not
+    /// `present` names a command.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn test_the_command_tree_is_the_inventory() {
+        let document = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/command-line.md"),
+        )
+        .expect("the inventory is checked in");
+        let (unlisted, missing, answered, present) = inventory_offences(&document, &tree_paths());
+        assert!(present > 100, "only {present} present rows were read");
+        assert!(
+            unlisted.is_empty() && missing.is_empty() && answered.is_empty(),
+            "commands the inventory does not list: {unlisted:?}; present rows no command answers: \
+             {missing:?}; rows not present that a command answers: {answered:?}"
+        );
+    }
+
+    /// Each way the tree and the inventory can part is found.
+    #[test]
+    fn test_the_inventory_check_finds_each_difference() {
+        let document =
+            "| `a b` | g | present | |\n| `c` | g | absent | TC-9 |\n| `d` | g | present | |";
+        let tree: std::collections::BTreeSet<String> =
+            ["a b", "c", "e"].into_iter().map(str::to_owned).collect();
+        let (unlisted, missing, answered, present) = inventory_offences(document, &tree);
+        assert_eq!(unlisted, ["c", "e"]);
+        assert_eq!(missing, ["d"]);
+        assert_eq!(answered, ["c"]);
+        assert_eq!(present, 2);
+    }
+
+    #[test]
+    fn test_every_command_answers_h_and_help_the_same_way() {
+        let mut checked = 0;
+
+        walk(&command(), &mut |command| {
+            let help = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == "help")
+                .unwrap_or_else(|| panic!("{} has no help flag", command.get_name()));
+
+            assert_eq!(help.get_short(), Some('h'), "{}", command.get_name());
+            assert_eq!(help.get_long(), Some("help"), "{}", command.get_name());
+            assert!(
+                matches!(help.get_action(), clap::ArgAction::HelpShort),
+                "{} answers -h with something other than the compact help",
+                command.get_name()
+            );
+            checked += 1;
+        });
+
+        // A tree that stopped being walked would pass every assertion above.
+        assert!(checked > 20, "only {checked} commands were checked");
+    }
+
+    #[test]
+    fn test_every_help_in_the_tree_carries_the_banner() {
+        // The uncoloured form: clap holds `before_help` as a styled string and
+        // drops the escapes when it renders it back, so the coloured banner and
+        // what clap returns are never equal in a terminal.
+        let banner = crate::banner::plain();
+        let mut checked = 0;
+
+        walk(&command(), &mut |command| {
+            for before in [command.get_before_help(), command.get_before_long_help()] {
+                let rendered = before.map(ToString::to_string).unwrap_or_else(|| {
+                    format!("{} has no banner above its help", command.get_name())
+                });
+
+                assert_eq!(rendered, banner, "{}", command.get_name());
+            }
+            checked += 1;
+        });
+
+        assert!(checked > 20, "only {checked} commands were checked");
+    }
+
+    /// The `help` subcommand is the third way of asking, and it has to be there to be answered.
+    #[test]
+    fn test_help_is_a_subcommand_of_every_command_that_has_subcommands() {
+        let mut checked = 0;
+
+        walk(&command(), &mut |command| {
+            let others = command
+                .get_subcommands()
+                .filter(|subcommand| subcommand.get_name() != "help")
+                .count();
+            let stand_in = command
+                .get_subcommands()
+                .any(|subcommand| subcommand.get_name() == "help");
+
+            assert_eq!(
+                stand_in,
+                others > 0,
+                "{} has {others} subcommands and {} a help subcommand",
+                command.get_name(),
+                if stand_in { "does have" } else { "has no" }
+            );
+            checked += 1;
+        });
+
+        assert!(checked > 20, "only {checked} commands were checked");
+    }
+
+    /// The flags that are the same everywhere are listed together, in the same order, and `-h`
+    /// closes the block — in every command, or the help stops reading the same way twice.
+    #[test]
+    fn test_the_global_flags_are_one_block_ending_in_help_everywhere() {
+        let mut expected: Option<Vec<String>> = None;
+        let mut checked = 0;
+
+        walk(&built(), &mut |command| {
+            let mut global: Vec<&clap::Arg> = command
+                .get_arguments()
+                .filter(|arg| arg.get_help_heading() == Some(GLOBAL_HEADING))
+                .collect();
+            global.sort_by_key(|arg| arg.get_display_order());
+
+            let names: Vec<String> = global
+                .iter()
+                .filter_map(|arg| arg.get_long())
+                // Only the root can be asked its version without naming a command.
+                .filter(|long| *long != "version")
+                .map(ToOwned::to_owned)
+                .collect();
+
+            assert_eq!(
+                names.last().map(String::as_str),
+                Some("help"),
+                "{} does not close its global block with --help",
+                command.get_name()
+            );
+
+            // A command's own flag of the same name stands in for the global one there:
+            // `tenants fence exclude --data-plane` names the replica excluded, never a target.
+            let own: Vec<&str> = command
+                .get_arguments()
+                .filter(|arg| arg.get_help_heading() != Some(GLOBAL_HEADING))
+                .filter_map(|arg| arg.get_long())
+                .collect();
+            match &expected {
+                None => expected = Some(names),
+                Some(first) => {
+                    let first: Vec<String> = first
+                        .iter()
+                        .filter(|name| !own.contains(&name.as_str()))
+                        .cloned()
+                        .collect();
+                    assert_eq!(first, names, "{}", command.get_name());
+                }
+            }
+
+            checked += 1;
+        });
+
+        assert!(checked > 20, "only {checked} commands were checked");
+    }
+
+    /// A flag or an argument with nothing beside it in the help is one the reader has to guess at.
+    #[test]
+    fn test_every_argument_in_the_tree_says_what_it_is() {
+        let mut checked = 0;
+
+        walk(&built(), &mut |command| {
+            for arg in command.get_arguments() {
+                assert!(
+                    arg.get_help().is_some(),
+                    "{} {} carries no description",
+                    command.get_name(),
+                    arg.get_id()
+                );
+                checked += 1;
+            }
+        });
+
+        assert!(checked > 100, "only {checked} arguments were checked");
+    }
+
+    /// One dialect for the environment: `[env: NAME]`, never `[env: NAME=whatever is set]`.
+    #[test]
+    fn test_no_help_in_the_tree_prints_the_value_of_an_environment_variable() {
+        let mut checked = 0;
+
+        walk(&built(), &mut |command| {
+            for arg in command.get_arguments() {
+                assert!(
+                    arg.is_hide_env_values_set(),
+                    "{} {} would print what its variable is set to",
+                    command.get_name(),
+                    arg.get_id()
+                );
+                checked += 1;
+            }
+        });
+
+        assert!(checked > 100, "only {checked} arguments were checked");
+    }
+
+    /// The `permguard …` part of an example: the stage of the pipeline that runs this CLI, up to a
+    /// redirection, split the way a shell would split it.
+    fn invocation(example: &str) -> Option<Vec<String>> {
+        let stage = example
+            .split('|')
+            .map(str::trim)
+            .find(|stage| stage.starts_with("permguard"))?;
+        let stage = stage.split('>').next().unwrap_or(stage).trim();
+
+        let mut argv = Vec::new();
+        let mut word = String::new();
+        let mut quoted = false;
+
+        for character in stage.chars() {
+            match character {
+                '"' => quoted = !quoted,
+                character if character.is_whitespace() && !quoted => {
+                    if !word.is_empty() {
+                        argv.push(std::mem::take(&mut word));
+                    }
+                }
+                character => word.push(character),
+            }
+        }
+
+        if !word.is_empty() {
+            argv.push(word);
+        }
+
+        Some(argv)
+    }
+
+    /// Examples belong to the commands that do something, and to those only: a group's help is
+    /// already the list of its subcommands, and examples put there duplicate the leaves and go
+    /// stale on their own.
+    #[test]
+    fn test_every_command_that_does_something_shows_examples() {
+        let mut leaves = 0;
+
+        walk(&command(), &mut |command| {
+            // The stand-in is a command of clap's tree, not of the CLI's vocabulary.
+            if command.get_name() == "help" {
+                return;
+            }
+
+            // A leaf, or a command that runs alone beside its subcommands.
+            let does_something = command
+                .get_subcommands()
+                .all(|subcommand| subcommand.get_name() == "help")
+                || command.is_args_conflicts_with_subcommands_set();
+            // What follows the help is the command's detail, when it has more to say than its one
+            // sentence (BUG-0292), then its examples: only the examples are checked here.
+            let examples = command.get_after_help().and_then(|text| {
+                let text = text.to_string();
+                text.find("Examples:\n").map(|at| text[at..].to_owned())
+            });
+
+            match (does_something, examples) {
+                (true, Some(text)) => {
+                    assert!(
+                        text.starts_with("Examples:\n"),
+                        "{} puts something other than examples after its help",
+                        command.get_name()
+                    );
+                    assert!(
+                        text.lines().skip(1).count() >= 2,
+                        "{} shows fewer than two examples",
+                        command.get_name()
+                    );
+                    leaves += 1;
+                }
+                (true, None) => panic!("{} shows no examples", command.get_name()),
+                (false, Some(_)) => panic!(
+                    "{} lists subcommands and carries examples of its own",
+                    command.get_name()
+                ),
+                (false, None) => {}
+            }
+        });
+
+        assert!(leaves > 30, "only {leaves} commands were checked");
+    }
+
+    /// Every example is a command line this CLI accepts. Without this, a renamed flag leaves the
+    /// examples that used it wrong, and wrong at a pace nobody notices.
+    #[test]
+    fn test_every_example_is_a_command_line_that_parses() {
+        let mut checked = 0;
+
+        walk(&command(), &mut |command| {
+            let Some(after) = command.get_after_help() else {
+                return;
+            };
+            // The detail before the examples is prose, not command lines (BUG-0292).
+            let after = after.to_string();
+            let Some(at) = after.find("Examples:\n") else {
+                return;
+            };
+
+            for line in after[at..].lines().skip(1) {
+                let Some(argv) = invocation(line) else {
+                    panic!(
+                        "{}: `{}` runs no permguard",
+                        command.get_name(),
+                        line.trim()
+                    )
+                };
+
+                assert!(
+                    super::command().try_get_matches_from(&argv).is_ok(),
+                    "{}: `{}` is not a command line this CLI accepts",
+                    command.get_name(),
+                    line.trim()
+                );
+                checked += 1;
+            }
+        });
+
+        assert!(checked > 60, "only {checked} examples were checked");
+    }
+
+    /// BUG-0225: every membership `--selector` an example passes is one the Host accepts, a resource of one
+    /// plane with its zone and ledger by id, so running the example is not refused for its grammar.
+    #[test]
+    fn test_every_example_selector_is_a_resource_selector() {
+        let mut checked = 0;
+
+        walk(&command(), &mut |command| {
+            let Some(after) = command.get_after_help() else {
+                return;
+            };
+            let after = after.to_string();
+            let Some(at) = after.find("Examples:\n") else {
+                return;
+            };
+            for line in after[at..].lines().skip(1) {
+                // A membership's selector: `--selector` elsewhere is a Kubernetes label selector.
+                let Some(argv) =
+                    invocation(line).filter(|argv| argv.iter().any(|a| a == "members"))
+                else {
+                    continue;
+                };
+                for pair in argv.windows(2) {
+                    if pair[0] == "--selector" {
+                        assert!(
+                            permguard_core::authz::Selector::parse(&pair[1]).is_ok(),
+                            "{}: `{}` is not a selector the Host accepts",
+                            command.get_name(),
+                            pair[1]
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        });
+
+        assert!(checked >= 3, "only {checked} selectors were checked");
+    }
+
+    #[test]
+    fn test_zone_answers_to_the_same_two_spellings_everywhere() {
+        let mut checked = 0;
+
+        walk(&command(), &mut |command| {
+            for arg in command.get_arguments() {
+                // Positionals cannot carry an alias, and do not need one.
+                if arg.get_id() != "zone" || arg.get_long().is_none() {
+                    continue;
+                }
+
+                let aliases = arg.get_all_aliases().unwrap_or_default();
+                assert!(
+                    aliases.contains(&"zone-id"),
+                    "{} takes --zone but not --zone-id",
+                    command.get_name()
+                );
+                checked += 1;
+            }
+        });
+
+        assert!(checked > 5, "only {checked} --zone flags were checked");
+    }
+
+    #[test]
+    fn test_no_option_is_reachable_by_a_short_name_alone() {
+        walk(&command(), &mut |command| {
+            for arg in command.get_arguments() {
+                if arg.get_short().is_some() {
+                    assert!(
+                        arg.get_long().is_some(),
+                        "{} has -{} with no long spelling",
+                        command.get_name(),
+                        arg.get_short().unwrap_or('?')
+                    );
+                }
+            }
+        });
+    }
 }

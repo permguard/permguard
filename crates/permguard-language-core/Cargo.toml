@@ -26,6 +26,5 @@ base64.workspace = true
 # carries it — so it is a direct dependency of the crate that has to guarantee the headroom rather
 # than a transitive accident. See `evaluate::evaluate_all`.
 stacker = "0.1"
-tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true

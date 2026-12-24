@@ -1290,6 +1290,412 @@ impl Report for LedgerListReport {
     }
 }
 
+/// A policy as a person reads it: the alias, with the identity it stands for beside it.
+fn policy_named(name: &str, id: &str) -> String {
+    if name == id {
+        style::id(id)
+    } else {
+        format!("{} {}", style::bold(name), style::dim(id))
+    }
+}
+
+impl Report for CheckReport {
+    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        let verdict = if self.decision {
+            style::create("PERMIT")
+        } else {
+            style::delete("DENY")
+        };
+        writeln!(out)?;
+        writeln!(out, "  {} {verdict}", style::dim("decision"))?;
+        writeln!(
+            out,
+            "  {} {} {}",
+            style::dim("ledger  "),
+            style::id(&format!("{}/{}", self.zone, self.ledger)),
+            style::dim(&format!("[{}]", self.store_from))
+        )?;
+        writeln!(
+            out,
+            "  {} {} {} {}",
+            style::dim("request "),
+            style::id(&self.subject),
+            self.action,
+            style::id(&self.resource)
+        )?;
+        match (&self.error, &self.reason) {
+            // Not a deny the policies reached: said as what it is, on its own line.
+            (Some(error), _) => writeln!(out, "  {} {error}", style::delete("!"))?,
+            (None, Some(reason)) => {
+                let symbol = if self.decision {
+                    style::create("+")
+                } else {
+                    style::delete("-")
+                };
+                writeln!(out, "  {symbol} {reason}")?;
+            }
+            (None, None) => {}
+        }
+        for (policy, id) in self.policies.iter().zip(&self.policy_ids) {
+            writeln!(
+                out,
+                "    {} {}",
+                style::dim("policy"),
+                policy_named(policy, id)
+            )?;
+        }
+        if !self.absent_inputs.is_empty() {
+            // Said beside the verdict, because it changes what the verdict means: a guardrail that
+            // was given no list did not decline to object, it could not have.
+            writeln!(
+                out,
+                "    {} {} {}",
+                style::modify("!"),
+                style::dim("decided without input:"),
+                self.absent_inputs
+                    .iter()
+                    .map(|name| style::id(name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
+        }
+        for (index, line) in self.evaluations.iter().enumerate() {
+            let named = line
+                .request_id
+                .clone()
+                .unwrap_or_else(|| format!("#{index}"));
+            match &line.error {
+                Some(error) => {
+                    writeln!(
+                        out,
+                        "  {} {} {error}",
+                        style::delete("!"),
+                        style::id(&named)
+                    )?;
+                }
+                None => {
+                    let symbol = if line.decision {
+                        style::create("+")
+                    } else {
+                        style::delete("-")
+                    };
+                    writeln!(
+                        out,
+                        "  {symbol} {} {}",
+                        style::id(&named),
+                        line.reason.clone().unwrap_or_default()
+                    )?;
+                }
+            }
+            for (policy, id) in line.policies.iter().zip(&line.policy_ids) {
+                writeln!(
+                    out,
+                    "      {} {}",
+                    style::dim("policy"),
+                    policy_named(policy, id)
+                )?;
+            }
+        }
+        if let Some(id) = &self.id {
+            writeln!(out, "  {} {}", style::dim("decision id"), style::id(id))?;
+        }
+        writeln!(out)?;
+
+        let summary = if self.evaluations.is_empty() {
+            match (self.decision, self.evaluated) {
+                (true, _) => "Permitted.".to_owned(),
+                (false, true) => "Denied.".to_owned(),
+                (false, false) => "Not evaluated — denied.".to_owned(),
+            }
+        } else {
+            let permitted = self.evaluations.iter().filter(|line| line.decision).count();
+            let unevaluated = self
+                .evaluations
+                .iter()
+                .filter(|line| !line.evaluated)
+                .count();
+            let mut summary = format!(
+                "{} of {} evaluations permitted.",
+                permitted,
+                self.evaluations.len()
+            );
+            if unevaluated > 0 {
+                summary.push_str(&format!(" {unevaluated} not evaluated."));
+            }
+            summary
+        };
+        writeln!(out, "{}", style::bold(&summary))?;
+
+        Ok(())
+    }
+}
+
+/// One object a prune took, or would take.
+#[derive(Debug, Clone, Serialize)]
+pub struct PruneLine {
+    pub digest: String,
+    pub kind: &'static str,
+    pub bytes: u64,
+}
+
+/// The answer to `permguard objects prune`, in every format.
+///
+/// The change dialect, in its subtractive form: a `-` per object, the bytes it
+/// held, and a bold line stating what happened. A dry run says *would* and
+/// means it — nothing on disk moved.
+#[derive(Debug, Clone, Serialize)]
+pub struct PruneReport {
+    /// Whether anything was actually removed.
+    pub applied: bool,
+    /// What went, or would go.
+    pub reclaimed: Vec<PruneLine>,
+    /// Bytes freed, or that would be freed.
+    pub bytes: u64,
+    /// Objects kept because something reaches them.
+    pub kept: usize,
+    /// Objects damaged at rest, kept and never removed (BUG-0065).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corrupt: Vec<String>,
+}
+
+impl Report for PruneReport {
+    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        writeln!(out)?;
+        for line in &self.reclaimed {
+            writeln!(
+                out,
+                "  {} {} {}",
+                style::delete("-"),
+                style::id(&line.digest),
+                style::dim(&format!("({}, {})", line.kind, bytes_of(line.bytes)))
+            )?;
+        }
+        if !self.reclaimed.is_empty() {
+            writeln!(out)?;
+        }
+
+        let summary = match (self.reclaimed.len(), self.applied) {
+            (0, _) => "Nothing to prune. Every object is reached by the tracked head or the staged snapshot.".to_owned(),
+            (count, true) => format!(
+                "Pruned {count} object(s), {} reclaimed. {} kept.",
+                bytes_of(self.bytes),
+                self.kept
+            ),
+            (count, false) => format!(
+                "Would prune {count} object(s), {} reclaimed. Nothing was removed — run without --dry-run.",
+                bytes_of(self.bytes)
+            ),
+        };
+        writeln!(out, "{}", style::bold(&summary))?;
+        for digest in &self.corrupt {
+            writeln!(
+                out,
+                "  {} {}",
+                style::id(digest),
+                style::dim("(corrupt: damaged at rest, kept)")
+            )?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Bytes as a person reads them.
+fn bytes_of(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "kB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// A case file that did not read as cases, and why. Part of the run's answer, not a reason for
+/// the run not to happen: one broken file used to switch off the whole suite.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnreadableLine {
+    pub source: String,
+    pub problem: String,
+}
+
+/// `test --list`: the cases and what each one claims, decided against nothing.
+#[derive(Debug, Serialize)]
+pub struct TestListReport {
+    pub cases: Vec<TestListLine>,
+    /// The files that could not be read as cases. Empty when every file read.
+    pub unreadable: Vec<UnreadableLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TestListLine {
+    pub name: String,
+    pub source: String,
+    pub request: String,
+    pub expects: String,
+}
+
+impl Report for TestListReport {
+    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        for case in &self.cases {
+            writeln!(out, "  {}", case.name)?;
+            writeln!(
+                out,
+                "    {} {}",
+                style::dim("expects"),
+                style::dim(&case.expects)
+            )?;
+            writeln!(
+                out,
+                "    {} {}",
+                style::dim("request"),
+                style::id(&case.request)
+            )?;
+        }
+        for held in &self.unreadable {
+            writeln!(out, "  {} {}", style::delete("!"), held.source)?;
+            writeln!(out, "    {}", style::delete(&held.problem))?;
+        }
+        writeln!(out)?;
+        writeln!(
+            out,
+            "{}",
+            style::bold(&format!("{} case(s), decided none.", self.cases.len()))
+        )
+    }
+}
+
+/// `test`.
+///
+/// A case that failed says what it expected and what it got on its own lines, because
+/// the two together are the whole message and a reader should not have to reconstruct
+/// it from a diff.
+#[derive(Debug, Serialize)]
+pub struct TestReport {
+    pub cases: Vec<TestCaseLine>,
+    pub passed: usize,
+    pub failed: usize,
+    /// What was actually asked: these sources, or a named plane. A report that does not say
+    /// cannot be read six months later, and `--remote` makes the two look alike.
+    pub asked: String,
+    /// The files that could not be read as cases. Not counted among `failed` — they are not cases
+    /// — and the run is not green while one is present, whatever its cases decided.
+    pub unreadable: Vec<UnreadableLine>,
+}
+
+/// One case's outcome. Every field is present in every line — `decision` is `null` when the
+/// request was not evaluated, the lists are `[]` when empty — so a consumer reads one shape for
+/// a permit, a deny, a refusal and a batch alike.
+#[derive(Debug, Serialize)]
+pub struct TestCaseLine {
+    pub name: String,
+    pub source: String,
+    pub profile: String,
+    pub passed: bool,
+    /// The decision reached; `null` when the request could not be evaluated.
+    pub decision: Option<bool>,
+    /// The policies that decided, by alias where one is authored.
+    pub policies: Vec<String>,
+    /// One per boxcarred evaluation, as `id=permit`. Empty for a plain request.
+    pub evaluations: Vec<String>,
+    /// The refusal, when the request could not be evaluated.
+    pub error: Option<String>,
+    /// Why the case failed. Empty when it passed.
+    pub problems: Vec<String>,
+}
+
+impl Report for TestReport {
+    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        // Padded to the longest name so the outcomes line up: the column is what
+        // makes a run of thirty cases scannable instead of readable.
+        let width = self
+            .cases
+            .iter()
+            .map(|case| case.name.chars().count())
+            .max()
+            .unwrap_or_default();
+
+        for case in &self.cases {
+            let mark = if case.passed {
+                style::ok("ok  ")
+            } else {
+                style::delete("fail")
+            };
+            // A boxcarred request has no single policy to cite: what it decided is what
+            // each of its evaluations decided, and the batch is their conjunction.
+            let decided = if !case.evaluations.is_empty() {
+                format!(
+                    "{} — {}",
+                    match case.decision {
+                        Some(true) => "permit",
+                        Some(false) => "deny",
+                        None => "not evaluated",
+                    },
+                    case.evaluations.join(" ")
+                )
+            } else {
+                match (case.decision, case.policies.as_slice()) {
+                    (Some(true), []) => "permit".to_owned(),
+                    (Some(true), cited) => format!("permit by {}", cited.join(", ")),
+                    (Some(false), []) => "deny, nothing permitted it".to_owned(),
+                    (Some(false), cited) => format!("deny by {}", cited.join(", ")),
+                    (None, _) => "not evaluated".to_owned(),
+                }
+            };
+            let padding = " ".repeat(width.saturating_sub(case.name.chars().count()));
+            writeln!(
+                out,
+                "  {mark}  {}{padding}  {}",
+                case.name,
+                style::dim(&format!("[{}] {decided}", case.profile))
+            )?;
+            for problem in &case.problems {
+                writeln!(out, "        {}", style::delete(problem))?;
+            }
+            if !case.passed {
+                writeln!(out, "        {}", style::dim(&case.source))?;
+            }
+        }
+        for held in &self.unreadable {
+            writeln!(
+                out,
+                "  {}  {}  {}",
+                style::delete("fail"),
+                held.source,
+                style::dim("[not a list of cases]")
+            )?;
+            writeln!(out, "        {}", style::delete(&held.problem))?;
+        }
+        writeln!(out)?;
+        writeln!(out, "  {} {}", style::dim("asked"), style::dim(&self.asked))?;
+        writeln!(out)?;
+
+        let mut summary = format!(
+            "{} case(s), {} passed, {} failed.",
+            self.cases.len(),
+            self.passed,
+            self.failed
+        );
+        if !self.unreadable.is_empty() {
+            summary.push_str(&format!(
+                " {} file(s) could not be read as cases.",
+                self.unreadable.len()
+            ));
+        }
+
+        if self.failed == 0 && self.unreadable.is_empty() {
+            writeln!(out, "{}", style::ok(&style::bold(&summary)))
+        } else {
+            writeln!(out, "{}", style::delete(&style::bold(&summary)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -1877,411 +2283,5 @@ mod tests {
             }
         });
         assert!(broken.contains("do not build"), "{broken}");
-    }
-}
-
-/// A policy as a person reads it: the alias, with the identity it stands for beside it.
-fn policy_named(name: &str, id: &str) -> String {
-    if name == id {
-        style::id(id)
-    } else {
-        format!("{} {}", style::bold(name), style::dim(id))
-    }
-}
-
-impl Report for CheckReport {
-    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
-        let verdict = if self.decision {
-            style::create("PERMIT")
-        } else {
-            style::delete("DENY")
-        };
-        writeln!(out)?;
-        writeln!(out, "  {} {verdict}", style::dim("decision"))?;
-        writeln!(
-            out,
-            "  {} {} {}",
-            style::dim("ledger  "),
-            style::id(&format!("{}/{}", self.zone, self.ledger)),
-            style::dim(&format!("[{}]", self.store_from))
-        )?;
-        writeln!(
-            out,
-            "  {} {} {} {}",
-            style::dim("request "),
-            style::id(&self.subject),
-            self.action,
-            style::id(&self.resource)
-        )?;
-        match (&self.error, &self.reason) {
-            // Not a deny the policies reached: said as what it is, on its own line.
-            (Some(error), _) => writeln!(out, "  {} {error}", style::delete("!"))?,
-            (None, Some(reason)) => {
-                let symbol = if self.decision {
-                    style::create("+")
-                } else {
-                    style::delete("-")
-                };
-                writeln!(out, "  {symbol} {reason}")?;
-            }
-            (None, None) => {}
-        }
-        for (policy, id) in self.policies.iter().zip(&self.policy_ids) {
-            writeln!(
-                out,
-                "    {} {}",
-                style::dim("policy"),
-                policy_named(policy, id)
-            )?;
-        }
-        if !self.absent_inputs.is_empty() {
-            // Said beside the verdict, because it changes what the verdict means: a guardrail that
-            // was given no list did not decline to object, it could not have.
-            writeln!(
-                out,
-                "    {} {} {}",
-                style::modify("!"),
-                style::dim("decided without input:"),
-                self.absent_inputs
-                    .iter()
-                    .map(|name| style::id(name))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )?;
-        }
-        for (index, line) in self.evaluations.iter().enumerate() {
-            let named = line
-                .request_id
-                .clone()
-                .unwrap_or_else(|| format!("#{index}"));
-            match &line.error {
-                Some(error) => {
-                    writeln!(
-                        out,
-                        "  {} {} {error}",
-                        style::delete("!"),
-                        style::id(&named)
-                    )?;
-                }
-                None => {
-                    let symbol = if line.decision {
-                        style::create("+")
-                    } else {
-                        style::delete("-")
-                    };
-                    writeln!(
-                        out,
-                        "  {symbol} {} {}",
-                        style::id(&named),
-                        line.reason.clone().unwrap_or_default()
-                    )?;
-                }
-            }
-            for (policy, id) in line.policies.iter().zip(&line.policy_ids) {
-                writeln!(
-                    out,
-                    "      {} {}",
-                    style::dim("policy"),
-                    policy_named(policy, id)
-                )?;
-            }
-        }
-        if let Some(id) = &self.id {
-            writeln!(out, "  {} {}", style::dim("decision id"), style::id(id))?;
-        }
-        writeln!(out)?;
-
-        let summary = if self.evaluations.is_empty() {
-            match (self.decision, self.evaluated) {
-                (true, _) => "Permitted.".to_owned(),
-                (false, true) => "Denied.".to_owned(),
-                (false, false) => "Not evaluated — denied.".to_owned(),
-            }
-        } else {
-            let permitted = self.evaluations.iter().filter(|line| line.decision).count();
-            let unevaluated = self
-                .evaluations
-                .iter()
-                .filter(|line| !line.evaluated)
-                .count();
-            let mut summary = format!(
-                "{} of {} evaluations permitted.",
-                permitted,
-                self.evaluations.len()
-            );
-            if unevaluated > 0 {
-                summary.push_str(&format!(" {unevaluated} not evaluated."));
-            }
-            summary
-        };
-        writeln!(out, "{}", style::bold(&summary))?;
-
-        Ok(())
-    }
-}
-
-/// One object a prune took, or would take.
-#[derive(Debug, Clone, Serialize)]
-pub struct PruneLine {
-    pub digest: String,
-    pub kind: &'static str,
-    pub bytes: u64,
-}
-
-/// The answer to `permguard objects prune`, in every format.
-///
-/// The change dialect, in its subtractive form: a `-` per object, the bytes it
-/// held, and a bold line stating what happened. A dry run says *would* and
-/// means it — nothing on disk moved.
-#[derive(Debug, Clone, Serialize)]
-pub struct PruneReport {
-    /// Whether anything was actually removed.
-    pub applied: bool,
-    /// What went, or would go.
-    pub reclaimed: Vec<PruneLine>,
-    /// Bytes freed, or that would be freed.
-    pub bytes: u64,
-    /// Objects kept because something reaches them.
-    pub kept: usize,
-    /// Objects damaged at rest, kept and never removed (BUG-0065).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub corrupt: Vec<String>,
-}
-
-impl Report for PruneReport {
-    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
-        writeln!(out)?;
-        for line in &self.reclaimed {
-            writeln!(
-                out,
-                "  {} {} {}",
-                style::delete("-"),
-                style::id(&line.digest),
-                style::dim(&format!("({}, {})", line.kind, bytes_of(line.bytes)))
-            )?;
-        }
-        if !self.reclaimed.is_empty() {
-            writeln!(out)?;
-        }
-
-        let summary = match (self.reclaimed.len(), self.applied) {
-            (0, _) => "Nothing to prune. Every object is reached by the tracked head or the staged snapshot.".to_owned(),
-            (count, true) => format!(
-                "Pruned {count} object(s), {} reclaimed. {} kept.",
-                bytes_of(self.bytes),
-                self.kept
-            ),
-            (count, false) => format!(
-                "Would prune {count} object(s), {} reclaimed. Nothing was removed — run without --dry-run.",
-                bytes_of(self.bytes)
-            ),
-        };
-        writeln!(out, "{}", style::bold(&summary))?;
-        for digest in &self.corrupt {
-            writeln!(
-                out,
-                "  {} {}",
-                style::id(digest),
-                style::dim("(corrupt: damaged at rest, kept)")
-            )?;
-        }
-
-        Ok(())
-    }
-}
-
-/// Bytes as a person reads them.
-fn bytes_of(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "kB", "MB", "GB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
-/// A case file that did not read as cases, and why. Part of the run's answer, not a reason for
-/// the run not to happen: one broken file used to switch off the whole suite.
-#[derive(Debug, Clone, Serialize)]
-pub struct UnreadableLine {
-    pub source: String,
-    pub problem: String,
-}
-
-/// `test --list`: the cases and what each one claims, decided against nothing.
-#[derive(Debug, Serialize)]
-pub struct TestListReport {
-    pub cases: Vec<TestListLine>,
-    /// The files that could not be read as cases. Empty when every file read.
-    pub unreadable: Vec<UnreadableLine>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TestListLine {
-    pub name: String,
-    pub source: String,
-    pub request: String,
-    pub expects: String,
-}
-
-impl Report for TestListReport {
-    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
-        for case in &self.cases {
-            writeln!(out, "  {}", case.name)?;
-            writeln!(
-                out,
-                "    {} {}",
-                style::dim("expects"),
-                style::dim(&case.expects)
-            )?;
-            writeln!(
-                out,
-                "    {} {}",
-                style::dim("request"),
-                style::id(&case.request)
-            )?;
-        }
-        for held in &self.unreadable {
-            writeln!(out, "  {} {}", style::delete("!"), held.source)?;
-            writeln!(out, "    {}", style::delete(&held.problem))?;
-        }
-        writeln!(out)?;
-        writeln!(
-            out,
-            "{}",
-            style::bold(&format!("{} case(s), decided none.", self.cases.len()))
-        )
-    }
-}
-
-/// `test`.
-///
-/// A case that failed says what it expected and what it got on its own lines, because
-/// the two together are the whole message and a reader should not have to reconstruct
-/// it from a diff.
-#[derive(Debug, Serialize)]
-pub struct TestReport {
-    pub cases: Vec<TestCaseLine>,
-    pub passed: usize,
-    pub failed: usize,
-    /// What was actually asked: these sources, or a named plane. A report that does not say
-    /// cannot be read six months later, and `--remote` makes the two look alike.
-    pub asked: String,
-    /// The files that could not be read as cases. Not counted among `failed` — they are not cases
-    /// — and the run is not green while one is present, whatever its cases decided.
-    pub unreadable: Vec<UnreadableLine>,
-}
-
-/// One case's outcome. Every field is present in every line — `decision` is `null` when the
-/// request was not evaluated, the lists are `[]` when empty — so a consumer reads one shape for
-/// a permit, a deny, a refusal and a batch alike.
-#[derive(Debug, Serialize)]
-pub struct TestCaseLine {
-    pub name: String,
-    pub source: String,
-    pub profile: String,
-    pub passed: bool,
-    /// The decision reached; `null` when the request could not be evaluated.
-    pub decision: Option<bool>,
-    /// The policies that decided, by alias where one is authored.
-    pub policies: Vec<String>,
-    /// One per boxcarred evaluation, as `id=permit`. Empty for a plain request.
-    pub evaluations: Vec<String>,
-    /// The refusal, when the request could not be evaluated.
-    pub error: Option<String>,
-    /// Why the case failed. Empty when it passed.
-    pub problems: Vec<String>,
-}
-
-impl Report for TestReport {
-    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
-        // Padded to the longest name so the outcomes line up: the column is what
-        // makes a run of thirty cases scannable instead of readable.
-        let width = self
-            .cases
-            .iter()
-            .map(|case| case.name.chars().count())
-            .max()
-            .unwrap_or_default();
-
-        for case in &self.cases {
-            let mark = if case.passed {
-                style::ok("ok  ")
-            } else {
-                style::delete("fail")
-            };
-            // A boxcarred request has no single policy to cite: what it decided is what
-            // each of its evaluations decided, and the batch is their conjunction.
-            let decided = if !case.evaluations.is_empty() {
-                format!(
-                    "{} — {}",
-                    match case.decision {
-                        Some(true) => "permit",
-                        Some(false) => "deny",
-                        None => "not evaluated",
-                    },
-                    case.evaluations.join(" ")
-                )
-            } else {
-                match (case.decision, case.policies.as_slice()) {
-                    (Some(true), []) => "permit".to_owned(),
-                    (Some(true), cited) => format!("permit by {}", cited.join(", ")),
-                    (Some(false), []) => "deny, nothing permitted it".to_owned(),
-                    (Some(false), cited) => format!("deny by {}", cited.join(", ")),
-                    (None, _) => "not evaluated".to_owned(),
-                }
-            };
-            let padding = " ".repeat(width.saturating_sub(case.name.chars().count()));
-            writeln!(
-                out,
-                "  {mark}  {}{padding}  {}",
-                case.name,
-                style::dim(&format!("[{}] {decided}", case.profile))
-            )?;
-            for problem in &case.problems {
-                writeln!(out, "        {}", style::delete(problem))?;
-            }
-            if !case.passed {
-                writeln!(out, "        {}", style::dim(&case.source))?;
-            }
-        }
-        for held in &self.unreadable {
-            writeln!(
-                out,
-                "  {}  {}  {}",
-                style::delete("fail"),
-                held.source,
-                style::dim("[not a list of cases]")
-            )?;
-            writeln!(out, "        {}", style::delete(&held.problem))?;
-        }
-        writeln!(out)?;
-        writeln!(out, "  {} {}", style::dim("asked"), style::dim(&self.asked))?;
-        writeln!(out)?;
-
-        let mut summary = format!(
-            "{} case(s), {} passed, {} failed.",
-            self.cases.len(),
-            self.passed,
-            self.failed
-        );
-        if !self.unreadable.is_empty() {
-            summary.push_str(&format!(
-                " {} file(s) could not be read as cases.",
-                self.unreadable.len()
-            ));
-        }
-
-        if self.failed == 0 && self.unreadable.is_empty() {
-            writeln!(out, "{}", style::ok(&style::bold(&summary)))
-        } else {
-            writeln!(out, "{}", style::delete(&style::bold(&summary)))
-        }
     }
 }

@@ -82,7 +82,6 @@ debug = "line-tables-only"
 opt-level = 1
 
 [workspace.dependencies]
-permguard-all-in-one = { path = "crates/permguard-all-in-one", version = "0.1.0" }
 permguard-canonical = { path = "crates/permguard-canonical", version = "0.1.0" }
 permguard-cli = { path = "crates/permguard-cli", version = "0.1.0" }
 permguard-conformance = { path = "crates/permguard-conformance", version = "0.1.0" }
