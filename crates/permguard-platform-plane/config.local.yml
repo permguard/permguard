@@ -56,8 +56,8 @@ platformPlane:
     url: "https://localhost:8443"
   audit:
     identifier: "permguard://localhost/global/local/audit-plane"
-    # Its Peer API, where Hosts ship: the Peer API port of the Host `task run:audit` starts, when
-    # that Host binds one (`PERMGUARD_PEER_ADDR`); and its public listener, where readers read.
+    # Its Peer API, where Hosts ship: the one the Host `task run:audit` starts binds, two ports
+    # above that Host; and its public listener, where readers read.
     peer: "https://audit-plane.localhost:5465"
     url: "https://audit-plane.localhost:9443"
     history: []

@@ -1175,3 +1175,72 @@ fn every_plane_listener_of_every_shipped_file_serves_tls() {
     assert!(clear.is_empty(), "in the clear:\n{}", clear.join("\n"));
     assert!(examined > 60, "the shipped listeners: {examined}");
 }
+
+/// `req1-iam-community.md` Audit Plane, Inventory Plane, Key registration: every Host of the
+/// partition enrolls, registers its keys, ships its trails and reports at the Audit and Inventory
+/// Planes on their Peer API, where the Platform Plane publishes it. A shipped file that runs either
+/// Plane on a Host of its own, with no Platform Plane in its process, binds the Peer API two ports
+/// above its Host and names an `https://` URL for it; and the Platform Plane's local file publishes
+/// each one where that Plane's local file binds it. Without it a standalone Host's registration
+/// there was refused `connection_refused`.
+#[test]
+fn every_plane_other_hosts_reach_binds_the_peer_api_the_platform_plane_publishes() {
+    use permguard_core::config::{SETTING_PEER_ADDR, SETTING_PEER_PUBLIC_URL};
+
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory is above this one")
+        .to_path_buf();
+    let port_of = |address: &str| -> u16 {
+        address
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.trim_end_matches('/').parse().ok())
+            .unwrap_or_else(|| panic!("{address} names no port"))
+    };
+    let mut files = shipped();
+    for plane in ["audit", "inventory"] {
+        files.push(crates.join(format!("permguard-{plane}-plane/config.local.yml")));
+    }
+    let mut serving = Vec::new();
+    for path in files {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        let receives =
+            file.section("auditPlane").is_some() || file.section("inventoryPlane").is_some();
+        if !receives || file.section("platformPlane").is_some() {
+            continue;
+        }
+        let address = setting(&path, SETTING_PEER_ADDR)
+            .unwrap_or_else(|| panic!("{} binds no Peer API", path.display()));
+        assert_eq!(
+            port_of(&address),
+            host_port(&path) + 2,
+            "{}",
+            path.display()
+        );
+        let url = setting(&path, SETTING_PEER_PUBLIC_URL)
+            .unwrap_or_else(|| panic!("{} names no Peer API URL", path.display()));
+        assert!(url.starts_with("https://"), "{}: {url}", path.display());
+        serving.push(path);
+    }
+    assert_eq!(
+        serving.len(),
+        4,
+        "two templates and two local files: {serving:?}"
+    );
+
+    let platform = ConfigFile::load(&crates.join("permguard-platform-plane/config.local.yml"))
+        .expect("the Platform Plane's local file parses");
+    let record = platform.section("platformPlane").expect("its record");
+    for plane in ["audit", "inventory"] {
+        let published = record[plane]["peer"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the record publishes no Peer API for {plane}"));
+        let local = crates.join(format!("permguard-{plane}-plane/config.local.yml"));
+        let bound = setting(&local, SETTING_PEER_ADDR).expect("bound above");
+        assert_eq!(
+            port_of(published),
+            port_of(&bound),
+            "{plane}: {published}, bound {bound}"
+        );
+    }
+}

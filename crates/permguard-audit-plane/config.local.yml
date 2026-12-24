@@ -30,6 +30,13 @@ experimental:
 host:
   addr: 127.0.0.1:5463
 
+# The Host's Peer API, two ports above it: where every Host of the partition ships its trails (`audit.ship`) and
+# registers its keys. Each connection is TLS, showing this Plane's credential, picked by the DNS
+# name the caller asks, `audit-plane.localhost`; the Platform Plane's local file publishes it.
+peer:
+  addr: 127.0.0.1:5465
+  public_url: "https://audit-plane.localhost:5465"
+
 runtime:
   planes:
     - audit
