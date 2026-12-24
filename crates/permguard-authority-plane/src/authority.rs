@@ -1041,13 +1041,12 @@ impl Authority {
         self.time.now_secs()
     }
 
-    /// Sets every live token `matches` picks to `value`, inside `applying` when given: what a
+    /// Marks every live token `matches` picks `INVALID`, inside `applying` when given: what a
     /// change revokes, with the end of the longest of them that allowed `decision.evaluate`.
     pub(crate) fn revoke(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         by: &str,
         now: u64,
     ) -> Result<RevokedTokens, Failure<ChangeError>> {
@@ -1066,7 +1065,7 @@ impl Authority {
         };
         let count = self
             .registry
-            .set_status(applying, &picked, value, by, now)
+            .invalidate(applying, &picked, by, now)
             .map_err(token_failure)?;
         Ok(RevokedTokens {
             count: count as u64,
@@ -1686,7 +1685,6 @@ impl Authority {
                 let revoked = self.revoke(
                     Some(applying),
                     &|token: &IssuedToken| token.jti == id,
-                    status::INVALID,
                     &principal,
                     now,
                 )?;

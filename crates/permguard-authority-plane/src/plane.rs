@@ -511,10 +511,16 @@ fn compose(
     // is done before anything is served.
     let now = time.now_secs();
     let completing = || {
+        let kinds = crate::identity_sources::kinds::served(&backends.kinds)?;
         let mut completed =
             crate::completion::complete_tokens(&*directory, &*catalog, &*registry, now)?;
-        completed.invalidated +=
-            crate::completion::complete_revocations(&*registry, &*sources, &*revocations, now)?;
+        completed.invalidated += crate::completion::complete_revocations(
+            &*registry,
+            &*sources,
+            &*revocations,
+            &kinds,
+            now,
+        )?;
         Ok::<_, String>(completed)
     };
     let completion = match &backend {

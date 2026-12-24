@@ -55,20 +55,25 @@ impl TokenStore for Uncommitted {
         self.store.issue(draft, now)
     }
 
-    fn spending(&self, issuer: &str, jti: &str, now: u64) -> Result<Spending, TokenError> {
-        self.store.spending(issuer, jti, now)
+    fn spending(
+        &self,
+        source: &str,
+        issuer: &str,
+        jti: &str,
+        now: u64,
+    ) -> Result<Spending, TokenError> {
+        self.store.spending(source, issuer, jti, now)
     }
 
-    fn set_status(
+    fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         by: &str,
         now: u64,
     ) -> Result<usize, TokenError> {
         self.commits()?;
-        self.store.set_status(applying, matches, value, by, now)
+        self.store.invalidate(applying, matches, by, now)
     }
 
     fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError> {

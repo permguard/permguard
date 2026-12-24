@@ -48,8 +48,9 @@ pub struct PublishedIdentitySource {
     pub identities: Vec<PublishedIdentity>,
 }
 
-/// The kind of a published source: the credential a peer shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The kind of a published source, and of an infrastructure's source: the credential a peer
+/// shows, a certificate with its key and chain, or an SVID from the Workload API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
     /// A certificate chained to the source's anchors.
@@ -58,23 +59,84 @@ pub enum SourceKind {
     Spiffe,
 }
 
-/// Whether a published source proves anything: `active` proves, `disabled` and `retired` prove
-/// nothing.
+impl SourceKind {
+    /// Its name, as the configuration, the document and the Identity Source write it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X509 => "x509",
+            Self::Spiffe => "spiffe",
+        }
+    }
+
+    /// The kind `text` names; `None` for any other.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "x509" => Some(Self::X509),
+            "spiffe" => Some(Self::Spiffe),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for SourceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Whether a source proves anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceState {
+    /// Proves.
     Active,
+    /// Proves nothing; the identities that admit it keep it, so what only it proved is refused,
+    /// never proved by another source. `enable` makes it `active` again.
     Disabled,
+    /// Disabled for good: its tenant never uses its name again.
     Retired,
 }
 
-/// Whether a published identity admits a credential: `suspended` admits none, and stays the
-/// longest match for what it covers, so no shorter identity speaks for it.
+impl SourceState {
+    /// Its name, as the API and the document write it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Disabled => "disabled",
+            Self::Retired => "retired",
+        }
+    }
+
+    /// The state `text` names; `None` for any other.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "active" => Some(Self::Active),
+            "disabled" => Some(Self::Disabled),
+            "retired" => Some(Self::Retired),
+            _ => None,
+        }
+    }
+}
+
+/// Whether an identity admits a credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IdentityState {
+    /// Admits.
     Active,
+    /// Gets no token, its tokens revoked, and stays the longest match for what it covers, so no
+    /// shorter identity speaks for it. `resume` makes it `active` again.
     Suspended,
+}
+
+impl IdentityState {
+    /// Its name, as the API and the document write it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Suspended => "suspended",
+        }
+    }
 }
 
 /// One identity of a Host or a Plane that admits a source, as `/token` judges it: a peer server

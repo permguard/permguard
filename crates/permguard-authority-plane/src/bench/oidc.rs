@@ -23,7 +23,9 @@ use crate::authority::Kept;
 use crate::fetcher::Read;
 use crate::identity_sources::Subject;
 use crate::identity_sources::oidc::counted_keys;
-use crate::identity_sources::oidc::tests::{ISSUER, IssuerKey, claims, held, jwks, source};
+use crate::identity_sources::oidc::tests::{
+    AUDIENCE, ISSUER, IssuerKey, claims, held, jwks, source,
+};
 
 const CORP_IDP: &str = "corp-idp";
 const ADMINISTRATORS: &str =
@@ -320,6 +322,61 @@ fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
         &present(&bench, &prover, &jwt, DP).expect_err("spent, whichever source admits it"),
         codes::iam::ASSERTION_REPLAYED,
     );
+}
+
+/// WP-20 security review 1; the owner's decision of 2026-12-24, `req1-iam-community.md` One CA,
+/// one source: an issuer with its audience belongs to one source of one tenant. Another tenant
+/// that registers `corp-idp`'s is refused `conflict`, naming the setting and nothing of
+/// `corp-idp`; the same issuer for another audience is its own.
+#[test]
+fn an_issuer_with_its_audience_is_one_tenant_s() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let bench = issuing("oidc-one-tenant", AssuranceProfile::Development, &[&key]);
+    let body = |audience: &str| {
+        let mut copied = source(
+            Tenant::Application,
+            "copied-idp",
+            serde_json::json!([{
+                "subject": "user/{name}",
+                "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+            }]),
+            None,
+        );
+        copied
+            .settings
+            .insert("audience".to_owned(), serde_json::json!(audience));
+        copied.settings.insert(
+            "jwks".to_owned(),
+            serde_json::json!({ "url": format!("{ISSUER}/keys") }),
+        );
+        write(source_body(
+            "copied-idp",
+            crate::identity_sources::OIDC,
+            serde_json::Value::Object(copied.settings),
+        ))
+    };
+    let refused = bench
+        .authority
+        .create_identity_source(&operator(), "application", body(AUDIENCE))
+        .expect_err("corp-idp's issuer and audience");
+    let Refusal::Api(error) = refused else {
+        panic!("a conflict, not {refused:?}");
+    };
+    assert_eq!(error.code(), codes::common::CONFLICT);
+    assert_eq!(
+        error.message(),
+        "`copied-idp`: another source already holds its `issuer` with its `audience`: a CA \
+         certificate, a trust domain and an issuer with its audience each belong to one source of \
+         one tenant"
+    );
+    bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "application",
+            body("https://partner.example/token"),
+        )
+        .expect("the same issuer for another audience");
 }
 
 #[test]
@@ -815,15 +872,30 @@ fn sec_064_one_jwt_presented_twice_at_once_gets_one_token() {
     );
 }
 
-/// SEC-064 on `postgresql-s3`: an issuer holding 100 000 unexpired `jti`s is refused
-/// `rate_limited`, never admitted unchecked, while another issuer's source is served.
+/// SEC-064 on `postgresql-s3`: a source holding 100 000 unexpired `jti`s is refused
+/// `rate_limited`, never admitted unchecked, while another source of the same issuer, another
+/// tenant's for another audience, is served (WP-20 security review 2).
 #[test]
-fn sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresql() {
+fn sec_064_a_full_source_is_refused_rate_limited_and_another_of_its_issuer_served_on_postgresql() {
     on_postgresql(
-        "sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresql",
+        "sec_064_a_full_source_is_refused_rate_limited_and_another_of_its_issuer_served_on_postgresql",
         || {
             let key = IssuerKey::new("k-2026-12", "ES256");
             let bench = issuing("oidc-full", AssuranceProfile::Development, &[&key]);
+            let partner = "https://partner.example/token";
+            let mut copied = source(
+                Tenant::Application,
+                "copied-idp",
+                serde_json::json!([{
+                    "subject": "user/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+                }]),
+                held(&[&key], now()),
+            );
+            copied
+                .settings
+                .insert("audience".to_owned(), serde_json::json!(partner));
+            bench.trust(&copied);
             let database = bench
                 .backend
                 .as_ref()
@@ -834,60 +906,26 @@ fn sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresq
             database
                 .write(|unit| {
                     unit.execute(
-                        "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until)
-                         SELECT $1::bytea, $4, 'seeded-' || n, $2::bigint
+                        "INSERT INTO permguard_authority_assertions
+                             (plane_id, issuer, jti, until, source)
+                         SELECT $1::bytea, $4, 'seeded-' || n, $2::bigint, $5
                          FROM generate_series(1, $3::bigint) AS n",
                         &[
                             &crate::state::postgres::space(&database)
                                 .as_bytes()
                                 .as_slice(),
                             &until,
-                            &i64::try_from(crate::tokens::MAX_SPENT_PER_ISSUER).expect("a count"),
+                            &i64::try_from(crate::tokens::MAX_SPENT_PER_SOURCE).expect("a count"),
                             &ISSUER,
+                            &"application/copied-idp",
                         ],
                     )?;
                     Ok(())
                 })
                 .expect("seeded");
+            let mut theirs = claims("user/lucia", "j-full", now(), 300);
+            theirs["aud"] = serde_json::json!(partner);
             let refused = present(
-                &bench,
-                &Prover::new(),
-                &key.jwt("user/lucia", "j-full", now(), 300),
-                DP,
-            )
-            .expect_err("full");
-            assert_eq!(
-                (refused.error(), refused.status()),
-                (codes::host::RATE_LIMITED, 429)
-            );
-            let mut other = source(
-                Tenant::Administration,
-                "partner-idp",
-                rules(),
-                held(&[&key], now()),
-            );
-            other.settings.insert(
-                "issuer".to_owned(),
-                serde_json::json!("https://login.acme.com"),
-            );
-            bench.trust(&other);
-            // Mario, whom the other source proves: seeding Lucia again would keep her sources.
-            bench.seed(Identity {
-                subject: Some("user/mario".to_owned()),
-                ..identity_admitting(
-                    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario",
-                    "partner-idp",
-                    &[(
-                        DP,
-                        &[&format!(
-                            "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
-                        )],
-                    )],
-                )
-            });
-            let mut theirs = claims("user/mario", "j-other", now(), 300);
-            theirs["iss"] = serde_json::json!("https://login.acme.com");
-            present(
                 &bench,
                 &Prover::new(),
                 &key.signed(
@@ -896,7 +934,18 @@ fn sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresq
                 ),
                 DP,
             )
-            .expect("another issuer's source is served");
+            .expect_err("its source full");
+            assert_eq!(
+                (refused.error(), refused.status()),
+                (codes::host::RATE_LIMITED, 429)
+            );
+            present(
+                &bench,
+                &Prover::new(),
+                &key.jwt("user/lucia", "j-ours", now(), 300),
+                DP,
+            )
+            .expect("corp-idp, of the same issuer, is served");
         },
     );
 }

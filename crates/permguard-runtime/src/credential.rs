@@ -352,7 +352,13 @@ mod tests {
             _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
             _record: Option<&permguard_core::platform::PlatformRecord>,
             _now: u64,
-        ) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+        ) -> Result<
+            (
+                permguard_host::authz::published::PublishedDocument,
+                permguard_core::platform::PlatformRecord,
+            ),
+            String,
+        > {
             Err("not read here".to_owned())
         }
     }

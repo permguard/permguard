@@ -178,7 +178,7 @@ identities:    1
 
 A source belongs to the tenant of its route, fixed when it is created, and two tenants may each have one of the same name.
 A tenant's source maps only identifiers inside its tenant, refused `identity_source_forbidden` otherwise, and only that tenant's identities admit it.
-One CA certificate, one trust domain or one issuer is one source of a tenant at most, `conflict`.
+A CA certificate, a trust domain, and an issuer with its audience each belong to one source of one tenant, `administration` included: a second source holding one, in the same tenant or another, is refused `conflict`, naming the setting and nothing of the other source; two tenants may share an issuer with different audiences.
 An anchor whose name constraints name a URI subtree is refused, `invalid_argument`: the CLI, as every TLS client that implements no URI subtree, would refuse every listener serving a credential under it.
 Limit the CA to the organisation's domain with a DNS subtree, `nameConstraints=critical,permitted;DNS:acme.com`, and the identifiers it proves with the identities that admit it.
 A change that would leave no administrator proved by an `active` `x509` source is refused `admin_lockout`, and every change revokes the tokens of every identifier whose source or mapped identifier it changes.

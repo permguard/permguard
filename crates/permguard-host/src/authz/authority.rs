@@ -114,6 +114,10 @@ pub struct AuthorityTrust {
     sets: RwLock<Option<KeySets>>,
     /// The published Identity Sources held, ordered by (`revision`, `issued_at`).
     document: RwLock<Option<PublishedDocument>>,
+    /// The infrastructure's sources the platform record the Host holds names: what alone, beside
+    /// `anchor`, proves a peer server (The infrastructure's sources, SEC-054); none before a
+    /// record is held.
+    infrastructure: RwLock<Vec<permguard_core::platform::InfrastructureSource>>,
     /// The key sets and published documents refused since the last report, by reason.
     published_refused: Mutex<std::collections::BTreeMap<&'static str, u64>>,
     lists: HeldLists,
@@ -179,6 +183,7 @@ impl AuthorityTrust {
             max_staleness: DEFAULT_MAX_STALENESS,
             sets: RwLock::default(),
             document: RwLock::default(),
+            infrastructure: RwLock::default(),
             published_refused: Mutex::default(),
             lists: HeldLists::in_memory(),
             store: None,
@@ -249,6 +254,7 @@ impl AuthorityTrust {
             max_staleness: DEFAULT_MAX_STALENESS,
             sets: RwLock::default(),
             document: RwLock::default(),
+            infrastructure: RwLock::default(),
             published_refused: Mutex::default(),
             lists: HeldLists::kept_in(Arc::clone(&store)),
             store: Some(Arc::clone(&store)),
@@ -383,6 +389,25 @@ impl AuthorityTrust {
     /// The key sets held.
     pub fn key_sets(&self) -> Option<KeySets> {
         self.sets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Holds `infrastructure`, the sources the platform record the Host follows names.
+    pub fn hold_infrastructure(
+        &self,
+        infrastructure: &[permguard_core::platform::InfrastructureSource],
+    ) {
+        *self
+            .infrastructure
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = infrastructure.to_vec();
+    }
+
+    /// The infrastructure's sources the platform record held names: none before one is held.
+    pub fn infrastructure(&self) -> Vec<permguard_core::platform::InfrastructureSource> {
+        self.infrastructure
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

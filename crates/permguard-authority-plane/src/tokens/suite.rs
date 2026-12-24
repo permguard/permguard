@@ -108,13 +108,15 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
 }
 
 /// The `jti` replay cache (SEC-064): a JWT's `jti` is spent with the token it obtains, by its
-/// issuer, refused `Replayed` while unexpired with nothing written, whichever source admitted it,
+/// issuer, refused `Replayed` while unexpired with nothing written, whichever source admits it,
 /// read as spent by [`TokenStore::spending`], spent again once its end has passed; another
 /// issuer's `jti` of the same text is its own.
 fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
     let corp = "https://idp.acme.com";
-    let asserted = |issuer: &str, jti: &str, until: u64| TokenDraft {
+    let (ours, theirs) = ("administration/corp-idp", "application/corp-idp");
+    let asserted = |source: &str, issuer: &str, jti: &str, until: u64| TokenDraft {
         spent: Some(Spent {
+            source: source.to_owned(),
             issuer: issuer.to_owned(),
             jti: jti.to_owned(),
             until,
@@ -122,19 +124,22 @@ fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
         ..draft("lucia")
     };
     assert_eq!(
-        store.spending(corp, "j-1", NOW).expect("read"),
+        store.spending(ours, corp, "j-1", NOW).expect("read"),
         Spending::Unspent
     );
     store
-        .issue(asserted(corp, "j-1", NOW + 360), NOW)
+        .issue(asserted(ours, corp, "j-1", NOW + 360), NOW)
         .expect("spent with its token");
-    assert_eq!(
-        store.spending(corp, "j-1", NOW).expect("read"),
-        Spending::Spent
-    );
+    for source in [ours, theirs] {
+        assert_eq!(
+            store.spending(source, corp, "j-1", NOW).expect("read"),
+            Spending::Spent,
+            "{source}"
+        );
+    }
     let before = store.live_tokens(NOW).expect("read").len();
     assert!(matches!(
-        store.issue(asserted(corp, "j-1", NOW + 360), NOW + 10),
+        store.issue(asserted(theirs, corp, "j-1", NOW + 360), NOW + 10),
         Err(TokenError::Replayed)
     ));
     assert_eq!(
@@ -144,20 +149,25 @@ fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
     );
     store
         .issue(
-            asserted("https://idp.partner.example", "j-1", NOW + 360),
+            asserted(
+                "application/partner-idp",
+                "https://idp.partner.example",
+                "j-1",
+                NOW + 360,
+            ),
             NOW,
         )
         .expect("another issuer's jti is its own");
     assert_eq!(
-        store.spending(corp, "j-1", NOW + 360).expect("read"),
+        store.spending(ours, corp, "j-1", NOW + 360).expect("read"),
         Spending::Unspent,
         "past its end"
     );
     store
-        .issue(asserted(corp, "j-1", NOW + 720), NOW + 360)
+        .issue(asserted(ours, corp, "j-1", NOW + 720), NOW + 360)
         .expect("spent again past its end");
     assert!(matches!(
-        store.issue(asserted(corp, "j-1", NOW + 720), NOW + 361),
+        store.issue(asserted(ours, corp, "j-1", NOW + 720), NOW + 361),
         Err(TokenError::Replayed)
     ));
 }
@@ -179,7 +189,7 @@ fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
         "a live token of the tenant is revoked before it is forgotten"
     );
     store
-        .set_status(None, &of(&theirs), status::INVALID, "t", NOW)
+        .invalidate(None, &of(&theirs), "t", NOW)
         .expect("revoked");
     assert_eq!(
         store.remove_tenant(gone, NOW).expect("kept"),
@@ -331,8 +341,8 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
         .expect("the list reads")
         .expect("the list is held");
 
-    let set = |value: u8| store.set_status(None, &of("billing"), value, "t", NOW);
-    assert_eq!(set(status::INVALID).expect("set"), 1);
+    let invalidate = || store.invalidate(None, &of("billing"), "t", NOW);
+    assert_eq!(invalidate().expect("invalidated"), 1);
     let ended = revision(store);
     assert!(ended > before, "a status changed is a change");
     assert_eq!(held(store, &billing).status, status::INVALID);
@@ -345,16 +355,7 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
             > listed,
         "a status change is a change of its list"
     );
-    assert_eq!(
-        set(status::INVALID).expect("nothing"),
-        0,
-        "the status it holds"
-    );
-    assert_eq!(
-        set(status::VALID).expect("nothing"),
-        0,
-        "INVALID is terminal"
-    );
+    assert_eq!(invalidate().expect("nothing"), 0, "INVALID is terminal");
     assert_eq!(held(store, &billing).status, status::INVALID);
 
     // The other identity's token was never selected.
@@ -362,20 +363,10 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
     assert_eq!(entry(store, &payroll), status::VALID);
     assert_eq!(
         store
-            .set_status(None, &of("nobody"), status::INVALID, "t", NOW)
+            .invalidate(None, &of("nobody"), "t", NOW)
             .expect("nothing"),
         0
     );
-    // Valid and revoked are the only values written: a suspended identity's tokens are revoked.
-    for value in [2, 9] {
-        assert!(
-            matches!(
-                store.set_status(None, &of("payroll"), value, "t", NOW),
-                Err(TokenError::Invalid(ref said)) if said == &format!("{value} is not a token status")
-            ),
-            "{value}"
-        );
-    }
     assert_eq!(
         revision(store),
         ended,
@@ -390,14 +381,14 @@ fn an_expired_token_is_left<S: TokenStore + ?Sized>(store: &S) {
     let past = token.expires_at + CLOCK_SKEW;
     assert_eq!(
         store
-            .set_status(None, &of("billing"), status::INVALID, "t", past)
+            .invalidate(None, &of("billing"), "t", past)
             .expect("nothing"),
         0
     );
     assert_eq!(revision(store), before);
     assert_eq!(
         store
-            .set_status(None, &of("billing"), status::INVALID, "t", past - 1)
+            .invalidate(None, &of("billing"), "t", past - 1)
             .expect("set"),
         1
     );
@@ -451,7 +442,7 @@ fn an_operation_is_found<S: TokenStore + ?Sized>(store: &S, operate: Operate<'_>
     operate(&mut |applying| {
         assert_eq!(
             store
-                .set_status(Some(applying), &of("billing"), status::INVALID, "t", NOW)
+                .invalidate(Some(applying), &of("billing"), "t", NOW)
                 .expect("set in the operation"),
             1
         );
@@ -473,7 +464,7 @@ fn an_operation_is_found<S: TokenStore + ?Sized>(store: &S, operate: Operate<'_>
     operate(&mut |applying| {
         assert_eq!(
             store
-                .set_status(Some(applying), &of("nobody"), status::INVALID, "t", NOW)
+                .invalidate(Some(applying), &of("nobody"), "t", NOW)
                 .expect("nothing"),
             0
         );

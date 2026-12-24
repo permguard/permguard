@@ -58,6 +58,11 @@ pub const SETTING_INFRASTRUCTURE_SOURCES: &str = "platformPlane.infrastructure.s
 /// registers.
 pub const DEVELOPMENT_SOURCE: &str = "local";
 
+/// The built-in `x509` Identity Source of `administration` made from `platform.anchor`: the trust
+/// root's, when its CA is not among `infrastructure.sources`, admitted only by the trust root's
+/// exact identities (`req1-iam-community.md` The infrastructure's sources, The trust root).
+pub const ANCHOR: &str = "anchor";
+
 /// The infrastructure's sources under `autogenerate`: the development CA's, `[{ name: local, kind:
 /// x509 }]`.
 pub fn development_infrastructure() -> Vec<InfrastructureSource> {

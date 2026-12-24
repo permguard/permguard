@@ -63,7 +63,7 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
         anchor: Arc<PlatformAnchor>,
         record: Option<&PlatformRecord>,
         now: u64,
-    ) -> Result<PublishedDocument, String> {
+    ) -> Result<(PublishedDocument, PlatformRecord), String> {
         let record = match record {
             Some(record) => record.clone(),
             None => tokio::runtime::Builder::new_current_thread()
@@ -77,10 +77,11 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
                 ))?,
         };
         let authority = record.authority();
-        permguard_client::authority_refresh::published(
+        let document = permguard_client::authority_refresh::published(
             &authority.url,
             Arc::new(UnderAnchor::new(anchor, authority.identifier.clone())),
             now,
-        )
+        )?;
+        Ok((document, record))
     }
 }

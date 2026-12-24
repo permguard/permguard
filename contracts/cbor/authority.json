@@ -57,14 +57,14 @@
         { "label": 11, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, assertion.spend: seconds UTC" },
         { "label": 12, "name": "status", "type": "uint", "occurs": "optional", "note": "token.status: 0 valid, 1 invalid" },
         { "label": 13, "name": "audience", "type": "text", "occurs": "optional", "note": "token.issue: its aud, the one destination it is for" },
-        { "label": 14, "name": "identity_source", "type": "text", "occurs": "optional", "note": "token.issue: the Identity Source that proved its credential, <tenant>/<name>" },
+        { "label": 14, "name": "identity_source", "type": "text", "occurs": "optional", "note": "token.issue: the Identity Source that proved its credential; assertion.spend: the Identity Source that admitted the JWT, whose bound of unexpired jtis it counts in; <tenant>/<name>" },
         { "label": 15, "name": "anchor", "type": "text", "occurs": "optional", "note": "token.issue: the SHA-256 of the anchor the credential chained to, hex, or the RFC 7638 thumbprint of the JWKS key that signed its JWT" },
         { "label": 16, "name": "certificate", "type": "text", "occurs": "optional", "note": "token.issue: the x5t#S256 of the certificate it was obtained with" },
         { "label": 17, "name": "key", "type": "text", "occurs": "optional", "note": "token.issue: the RFC 7638 thumbprint of the key it is bound to, or of its certificate's key, whichever confirmation it carries" },
         { "label": 18, "name": "serial", "type": "text", "occurs": "optional", "note": "token.issue: the serial number of the certificate it was obtained with, hex: what a CRL of its Identity Source names" },
         { "label": 19, "name": "source_subject", "type": "map:subject", "occurs": "optional", "note": "token.issue: the subject its Identity Source vouched for, which the source's rules mapped to its sub" },
         { "label": 20, "name": "assertion", "type": "text", "occurs": "optional", "note": "assertion.spend: the jti of a JWT, spent with the token it obtained, its issuer in issuer, kept until expires_at" },
-        { "label": 21, "name": "issuer", "type": "text", "occurs": "optional", "note": "assertion.spend: the iss of the JWT whose jti it spends: a jti is spent once an issuer, whichever source admits it" }
+        { "label": 21, "name": "issuer", "type": "text", "occurs": "optional", "note": "assertion.spend: the iss of the JWT whose jti it spends: a jti is spent once an issuer, whichever source admits it, and counts in the bound of the source in identity_source" }
       ]
     }
   },

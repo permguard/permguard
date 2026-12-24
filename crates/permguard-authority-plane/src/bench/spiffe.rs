@@ -799,45 +799,6 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
     });
 }
 
-/// The platform record of a partition whose infrastructure is `sources`, as the Authority
-/// Plane's Host holds it.
-fn record_naming(
-    sources: &[(&str, permguard_core::platform::SourceKind)],
-) -> Arc<permguard_host::platform::HeldPlatform> {
-    use permguard_core::platform::{AuthorityPlane, InfrastructureSource, SharedPlane};
-    let planes = "permguard://acme.com/global/eu-west-1";
-    let shared = |path: &str| SharedPlane {
-        identifier: identifier(&format!("{planes}/{path}")),
-        peer: "https://peer.acme.internal:5445".to_owned(),
-        url: "https://shared.acme.com".to_owned(),
-        history: Vec::new(),
-    };
-    let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
-        identifier(&format!("{planes}/platform-plane")),
-    ));
-    platform.offer(
-        permguard_host::platform::document::sealed(
-            identifier(&format!("{planes}/platform-plane")),
-            sources
-                .iter()
-                .map(|(name, kind)| InfrastructureSource {
-                    name: (*name).to_owned(),
-                    kind: *kind,
-                })
-                .collect(),
-            AuthorityPlane {
-                identifier: identifier(AP),
-                url: "https://authority.example:8443".to_owned(),
-                issuer: "https://authority.example:8443".to_owned(),
-            },
-            shared("audit-plane"),
-            shared("inventory-plane"),
-        )
-        .expect("a record"),
-    );
-    platform
-}
-
 /// WP-16 security, finding 9; SEC-054 at `/token`: a Host or a Plane is proved only by a source
 /// the platform record in force names, whenever its identity was written, so a source the
 /// platform's configuration drops proves none of the infrastructure from the next token on.
@@ -851,8 +812,17 @@ fn a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names() {
     ));
     let asked = Bench::certified(&bench.ca, DP, Some(CP));
     bench
-        .issue(&asked)
-        .expect("no record held: no source of the record is judged");
+        .authority
+        .read_platform(Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+            identifier("permguard://acme.com/global/eu-west-1/platform-plane"),
+        )));
+    let unheld = bench.issue(&asked).expect_err("no record held yet");
+    assert!(
+        matches!(&unheld, TokenRefusal::Unavailable(reason)
+            if reason == "the Authority Plane holds no platform record yet: only `anchor` proves \
+                          the trust root, and no source another Host or Plane"),
+        "{unheld:?}"
+    );
     bench
         .authority
         .read_platform(record_naming(&[("acme-ca", X509), ("acme-spire", Spiffe)]));
@@ -866,6 +836,115 @@ fn a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names() {
         matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
         "acme-ca dropped from infrastructure.sources"
     );
+}
+
+/// WP-20 security review 1; SEC-046, SEC-054; `req1-iam-community.md` One CA, one source: a tenant
+/// never registers the trust domain the infrastructure's SVIDs come from, refused `conflict`
+/// naming the setting and nothing of `administration`'s source. A tenant's source of it that the
+/// state holds anyway neither takes a Host's SVID nor refuses it: `administration`'s source alone
+/// speaks for an identifier outside every tenant. And an SVID two sources map to two Permguard
+/// IDs, `client_id` its SPIFFE ID naming neither, is refused, never given to one of them.
+#[test]
+fn a_tenant_s_source_never_takes_nor_blocks_the_infrastructure_s_svids() {
+    let bench = bench("spiffe-tenant-taken");
+    let spire_ca = Ca::new("acme SPIRE", None);
+    bench.trust(&spire(&[&spire_ca], 42, 0));
+    bench.seed(payments_entry());
+    let workloads = format!("{AP}/tenants/application/workload/");
+    let tenant_rules = serde_json::json!([
+        {
+            "spiffe": "spiffe://acme.com/ns/payments/sa/{name}",
+            "permguard": format!("{workloads}{{name}}"),
+        },
+        {
+            "spiffe": "spiffe://acme.com/ns/shop/sa/{name}",
+            "permguard": format!("{workloads}{{name}}"),
+        },
+    ]);
+    let tenant_settings = serde_json::json!({
+        "trust_domain": "acme.com",
+        "anchor": { "pem": spire_ca.pem() },
+        "map": tenant_rules,
+    });
+    let refused = bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "application",
+            write(source_body(
+                "their-spire",
+                "spiffe",
+                tenant_settings.clone(),
+            )),
+        )
+        .expect_err("the infrastructure's trust domain");
+    let Refusal::Api(error) = refused else {
+        panic!("a conflict, not {refused:?}");
+    };
+    assert_eq!(error.code(), codes::common::CONFLICT);
+    assert_eq!(
+        error.message(),
+        "`their-spire`: another source already holds its `trust_domain`: a CA certificate, a trust \
+         domain and an issuer with its audience each belong to one source of one tenant"
+    );
+
+    // Held anyway, and admitted by the tenant's workloads.
+    let theirs = IdentitySource {
+        tenant: Tenant::Application,
+        name: "their-spire".to_owned(),
+        kind: crate::identity_sources::SPIFFE.to_owned(),
+        state: SourceState::Active,
+        settings: settings(tenant_settings),
+        material: None,
+    };
+    bench.trust(&theirs);
+    let mut taking = identity_admitting(
+        &workloads,
+        "unused",
+        &[(
+            PAYMENTS_CP,
+            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+        )],
+    );
+    taking.sources = vec![theirs.reference()];
+    bench.seed(taking);
+    let token = bench
+        .issue(&svid(
+            &spire_ca,
+            "spiffe://acme.com/ns/payments/sa/payments-dp-01",
+            PAYMENTS_CP,
+        ))
+        .expect("the Host's own identity");
+    assert_eq!(token["sub"], PAYMENTS);
+    assert_eq!(token["permguard_identity_source"]["name"], "acme-spire");
+    assert_eq!(
+        bench
+            .issue(&svid(
+                &spire_ca,
+                "spiffe://acme.com/ns/shop/sa/cart",
+                PAYMENTS_CP
+            ))
+            .expect("the tenant's workload, which one source maps")["sub"],
+        format!("{workloads}cart")
+    );
+
+    // `administration`'s source maps the same SVID into its own tenant: two Permguard IDs.
+    let mut both = spire(&[&spire_ca], 42, 0);
+    let mut map = rules();
+    map.as_array_mut().expect("rules").push(serde_json::json!({
+        "spiffe": "spiffe://acme.com/ns/shop/sa/{name}",
+        "permguard": format!("{AP}/tenants/administration/workload/{{name}}"),
+    }));
+    both.settings.insert("map".to_owned(), map);
+    bench.trust(&both);
+    assert!(matches!(
+        bench.issue(&svid(
+            &spire_ca,
+            "spiffe://acme.com/ns/shop/sa/cart",
+            PAYMENTS_CP
+        )),
+        Err(TokenRefusal::InvalidClient)
+    ));
 }
 
 /// WP-16 security, finding 8; SEC-050 at `/token`: an SVID never proves the trust root, the

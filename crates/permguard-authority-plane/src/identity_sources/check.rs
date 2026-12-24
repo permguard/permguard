@@ -11,20 +11,16 @@
 //! | Kinds                         | [`check`]: a kind the Authority Plane serves, its settings checked by it               |
 //! | Rules                         | [`check`]: 1 to 64, each of a form its kind maps, every Permguard ID in the namespace  |
 //! | What a tenant's source proves | [`check`]: its rules inside its tenant's identifiers (`identity_source_forbidden`)     |
-//! | One CA, one source            | [`one_per_tenant`]: an anchor, a trust domain and an issuer each one source of a tenant at most |
+//! | One CA, one source            | [`one_source_each`]: a CA certificate, a trust domain and an issuer with its audience each one source of one tenant |
 //! | Subject                       | [`mapped`], [`subject_mapped`]: exactly one subject mapped by exactly one rule; without rules, the one SAN URI |
 
 use std::sync::Arc;
 
 use permguard_authority_contract::published::{MapRule, RuleForm};
 use permguard_core::identifier::{Identifier, Tenant};
-use permguard_host::x509;
 
-use super::settings::{self, OidcSettings, SpiffeSettings, X509Settings};
-use super::{
-    ANCHOR, IdentitySource, IdentitySourceKind, MAP, OIDC, SPIFFE, SourceState, Subject, Verified,
-    X509,
-};
+use super::settings::{self, SpiffeSettings};
+use super::{ANCHOR, IdentitySource, IdentitySourceKind, MAP, SPIFFE, SourceState, Subject, X509};
 use crate::key::Key;
 
 /// Why a source cannot be written.
@@ -34,7 +30,8 @@ pub enum Invalid {
     Argument(String),
     /// A tenant's source reaching outside its tenant: `identity_source_forbidden`.
     Forbidden(String),
-    /// Another source of its tenant holds the same anchor or trust domain: `conflict`.
+    /// Another source, of any tenant, holds the same CA certificate, trust domain, or issuer with
+    /// its audience: `conflict`.
     Taken(String),
 }
 
@@ -146,73 +143,62 @@ fn maps_inside(rule: &MapRule, own: &Identifier, tenant: Tenant) -> bool {
             .is_ok_and(|identifier| Key::Identifier(identifier).within_tenant(own, tenant))
 }
 
-/// The terms a source is found by: its kind, and what one source of a tenant holds alone, each
-/// anchor's fingerprint, its trust domain and its issuer.
-pub fn terms(source: &IdentitySource) -> Vec<String> {
-    let mut terms = vec![format!("kind:{}", source.kind)];
-    if source.kind == OIDC
-        && let Ok(settings) = settings::read::<OidcSettings>(&source.settings)
-    {
-        terms.push(format!("issuer:{}", settings.issuer));
-    }
-    let anchor = match source.kind.as_str() {
-        X509 => settings::read::<X509Settings>(&source.settings)
-            .ok()
-            .map(|settings| settings.anchor),
-        SPIFFE => settings::read::<SpiffeSettings>(&source.settings)
-            .ok()
-            .and_then(|settings| {
-                terms.push(format!("trust_domain:{}", settings.trust_domain));
-                settings.anchor
-            }),
-        _ => None,
+/// Checks that each of `written`, among `after`, the sources of every tenant once a change
+/// applies, is the one source that holds each of its terms, its kind's
+/// ([`IdentitySourceKind::terms`]): a CA certificate, a trust domain, an issuer with its audience
+/// (One CA, one source). Another tenant's source is never named, nor what it holds.
+pub fn one_source_each(
+    written: &[IdentitySource],
+    after: &[IdentitySource],
+    kinds: &[Arc<dyn IdentitySourceKind>],
+) -> Result<(), Invalid> {
+    let terms = |source: &IdentitySource| -> Vec<String> {
+        kinds
+            .iter()
+            .find(|kind| kind.kind() == source.kind)
+            .map(|kind| kind.terms(source))
+            .unwrap_or_default()
     };
-    if let Some(anchor) = anchor {
-        for der in anchor.der().unwrap_or_default() {
-            terms.push(format!("anchor:{}", x509::sha256_hex(&der)));
-        }
-    }
-    terms
-}
-
-/// Checks that each of `written`, among `after`, the sources once a change applies, is the one
-/// source of its tenant that holds each of its anchors, its trust domain and its issuer: two would
-/// claim the same certificates or JWTs (One CA, one source).
-pub fn one_per_tenant(written: &[IdentitySource], after: &[IdentitySource]) -> Result<(), Invalid> {
     for source in written
         .iter()
         .filter(|source| source.state != SourceState::Retired)
     {
-        let held: Vec<String> = terms(source)
-            .into_iter()
-            .filter(|term| !term.starts_with("kind:"))
-            .collect();
-        let other = after.iter().find(|other| {
-            other.tenant == source.tenant
-                && other.name != source.name
-                && other.state != SourceState::Retired
-                && terms(other).iter().any(|term| held.contains(term))
-        });
-        if let Some(other) = other {
+        let held = terms(source);
+        for other in after.iter().filter(|other| {
+            other.reference() != source.reference() && other.state != SourceState::Retired
+        }) {
+            let Some(term) = terms(other).into_iter().find(|term| held.contains(term)) else {
+                continue;
+            };
+            let setting = match term.split_once(':').map(|(setting, _)| setting) {
+                Some("issuer") => "`issuer` with its `audience`",
+                Some("trust_domain") => "`trust_domain`",
+                _ => "`anchor`",
+            };
+            let holder = if other.tenant == source.tenant {
+                format!("the source `{}` of its tenant", other.name)
+            } else {
+                "another source".to_owned()
+            };
             return Err(Invalid::Taken(format!(
-                "`{}` holds a CA certificate, a trust domain or an issuer the source `{}` of its \
-                 tenant holds: one CA, one trust domain or one issuer is one source of a tenant",
-                source.name, other.name
+                "`{}`: {holder} already holds its {setting}: a CA certificate, a trust domain \
+                 and an issuer with its audience each belong to one source of one tenant",
+                source.name
             )));
         }
     }
     Ok(())
 }
 
-/// What `verified`, a credential verified against `source`, proves: the subject its rules map, by
-/// exactly one rule, and the Permguard ID it maps to; without rules, the credential's one SAN URI
-/// is the Permguard ID. An `oidc` source's claim is mapped by its `subject` rules.
+/// What `subjects`, those a credential verified against `source` proves, or the one a token was
+/// issued for, map to by its rules: the subject mapped, by exactly one rule, and its Permguard ID;
+/// without rules, the one SAN URI among them is the Permguard ID. An `oidc` source's claim is
+/// mapped by its `subject` rules.
 pub fn mapped(
     source: &IdentitySource,
-    verified: &Verified,
+    subjects: &[Subject],
 ) -> Result<(Subject, Identifier), String> {
-    let subjects: Vec<(RuleForm, &str)> = verified
-        .subjects
+    let subjects: Vec<(RuleForm, &str)> = subjects
         .iter()
         .map(|subject| (subject.form, subject.value.as_str()))
         .collect();
@@ -418,18 +404,14 @@ mod tests {
     /// one SAN URI as the Permguard ID.
     #[test]
     fn exactly_one_subject_is_mapped() {
-        let verified = |subjects: &[(RuleForm, &str)]| Verified {
-            method: crate::identity_sources::kinds::TLS_CLIENT_AUTH,
-            subjects: subjects
+        let verified = |subjects: &[(RuleForm, &str)]| -> Vec<Subject> {
+            subjects
                 .iter()
                 .map(|(form, value)| Subject {
                     form: *form,
                     value: (*value).to_owned(),
                 })
-                .collect(),
-            certificate: None,
-            not_after: None,
-            asserted: None,
+                .collect()
         };
         let pki = corp_pki(
             Tenant::Administration,
@@ -489,5 +471,123 @@ mod tests {
             mapped(&plain, &verified(&[(RuleForm::Dns, "dp.acme.com")])).is_err(),
             "no SAN URI and no rule"
         );
+    }
+
+    /// WP-20 security review 1; the owner's decision of 2026-12-24, `req1-iam-community.md` One
+    /// CA, one source: a CA certificate, compared by its DER, a trust domain, and an issuer with
+    /// its audience belong to one source of one tenant, `administration` included. A second is
+    /// refused `conflict`, naming the setting and, of another tenant, neither its name nor its
+    /// source; two tenants still hold one issuer for two audiences, and a retired source holds
+    /// nothing.
+    #[test]
+    fn a_ca_a_trust_domain_and_an_issuer_with_its_audience_belong_to_one_source() {
+        let kinds = crate::identity_sources::kinds::community();
+        let ca = Ca::new("corp root", None);
+        let rewrapped = ca.pem().replace('\n', "\r\n");
+        let pki = |tenant: Tenant, name: &str, pem: &str| {
+            source(
+                tenant,
+                name,
+                X509,
+                serde_json::json!({ "anchor": { "pem": pem } }),
+            )
+        };
+        let spire = |tenant: Tenant, name: &str| {
+            source(
+                tenant,
+                name,
+                SPIFFE,
+                serde_json::json!({
+                    "trust_domain": "acme.com",
+                    "bundle": { "url": "https://spire.acme.com:8443" },
+                    "map": [{ "spiffe": "spiffe://acme.com/{name}", "permguard": format!("{AP}/tenants/application/workload/{{name}}") }],
+                }),
+            )
+        };
+        let idp = |tenant: Tenant, name: &str, audience: &str| {
+            source(
+                tenant,
+                name,
+                crate::identity_sources::OIDC,
+                serde_json::json!({
+                    "issuer": "https://idp.acme.com",
+                    "audience": audience,
+                    "algorithms": ["ES256"],
+                    "map": [{ "subject": "{name}", "permguard": format!("{AP}/tenants/application/workload/{{name}}") }],
+                }),
+            )
+        };
+        let taken = |written: IdentitySource, held: IdentitySource| match one_source_each(
+            std::slice::from_ref(&written),
+            &[held, written.clone()],
+            &kinds,
+        ) {
+            Err(Invalid::Taken(why)) => why,
+            other => panic!("`{}`: conflict, not {other:?}", written.name),
+        };
+        assert_eq!(
+            taken(
+                pki(Tenant::Application, "corp-ca", &rewrapped),
+                pki(Tenant::Administration, "corp-pki", &ca.pem()),
+            ),
+            "`corp-ca`: another source already holds its `anchor`: a CA certificate, a trust \
+             domain and an issuer with its audience each belong to one source of one tenant"
+        );
+        assert_eq!(
+            taken(
+                spire(Tenant::Application, "their-spire"),
+                spire(Tenant::Administration, "acme-spire"),
+            ),
+            "`their-spire`: another source already holds its `trust_domain`: a CA certificate, a \
+             trust domain and an issuer with its audience each belong to one source of one tenant"
+        );
+        let why = taken(
+            idp(Tenant::Application, "copied-idp", "https://ap.acme.com"),
+            idp(Tenant::Administration, "corp-idp", "https://ap.acme.com"),
+        );
+        assert!(
+            why.starts_with(
+                "`copied-idp`: another source already holds its `issuer` with its `audience`"
+            ),
+            "{why}"
+        );
+        assert!(
+            !why.contains("corp-idp")
+                && !why.contains("administration")
+                && !why.contains("idp.acme.com"),
+            "nothing of the other tenant's source: {why}"
+        );
+        assert!(
+            taken(
+                pki(Tenant::Application, "corp-ca", &ca.pem()),
+                pki(Tenant::Application, "corp-pki", &ca.pem()),
+            )
+            .starts_with(
+                "`corp-ca`: the source `corp-pki` of its tenant already holds its `anchor`"
+            )
+        );
+        let theirs = idp(
+            Tenant::Application,
+            "partner-idp",
+            "https://partner.example",
+        );
+        one_source_each(
+            std::slice::from_ref(&theirs),
+            &[
+                idp(Tenant::Administration, "corp-idp", "https://ap.acme.com"),
+                theirs.clone(),
+            ],
+            &kinds,
+        )
+        .expect("one issuer, two audiences");
+        let mut retired = pki(Tenant::Administration, "corp-pki", &ca.pem());
+        retired.state = SourceState::Retired;
+        let mine = pki(Tenant::Application, "corp-ca", &ca.pem());
+        one_source_each(
+            std::slice::from_ref(&mine),
+            &[retired, mine.clone()],
+            &kinds,
+        )
+        .expect("a retired source holds nothing");
     }
 }

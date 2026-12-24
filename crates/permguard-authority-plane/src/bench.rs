@@ -353,7 +353,7 @@ fn bench_at(
             ))
         })
     });
-    let bench = open_bench(
+    let mut bench = open_bench(
         root,
         profile,
         authorization,
@@ -364,7 +364,65 @@ fn bench_at(
         backend,
     );
     bench.trust(&x509_source(Tenant::Administration, "acme-ca", &bench.ca));
+    bench.authority.read_platform(record_naming(INFRASTRUCTURE));
     bench
+}
+
+/// The infrastructure's sources of the record a bench's Host holds: the sources of
+/// `administration` its tests prove Hosts and Planes by.
+pub(crate) const INFRASTRUCTURE: &[(&str, permguard_core::platform::SourceKind)] = {
+    use permguard_core::platform::SourceKind::{Spiffe, X509};
+    &[
+        ("acme-ca", X509),
+        ("acme-pki", X509),
+        ("acme-spire", Spiffe),
+        ("corp-pki", X509),
+        ("corporate-ca", X509),
+        ("legacy", X509),
+        ("partner-spire", Spiffe),
+        ("payments-ca", X509),
+        ("root", X509),
+        ("wrapped-ca", X509),
+    ]
+};
+
+/// The platform record of a partition whose infrastructure is `sources`, as the Authority
+/// Plane's Host holds it.
+pub(crate) fn record_naming(
+    sources: &[(&str, permguard_core::platform::SourceKind)],
+) -> Arc<permguard_host::platform::HeldPlatform> {
+    use permguard_core::platform::{AuthorityPlane, InfrastructureSource, SharedPlane};
+    let planes = "permguard://acme.com/global/eu-west-1";
+    let shared = |path: &str| SharedPlane {
+        identifier: identifier(&format!("{planes}/{path}")),
+        peer: "https://peer.acme.internal:5445".to_owned(),
+        url: "https://shared.acme.com".to_owned(),
+        history: Vec::new(),
+    };
+    let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+        identifier(&format!("{planes}/platform-plane")),
+    ));
+    platform.offer(
+        permguard_host::platform::document::sealed(
+            identifier(&format!("{planes}/platform-plane")),
+            sources
+                .iter()
+                .map(|(name, kind)| InfrastructureSource {
+                    name: (*name).to_owned(),
+                    kind: *kind,
+                })
+                .collect(),
+            AuthorityPlane {
+                identifier: identifier(AP),
+                url: "https://authority.example:8443".to_owned(),
+                issuer: "https://authority.example:8443".to_owned(),
+            },
+            shared("audit-plane"),
+            shared("inventory-plane"),
+        )
+        .expect("a record"),
+    );
+    platform
 }
 
 /// The extension points a bench composes: Community's, or another composition's.
@@ -1464,9 +1522,15 @@ fn the_trust_root_s_source_holds_platform_anchor_alone() {
         .authority
         .create_identity_source(&operator(), "administration", anchor(bench.ca.pem()))
         .expect_err("the CA of platform.anchor, which acme-ca holds already");
-    assert!(
-        format!("{held:?}").contains("one CA, one trust domain or one issuer"),
-        "{held:?}"
+    let Refusal::Api(error) = held else {
+        panic!("a conflict, not {held:?}");
+    };
+    assert_eq!(error.code(), codes::common::CONFLICT);
+    assert_eq!(
+        error.message(),
+        "`anchor`: the source `acme-ca` of its tenant already holds its `anchor`: a CA \
+         certificate, a trust domain and an issuer with its audience each belong to one source of \
+         one tenant"
     );
 }
 
@@ -1890,7 +1954,7 @@ fn sec_046_an_element_outside_the_tenant_refuses_the_token() {
 }
 
 /// SEC-047: no token toward an Audit or Inventory Plane the platform record does not name; the
-/// Authority Plane holds none yet, so none at all.
+/// Authority Plane has followed none yet, so none at all.
 #[test]
 fn sec_047_no_token_toward_a_shared_plane_without_the_platform_record() {
     let bench = bench("sec-047");
@@ -1919,8 +1983,13 @@ fn sec_047_no_token_toward_a_shared_plane_without_the_platform_record() {
 fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
     use permguard_core::platform::{AuthorityPlane, PlatformRecord, Predecessor, SharedPlane};
 
-    let bench = bench("sec-047-succession");
+    let mut bench = bench("sec-047-succession");
     let planes = "permguard://acme.com/global/eu-west-1";
+    // The record the Host holds is the one the Authority Plane follows.
+    let held = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+        identifier(&format!("{planes}/platform-plane")),
+    ));
+    bench.authority.read_platform(Arc::clone(&held));
     let audit = format!("{planes}/audit-plane");
     let successor = format!("{planes}/audit-plane/2027");
     let shipping: &[&str] = &["audit-member@plane/audit/*"];
@@ -1941,7 +2010,15 @@ fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
         };
         permguard_host::platform::document::sealed(
             id(&format!("{planes}/platform-plane")),
-            permguard_core::platform::development_infrastructure(),
+            INFRASTRUCTURE
+                .iter()
+                .map(
+                    |(name, kind)| permguard_core::platform::InfrastructureSource {
+                        name: (*name).to_owned(),
+                        kind: *kind,
+                    },
+                )
+                .collect(),
             AuthorityPlane {
                 identifier: id(AP),
                 url: "https://authority.example:8443".to_owned(),
@@ -1961,6 +2038,7 @@ fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
     };
 
     let first = record(&audit, &[]);
+    held.offer(first.clone());
     bench
         .authority
         .follow_platform(&first, true)
@@ -1969,6 +2047,7 @@ fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
     assert_eq!(successions().len(), 2, "its Audit and its Inventory Plane");
 
     let second = record(&successor, &[&audit]);
+    held.offer(second.clone());
     bench
         .authority
         .follow_platform(&second, true)
@@ -2829,6 +2908,17 @@ impl crate::identity_sources::IdentitySourceKind for Federated {
         crate::identity_sources::ClientId::Verified
     }
 
+    /// Its credentials chain to the provider's CA, which no source holds: its tokens record no
+    /// root.
+    fn roots(&self, _source: &IdentitySource) -> Option<std::collections::BTreeSet<String>> {
+        None
+    }
+
+    /// Its sources hold nothing a credential is found by: each is its rules alone.
+    fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+        Vec::new()
+    }
+
     fn check(&self, settings: &Settings) -> Result<(), String> {
         if settings.keys().all(|member| member == "map") {
             Ok(())
@@ -3044,6 +3134,57 @@ fn arch_012_a_kind_of_source_composes_beside_community_s() {
             .issue(&Bench::certified(&bench.ca, MARIO, Some(CP)))
             .expect("a certificate")["permguard_identity_source"],
         serde_json::json!({"name": "acme-ca", "tenant": "administration", "method": "tls_client_auth"})
+    );
+    // Its token stands past a start, which completes the revocations as every start does, and
+    // past a change of another source, which revokes what the change ends: its kind holds no
+    // root, so none of its tokens is judged by one (WP-20 fresh eyes N1).
+    let jti = crate::tokens::parse_id(token["jti"].as_str().expect("a jti")).expect("a uuid");
+    let status_of = |bench: &Bench| {
+        bench
+            .tokens
+            .token(&jti)
+            .expect("read")
+            .expect("held")
+            .status
+    };
+    let bench = bench.reopen(
+        Authorization::permissive(),
+        Extensions {
+            kinds: vec![Arc::new(Federated {
+                anchor: provider.der(),
+            })],
+            ..Extensions::community()
+        },
+    );
+    assert_eq!(
+        crate::completion::complete_revocations(
+            &*bench.tokens,
+            &**bench.authority.identity_sources(),
+            &**bench.authority.revocations(),
+            bench.authority.kinds(),
+            now(),
+        )
+        .expect("completed"),
+        0,
+        "a start revokes none of its tokens"
+    );
+    assert_eq!(status_of(&bench), status::VALID);
+    bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "application",
+            write(source_body(
+                "partner-ca",
+                "x509",
+                serde_json::json!({ "anchor": { "pem": Ca::new("partner CA", None).pem() } }),
+            )),
+        )
+        .expect("another source");
+    assert_eq!(
+        status_of(&bench),
+        status::VALID,
+        "another source's change revokes none of its tokens"
     );
 }
 

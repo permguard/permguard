@@ -936,6 +936,7 @@ fn a_start_completes_the_tokens_a_revocation_left() {
             &*bench.tokens,
             &**bench.authority.identity_sources(),
             &**bench.authority.revocations(),
+            bench.authority.kinds(),
             now(),
         )
         .expect("completed")

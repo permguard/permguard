@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use super::{Authority, ChangeError, Refusal, unavailable};
 use crate::identities::{self, actions};
 use crate::identity_sources::SourceState;
-use crate::tokens::{self, status};
+use crate::tokens;
 
 /// The operation that deletes a tenant's identities.
 const DELETE: &str = "authority.tenant.delete";
@@ -153,7 +153,6 @@ impl Authority {
                 let rest = self.revoke(
                     None,
                     &|token| tokens::tenant_of(&token.subject) == tenant,
-                    status::INVALID,
                     by,
                     now,
                 )?;

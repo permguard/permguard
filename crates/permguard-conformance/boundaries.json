@@ -1481,20 +1481,20 @@
       "fuzz": "text_tokens"
     },
     {
-      "crate": "permguard-authority-plane",
-      "source": "crates/permguard-authority-plane/src/identity_sources.rs",
+      "crate": "permguard-authority-contract",
+      "source": "crates/permguard-authority-contract/src/published.rs",
       "item": "SourceState::parse",
-      "entry": "permguard_authority_plane::identity_sources::SourceState::parse",
+      "entry": "permguard_authority_contract::published::SourceState::parse",
       "max_input_bytes": 8388608,
       "limit": "no length check at the decoder: a source's `state` in a body `apply` reads, under the API's body limits; matched against three words",
       "enforced_at_decoder": false,
       "fuzz": "text_tokens"
     },
     {
-      "crate": "permguard-core",
-      "source": "crates/permguard-core/src/platform/record.rs",
+      "crate": "permguard-authority-contract",
+      "source": "crates/permguard-authority-contract/src/published.rs",
       "item": "SourceKind::parse",
-      "entry": "permguard_core::platform::SourceKind::parse",
+      "entry": "permguard_authority_contract::published::SourceKind::parse",
       "max_input_bytes": 65536,
       "limit": "no length check at the decoder: an infrastructure source's `kind` in the Platform Plane's configuration, or in the platform document a Host reads, under its `MAX_DOCUMENT_BYTES` (64 KiB); matched against two words",
       "enforced_at_decoder": false,

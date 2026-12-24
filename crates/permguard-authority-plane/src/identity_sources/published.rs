@@ -28,8 +28,8 @@ use permguard_host::x509;
 
 use super::check::rules;
 use super::settings::{self, Material, SpiffeSettings, X509Settings, crl_pem, pem_of};
-use super::{IdentitySource, SPIFFE, SourceState, X509};
-use crate::identities::{Identity, IdentityState};
+use super::{IdentitySource, SPIFFE, X509};
+use crate::identities::Identity;
 
 /// `source` as it is published, with those of `identities` that cover a Host or a Plane and
 /// admit it, whatever their state, so a suspended identity stays the longest match for what it
@@ -56,10 +56,7 @@ pub fn published(
         .map(|identity| PublishedIdentity {
             identifier: identity.identifier.to_string(),
             subject: identity.subject.clone(),
-            state: match identity.state {
-                IdentityState::Active => contract::IdentityState::Active,
-                IdentityState::Suspended => contract::IdentityState::Suspended,
-            },
+            state: identity.state,
         })
         .collect();
     if admitting.is_empty() {
@@ -123,11 +120,7 @@ pub fn published(
         tenant: source.tenant.to_string(),
         name: source.name.clone(),
         kind,
-        state: match source.state {
-            SourceState::Active => contract::SourceState::Active,
-            SourceState::Disabled => contract::SourceState::Disabled,
-            SourceState::Retired => contract::SourceState::Retired,
-        },
+        state: source.state,
         anchors,
         crls,
         trust_domain,
@@ -151,6 +144,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::identities::IdentityState;
+    use crate::identity_sources::SourceState;
     use crate::key::Key;
     use permguard_core::identifier::Tenant;
     use permguard_host::x509::testing::Ca;

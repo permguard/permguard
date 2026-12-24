@@ -97,9 +97,10 @@ pub trait SvidClient: permguard_host::first_contact::SvidKeys {
     /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
     fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String>;
 
-    /// The Authority Plane's published Identity Sources, verified at `now`: from the Authority
-    /// Plane `record` names, or, with no record held, the one the Platform Plane at `url`, proved
-    /// as `platform`, names; each server proved under `anchor`, `platform.anchor`.
+    /// The Authority Plane's published Identity Sources, verified at `now`, and the platform
+    /// record they were read by: from the Authority Plane `record` names, or, with no record held,
+    /// the one the record the Platform Plane at `url`, proved as `platform`, answers names; each
+    /// server proved under `anchor`, `platform.anchor`.
     fn published(
         &self,
         url: &str,
@@ -107,7 +108,13 @@ pub trait SvidClient: permguard_host::first_contact::SvidKeys {
         anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
         record: Option<&permguard_core::platform::PlatformRecord>,
         now: u64,
-    ) -> Result<permguard_host::authz::published::PublishedDocument, String>;
+    ) -> Result<
+        (
+            permguard_host::authz::published::PublishedDocument,
+            permguard_core::platform::PlatformRecord,
+        ),
+        String,
+    >;
 }
 
 /// Where the standing of what was fetched is reported.
@@ -3294,6 +3301,14 @@ impl Composition {
                 engine.name_audit_plane(record.audit().identifier.to_string());
             }));
         }
+        // A peer server is proved only by the infrastructure's sources the record held names
+        // (`req1-iam-community.md` The infrastructure's sources, SEC-054).
+        if let Some(platform) = &platform {
+            let trust = Arc::clone(&trust);
+            platform.follow(Box::new(move |record| {
+                trust.hold_infrastructure(record.infrastructure());
+            }));
+        }
         if let Some(platform) = &platform {
             let trust = Arc::clone(&trust);
             platform.follow(Box::new(move |record| {
@@ -4943,7 +4958,15 @@ struct MappedIdentifiers<'a> {
     volume: Option<&'a permguard_host::storage::volume::Volume>,
     shared: Option<&'a permguard_host::backend::Shared>,
     now: u64,
-    read: std::sync::OnceLock<Result<permguard_host::authz::published::PublishedDocument, String>>,
+    read: std::sync::OnceLock<
+        Result<
+            (
+                permguard_host::authz::published::PublishedDocument,
+                permguard_core::platform::PlatformRecord,
+            ),
+            String,
+        >,
+    >,
 }
 
 impl MappedIdentifiers<'_> {
@@ -4995,7 +5018,8 @@ impl MappedIdentifiers<'_> {
                 )
             })?;
         permguard_host::authz::server::mapped_space(
-            document,
+            &document.0,
+            document.1.infrastructure(),
             &chain,
             space.kind,
             permguard_core::platform::SourceKind::Spiffe,
@@ -5044,7 +5068,8 @@ impl MappedIdentifiers<'_> {
                 )
             })?;
         permguard_host::authz::server::mapped_space(
-            document,
+            &document.0,
+            document.1.infrastructure(),
             chain,
             space.kind,
             permguard_core::platform::SourceKind::X509,
@@ -5073,8 +5098,17 @@ impl MappedIdentifiers<'_> {
         }
     }
 
-    /// The published Identity Sources in force: the ones the Host holds, else read now.
-    fn published(&self) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+    /// The published Identity Sources in force and the platform record that names the
+    /// infrastructure's sources among them: the ones the Host holds, else read now.
+    fn published(
+        &self,
+    ) -> Result<
+        (
+            permguard_host::authz::published::PublishedDocument,
+            permguard_core::platform::PlatformRecord,
+        ),
+        String,
+    > {
         let store: Arc<dyn permguard_host::authz::held::HeldStore> =
             match (self.volume, self.shared) {
                 (Some(volume), _) => Arc::new(
@@ -5086,10 +5120,10 @@ impl MappedIdentifiers<'_> {
             };
         let held = permguard_host::authz::AuthorityTrust::kept_in(store, None, self.now)
             .identity_sources(self.now);
-        if let Some(held) = held {
-            return Ok(held);
-        }
         let record = self.record()?;
+        if let (Some(held), Some(record)) = (held, &record) {
+            return Ok((held, record.clone()));
+        }
         let named = self
             .config
             .platform()
@@ -6168,7 +6202,13 @@ mod tests {
             _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
             _record: Option<&permguard_core::platform::PlatformRecord>,
             _now: u64,
-        ) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+        ) -> Result<
+            (
+                permguard_host::authz::published::PublishedDocument,
+                permguard_core::platform::PlatformRecord,
+            ),
+            String,
+        > {
             Err("the Identity Sources the Host holds are in force: nothing is read".to_owned())
         }
     }
@@ -6233,6 +6273,32 @@ mod tests {
                 .collect(),
             ..identity_source(name, planes)
         };
+        // The platform record the Host holds names both among the infrastructure's sources.
+        let development =
+            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
+        let held = permguard_host::platform::document::sealed(
+            development.platform().clone(),
+            vec![
+                permguard_core::platform::InfrastructureSource {
+                    name: "acme-ca".to_owned(),
+                    kind: SourceKind::X509,
+                },
+                permguard_core::platform::InfrastructureSource {
+                    name: "acme-spire".to_owned(),
+                    kind: SourceKind::Spiffe,
+                },
+            ],
+            development.authority().clone(),
+            development.audit().clone(),
+            development.inventory().clone(),
+        )
+        .expect("the record");
+        {
+            use permguard_host::platform::PlatformStore as _;
+            permguard_host::platform::VolumePlatform::new(volume.root())
+                .store(&held)
+                .expect("held");
+        }
         let id = "spiffe://acme.com/eu-west-1/control-plane/billing";
         let (svid, _) = spire.issue_server(id, &[]);
         let (_, space, config) = space_of("control", Some(id));

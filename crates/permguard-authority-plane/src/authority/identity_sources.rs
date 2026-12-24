@@ -12,7 +12,7 @@
 //! | Kinds                         | [`check::check`]: a kind this Authority Plane serves (`invalid_argument`)    |
 //! | Rules                         | [`check::check`]: each of its kind's forms, every Permguard ID in the namespace |
 //! | What a tenant's source proves | [`check::check`]: `identity_source_forbidden`                                |
-//! | One CA, one source            | [`check::one_per_tenant`]: `conflict`                                        |
+//! | One CA, one source            | [`check::one_source_each`]: `conflict`                                        |
 //! | States                        | `active`, `disabled`, `retired` for good; `DELETE` empties a retired source no identity admits, its name kept |
 //! | Never locked out              | [`administrators`] before and after: `admin_lockout`                         |
 //! | Revision                      | the tenant's, against `expected_revision`; the sources' rises too            |
@@ -20,7 +20,7 @@
 //! | Audit                         | a security mutation, the whole source before and after in its tenant's trail |
 //!
 //! [`check::check`]: crate::identity_sources::check::check
-//! [`check::one_per_tenant`]: crate::identity_sources::check::one_per_tenant
+//! [`check::one_source_each`]: crate::identity_sources::check::one_source_each
 //! [`administrators`]: crate::identities::check::administrators
 
 use std::collections::BTreeMap;
@@ -49,7 +49,7 @@ use crate::identity_sources::{
 };
 use crate::ports::IdentitySourcesChange;
 use crate::revocations::{Revocation, Revoked, Standing};
-use crate::tokens::{IssuedToken, status};
+use crate::tokens::IssuedToken;
 use permguard_host::spiffe;
 
 /// A source as the API carries it: its `name` and `kind`, its `state`, answered and read by
@@ -1134,8 +1134,8 @@ impl Authority {
 
     /// Judges `written`, the sources a change writes, against `held`, the sources as they stand:
     /// the tenant's revision the one expected; each source well formed, of a kind served, its
-    /// rules inside its tenant, the one source of its tenant holding its anchors and its trust
-    /// domain, an endpoint trusted by an SVID handed its first bundle; and, with `lockout`, an
+    /// rules inside its tenant, the one source of any tenant holding its CA certificates, its trust
+    /// domain or its issuer with its audience, an endpoint trusted by an SVID handed its first bundle; and, with `lockout`, an
     /// administrator still proved by an `active` source when one was. `lockout` is false only for
     /// the offline bootstrap, which is the way back.
     pub(super) fn judge_sources(
@@ -1190,7 +1190,7 @@ impl Authority {
             after.insert(source.reference().key(), source.clone());
         }
         let after: Vec<IdentitySource> = after.into_values().collect();
-        check::one_per_tenant(written, &after).map_err(invalid_source)?;
+        check::one_source_each(written, &after, &self.kinds).map_err(invalid_source)?;
         let held_by_tenant = after
             .iter()
             .filter(|source| source.tenant == tenant)
@@ -1317,11 +1317,10 @@ impl Authority {
         now: u64,
     ) -> Result<RevokedTokens, Failure<ChangeError>> {
         let revoked = self.revocations.all().map_err(state_failure)?;
-        let standing = Standing::of(after, &revoked);
+        let standing = Standing::of(after, &revoked, &self.kinds);
         self.revoke(
             None,
             &|token: &IssuedToken| standing.revokes(token),
-            status::INVALID,
             by,
             now,
         )
@@ -1336,7 +1335,7 @@ impl Authority {
     ) -> Result<Vec<Revoked>, Failure<ChangeError>> {
         let revoked = self.revocations.all().map_err(state_failure)?;
         let live = self.registry.live_tokens(now).map_err(token_failure)?;
-        Ok(Standing::of(after, &revoked).crl_denials(&live, now))
+        Ok(Standing::of(after, &revoked, &self.kinds).crl_denials(&live, now))
     }
 
     /// Writes the keys `denied`, inside the change `applying` names, before the sources it

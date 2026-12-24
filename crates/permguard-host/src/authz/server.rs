@@ -24,6 +24,7 @@ use permguard_authority_contract::published::{
     IdentityState, PublishedIdentity, PublishedIdentitySource, RuleForm, SourceKind, SourceState,
 };
 use permguard_core::identifier::{Identifier, Prefix};
+use permguard_core::platform::InfrastructureSource;
 use permguard_core::tls::ServerTrust;
 
 use super::published::PublishedDocument;
@@ -125,6 +126,7 @@ impl ServerTrust for UnderPublished {
     fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
         verify_peer(
             self.trust.identity_sources(now).as_ref(),
+            &self.trust.infrastructure(),
             chain,
             &self.expected,
             now,
@@ -136,13 +138,18 @@ impl ServerTrust for UnderPublished {
 /// Whether `chain`, a peer server's, proves `expected` at `now` under `document`, the published
 /// Identity Sources in force, as `/token` would admit it: refused with none, since no new peer
 /// connection is accepted under a document past its `expires_at`; then the identity that applies
-/// to `expected`, the longest that covers it, `active`, and the sources it admits, never a shorter
-/// identity's in their place; proved when one of them, `active`, proves the chain: it chains to
-/// one of the source's anchors, its CRLs when the document carries them, and its SAN URI is
-/// `expected`, or a SAN URI, a DNS name or a SPIFFE ID the source's rules map to it, and, for an
-/// exact identity, the subject it names.
+/// to `expected`, the longest that covers it, `active`, and the sources it admits that are the
+/// infrastructure's, never a shorter identity's in their place; proved when one of them,
+/// `active`, proves the chain: it chains to one of the source's anchors, its CRLs when the
+/// document carries them, and its SAN URI is `expected`, or a SAN URI, a DNS name or a SPIFFE ID
+/// the source's rules map to it, and, for an exact identity, the subject it names.
+///
+/// The infrastructure's sources are those `infrastructure`, the platform record the Host holds,
+/// names, and `anchor`, the trust root's: none but `anchor` before a record is held (The
+/// infrastructure's sources, SEC-054).
 pub fn verify_peer(
     document: Option<&PublishedDocument>,
+    infrastructure: &[InfrastructureSource],
     chain: &[Vec<u8>],
     expected: &Identifier,
     now: u64,
@@ -155,6 +162,16 @@ pub fn verify_peer(
         })?;
     let (identity, admitted) = admitting(&document.claims.identity_sources, expected)
         .ok_or_else(|| format!("no identity the Authority Plane publishes covers `{expected}`"))?;
+    let admitted: Vec<&PublishedIdentitySource> = admitted
+        .into_iter()
+        .filter(|source| infrastructure_s(source, infrastructure))
+        .collect();
+    if admitted.is_empty() {
+        return Err(format!(
+            "the identity that covers `{expected}` admits no source the platform record held \
+             names among the infrastructure's"
+        ));
+    }
     let mut refusals = Vec::with_capacity(admitted.len());
     for source in admitted {
         let proved = mapped_by(source, chain, Shown::Server, now).and_then(|mapped| {
@@ -182,10 +199,12 @@ pub fn verify_peer(
 /// One SVID per space; An external PKI; The infrastructure's sources, Mapping): the `active`
 /// sources of that kind, an `x509` one with rules, that the chain verifies under, each mapping
 /// one of its names by exactly one rule to an identifier of `kind` whose identity, the longest
-/// that covers it, admits that source, as `/token` admits it. None, or two sources that would,
-/// refuse it, naming no owner.
+/// that covers it, admits that source, as `/token` admits it. Only the infrastructure's sources
+/// map one: those `infrastructure`, the platform record, names (SEC-054). None, or two sources
+/// that would, refuse it, naming no owner.
 pub fn mapped_space(
     document: &PublishedDocument,
+    infrastructure: &[InfrastructureSource],
     chain: &[Vec<u8>],
     kind: permguard_core::identifier::Kind,
     by: permguard_core::platform::SourceKind,
@@ -197,14 +216,11 @@ pub fn mapped_space(
         "no Identity Source of kind `{}` that maps names is published",
         by.as_str()
     );
-    let by = match by {
-        permguard_core::platform::SourceKind::X509 => SourceKind::X509,
-        permguard_core::platform::SourceKind::Spiffe => SourceKind::Spiffe,
-    };
     for source in sources.iter().filter(|source| {
         source.state == SourceState::Active
             && source.kind == by
             && (by == SourceKind::Spiffe || !source.map.is_empty())
+            && infrastructure_s(source, infrastructure)
     }) {
         let identifier = mapped_by(source, chain, Shown::Held, now).and_then(|proved| {
             let identifier = proved.proved.identifier.clone();
@@ -238,6 +254,18 @@ pub fn mapped_space(
         [] => Err(last),
         _ => Err("two Identity Sources map its names".to_owned()),
     }
+}
+
+/// Whether `source` is one of the infrastructure's: `anchor`, the trust root's, or one
+/// `infrastructure`, the platform record held, names by its name and its kind.
+fn infrastructure_s(
+    source: &PublishedIdentitySource,
+    infrastructure: &[InfrastructureSource],
+) -> bool {
+    source.name == permguard_core::platform::ANCHOR
+        || infrastructure
+            .iter()
+            .any(|named| named.name == source.name && named.kind == source.kind)
 }
 
 /// How a chain is shown: by a peer server, whose end entity must allow server authentication
@@ -456,6 +484,23 @@ mod tests {
     const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
     const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
 
+    /// The infrastructure's sources of the platform record the Host holds in these tests.
+    fn infrastructure() -> Vec<InfrastructureSource> {
+        [
+            ("acme-ca", SourceKind::X509),
+            ("billing-ca", SourceKind::X509),
+            ("other-ca", SourceKind::X509),
+            ("corp-pki", SourceKind::X509),
+            ("acme-spire", SourceKind::Spiffe),
+        ]
+        .into_iter()
+        .map(|(name, kind)| InfrastructureSource {
+            name: name.to_owned(),
+            kind,
+        })
+        .collect()
+    }
+
     fn id(text: &str) -> Identifier {
         Identifier::parse(text).expect("an identifier")
     }
@@ -549,6 +594,67 @@ mod tests {
         );
     }
 
+    /// WP-20 security review 4; SEC-054 at the Host: a peer server is proved only by a source the
+    /// platform record held names among the infrastructure's, or by `anchor`, the trust root's;
+    /// before a record is held, by `anchor` alone; and a space's own credential maps only by one.
+    #[test]
+    fn a_peer_and_a_space_are_proved_only_by_the_sources_the_record_held_names() {
+        let ca = Ca::new("acme region CA", None);
+        let (billing, _) = ca.issue_server(CONTROL_PLANE, &["cp.billing.acme.internal"]);
+        let held = document(
+            vec![source("acme-ca", "active", &ca, &[CONTROL_PLANE])],
+            now(),
+        );
+        verify_peer(
+            Some(&held),
+            &infrastructure(),
+            std::slice::from_ref(&billing),
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect("acme-ca is the infrastructure's");
+        for named in [
+            Vec::new(),
+            vec![InfrastructureSource {
+                name: "acme-spire".to_owned(),
+                kind: SourceKind::Spiffe,
+            }],
+        ] {
+            let refused = verify_peer(
+                Some(&held),
+                &named,
+                std::slice::from_ref(&billing),
+                &id(CONTROL_PLANE),
+                now(),
+            )
+            .expect_err("acme-ca is not named");
+            assert_eq!(
+                refused,
+                format!(
+                    "the identity that covers `{CONTROL_PLANE}` admits no source the platform \
+                     record held names among the infrastructure's"
+                )
+            );
+        }
+        let trust_root = document(
+            vec![source(
+                permguard_core::platform::ANCHOR,
+                "active",
+                &ca,
+                &[CONTROL_PLANE],
+            )],
+            now(),
+        );
+        verify_peer(
+            Some(&trust_root),
+            &[],
+            std::slice::from_ref(&billing),
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect("`anchor` before any record");
+    }
+
     /// A peer is checked under the sources of the identity that is the longest to cover the
     /// identifier expected, never a shorter one's: a disabled source refuses what only it proves,
     /// and a CA admitted by one prefix vouches for no server outside it.
@@ -568,6 +674,7 @@ mod tests {
         );
         verify_peer(
             Some(&held),
+            &infrastructure(),
             std::slice::from_ref(&billing),
             &id(CONTROL_PLANE),
             now(),
@@ -587,6 +694,7 @@ mod tests {
         );
         let refused = verify_peer(
             Some(&carved),
+            &infrastructure(),
             std::slice::from_ref(&billing),
             &id(CONTROL_PLANE),
             now(),
@@ -605,6 +713,7 @@ mod tests {
         assert!(
             verify_peer(
                 Some(&elsewhere),
+                &infrastructure(),
                 std::slice::from_ref(&billing),
                 &id(CONTROL_PLANE),
                 now()
@@ -614,9 +723,15 @@ mod tests {
         );
         let other = "permguard://acme.com/global/eu-west-1/control-plane/payments";
         assert!(
-            verify_peer(Some(&held), &[billing], &id(other), now())
-                .expect_err("another identifier")
-                .contains("not `"),
+            verify_peer(
+                Some(&held),
+                &infrastructure(),
+                &[billing],
+                &id(other),
+                now()
+            )
+            .expect_err("another identifier")
+            .contains("not `"),
         );
     }
 
@@ -634,6 +749,7 @@ mod tests {
         );
         let refused = verify_peer(
             Some(&stale),
+            &infrastructure(),
             std::slice::from_ref(&billing),
             &id(CONTROL_PLANE),
             now(),
@@ -643,6 +759,7 @@ mod tests {
         assert!(
             verify_peer(
                 None,
+                &infrastructure(),
                 std::slice::from_ref(&billing),
                 &id(CONTROL_PLANE),
                 now()
@@ -656,9 +773,15 @@ mod tests {
         }];
         let revoked = document(vec![revoking], now());
         assert!(
-            verify_peer(Some(&revoked), &[billing], &id(CONTROL_PLANE), now())
-                .expect_err("revoked")
-                .contains("revoked"),
+            verify_peer(
+                Some(&revoked),
+                &infrastructure(),
+                &[billing],
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .expect_err("revoked")
+            .contains("revoked"),
         );
     }
 
@@ -692,6 +815,7 @@ mod tests {
         let held = document(vec![spiffe(now() + 3_600)], now());
         let proved = verify_peer(
             Some(&held),
+            &infrastructure(),
             std::slice::from_ref(&svid),
             &id(CONTROL_PLANE),
             now(),
@@ -703,22 +827,40 @@ mod tests {
             &["cp"],
         );
         assert!(
-            verify_peer(Some(&held), &[elsewhere], &id(CONTROL_PLANE), now())
-                .expect_err("mapped elsewhere")
-                .contains("maps to"),
+            verify_peer(
+                Some(&held),
+                &infrastructure(),
+                &[elsewhere],
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .expect_err("mapped elsewhere")
+            .contains("maps to"),
         );
         let (evil, _) =
             spire.issue_server("spiffe://evil.com/eu-west-1/control-plane/billing", &["cp"]);
         assert!(
-            verify_peer(Some(&held), &[evil], &id(CONTROL_PLANE), now())
-                .expect_err("another trust domain")
-                .contains("trust domain"),
+            verify_peer(
+                Some(&held),
+                &infrastructure(),
+                &[evil],
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .expect_err("another trust domain")
+            .contains("trust domain"),
         );
         let stale = document(vec![spiffe(now() - 1)], now());
         assert!(
-            verify_peer(Some(&stale), &[svid], &id(CONTROL_PLANE), now())
-                .expect_err("a bundle past its max_age")
-                .contains("fresh"),
+            verify_peer(
+                Some(&stale),
+                &infrastructure(),
+                &[svid],
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .expect_err("a bundle past its max_age")
+            .contains("fresh"),
         );
     }
 
@@ -761,6 +903,7 @@ mod tests {
         assert_eq!(
             mapped_space(
                 &held,
+                &infrastructure(),
                 chain,
                 Kind::ControlPlane,
                 permguard_core::platform::SourceKind::Spiffe,
@@ -772,6 +915,7 @@ mod tests {
         assert!(
             mapped_space(
                 &held,
+                &infrastructure(),
                 chain,
                 Kind::DataPlane,
                 permguard_core::platform::SourceKind::Spiffe,
@@ -793,6 +937,7 @@ mod tests {
         assert_eq!(
             mapped_space(
                 &both,
+                &infrastructure(),
                 chain,
                 Kind::ControlPlane,
                 permguard_core::platform::SourceKind::Spiffe,
@@ -813,6 +958,7 @@ mod tests {
         assert!(
             mapped_space(
                 &carved,
+                &infrastructure(),
                 chain,
                 Kind::ControlPlane,
                 permguard_core::platform::SourceKind::Spiffe,
@@ -832,6 +978,7 @@ mod tests {
         assert!(
             mapped_space(
                 &outside,
+                &infrastructure(),
                 chain,
                 Kind::ControlPlane,
                 permguard_core::platform::SourceKind::Spiffe,
@@ -847,6 +994,7 @@ mod tests {
         assert!(
             mapped_space(
                 &stale,
+                &infrastructure(),
                 chain,
                 Kind::ControlPlane,
                 permguard_core::platform::SourceKind::Spiffe,
@@ -891,13 +1039,25 @@ mod tests {
         let (svid, _) =
             spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &[]);
         for (shown, chain) in [("a certificate", certificate), ("an SVID", svid)] {
-            let proved = verify_peer(Some(&held), &[chain], &id(CONTROL_PLANE), now())
-                .unwrap_or_else(|why| panic!("{shown}: {why}"));
+            let proved = verify_peer(
+                Some(&held),
+                &infrastructure(),
+                &[chain],
+                &id(CONTROL_PLANE),
+                now(),
+            )
+            .unwrap_or_else(|why| panic!("{shown}: {why}"));
             assert_eq!(proved.identifier, id(CONTROL_PLANE), "{shown}");
         }
         let (foreign, _) = stranger.issue_server(CONTROL_PLANE, &[]);
-        let refused = verify_peer(Some(&held), &[foreign], &id(CONTROL_PLANE), now())
-            .expect_err("a source the identity does not admit");
+        let refused = verify_peer(
+            Some(&held),
+            &infrastructure(),
+            &[foreign],
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect_err("a source the identity does not admit");
         assert!(refused.contains("acme-ca"), "{refused}");
         assert!(!refused.contains("other-ca"), "{refused}");
     }
@@ -927,6 +1087,7 @@ mod tests {
         let (billing, _) = pki.issue_server_dns(&["billing.cp.acme.internal"]);
         let proved = verify_peer(
             Some(&held),
+            &infrastructure(),
             std::slice::from_ref(&billing),
             &id(CONTROL_PLANE),
             now(),
@@ -935,15 +1096,27 @@ mod tests {
         assert_eq!(proved.identifier, id(CONTROL_PLANE));
         let (payments, _) = pki.issue_server_dns(&["payments.cp.acme.internal"]);
         assert!(
-            verify_peer(Some(&held), &[payments], &id(CONTROL_PLANE), now())
-                .expect_err("mapped to another identifier")
-                .contains("control-plane/payments"),
+            verify_peer(
+                Some(&held),
+                &infrastructure(),
+                &[payments],
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .expect_err("mapped to another identifier")
+            .contains("control-plane/payments"),
         );
         let (unmapped, _) = pki.issue_server_dns(&["billing.elsewhere.example"]);
         assert!(
-            verify_peer(Some(&held), &[unmapped], &id(CONTROL_PLANE), now())
-                .expect_err("no rule maps it")
-                .contains("no rule maps"),
+            verify_peer(
+                Some(&held),
+                &infrastructure(),
+                &[unmapped],
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .expect_err("no rule maps it")
+            .contains("no rule maps"),
         );
     }
 
@@ -980,6 +1153,7 @@ mod tests {
         assert_eq!(
             mapped_space(
                 &held,
+                &infrastructure(),
                 std::slice::from_ref(&dp),
                 Kind::DataPlane,
                 permguard_core::platform::SourceKind::X509,
@@ -991,6 +1165,7 @@ mod tests {
         assert!(
             mapped_space(
                 &held,
+                &infrastructure(),
                 std::slice::from_ref(&dp),
                 Kind::ControlPlane,
                 permguard_core::platform::SourceKind::X509,
@@ -1003,6 +1178,7 @@ mod tests {
         assert!(
             mapped_space(
                 &held,
+                &infrastructure(),
                 &[unmapped],
                 Kind::DataPlane,
                 permguard_core::platform::SourceKind::X509,
@@ -1016,6 +1192,7 @@ mod tests {
         assert!(
             mapped_space(
                 &held,
+                &infrastructure(),
                 &[stranger],
                 Kind::DataPlane,
                 permguard_core::platform::SourceKind::X509,
@@ -1036,6 +1213,7 @@ mod tests {
         assert!(
             mapped_space(
                 &listing,
+                &infrastructure(),
                 std::slice::from_ref(&revoked),
                 Kind::DataPlane,
                 permguard_core::platform::SourceKind::X509,
@@ -1047,6 +1225,7 @@ mod tests {
         assert!(
             mapped_space(
                 &listing,
+                &infrastructure(),
                 std::slice::from_ref(&dp),
                 Kind::DataPlane,
                 permguard_core::platform::SourceKind::X509,
@@ -1067,6 +1246,7 @@ mod tests {
         assert!(
             mapped_space(
                 &elsewhere,
+                &infrastructure(),
                 &[dp],
                 Kind::DataPlane,
                 permguard_core::platform::SourceKind::X509,
@@ -1113,6 +1293,7 @@ mod tests {
         let (aliased, _) = spire.issue_server("spiffe://acme.com/ns/billing/sa/billing", &["cp"]);
         verify_peer(
             Some(&held),
+            &infrastructure(),
             std::slice::from_ref(&named),
             &id(CONTROL_PLANE),
             now(),
@@ -1120,6 +1301,7 @@ mod tests {
         .expect("the subject the exact identity names");
         let refused = verify_peer(
             Some(&held),
+            &infrastructure(),
             std::slice::from_ref(&aliased),
             &id(CONTROL_PLANE),
             now(),
@@ -1128,6 +1310,7 @@ mod tests {
         assert!(refused.contains("names another subject"), "{refused}");
         let refused = mapped_space(
             &held,
+            &infrastructure(),
             std::slice::from_ref(&aliased),
             Kind::ControlPlane,
             permguard_core::platform::SourceKind::Spiffe,
@@ -1145,6 +1328,7 @@ mod tests {
         for refused in [
             verify_peer(
                 Some(&suspended),
+                &infrastructure(),
                 std::slice::from_ref(&named),
                 &id(CONTROL_PLANE),
                 now(),
@@ -1152,6 +1336,7 @@ mod tests {
             .expect_err("a suspended identity"),
             mapped_space(
                 &suspended,
+                &infrastructure(),
                 std::slice::from_ref(&named),
                 Kind::ControlPlane,
                 permguard_core::platform::SourceKind::Spiffe,

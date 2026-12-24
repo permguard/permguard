@@ -20,7 +20,7 @@
 
 #![allow(clippy::expect_used)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_authority_contract::permissions::{Class, Permission, catalog};
@@ -347,6 +347,18 @@ impl IdentitySourceKind for Example {
     /// certificate to.
     fn client_id(&self) -> ClientId {
         ClientId::Verified
+    }
+
+    /// The issuer's CA, by its SHA-256: the root every token it proves records.
+    fn roots(&self, _source: &IdentitySource) -> Option<BTreeSet<String>> {
+        Some(BTreeSet::from([permguard_host::x509::sha256_hex(
+            &self.anchor,
+        )]))
+    }
+
+    /// None: its CA is the kind's, not a source's.
+    fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+        Vec::new()
     }
 
     fn check(&self, settings: &Settings) -> Result<(), String> {

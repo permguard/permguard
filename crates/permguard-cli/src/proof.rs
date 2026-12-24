@@ -160,8 +160,14 @@ pub fn prove(
         now,
     )
     .map_err(|why| refused(expected, &why))?;
-    let proved = permguard_host::authz::server::verify_peer(Some(&document), &chain, expected, now)
-        .map_err(|why| refused(expected, &why))?;
+    let proved = permguard_host::authz::server::verify_peer(
+        Some(&document),
+        record.infrastructure(),
+        &chain,
+        expected,
+        now,
+    )
+    .map_err(|why| refused(expected, &why))?;
     trace.say(format!("{expected} is proved by its credential"));
     Ok(Proved {
         identifier: proved.identifier,

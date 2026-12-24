@@ -896,7 +896,33 @@ fn a_tenant_s_identity_source_changes_the_same_over_both() {
     let running = start("source-changes");
     let api = Api::of(&running);
     let base = "/authority/v1/tenants/application/identity-sources";
-    let ca = std::fs::read_to_string(running.dir.join("tls").join("ca.pem")).expect("the CA");
+
+    // The development CA is `administration`'s: a tenant never registers it, `409` naming the
+    // setting and nothing of the source that holds it (One CA, one source).
+    let development =
+        std::fs::read_to_string(running.dir.join("tls").join("ca.pem")).expect("the CA");
+    let (status, refused) = api.rest(
+        "POST",
+        base,
+        Some(json!({ "identity_source": { "name": "app-ca", "kind": "x509", "anchor": { "pem": development } } })),
+    );
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["code"], "conflict", "{refused}");
+    assert_eq!(
+        refused["message"],
+        "`app-ca`: another source already holds its `anchor`: a CA certificate, a trust domain \
+         and an issuer with its audience each belong to one source of one tenant",
+        "{refused}"
+    );
+
+    // The tenant's own CA.
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "application CA");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let ca = params.self_signed(&key).expect("self-signed").pem();
 
     // Registered over REST in the tenant `application`: `201`, the source as written.
     let created = api.ok(

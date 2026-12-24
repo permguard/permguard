@@ -125,7 +125,7 @@ fn following(database: &permguard_postgres::Database, rings: &AuthorityRings) ->
         crate::state::postgres::space(database),
         crate::successions::STORE,
     )));
-    Authority::new(parts).expect("the Authority is made")
+    holding_the_record(Authority::new(parts).expect("the Authority is made"))
 }
 
 /// [`instance`], its changes run by a mutation engine over `database`: one that writes.
@@ -149,7 +149,16 @@ fn instance_feeding(
     trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
     mutations: Option<permguard_host::composition::MutationHandle>,
 ) -> Authority {
-    Authority::new(parts(database, rings, trust, mutations)).expect("the Authority is made")
+    holding_the_record(
+        Authority::new(parts(database, rings, trust, mutations)).expect("the Authority is made"),
+    )
+}
+
+/// `authority`, its Host holding the platform record whose infrastructure's sources the tests
+/// prove Hosts and Planes by.
+fn holding_the_record(mut authority: Authority) -> Authority {
+    authority.read_platform(crate::bench::record_naming(crate::bench::INFRASTRUCTURE));
+    authority
 }
 
 /// What [`instance_feeding`] makes its Authority Plane of.
@@ -352,13 +361,7 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let (signed, _) = read(&one.list_token(&list).expect("signed"));
     // Revoked, then signed again by the same instance: its `iat` strictly after.
     registry
-        .set_status(
-            None,
-            &|token| token.jti == first.jti,
-            status::INVALID,
-            "operator",
-            now,
-        )
+        .invalidate(None, &|token| token.jti == first.jti, "operator", now)
         .expect("revoked");
     let (revoked_at, revoked) = read(&one.list_token(&list).expect("signed"));
     assert!(revoked_at > signed);
@@ -371,13 +374,7 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     );
     // A second revocation, committed through the other instance's store, reaches the first.
     registry
-        .set_status(
-            None,
-            &|token| token.jti == second.jti,
-            status::INVALID,
-            "operator",
-            now,
-        )
+        .invalidate(None, &|token| token.jti == second.jti, "operator", now)
         .expect("revoked");
     let (last, both) = read(&one.list_token(&list).expect("signed"));
     assert!(last > later);
@@ -799,6 +796,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
         &registry,
         &**other.identity_sources(),
         &**other.revocations(),
+        other.kinds(),
         now,
     )
     .expect("completed");
@@ -1189,7 +1187,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
         ),
     );
     built.registry = Arc::clone(&commits) as Arc<dyn TokenStore>;
-    let authority = Authority::new(built).expect("the Authority is made");
+    let authority = holding_the_record(Authority::new(built).expect("the Authority is made"));
     let now = permguard_core::time::unix_now();
     const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
     const CP: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";

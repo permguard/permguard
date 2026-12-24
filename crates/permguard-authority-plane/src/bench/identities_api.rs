@@ -476,8 +476,8 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
 /// SEC-053 and An external PKI: a certificate the PKI names by its own URI or DNS name, and by no
 /// Permguard ID, gets a token without `client_id`, its `sub` the Permguard ID its source's rules map
 /// it to, as a JWT's does; a `client_id`, when sent, must be that Permguard ID, else
-/// `invalid_client`; and two sources that map it to two Permguard IDs leave it to `client_id` to
-/// name one, never choosing.
+/// `invalid_client`; and its CA is one tenant's: another tenant's source of it is refused, and
+/// held anyway, never takes nor blocks what `administration`'s maps outside every tenant.
 #[test]
 fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permguard_id() {
     const ORDERS: &str = "permguard://acme.com/global/eu-west-1/application/orders";
@@ -557,17 +557,37 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
     };
     assert_eq!(bench.issue(&by_dns).expect("its DNS name")["sub"], DP);
 
-    // The same CA, a source of the tenant `application` too, mapping the same URI inside the
-    // tenant, and an identity there admitting it: two Permguard IDs, so `client_id` names one.
+    // The same CA, a source of the tenant `application` too: refused, the CA is
+    // `administration`'s (One CA, one source).
+    let theirs_settings = serde_json::json!({
+        "anchor": { "pem": pki.pem() },
+        "map": [{
+            "uri": "https://id.acme.internal/eu-west-1/app/{name}",
+            "permguard":
+                "permguard://acme.com/global/eu-west-1/application/tenants/application/{name}",
+        }],
+    });
+    let refused = bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "application",
+            write(source_body("apps-pki", "x509", theirs_settings.clone())),
+        )
+        .expect_err("another tenant's CA");
+    let Refusal::Api(error) = refused else {
+        panic!("a conflict, not {refused:?}");
+    };
+    assert_eq!(error.code(), codes::common::CONFLICT);
+    assert_eq!(
+        error.message(),
+        "`apps-pki`: another source already holds its `anchor`: a CA certificate, a trust domain \
+         and an issuer with its audience each belong to one source of one tenant"
+    );
+    // Held anyway, mapping the same URI inside the tenant, and an identity there admitting it:
+    // the tenant's candidate neither takes nor blocks the application `administration` maps.
     bench.trust(&IdentitySource {
-        settings: settings(serde_json::json!({
-            "anchor": { "pem": pki.pem() },
-            "map": [{
-                "uri": "https://id.acme.internal/eu-west-1/app/{name}",
-                "permguard":
-                    "permguard://acme.com/global/eu-west-1/application/tenants/application/{name}",
-            }],
-        })),
+        settings: settings(theirs_settings),
         ..x509_source(Tenant::Application, "apps-pki", &pki)
     });
     let mut tenants_orders =
@@ -579,17 +599,15 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
     tenants_orders.subject = Some(NAMED.to_owned());
     bench.seed(tenants_orders);
     asked.client_id = String::new();
-    let refused = logged(|| {
-        assert!(matches!(
-            bench.issue(&asked),
-            Err(TokenRefusal::InvalidClient)
-        ));
-    });
-    assert!(refused.contains("two Permguard IDs"), "{refused}");
-    for named in [ORDERS, TENANTS_ORDERS] {
-        asked.client_id = named.to_owned();
-        assert_eq!(bench.issue(&asked).expect("the one it names")["sub"], named);
-    }
+    assert_eq!(
+        bench.issue(&asked).expect("administration's mapping")["sub"],
+        ORDERS
+    );
+    asked.client_id = TENANTS_ORDERS.to_owned();
+    assert!(matches!(
+        bench.issue(&asked),
+        Err(TokenRefusal::InvalidClient)
+    ));
 }
 
 /// Longest match and one destination: of the identities that cover an identifier, the longest

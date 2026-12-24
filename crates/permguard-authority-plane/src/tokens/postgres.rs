@@ -14,7 +14,7 @@
 //! | `INVALID` is terminal                             | the statement that changes a status            |
 //! | a list's tokens are forgotten with it             | the tokens' foreign key                        |
 //! | the revision rises with every change              | one row, raised in the transaction of a change |
-//! | a JWT's `jti` is spent once an issuer, [`MAX_SPENT_PER_ISSUER`] unexpired at most | a row each, the space's own, keyed by its issuer and its `jti`, written in the token's transaction under a lock of its issuer's |
+//! | a JWT's `jti` is spent once an issuer, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | a row each, the space's own, keyed by its issuer and its `jti` and naming its source, written in the token's transaction under a lock of its issuer's and one of its source's |
 //!
 //! A list is not kept as its bits: it is the status of the tokens that drew its entries, read
 //! when the list is asked for. Every change of a status raises the tokens' revision row, so those
@@ -42,7 +42,7 @@ use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
 
 use super::files::random;
 use super::{
-    IssuedToken, ListView, MAX_SPENT_PER_ISSUER, OPEN_LISTS, Spending, Spent, TokenDraft,
+    IssuedToken, ListView, MAX_SPENT_PER_SOURCE, OPEN_LISTS, Spending, Spent, TokenDraft,
     TokenError, TokenStore, status,
 };
 use crate::identity_sources::Subject;
@@ -225,57 +225,75 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
     Ok(())
 }
 
-/// Whether the `jti` of a JWT of `issuer` may be spent at `now`, in `unit`: what
-/// [`TokenStore::issue`] judges under its issuer's lock, and [`TokenStore::spending`] reads.
+/// Whether the `jti` of a JWT of `issuer` may be spent through `source` at `now`, in `unit`: what
+/// [`TokenStore::issue`] judges under the locks of its issuer and its source, and
+/// [`TokenStore::spending`] reads.
 fn spending_in(
     unit: &Unit,
     plane: &[u8],
+    source: &str,
     issuer: &str,
     jti: &str,
     now: u64,
 ) -> Result<Spending, Failure<TokenError>> {
     let row = unit.query_one(
-        "SELECT count(*) FILTER (WHERE until > $4), count(*) FILTER (WHERE until > $4 AND jti = $3)
-         FROM permguard_authority_assertions
-         WHERE plane_id = $1 AND issuer = $2",
-        &[&plane, &issuer, &jti, &kept(now)?],
+        "SELECT
+             (SELECT count(*) FROM permguard_authority_assertions
+              WHERE plane_id = $1 AND source = $2 AND until > $5),
+             (SELECT count(*) FROM permguard_authority_assertions
+              WHERE plane_id = $1 AND issuer = $3 AND jti = $4 AND until > $5)",
+        &[&plane, &source, &issuer, &jti, &kept(now)?],
     )?;
     let (unexpired, spent): (i64, i64) = (row.get(0), row.get(1));
     Ok(if spent > 0 {
         Spending::Spent
-    } else if usize::try_from(unexpired).unwrap_or(usize::MAX) >= MAX_SPENT_PER_ISSUER {
+    } else if usize::try_from(unexpired).unwrap_or(usize::MAX) >= MAX_SPENT_PER_SOURCE {
         Spending::Full
     } else {
         Spending::Unspent
     })
 }
 
-/// Spends `spent` at `now` in `unit`, under a lock of its issuer's held until the unit ends:
-/// refused when it is spent and unexpired or its issuer full, so that two replicas never admit one
-/// `jti`, whichever source admits it, nor an issuer past its bound. An expired row of the same `jti` takes its new end; the
-/// others are forgotten with the lists that expire ([`TokenStore::retire_expired`]).
-fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
+/// Takes the lock of `what` in the space `plane`, held until the unit ends.
+fn lock(unit: &Unit, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
     unit.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         &[&format!(
-            "permguard_authority_assertions {} {}",
+            "permguard_authority_assertions {} {what}",
             plane
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>(),
-            spent.issuer
         )],
     )?;
-    match spending_in(unit, plane, &spent.issuer, &spent.jti, now)? {
+    Ok(())
+}
+
+/// Spends `spent` at `now` in `unit`, under a lock of its issuer's, then one of its source's, held
+/// until the unit ends: refused when it is spent and unexpired or its source full, so that two
+/// replicas never admit one `jti`, whichever source admits it, nor a source past its bound. An
+/// expired row of the same `jti` takes its new end and source; the others are forgotten with the
+/// lists that expire ([`TokenStore::retire_expired`]).
+fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
+    lock(unit, plane, &format!("issuer {}", spent.issuer))?;
+    lock(unit, plane, &format!("source {}", spent.source))?;
+    match spending_in(unit, plane, &spent.source, &spent.issuer, &spent.jti, now)? {
         Spending::Unspent => {}
         Spending::Spent => return Err(Failure::Refused(TokenError::Replayed)),
         Spending::Full => return Err(Failure::Refused(TokenError::Saturated)),
     }
     unit.execute(
-        "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (plane_id, issuer, jti) DO UPDATE SET until = EXCLUDED.until",
-        &[&plane, &spent.issuer, &spent.jti, &kept(spent.until)?],
+        "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until, source)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (plane_id, issuer, jti)
+         DO UPDATE SET until = EXCLUDED.until, source = EXCLUDED.source",
+        &[
+            &plane,
+            &spent.issuer,
+            &spent.jti,
+            &kept(spent.until)?,
+            &spent.source,
+        ],
     )?;
     Ok(())
 }
@@ -331,9 +349,16 @@ impl PostgresTokens {
             }
             for spent in &exported.spent {
                 unit.execute(
-                    "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until)
-                     VALUES ($1, $2, $3, $4)",
-                    &[&plane, &spent.issuer, &spent.jti, &kept(spent.until)?],
+                    "INSERT INTO permguard_authority_assertions
+                         (plane_id, issuer, jti, until, source)
+                     VALUES ($1, $2, $3, $4, $5)",
+                    &[
+                        &plane,
+                        &spent.issuer,
+                        &spent.jti,
+                        &kept(spent.until)?,
+                        &spent.source,
+                    ],
                 )?;
             }
             for (operation, revision, named) in &exported.operations {
@@ -458,23 +483,24 @@ impl TokenStore for PostgresTokens {
         })
     }
 
-    fn spending(&self, issuer: &str, jti: &str, now: u64) -> Result<Spending, TokenError> {
-        self.within(|unit| spending_in(unit, self.plane(), issuer, jti, now))
+    fn spending(
+        &self,
+        source: &str,
+        issuer: &str,
+        jti: &str,
+        now: u64,
+    ) -> Result<Spending, TokenError> {
+        self.within(|unit| spending_in(unit, self.plane(), source, issuer, jti, now))
     }
 
-    fn set_status(
+    fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         _by: &str,
         now: u64,
     ) -> Result<usize, TokenError> {
-        if !matches!(value, status::VALID | status::INVALID) {
-            return Err(TokenError::Invalid(format!(
-                "{value} is not a token status"
-            )));
-        }
+        let invalid = i16::from(status::INVALID);
         let plane = self.plane();
         self.within(|unit| {
             // The revision row first, raised or not: what this change reads of the tokens is
@@ -488,8 +514,8 @@ impl TokenStore for PostgresTokens {
             // revoked, and its list kept.
             let candidates = tokens(
                 unit,
-                "t.expires_at + $2 > $3 AND t.status <> 1 AND t.status <> $4",
-                &[&plane, &kept(CLOCK_SKEW)?, &kept(now)?, &i16::from(value)],
+                "t.expires_at + $2 > $3 AND t.status <> $4",
+                &[&plane, &kept(CLOCK_SKEW)?, &kept(now)?, &invalid],
             )?;
             let mut changed = 0usize;
             // Oldest first, as the file backend's journal orders them.
@@ -497,8 +523,8 @@ impl TokenStore for PostgresTokens {
                 let revision = raise(unit, plane)?;
                 unit.execute(
                     "UPDATE permguard_authority_tokens SET status = $2
-                     WHERE plane_id = $3 AND jti = $1 AND status <> 1",
-                    &[&token.jti.as_slice(), &i16::from(value), &plane],
+                     WHERE plane_id = $3 AND jti = $1 AND status <> $2",
+                    &[&token.jti.as_slice(), &invalid, &plane],
                 )?;
                 unit.execute(
                     "UPDATE permguard_authority_lists SET changed_at = $2
@@ -787,15 +813,16 @@ mod tests {
     }
 
     /// SEC-064 between replicas: one JWT presented to two instances over one database at once is
-    /// spent by one; an issuer past its bound is refused `Saturated` while another issuer spends,
-    /// and its rows past their end are forgotten with the lists that expire.
+    /// spent by one; a source past its bound is refused `Saturated` while another source of the
+    /// same issuer spends (WP-20 security review 2), and its rows past their end are forgotten
+    /// with the lists that expire.
     #[test]
-    fn sec_064_a_jti_is_spent_once_across_replicas_and_a_full_issuer_is_refused_on_postgresql() {
+    fn sec_064_a_jti_is_spent_once_across_replicas_and_a_full_source_is_refused_on_postgresql() {
         use std::sync::Barrier;
 
         use permguard_host_postgres::testing::{config, scratch_for};
 
-        let test = "sec_064_a_jti_is_spent_once_across_replicas_and_a_full_issuer_is_refused_on_postgresql";
+        let test = "sec_064_a_jti_is_spent_once_across_replicas_and_a_full_source_is_refused_on_postgresql";
         let Some(server) = server(test) else {
             return;
         };
@@ -806,7 +833,7 @@ mod tests {
             PostgresTokens::new(database.clone(), crate::state::postgres::space(&database))
         };
         const NOW: u64 = 1_800_000_000;
-        let draft = |issuer: &str, jti: &str| TokenDraft {
+        let draft = |source: &str, issuer: &str, jti: &str| TokenDraft {
             subject: "lucia".to_owned(),
             audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
             details: vec![AuthorizationDetail {
@@ -815,6 +842,7 @@ mod tests {
             }],
             expires_at: NOW + 600,
             spent: Some(Spent {
+                source: source.to_owned(),
                 issuer: issuer.to_owned(),
                 jti: jti.to_owned(),
                 until: NOW + 360,
@@ -829,7 +857,10 @@ mod tests {
                 let running: Vec<_> = [&first, &second]
                     .into_iter()
                     .map(|store| {
-                        let (barrier, draft) = (&barrier, draft("https://idp.acme.com", &jti));
+                        let (barrier, draft) = (
+                            &barrier,
+                            draft("administration/corp-idp", "https://idp.acme.com", &jti),
+                        );
                         scope.spawn(move || {
                             barrier.wait();
                             store.issue(draft, NOW)
@@ -858,37 +889,38 @@ mod tests {
             .database
             .write(|unit| {
                 unit.execute(
-                    "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until)
-                     SELECT $1::bytea, 'https://full.example', 'seeded-' || n, $2::bigint
+                    "INSERT INTO permguard_authority_assertions
+                         (plane_id, issuer, jti, until, source)
+                     SELECT $1::bytea, 'https://idp.acme.com', 'seeded-' || n, $2::bigint,
+                            'application/copied-idp'
                      FROM generate_series(1, $3::bigint) AS n",
                     &[
                         &plane.as_bytes().as_slice(),
                         &i64::try_from(NOW + 600).expect("a time"),
-                        &i64::try_from(MAX_SPENT_PER_ISSUER).expect("a count"),
+                        &i64::try_from(MAX_SPENT_PER_SOURCE).expect("a count"),
                     ],
                 )?;
                 Ok(())
             })
             .expect("seeded");
+        let (copied, corp) = ("application/copied-idp", "https://idp.acme.com");
         assert_eq!(
-            second
-                .spending("https://full.example", "j-new", NOW)
-                .expect("read"),
+            second.spending(copied, corp, "j-new", NOW).expect("read"),
             Spending::Full
         );
         assert!(matches!(
-            second.issue(draft("https://full.example", "j-new"), NOW),
+            second.issue(draft(copied, corp, "j-new"), NOW),
             Err(TokenError::Saturated)
         ));
         second
-            .issue(draft("https://idp.acme.com", "j-other"), NOW)
-            .expect("another issuer spends");
+            .issue(draft("administration/corp-idp", corp, "j-new"), NOW)
+            .expect("another source of the same issuer spends");
         first
             .retire_expired("t", NOW + 601)
             .expect("the expired forgotten");
         assert_eq!(
             second
-                .spending("https://full.example", "j-new", NOW + 601)
+                .spending(copied, corp, "j-other", NOW + 601)
                 .expect("read"),
             Spending::Unspent
         );
@@ -1055,13 +1087,7 @@ mod tests {
                                     )
                                     .map_err(|error| Failure::Indeterminate(error.to_string()))?;
                                 tokens
-                                    .set_status(
-                                        None,
-                                        &|token| token.subject == name,
-                                        status::INVALID,
-                                        "t",
-                                        NOW,
-                                    )
+                                    .invalidate(None, &|token| token.subject == name, "t", NOW)
                                     .map_err(|error| Failure::Indeterminate(error.to_string()))?;
                                 Ok(Applied {
                                     revision: 0,
@@ -1205,10 +1231,9 @@ mod tests {
         let operating = crate::bench::Operating::new("tokens-import");
         operating.run(crate::tokens::DOMAIN, &mut |applying| {
             files
-                .set_status(
+                .invalidate(
                     Some(applying),
                     &|token| token.jti == first.jti,
-                    status::INVALID,
                     "operator",
                     NOW + 2,
                 )

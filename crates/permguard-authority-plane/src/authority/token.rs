@@ -38,7 +38,7 @@ use super::{
 };
 use crate::identities::{self, Identity, IdentityState, check::privileged};
 use crate::identity_sources::{Proved, SPIFFE, SourceState};
-use crate::tokens::{IssuedToken, Spent, TokenDraft, TokenError, status};
+use crate::tokens::{IssuedToken, Spent, TokenDraft, TokenError};
 
 /// A workload's token: ten minutes, never past its credential's `notAfter`.
 pub const WORKLOAD_LIFETIME: u64 = 600;
@@ -301,10 +301,9 @@ impl Authority {
         let compact = format!("{}.{}.{}", parts.protected, parts.payload, parts.signature);
         if compact.len() > super::MAX_TOKEN_BYTES {
             // Never handed out: an over-long token is revoked at once.
-            let _ = self.registry.set_status(
+            let _ = self.registry.invalidate(
                 None,
                 &|held: &IssuedToken| held.jti == token.jti,
-                status::INVALID,
                 "authority",
                 now,
             );
@@ -591,6 +590,7 @@ impl Authority {
                     source_subject: Some(proved.subject.clone()),
                     expires_at,
                     spent: proved.asserted.as_ref().map(|asserted| Spent {
+                        source: proved.source.key(),
                         issuer: asserted.issuer.clone(),
                         jti: asserted.jti.clone(),
                         until: asserted.spent_until,
@@ -717,19 +717,26 @@ impl Authority {
         }
         // The infrastructure is proved only by the sources the platform record in force names,
         // and the trust root by `anchor` besides, whenever its identity was written (SEC-054).
+        // Before a record is held, `anchor` alone proves the trust root, and no other source a
+        // Host or a Plane: that is not refused but not yet answered.
         if identity.identifier.reaches_host_or_plane() {
             let platform_s =
                 proved.source.tenant == permguard_core::identifier::Tenant::Administration;
             let admitted = if platform_s && proved.source.name == crate::identity_sources::ANCHOR {
                 identities::check::trust_root(&identity)
             } else {
-                self.platform_record().is_none_or(|record| {
-                    platform_s
-                        && record
-                            .infrastructure()
-                            .iter()
-                            .any(|named| named.name == proved.source.name)
-                })
+                let Some(record) = self.platform_record() else {
+                    return Err(TokenRefusal::Unavailable(
+                        "the Authority Plane holds no platform record yet: only `anchor` proves \
+                         the trust root, and no source another Host or Plane"
+                            .to_owned(),
+                    ));
+                };
+                platform_s
+                    && record
+                        .infrastructure()
+                        .iter()
+                        .any(|named| named.name == proved.source.name)
             };
             if !admitted {
                 return Err(refused(

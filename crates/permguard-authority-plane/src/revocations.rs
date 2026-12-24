@@ -25,13 +25,14 @@
 //! (`crate::identities::actions::RECORDED`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use permguard_core::identifier::Identifier;
 use serde::{Deserialize, Serialize};
 
 use crate::identities::identifier_text;
-use crate::identity_sources::settings::{self, Material, SpiffeSettings, X509Settings};
-use crate::identity_sources::{IdentitySource, OIDC, SPIFFE, SourceState, X509, check};
+use crate::identity_sources::settings::{self, Material, X509Settings};
+use crate::identity_sources::{IdentitySource, IdentitySourceKind, SourceState, X509, check};
 use crate::state::Item;
 use crate::tokens::IssuedToken;
 use permguard_host::x509;
@@ -181,6 +182,10 @@ impl Revocation {
 pub struct Standing {
     /// Each source, by its key.
     sources: BTreeMap<String, IdentitySource>,
+    /// The roots each source holds in force, by its key, as its kind answers them
+    /// ([`IdentitySourceKind::roots`]): none for a kind whose credentials chain to no root; a
+    /// source of a kind not served holds no entry, and proves nothing.
+    roots: BTreeMap<String, Option<BTreeSet<String>>>,
     /// The serials each source's CRLs revoke, by the source's key: a CRL signed by one of its
     /// anchors is verified by it; one of an intermediate, which the source does not hold, is
     /// taken as the fetcher read it from the source's own address, so it only ever revokes.
@@ -222,42 +227,14 @@ fn revoked_by(source: &IdentitySource) -> BTreeSet<String> {
     serials
 }
 
-/// The roots of `source` in force: by their SHA-256, its anchor, its fixed root, or the roots of
-/// the bundle it holds; by their RFC 7638 thumbprint, the keys of the JWKS an `oidc` source holds.
-fn roots_of(source: &IdentitySource) -> BTreeSet<String> {
-    if source.kind == OIDC {
-        return Material::of(source)
-            .map(|material| {
-                material
-                    .keys
-                    .iter()
-                    .filter_map(permguard_host::authz::dpop::thumbprint)
-                    .collect()
-            })
-            .unwrap_or_default();
-    }
-    let der = match source.kind.as_str() {
-        X509 => settings::read::<X509Settings>(&source.settings)
-            .ok()
-            .and_then(|held| held.anchor.der().ok()),
-        SPIFFE => settings::read::<SpiffeSettings>(&source.settings)
-            .ok()
-            .and_then(|held| match (held.bundle, held.anchor) {
-                (Some(_), _) => Material::of(source).ok()?.roots_der().ok(),
-                (None, Some(anchor)) => anchor.der().ok(),
-                (None, None) => None,
-            }),
-        _ => None,
-    };
-    der.unwrap_or_default()
-        .iter()
-        .map(|der| x509::sha256_hex(der))
-        .collect()
-}
-
 impl Standing {
-    /// The standing `sources` and `revoked` give.
-    pub fn of(sources: &[IdentitySource], revoked: &[Revoked]) -> Self {
+    /// The standing `sources` and `revoked` give, each source's roots as its kind among `kinds`
+    /// answers them.
+    pub fn of(
+        sources: &[IdentitySource],
+        revoked: &[Revoked],
+        kinds: &[Arc<dyn IdentitySourceKind>],
+    ) -> Self {
         let mut crls = BTreeMap::new();
         for source in sources {
             let serials = revoked_by(source);
@@ -281,6 +258,13 @@ impl Standing {
             sources: sources
                 .iter()
                 .map(|source| (source.reference().key(), source.clone()))
+                .collect(),
+            roots: sources
+                .iter()
+                .filter_map(|source| {
+                    let kind = kinds.iter().find(|kind| kind.kind() == source.kind)?;
+                    Some((source.reference().key(), kind.roots(source)))
+                })
                 .collect(),
             crls,
             hosts,
@@ -323,10 +307,13 @@ impl Standing {
         if source.state != SourceState::Active {
             return true;
         }
-        let anchored = token
-            .anchor
-            .as_ref()
-            .is_some_and(|anchor| roots_of(&source).contains(anchor));
+        // The root it chained to still in force; a token of a kind that chains to none records
+        // none.
+        let anchored = match (self.roots.get(proved_by), &token.anchor) {
+            (Some(Some(roots)), Some(anchor)) => roots.contains(anchor),
+            (Some(None), None) => true,
+            _ => false,
+        };
         !anchored || !still_mapped(&source, token)
     }
 
@@ -364,14 +351,8 @@ fn still_mapped(source: &IdentitySource, token: &IssuedToken) -> bool {
     let Some(subject) = &token.source_subject else {
         return false;
     };
-    let verified = crate::identity_sources::Verified {
-        method: "",
-        subjects: vec![subject.clone()],
-        certificate: None,
-        not_after: None,
-        asserted: None,
-    };
-    check::mapped(source, &verified).is_ok_and(|(_, mapped)| mapped.to_string() == token.subject)
+    check::mapped(source, std::slice::from_ref(subject))
+        .is_ok_and(|(_, mapped)| mapped.to_string() == token.subject)
 }
 
 #[cfg(test)]

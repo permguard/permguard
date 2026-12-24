@@ -35,6 +35,8 @@
 //! | [`local`]     | the local backend of [`crate::ports::IdentitySourceRegistry`], over the state layer           |
 //! | [`published`] | the `identity-sources` document every Host reads                                              |
 
+use std::collections::BTreeSet;
+
 use permguard_authority_contract::published::RuleForm;
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{Identifier, Tenant};
@@ -51,10 +53,7 @@ pub mod settings;
 /// volume, below each tenant's `spaces/<plane_id>/data/tenants/<tenant>/`.
 pub const STORE: &str = crate::layout::IDENTITY_SOURCES;
 
-/// The built-in `x509` source of `administration` made from `platform.anchor`: the trust root's,
-/// when its CA is not among `infrastructure.sources`, admitted only by the trust root's exact
-/// identities (`req1-iam-community.md` The infrastructure's sources, The trust root).
-pub const ANCHOR: &str = "anchor";
+pub use permguard_core::platform::ANCHOR;
 
 /// A CA, private or of an external PKI: certificates chained to its anchors.
 pub const X509: &str = "x509";
@@ -115,18 +114,8 @@ impl std::fmt::Display for SourceRef {
     }
 }
 
-/// Whether a source proves anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceState {
-    /// Proves.
-    Active,
-    /// Proves nothing; the identities that admit it keep it, so what only it proved is refused,
-    /// never proved by another source. `enable` makes it `active` again.
-    Disabled,
-    /// Disabled for good: its tenant never uses its name again.
-    Retired,
-}
+/// Whether a source proves anything: the contract's, which the published document writes.
+pub use permguard_authority_contract::published::SourceState;
 
 /// One Identity Source, as the state holds it: of one tenant, fixed when it is created, the
 /// tenant of its route.
@@ -146,25 +135,6 @@ pub struct IdentitySource {
     pub material: Option<serde_json::Value>,
 }
 
-impl SourceState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Disabled => "disabled",
-            Self::Retired => "retired",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "active" => Some(Self::Active),
-            "disabled" => Some(Self::Disabled),
-            "retired" => Some(Self::Retired),
-            _ => None,
-        }
-    }
-}
-
 impl IdentitySource {
     /// The source, by its tenant and its name.
     pub fn reference(&self) -> SourceRef {
@@ -176,8 +146,8 @@ impl IdentitySource {
 
     /// Whether `other` states the same source: what its tenant states, never what the fetcher
     /// read for it, its certificates compared in the one form a source holds them
-    /// ([`armoured_again`]), so the same certificates sent with other line ends or wrapping, or
-    /// held as a writer before that form sent them, are the same source.
+    /// ([`armoured_again`]), so the same certificates sent with other line ends or wrapping are
+    /// the same source.
     pub fn same(&self, other: &IdentitySource) -> bool {
         let canonical = |settings: &Settings| {
             let mut settings = settings.clone();
@@ -425,10 +395,9 @@ impl crate::state::Item for IdentitySource {
         Some(self.tenant)
     }
 
-    /// Its kind, and what one source of a tenant holds alone: each anchor's fingerprint, its trust
-    /// domain.
+    /// Its kind.
     fn terms(&self) -> Vec<String> {
-        check::terms(self)
+        vec![format!("kind:{}", self.kind)]
     }
 }
 
@@ -484,6 +453,19 @@ pub trait IdentitySourceKind: Send + Sync {
 
     /// What a `client_id` sent beside a credential of this kind names.
     fn client_id(&self) -> ClientId;
+
+    /// The roots of `source` in force, what a token it proved records as its `anchor`: by their
+    /// SHA-256, the CA certificates a certificate chains to, or a trust domain's roots; by their
+    /// RFC 7638 thumbprint, the keys of a JWKS. A token whose root is no longer among them is
+    /// revoked (`req1-iam-community.md` Revocation). `None` for a kind whose credentials chain to
+    /// no root: its tokens record none, and stand on their source and their subject alone.
+    fn roots(&self, source: &IdentitySource) -> Option<BTreeSet<String>>;
+
+    /// What `source` holds that no other source may, of any tenant, each `<setting>:<value>`: a CA
+    /// certificate of `anchor` by its SHA-256, a `trust_domain`, an `issuer` with its `audience`
+    /// (One CA, one source); a second source holding one is refused `conflict`. None for a kind
+    /// whose sources hold nothing a credential is found by.
+    fn terms(&self, source: &IdentitySource) -> Vec<String>;
 
     /// Checks a source's settings before they are written, what its schema states and what it
     /// cannot, such as a certificate that does not read: the refusal, `invalid_argument`, names

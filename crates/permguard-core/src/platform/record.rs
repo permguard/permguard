@@ -23,37 +23,9 @@ use crate::identifier::{Identifier, Kind};
 
 /// The kind of an Identity Source that proves the partition's Hosts and Planes, and of the
 /// credential a Host proves itself with (`req1-iam-community.md` The infrastructure's sources): a
-/// certificate with its key and chain is `x509`, an SVID from the Workload API `spiffe`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum SourceKind {
-    X509,
-    Spiffe,
-}
-
-impl SourceKind {
-    /// Its name, as the configuration, the document and the Identity Source write it.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::X509 => "x509",
-            Self::Spiffe => "spiffe",
-        }
-    }
-
-    /// The kind `text` names; `None` for any other.
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "x509" => Some(Self::X509),
-            "spiffe" => Some(Self::Spiffe),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for SourceKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+/// certificate with its key and chain is `x509`, an SVID from the Workload API `spiffe`. The
+/// contract's, which the published document writes.
+pub use permguard_authority_contract::published::SourceKind;
 
 /// One Identity Source of the tenant `administration` that proves the partition's Hosts and
 /// Planes, by its name at the Authority Plane and its kind: never its certificates, bundle or

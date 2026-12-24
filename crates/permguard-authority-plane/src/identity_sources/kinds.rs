@@ -17,6 +17,7 @@
 //! source's JWKS must be in force, and the handshake or the DPoP proof proves the key, never that
 //! the credential is still trusted.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
 use permguard_authority_contract::published::RuleForm;
@@ -25,7 +26,8 @@ use permguard_host::spiffe::SpiffeId;
 use permguard_host::x509;
 
 use super::settings::{
-    self, Anchor, Crl, MAX_ANCHORS, MAX_CRLS, Material, Profile, SpiffeSettings, X509Settings,
+    self, Anchor, Crl, MAX_ANCHORS, MAX_CRLS, Material, OidcSettings, Profile, SpiffeSettings,
+    X509Settings,
 };
 use super::{
     ClientId, IdentitySource, IdentitySourceKind, OIDC, SPIFFE, Settings, SourceState, Subject,
@@ -115,6 +117,20 @@ fn certificate(proof: &x509::Proof) -> CertificateProof {
     }
 }
 
+/// The SHA-256 of each certificate of `der`, hex: how a token records the root it chained to.
+fn digests(der: &[Vec<u8>]) -> BTreeSet<String> {
+    der.iter().map(|der| x509::sha256_hex(der)).collect()
+}
+
+/// The term of each CA certificate of `anchor`, `anchor:<SHA-256>`, its DER's: one source holds
+/// it, whatever armour it was sent in.
+fn anchor_terms(anchor: &Anchor) -> Vec<String> {
+    digests(&anchor.der().unwrap_or_default())
+        .into_iter()
+        .map(|digest| format!("anchor:{digest}"))
+        .collect()
+}
+
 /// Checks the address of trust material the fetcher reads: `https://`, or `http://`, which it
 /// reads in `development` only, with a host.
 fn check_fetched_url(url: &str, what: &str) -> Result<(), String> {
@@ -192,6 +208,23 @@ impl IdentitySourceKind for X509Kind {
 
     fn client_id(&self) -> ClientId {
         ClientId::PermguardId
+    }
+
+    /// Its anchor's CA certificates.
+    fn roots(&self, source: &IdentitySource) -> Option<BTreeSet<String>> {
+        let held = settings::read::<X509Settings>(&source.settings).ok();
+        Some(digests(
+            &held
+                .and_then(|held| held.anchor.der().ok())
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// Its anchor's CA certificates.
+    fn terms(&self, source: &IdentitySource) -> Vec<String> {
+        settings::read::<X509Settings>(&source.settings)
+            .map(|held| anchor_terms(&held.anchor))
+            .unwrap_or_default()
     }
 
     /// Its anchor, 1 to 16 CA certificates none of which constrains URI names; at most
@@ -286,7 +319,7 @@ pub struct SpiffeKind;
 
 impl SpiffeKind {
     /// The roots in force at `now`: the fixed root, or the bundle read within its `max_age`.
-    fn roots(
+    fn roots_at(
         settings: &SpiffeSettings,
         material: &Material,
         now: u64,
@@ -331,6 +364,30 @@ impl IdentitySourceKind for SpiffeKind {
     /// The SVID's SPIFFE ID, which [`Self::verify`] holds its URI SAN to.
     fn client_id(&self) -> ClientId {
         ClientId::Verified
+    }
+
+    /// The roots of the bundle it holds, whatever its age, or its fixed root.
+    fn roots(&self, source: &IdentitySource) -> Option<BTreeSet<String>> {
+        let der = settings::read::<SpiffeSettings>(&source.settings)
+            .ok()
+            .and_then(|held| match (held.bundle, held.anchor) {
+                (Some(_), _) => Material::of(source).ok()?.roots_der().ok(),
+                (None, Some(anchor)) => anchor.der().ok(),
+                (None, None) => None,
+            });
+        Some(digests(&der.unwrap_or_default()))
+    }
+
+    /// Its trust domain, and its fixed root's certificates.
+    fn terms(&self, source: &IdentitySource) -> Vec<String> {
+        let Ok(held) = settings::read::<SpiffeSettings>(&source.settings) else {
+            return Vec::new();
+        };
+        let mut terms = vec![format!("trust_domain:{}", held.trust_domain)];
+        if let Some(anchor) = &held.anchor {
+            terms.extend(anchor_terms(anchor));
+        }
+        terms
     }
 
     /// Its trust domain; its bundle endpoint, `https`, trusted by a public certificate or by an
@@ -416,7 +473,7 @@ impl IdentitySourceKind for SpiffeKind {
             return Err(refused("an SVID of another trust domain"));
         }
         let material = Material::of(source).map_err(unavailable)?;
-        let roots = Self::roots(&settings, &material, now).map_err(|why| refused(&why))?;
+        let roots = Self::roots_at(&settings, &material, now).map_err(|why| refused(&why))?;
         let svid = x509::verify_svid(credential.chain, &roots, now)
             .map_err(|_| refused("it chains to no root of the bundle of its trust domain"))?;
         if svid.spiffe_id != asked {
@@ -478,6 +535,28 @@ impl IdentitySourceKind for OidcKind {
 
     fn client_id(&self) -> ClientId {
         ClientId::PermguardId
+    }
+
+    /// The keys of the JWKS it holds.
+    fn roots(&self, source: &IdentitySource) -> Option<BTreeSet<String>> {
+        Some(
+            Material::of(source)
+                .map(|material| {
+                    material
+                        .keys
+                        .iter()
+                        .filter_map(permguard_host::authz::dpop::thumbprint)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Its issuer with its audience: two tenants may hold one issuer, each for its own audience.
+    fn terms(&self, source: &IdentitySource) -> Vec<String> {
+        settings::read::<OidcSettings>(&source.settings)
+            .map(|held| vec![format!("issuer:{} audience:{}", held.issuer, held.audience)])
+            .unwrap_or_default()
     }
 
     /// Its issuer and JWKS URL `https`, its algorithms, durations and 1 to 64 rules, checked by
@@ -566,6 +645,14 @@ mod tests {
 
         fn client_id(&self) -> ClientId {
             ClientId::PermguardId
+        }
+
+        fn roots(&self, _source: &IdentitySource) -> Option<BTreeSet<String>> {
+            None
+        }
+
+        fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+            Vec::new()
         }
 
         fn check(&self, _settings: &Settings) -> Result<(), String> {

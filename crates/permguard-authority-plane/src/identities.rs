@@ -128,25 +128,8 @@ impl std::fmt::Display for IdentityRef {
     }
 }
 
-/// Whether an identity admits a credential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IdentityState {
-    /// Admits.
-    Active,
-    /// Gets no token, its tokens revoked, and stays the longest match for what it covers, so no
-    /// shorter identity speaks for it. `resume` makes it `active` again.
-    Suspended,
-}
-
-impl IdentityState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Suspended => "suspended",
-        }
-    }
-}
+/// Whether an identity admits a credential: the contract's, which the published document writes.
+pub use permguard_authority_contract::published::IdentityState;
 
 /// One assignment: a permission of the catalogue, or an operation standing for itself, given on
 /// one selector toward one destination, written `<permission>@<selector>`.

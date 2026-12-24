@@ -24,11 +24,14 @@
 //! The pass reads the identities, then writes the tokens: it is right while nothing else changes
 //! either, which is so at a start, before the plane serves.
 
+use std::sync::Arc;
+
 use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::{AuthorizationDetail, reads_only_its_own_identity};
 use permguard_core::identifier::Identifier;
 
 use crate::identities::{self, Identity, IdentityState};
+use crate::identity_sources::IdentitySourceKind;
 use crate::ports::{IdentityDirectory, IdentitySourceRegistry, PermissionCatalog};
 use crate::revocations::{Revoked, Standing};
 use crate::state::Table;
@@ -102,12 +105,11 @@ pub fn complete_tokens(
     let held = identities.all().map_err(|error| error.to_string())?;
     let permissions = catalog.permissions().map_err(|error| error.to_string())?;
     let invalidated = tokens
-        .set_status(
+        .invalidate(
             None,
             &|token: &IssuedToken| {
                 token.status != status::INVALID && !stands(&held, &permissions, token)
             },
-            status::INVALID,
             BY,
             now,
         )
@@ -115,23 +117,25 @@ pub fn complete_tokens(
     Ok(Completed { invalidated })
 }
 
-/// Completes the tokens from the Identity Sources and the revocations at `now`: every token the
-/// state revokes `INVALID`. Answers how many changed; running it twice is running it once.
+/// Completes the tokens from the Identity Sources and the revocations at `now`, each source's roots
+/// as its kind among `kinds`, the kinds served, answers them: every token the state revokes
+/// `INVALID`. Answers how many changed; running it twice is running it once.
 pub fn complete_revocations(
     tokens: &dyn TokenStore,
     sources: &dyn IdentitySourceRegistry,
     revocations: &dyn Table<Revoked>,
+    kinds: &[Arc<dyn IdentitySourceKind>],
     now: u64,
 ) -> Result<usize, String> {
     let standing = Standing::of(
         &sources.all().map_err(|error| error.to_string())?,
         &revocations.all().map_err(|error| error.to_string())?,
+        kinds,
     );
     tokens
-        .set_status(
+        .invalidate(
             None,
             &|token: &IssuedToken| standing.revokes(token),
-            status::INVALID,
             BY,
             now,
         )

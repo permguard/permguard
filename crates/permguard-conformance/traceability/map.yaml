@@ -6472,10 +6472,10 @@ gate:
     tests:
       - crates/permguard-authority-plane/src/bench/oidc.rs::one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_a_volume
       - crates/permguard-authority-plane/src/bench/oidc.rs::one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_postgresql
-      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresql
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_a_full_source_is_refused_rate_limited_and_another_of_its_issuer_served_on_postgresql
       - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_one_jwt_presented_twice_at_once_gets_one_token
-      - crates/permguard-authority-plane/src/tokens/files.rs::sec_064_a_spent_jti_survives_a_restart_and_a_full_issuer_is_refused
-      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_064_a_jti_is_spent_once_across_replicas_and_a_full_issuer_is_refused_on_postgresql
+      - crates/permguard-authority-plane/src/tokens/files.rs::sec_064_a_spent_jti_survives_a_restart_and_a_full_source_is_refused
+      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_064_a_jti_is_spent_once_across_replicas_and_a_full_source_is_refused_on_postgresql
   "SEC-065":
     tests:
       - crates/permguard-authority-plane/src/bench/oidc.rs::sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens_on_a_volume

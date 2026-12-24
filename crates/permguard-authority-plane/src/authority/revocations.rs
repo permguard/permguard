@@ -26,7 +26,7 @@ use super::{Authority, Refusal, RevokedTokens, actions, invalid, resource, unava
 use crate::authority::ChangeError;
 use crate::revocations::{self, Revocation, Revoked};
 use crate::state::{Item, Written};
-use crate::tokens::{IssuedToken, status};
+use crate::tokens::IssuedToken;
 use permguard_host::membership::registration::report::{
     self as key_report, KeyReport, ReportedRegistration,
 };
@@ -316,7 +316,6 @@ impl Authority {
                 let revoked = self.revoke(
                     None,
                     &|token: &IssuedToken| token.subject == subject,
-                    status::INVALID,
                     &principal,
                     now,
                 )?;
@@ -457,7 +456,6 @@ impl Authority {
                     &|token: &IssuedToken| {
                         token.key.as_ref().is_some_and(|key| denied.contains(key))
                     },
-                    status::INVALID,
                     &principal,
                     now,
                 )?;

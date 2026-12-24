@@ -18,11 +18,11 @@
 //! | a token expires after it is issued and carries an element | [`TokenStore::issue`]             |
 //! | an entry is drawn from the counter of one of the open lists, and never drawn again in that list | [`TokenStore::issue`] |
 //! | up to [`OPEN_LISTS`] lists are open at once, each until every entry is drawn | [`TokenStore::issue`] |
-//! | `INVALID` is terminal                                  | [`TokenStore::set_status`]           |
-//! | a token is revocable until a clock skew past its expiry | [`TokenStore::set_status`]          |
+//! | `INVALID` is terminal                                  | [`TokenStore::invalidate`]           |
+//! | a token is revocable until a clock skew past its expiry | [`TokenStore::invalidate`]          |
 //! | a list retires once every entry is drawn and every token it holds has expired, an open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
-//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_ISSUER`] unexpired an issuer at most | [`TokenStore::issue`], [`TokenStore::spending`] |
+//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_core::identifier::Tenant;
@@ -45,9 +45,10 @@ pub mod uncommitted;
 pub const OPEN_LISTS: usize = 4;
 /// The domain token revocations run in.
 pub const DOMAIN: &str = "authority.tokens";
-/// The most unexpired `jti`s of one issuer held spent: past it, its JWTs are refused
-/// `rate_limited` until entries expire, and no other issuer is touched (SEC-064).
-pub const MAX_SPENT_PER_ISSUER: usize = 100_000;
+/// The most unexpired `jti`s one Identity Source holds spent: past it, the JWTs it admits are
+/// refused `rate_limited` until entries expire, and no other source is touched, of its issuer or
+/// another (SEC-064).
+pub const MAX_SPENT_PER_SOURCE: usize = 100_000;
 
 /// The entry values the Authority Plane writes (`2-security/9` The list): a token is valid until
 /// it is revoked, and a revocation is terminal. A suspended identity's tokens are revoked like any
@@ -86,9 +87,9 @@ pub fn tenant_of(subject: &str) -> Tenant {
         .unwrap_or(Tenant::Administration)
 }
 
-/// Whether `token` still works at `now`: neither revoked for good nor expired.
+/// Whether `token` still works at `now`: `VALID`, and not expired.
 pub fn usable(token: &IssuedToken, now: u64) -> bool {
-    token.status != status::INVALID && token.expires_at > now
+    token.status == status::VALID && token.expires_at > now
 }
 
 /// The id `text` names, as a UUID's text.
@@ -114,7 +115,8 @@ pub enum TokenError {
     Unavailable(String),
     /// A JWT's `jti` its issuer's JWTs spent before, unexpired: nothing is written.
     Replayed,
-    /// A JWT's issuer holds [`MAX_SPENT_PER_ISSUER`] unexpired `jti`s: nothing is written.
+    /// The source that admits a JWT holds [`MAX_SPENT_PER_SOURCE`] unexpired `jti`s: nothing is
+    /// written.
     Saturated,
 }
 
@@ -126,9 +128,9 @@ impl std::fmt::Display for TokenError {
             }
             Self::Random => f.write_str("the system's random generator failed"),
             Self::Replayed => f.write_str("the JWT's jti was spent before"),
-            Self::Saturated => {
-                f.write_str("the JWT's issuer holds as many unexpired jtis as it may")
-            }
+            Self::Saturated => f.write_str(
+                "the Identity Source that admits the JWT holds as many unexpired jtis as it may",
+            ),
         }
     }
 }
@@ -166,9 +168,11 @@ pub struct TokenDraft {
 
 /// A JWT's `jti`, spent with the token it obtained (`req1-iam-community.md` The `jti` replay
 /// cache): kept by its issuer, the space's own, so a JWT is admitted once whichever source of
-/// whichever tenant admits it.
+/// whichever tenant admits it, and counted against the source that admitted it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spent {
+    /// The Identity Source that admitted the JWT, `<tenant>/<name>`: whose bound it counts in.
+    pub source: String,
     /// The JWT's `iss`.
     pub issuer: String,
     pub jti: String,
@@ -183,7 +187,7 @@ pub enum Spending {
     Unspent,
     /// Spent, and not expired: the JWT is a replay.
     Spent,
-    /// Its issuer holds [`MAX_SPENT_PER_ISSUER`] unexpired.
+    /// The source that admits it holds [`MAX_SPENT_PER_SOURCE`] unexpired.
     Full,
 }
 
@@ -289,20 +293,26 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// than [`OPEN_LISTS`] are, in the same change. Never raises the tokens' revision: issues run
     /// side by side. A draft obtained with a JWT spends its `jti` in the same change, once
     /// across every replica: [`TokenError::Replayed`] when it is spent and unexpired,
-    /// [`TokenError::Saturated`] when its issuer holds [`MAX_SPENT_PER_ISSUER`], and nothing is
+    /// [`TokenError::Saturated`] when its source holds [`MAX_SPENT_PER_SOURCE`], and nothing is
     /// written.
     fn issue(&self, draft: TokenDraft, now: u64) -> Result<IssuedToken, TokenError>;
 
-    /// Whether the `jti` of a JWT of `issuer` may be spent at `now`, as [`Self::issue`] judges it.
-    fn spending(&self, issuer: &str, jti: &str, now: u64) -> Result<Spending, TokenError>;
+    /// Whether the `jti` of a JWT of `issuer` may be spent at `now` through `source`, the Identity
+    /// Source that admits it, `<tenant>/<name>`, as [`Self::issue`] judges it.
+    fn spending(
+        &self,
+        source: &str,
+        issuer: &str,
+        jti: &str,
+        now: u64,
+    ) -> Result<Spending, TokenError>;
 
-    /// Sets the status of every live token `matches` selects, at `now`, inside the operation
-    /// `applying` names when one does: an `INVALID` token stays so. Answers how many changed.
-    fn set_status(
+    /// Marks every live token `matches` selects `INVALID` at `now`, inside the operation
+    /// `applying` names when one does. Answers how many changed: one `INVALID` already is left.
+    fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         by: &str,
         now: u64,
     ) -> Result<usize, TokenError>;

@@ -42,8 +42,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = permguard_core::fence::FenceState::parse(text);
     let _ = permguard_core::fence::Barrier::parse(text);
     let _ = permguard_authority_plane::key::Key::parse(text);
-    let _ = permguard_authority_plane::identity_sources::SourceState::parse(text);
-    let _ = permguard_core::platform::SourceKind::parse(text);
+    let _ = permguard_authority_contract::published::SourceState::parse(text);
+    let _ = permguard_authority_contract::published::SourceKind::parse(text);
     let _ = ErrorClass::from_str(text);
     let _ = HostTrust::from_str(text);
     let _ = parse_namespace(text);

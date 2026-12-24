@@ -2565,6 +2565,6 @@ impl Authority {
             was.map(|identity| (identity.reference(), governing(identity)))
                 != is.map(|identity| (identity.reference(), governing(identity)))
         };
-        self.revoke(None, &taken, crate::tokens::status::INVALID, by, now)
+        self.revoke(None, &taken, by, now)
     }
 }

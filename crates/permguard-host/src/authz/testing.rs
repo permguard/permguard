@@ -483,13 +483,24 @@ impl TestAuthority {
     }
 
     /// Publishes `identity_sources` at `revision`, issued at `issued_at`: what
-    /// [`Self::published_identity_sources`] answers from now on, handed to its own trust.
+    /// [`Self::published_identity_sources`] answers from now on, handed to its own trust with
+    /// the platform record a Host would hold beside it: every source of `administration`'s
+    /// among the infrastructure's.
     pub fn publish_identity_sources(
         &self,
         revision: u64,
         issued_at: u64,
         identity_sources: Vec<PublishedIdentitySource>,
     ) {
+        let infrastructure: Vec<permguard_core::platform::InfrastructureSource> = identity_sources
+            .iter()
+            .filter(|source| source.tenant == "administration")
+            .map(|source| permguard_core::platform::InfrastructureSource {
+                name: source.name.clone(),
+                kind: source.kind,
+            })
+            .collect();
+        self.trust.hold_infrastructure(&infrastructure);
         let document = self.identity_sources(revision, issued_at, identity_sources);
         let _ = self
             .trust
