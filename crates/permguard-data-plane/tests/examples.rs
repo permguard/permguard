@@ -264,6 +264,56 @@ async fn a_corrupted_mirror_fails_a_cold_load_and_never_changes_a_warm_answer() 
     }
 }
 
+/// A cache too small for what a decision loads evicts, and every eviction is counted on
+/// `permguard_authz_cache_evictions_total`, the series the lab's Data Plane dashboard reads.
+#[tokio::test]
+async fn every_eviction_of_the_decision_cache_is_counted() {
+    use permguard_core::Recorder as _;
+
+    let name = "basics";
+    let root = scratch("evictions").join("mirrors");
+    provision(&root, name);
+    let registry = Arc::new(permguard_std::metrics::Registry::new());
+    let decider = Arc::new(Decider::new(
+        root.clone(),
+        Arc::new(Cache::new(1, 8 * 1024 * 1024)),
+        Metrics::new(Arc::clone(&registry) as Arc<dyn permguard_core::Recorder>),
+        None,
+        256,
+    ));
+    let (_, case) = cases(name)
+        .into_iter()
+        .find(|(_, case)| case.expect.decision.as_deref() == Some("permit"))
+        .expect("the example permits something");
+    let answer = decider
+        .decide(&request(name, &case), None)
+        .await
+        .expect("decided");
+    assert!(answer.decision, "{}: permitted", case.name);
+
+    let read = |metric: &str| -> f64 {
+        registry
+            .snapshot()
+            .into_iter()
+            .filter(|sample| sample.metric.name() == metric)
+            .map(|sample| match sample.reading {
+                permguard_core::metrics::Reading::Value(value) => value,
+                permguard_core::metrics::Reading::Distribution { count, .. } => count as f64,
+            })
+            .sum()
+    };
+    let compilations = read("permguard_authz_compilations_total");
+    assert!(compilations >= 1.0, "a partition was compiled");
+    // A one-entry cache keeps the ledger's head and then each partition, evicting what came
+    // before each time: one eviction for every entry kept after the first.
+    assert_eq!(
+        read("permguard_authz_cache_evictions_total"),
+        compilations,
+        "every entry kept after the head evicted one"
+    );
+    assert_eq!(read("permguard_authz_cache_entries"), 1.0);
+}
+
 /// The point of the release pipeline's three partitions: a profile compiles what it
 /// names and nothing else.
 #[test]

@@ -107,7 +107,6 @@ pub struct Cache {
     /// Counters, so an operator can see whether the bounds are the right ones.
     pub hits: AtomicU64,
     pub misses: AtomicU64,
-    pub evictions: AtomicU64,
 }
 
 #[derive(Default)]
@@ -160,7 +159,6 @@ impl Cache {
             clock: AtomicU64::new(0),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
-            evictions: AtomicU64::new(0),
         }
     }
 
@@ -215,17 +213,18 @@ impl Cache {
         }
     }
 
-    /// Keeps a head.
+    /// Keeps a head, answering how many entries were evicted to make room for it.
     ///
     /// A head is not a partition: it counts against the whole cache, never against its zone's
     /// partition bound.
-    pub fn keep_head(&self, key: String, head: Arc<Head>) {
-        self.keep(key, None, Held::Head(head));
+    pub fn keep_head(&self, key: String, head: Arc<Head>) -> u64 {
+        self.keep(key, None, Held::Head(head))
     }
 
-    /// Keeps a compiled partition, charged to its zone.
-    pub fn keep_partition(&self, key: String, zone: &str, partition: Arc<Partition>) {
-        self.keep(key, Some(zone), Held::Partition(partition));
+    /// Keeps a compiled partition, charged to its zone, answering how many entries were evicted
+    /// to make room for it.
+    pub fn keep_partition(&self, key: String, zone: &str, partition: Arc<Partition>) -> u64 {
+        self.keep(key, Some(zone), Held::Partition(partition))
     }
 
     /// How many entries and how many bytes one zone holds.
@@ -263,12 +262,13 @@ impl Cache {
         }
     }
 
-    fn keep(&self, key: String, zone: Option<&str>, held: Held) {
+    fn keep(&self, key: String, zone: Option<&str>, held: Held) -> u64 {
         let Ok(mut inner) = self.inner.lock() else {
             // Nothing is cached, everything still works — slower. That is the
             // right failure for a cache.
-            return;
+            return 0;
         };
+        let mut evicted = 0;
         let now = self.clock.fetch_add(1, Ordering::Relaxed);
         let footprint = held.footprint() as u64;
         inner.drop_entry(&key);
@@ -301,7 +301,7 @@ impl Cache {
                 break;
             };
             if inner.drop_entry(&oldest) {
-                self.evictions.fetch_add(1, Ordering::Relaxed);
+                evicted += 1;
             }
         }
         // Then the whole cache, least recently used first, whichever zone.
@@ -312,9 +312,10 @@ impl Cache {
                 break;
             };
             if inner.drop_entry(&oldest) {
-                self.evictions.fetch_add(1, Ordering::Relaxed);
+                evicted += 1;
             }
         }
+        evicted
     }
 }
 
@@ -479,7 +480,7 @@ mod tests {
                 ))
                 .is_some()
         );
-        cache.keep_partition(
+        let evicted = cache.keep_partition(
             Cache::partition_key("z", "l", "sha256:c", "c", &compiled()),
             "z",
             partition("c", 16),
@@ -509,7 +510,7 @@ mod tests {
                 .is_none(),
             "the one that was not, goes"
         );
-        assert_eq!(cache.evictions.load(Ordering::Relaxed), 1);
+        assert_eq!(evicted, 1);
     }
 
     #[test]

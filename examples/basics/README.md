@@ -683,15 +683,14 @@ task lab:observability   # Prometheus, Grafana, Loki
 task lab:where           # the URLs
 ```
 
-| Dashboard | Answers |
-| --- | --- |
-| **Permguard · Data plane** | decisions by outcome, latency, cache hits against compilations, mirror freshness, **what the log is holding and shipping** |
-| **Permguard · Control plane** | zones and ledgers, pushes and pulls, disk per zone, **decisions received per tenant and how far each producer has got** |
-| **Permguard · Decision log** | the log end to end: written against shipped against accepted, the unshipped backlog, refusals by reason |
+| Dashboard                     | Answers                                                                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Permguard · Data plane**    | decisions by outcome, latency, cache hits against compilations, mirror freshness, **what the log records and whether its shipping keeps up** |
+| **Permguard · Control plane** | zones and ledgers, pushes and pulls, disk per zone, **how fresh the evidence reaching it is, and the runs it refused**                       |
+| **Permguard · Decision log**  | the log end to end: records written and sampled out, shipping rounds by outcome, the longest stall, evidence freshness, pages read           |
 
-The one number to watch is `permguard_decisions_unshipped_records`. It climbing
-and not coming back is a shipper that is not shipping, and it is visible long
-before the spool fills and the stream has to end.
+The one number to watch is `permguard_stream_shipping_stalled_seconds`: how long the longest stream behind its Control Plane has gone with no acknowledgement.
+It climbing is a shipper that is not shipping, visible long before the spool fills; past five minutes the Host is `degraded: shipping` and `PermguardEvidenceShippingStalled` fires.
 
 ## Check what it decides, without a plane
 

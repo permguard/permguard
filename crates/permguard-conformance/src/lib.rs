@@ -15,6 +15,7 @@
 //! | [`boundaries`]             | every untrusted decoder is registered, bounded and fuzzed, and nothing registered is dangling                            |
 //! | [`dal`]                    | a source reaches durable state through a store contract, a listed backend, or a listed package                           |
 //! | [`catalog_writers`]        | only the catalog facade, inside the WP-3.6 transaction, calls the catalog's writing methods                              |
+//! | [`metrics`]                | every metric an alert or a lab dashboard reads is one the server records, and the server declares none it never records  |
 //! | [`vocabulary`]             | no tracked file names a replaced name, outside the CHANGELOG, but a word that keeps another meaning (D25)                |
 //! | `tests/crash.rs`           | a spool and a journal killed with `SIGKILL` at random points reopen to a valid chain and `STATE`                         |
 //! | `tests/log_fields.rs`      | no log field carries a payload, credential, principal or tenant name (P10 classification)                                |
@@ -32,6 +33,7 @@ pub mod contracts;
 pub mod dal;
 pub mod durability;
 pub mod fault;
+pub mod metrics;
 pub mod mutations;
 pub mod parity;
 pub mod ports;

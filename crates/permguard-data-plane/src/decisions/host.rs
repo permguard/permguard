@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use permguard_core::Metrics;
 use permguard_core::authz::Resource;
 use permguard_core::identifier::Tenant;
-use permguard_core::metrics::labels;
+use permguard_core::metrics::{Aggregate, labels};
 use permguard_decisions::Commitment;
 use permguard_decisions::record::{
     Body, Commitments, GENESIS, Pseudonyms, Record, Stream, VERSION,
@@ -563,6 +563,23 @@ impl HostLog {
             if let Some(held) = lock(&self.pressure).get_mut(&key) {
                 held.take(&measured, settled);
             }
+            self.publish_spool(&key, &measured);
+        }
+    }
+
+    /// Publishes what `measured` found the stream of `key` holding unacknowledged: the gauge is
+    /// the fullest stream's, each stream bounded on its own.
+    fn publish_spool(&self, key: &str, measured: &permguard_host::composition::PressureMeasure) {
+        match measured.unacknowledged_bytes {
+            Some(bytes) => self.metrics.set_aggregated(
+                &measure::SPOOL_BYTES,
+                Aggregate::Max,
+                key,
+                bytes as f64,
+            ),
+            None => self
+                .metrics
+                .forget_aggregated(&measure::SPOOL_BYTES, Aggregate::Max, key),
         }
     }
 
@@ -611,6 +628,7 @@ impl HostLog {
         }
         let settled = lock(&self.pressure).get(key).map_or(0, |held| held.settled);
         let measured = self.measured(resource);
+        self.publish_spool(key, &measured);
         let mut pressure = lock(&self.pressure);
         let held = pressure.entry(key.to_owned()).or_insert_with(|| Measured {
             resource: resource.clone(),
@@ -936,6 +954,99 @@ mod pressure_tests {
             log.unrecordable(),
             None,
             "one stream was acknowledged again"
+        );
+    }
+
+    /// A producer whose streams hold the unacknowledged bytes the test says.
+    #[derive(Default)]
+    struct Holding(Mutex<BTreeMap<String, u64>>);
+
+    impl StreamAppender for Holding {
+        fn append(&self, _: &Resource, _: &[u8]) -> Result<StreamReceipt, String> {
+            Err("not in this test".to_owned())
+        }
+
+        fn append_with(&self, _: &Resource, _: BuildRecords<'_>) -> Result<StreamReceipt, String> {
+            Err("not in this test".to_owned())
+        }
+
+        fn pressure(&self, _: &Resource, _: u64, _: u64) -> Result<Option<&'static str>, String> {
+            Ok(None)
+        }
+
+        fn measure_pressure(
+            &self,
+            resource: &Resource,
+            _: u64,
+            _: u64,
+        ) -> Result<permguard_host::composition::PressureMeasure, String> {
+            Ok(permguard_host::composition::PressureMeasure {
+                verdict: None,
+                unacknowledged_bytes: lock(&self.0).get(&resource.to_string()).copied(),
+                oldest_unacknowledged_at: None,
+            })
+        }
+    }
+
+    /// `permguard_decisions_spool_bytes`, which the `spool_headroom` objective is measured
+    /// against, reads the fullest stream's unacknowledged bytes at every measure, and falls with
+    /// it once its Control Plane acknowledges.
+    #[test]
+    fn the_spool_gauge_reads_the_fullest_stream_at_every_measure() {
+        use permguard_core::Recorder as _;
+
+        let holding = Arc::new(Holding::default());
+        let registry = Arc::new(permguard_std::metrics::Registry::new());
+        let log = HostLog::new(
+            StreamProducer::over(holding.clone()),
+            [1; 16],
+            Epoch {
+                version: "test".to_owned(),
+                build: None,
+                engines: BTreeMap::new(),
+                sampling: "1".to_owned(),
+            },
+            Commitment::new(*b"key", "v1"),
+            Bounds {
+                max_bytes: 1_000_000,
+                max_age_secs: 3_600,
+            },
+            Metrics::new(Arc::clone(&registry) as Arc<dyn permguard_core::Recorder>),
+        );
+        let spool = || -> Vec<f64> {
+            registry
+                .snapshot()
+                .into_iter()
+                .filter(|sample| sample.metric.name() == measure::SPOOL_BYTES.name())
+                .filter_map(|sample| match sample.reading {
+                    permguard_core::metrics::Reading::Value(value) => Some(value),
+                    permguard_core::metrics::Reading::Distribution { .. } => None,
+                })
+                .collect()
+        };
+        let resource = |ledger: &str| {
+            crate::authz::gate::ledger_resource(
+                permguard_core::identifier::Tenant::Application,
+                "zone",
+                ledger,
+            )
+        };
+        let (one, two) = (resource("one"), resource("two"));
+        lock(&holding.0).insert(one.to_string(), 4_096);
+        lock(&holding.0).insert(two.to_string(), 512);
+        assert_eq!(log.pressure_of(&one, &one.to_string()), None);
+        assert_eq!(log.pressure_of(&two, &two.to_string()), None);
+        assert_eq!(spool(), vec![4_096.0], "the fullest of the two streams");
+
+        lock(&holding.0).insert(one.to_string(), 0);
+        if let Some(held) = lock(&log.pressure).get_mut(&one.to_string()) {
+            held.written = true;
+        }
+        log.measure();
+        assert_eq!(
+            spool(),
+            vec![512.0],
+            "acknowledged, the other is the fullest"
         );
     }
 

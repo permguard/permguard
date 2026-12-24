@@ -229,6 +229,13 @@ Nothing yet.
   It rendered the Control Plane, the Data Plane and the all-in-one's Control and Data Planes in the clear, `http://`, which every token-bound call beyond the loopback was refused on.
 - Each Plane's own `config.local.yml` binds its Host on a port of its own, so the six Planes run alone on one machine start side by side: Platform `5443`, Authority `5453`, Audit `5463`, Inventory `5473`, Control `5483` and Data `5493`, every variant of a Plane's file the same.
   Every one of them bound `127.0.0.1:5443` but the Audit Plane's, so the second Plane started beside `task run:platform` stopped with its address in use; the Platform Plane's file names the Audit and Inventory Planes' Peer APIs on their Hosts' ports, `5465` and `5475`.
+- The decision log's alerts and dashboards read only what the server records.
+  `permguard_decisions_unshipped_records`, `_sequence`, `_acked_sequence`, `_shipped_total`, `_dropped_total` and `_discontinuities_total` were the removed decision spool's, declared and never recorded: the Helm chart's `PermguardDecisionLogBacklogGrowing`, `DroppedRecords`, `Discontinuity` and `BatchRejected` never fired, and are gone with `metrics.prometheusRule.decisionLog`.
+  A stalled shipment is `PermguardEvidenceShippingStalled`, on `permguard_stream_shipping_stalled_seconds`, and the lab's dashboards read the stall, the evidence's freshness, the shipping rounds, the runs dropped and the spool.
+- `permguard_decisions_spool_bytes` is recorded: the bytes the fullest decision stream holds unacknowledged by its required subscriptions, measured with its pressure.
+  The `spool_headroom` objective compared `log.spool.bytes` with it, and read nothing.
+- `permguard_authz_cache_evictions_total` counts every entry the decision cache evicts to stay inside its bounds; it read `0` whatever was evicted.
+- `task check:metrics`, in `task check`, fails when an alert of the Helm chart or of the lab, or a lab dashboard, reads a metric the server never records, or when the server declares one it never records.
 
 ## [0.1.40] - 2026-12-20
 

@@ -27,7 +27,7 @@
     },
     {
       "type": "stat",
-      "title": "Unshipped records",
+      "title": "Evidence freshness p99",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -44,13 +44,28 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(permguard_decisions_unshipped_records)",
-          "legendFormat": "unshipped records",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(permguard_stream_ship_freshness_seconds_bucket[5m])))",
+          "legendFormat": "p99",
           "refId": "A"
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          },
+          "unit": "s"
+        },
         "overrides": []
       },
       "options": {
@@ -59,10 +74,10 @@
             "lastNotNull"
           ]
         },
-        "colorMode": "value",
+        "colorMode": "background",
         "graphMode": "none"
       },
-      "description": "Written on a data plane and not yet acknowledged durable by the control plane. The number to watch: climbing and not coming back is a shipper that is not shipping, and it is visible long before the spool fills and the stream has to end."
+      "description": "The p99, over five minutes, of the wait from an append to its acknowledgement by the Control Plane. The product's target is 2 s for a member and 1 s for a Host shipping to its own Control Plane."
     },
     {
       "type": "stat",
@@ -83,7 +98,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(permguard_decisions_spool_bytes)",
+          "expr": "max(permguard_decisions_spool_bytes)",
           "legendFormat": "spool held",
           "refId": "A"
         }
@@ -103,7 +118,7 @@
         "colorMode": "value",
         "graphMode": "none"
       },
-      "description": "What the data planes are holding on their own disks. Bounded by dataPlane.decisions.log.spool.bytes; the terminal record is reserved outside it."
+      "description": "The bytes the fullest decision stream holds that no required subscription acknowledged, against `dataPlane.decisions.log.spool.bytes`; the `spool_headroom` objective holds readiness on it."
     },
     {
       "type": "stat",
@@ -148,7 +163,7 @@
     },
     {
       "type": "stat",
-      "title": "Rejected batches",
+      "title": "Dropped runs",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -165,8 +180,8 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_shipped_total{outcome=\"rejected\"}[1h]))",
-          "legendFormat": "rejected batches",
+          "expr": "sum(increase(permguard_stream_ship_dropped_total[1h]))",
+          "legendFormat": "dropped batches",
           "refId": "A"
         }
       ],
@@ -197,11 +212,11 @@
         "colorMode": "background",
         "graphMode": "none"
       },
-      "description": "A batch the control plane refused on its merits — a signature that does not verify, a chain that does not hold, a stream it has closed. Above zero is an incident, not a trend: no amount of retrying changes those answers."
+      "description": "Batches a Control Plane refused `ledger_not_held`, for a zone or ledger it does not hold: the producer drops their runs and never sends them again. Expected while a tenant is deleted; anything else is a producer to look at. Every other refusal keeps its stream behind, and shows as a stall."
     },
     {
       "type": "stat",
-      "title": "Dropped records",
+      "title": "Rounds behind / s",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -218,26 +233,14 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_dropped_total[1h]))",
-          "legendFormat": "dropped records",
+          "expr": "sum(rate(permguard_stream_ship_rounds_total{outcome=~\"partial|deferred\"}[5m]))",
+          "legendFormat": "rounds / s",
           "refId": "A"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          }
+          "unit": "ops"
         },
         "overrides": []
       },
@@ -247,10 +250,10 @@
             "lastNotNull"
           ]
         },
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none"
       },
-      "description": "Records discarded because a spool reached a bound. Above zero means a stream ended and a new incarnation began — the log says so with a signed discontinuity, but the records themselves are gone."
+      "description": "Rounds that ended with a stream still behind: `partial` shipped and is still behind, `deferred` shipped nothing. Brief ones are a reconnection; lasting ones become a stall."
     },
     {
       "type": "stat",
@@ -272,7 +275,7 @@
             "uid": "permguard-prometheus"
           },
           "expr": "max(permguard_stream_shipping_stalled_seconds)",
-          "legendFormat": "streams closed",
+          "legendFormat": "longest stall",
           "refId": "A"
         }
       ],
@@ -308,7 +311,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Written, shipped, accepted",
+      "title": "Recorded, and sampled out",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -334,18 +337,9 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(rate(permguard_decisions_shipped_total{outcome=\"ok\"}[5m]))",
-          "legendFormat": "shipped",
+          "expr": "sum(rate(permguard_decisions_sampled_out_total[5m]))",
+          "legendFormat": "sampled out",
           "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "permguard-prometheus"
-          },
-          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
-          "legendFormat": "batches accepted",
-          "refId": "C"
         }
       ],
       "fieldConfig": {
@@ -366,11 +360,11 @@
           "placement": "bottom"
         }
       },
-      "description": "The three rates that should track each other. Written above shipped for any length of time is the backlog growing; shipped above accepted is batches the store is not taking."
+      "description": "A sampled-out permit was never a record and leaves no hole in the stream; denies and errors are never sampled."
     },
     {
       "type": "timeseries",
-      "title": "Unshipped backlog",
+      "title": "Spool held",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -387,18 +381,9 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "permguard_decisions_unshipped_records",
-          "legendFormat": "unshipped",
+          "expr": "max by (component) (permguard_decisions_spool_bytes)",
+          "legendFormat": "{{component}}",
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "permguard-prometheus"
-          },
-          "expr": "permguard_decisions_sequence - permguard_decisions_acked_sequence",
-          "legendFormat": "written − acked",
-          "refId": "B"
         }
       ],
       "fieldConfig": {
@@ -408,7 +393,8 @@
             "stacking": {
               "mode": "none"
             }
-          }
+          },
+          "unit": "bytes"
         },
         "overrides": []
       },
@@ -418,7 +404,7 @@
           "placement": "bottom"
         }
       },
-      "description": "Two views of the same gap, from the producer's own counters. A control plane that is down costs spool, not availability — this is the spool being spent."
+      "description": "A Control Plane that is unreachable costs spool, not availability: the decision path never waits on the network. This is that cost, being spent: the fullest stream's unacknowledged bytes, by Host, against `dataPlane.decisions.log.spool.bytes`."
     },
     {
       "type": "row",
@@ -434,7 +420,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Shipping outcomes",
+      "title": "Shipping rounds, by outcome",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -451,7 +437,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum by (outcome) (rate(permguard_decisions_shipped_total[5m]))",
+          "expr": "sum by (outcome) (rate(permguard_stream_ship_rounds_total[5m]))",
           "legendFormat": "{{outcome}}",
           "refId": "A"
         }
@@ -463,7 +449,8 @@
             "stacking": {
               "mode": "normal"
             }
-          }
+          },
+          "unit": "ops"
         },
         "overrides": []
       },
@@ -473,11 +460,11 @@
           "placement": "bottom"
         }
       },
-      "description": "`deferred` is retryable — the store could not take it right now and the records are still on the producer's disk. `out_of_order` is not a loss either: the store needs an earlier batch first. `rejected` is the one that stops the shipper."
+      "description": "The shippers' rounds: `ok` caught up, `partial` shipped and still behind, `deferred` behind with nothing shipped, the records still on the producer's disk, `empty` nothing due."
     },
     {
       "type": "timeseries",
-      "title": "Shipping refusals, by outcome",
+      "title": "Runs dropped",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -494,8 +481,8 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum by (outcome) (rate(permguard_decisions_shipped_total{outcome!=\"ok\"}[5m]))",
-          "legendFormat": "{{outcome}}",
+          "expr": "sum(rate(permguard_stream_ship_dropped_total[5m]))",
+          "legendFormat": "dropped batches",
           "refId": "A"
         }
       ],
@@ -506,7 +493,8 @@
             "stacking": {
               "mode": "normal"
             }
-          }
+          },
+          "unit": "ops"
         },
         "overrides": []
       },
@@ -516,11 +504,11 @@
           "placement": "bottom"
         }
       },
-      "description": "Batches a Data Plane shipped that its Control Plane did not take, by outcome: `rejected` is an incident, the batch refused on its merits."
+      "description": "Batches a Control Plane refused `ledger_not_held`, for a zone or ledger it does not hold: the producer drops their runs and never sends them again. Expected while a tenant is deleted; anything else is a producer to look at. Every other refusal keeps its stream behind, and shows as a stall."
     },
     {
       "type": "timeseries",
-      "title": "Sampled out, and dropped",
+      "title": "Ship sessions",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -537,18 +525,9 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(rate(permguard_decisions_sampled_out_total[5m]))",
-          "legendFormat": "sampled out",
+          "expr": "sum by (component) (permguard_stream_ship_sessions)",
+          "legendFormat": "{{component}}",
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "permguard-prometheus"
-          },
-          "expr": "sum(rate(permguard_decisions_dropped_total[5m]))",
-          "legendFormat": "dropped",
-          "refId": "B"
         }
       ],
       "fieldConfig": {
@@ -568,7 +547,7 @@
           "placement": "bottom"
         }
       },
-      "description": "Not the same thing, and never conflated: a sampled-out permit was never a record and leaves no hole, while a dropped one is loss. Denies and errors are never sampled."
+      "description": "The ship sessions the members keep open to their Control Planes across batches."
     },
     {
       "type": "timeseries",
@@ -637,7 +616,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Records acknowledged",
+      "title": "Records written, by kind",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -654,8 +633,8 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
-          "legendFormat": "records stored",
+          "expr": "sum by (kind) (rate(permguard_decisions_written_total[5m]))",
+          "legendFormat": "{{kind}}",
           "refId": "A"
         }
       ],
@@ -677,7 +656,7 @@
           "placement": "bottom"
         }
       },
-      "description": "Per zone and ledger, because retention, export and audit are all bought and asked about per zone."
+      "description": "Decision records, and the markers that govern them, written by every producer."
     },
     {
       "type": "timeseries",

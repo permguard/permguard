@@ -1166,6 +1166,7 @@ task check:systems
 task check:headers
 task check:vocabulary
 task check:boundaries
+task check:metrics
 ```
 
 Equivalent Make targets are available: `make check`, `make test`, `make lint`, `make coverage`.
@@ -1184,6 +1185,8 @@ The fuzz targets run for a short budget on every pull request and a long one nig
 
 `crates/permguard-conformance/vocabulary.json` lists the names the CHANGELOG records as replaced, and the lines where a word keeps another meaning, each with its reason.
 `task check:vocabulary` fails on a tracked file that names one outside the CHANGELOG, and on an allowed entry that allows nothing any more.
+
+`task check:metrics` reads every crate's syntax tree for the metrics it declares and the code that records each one, and fails on a metric declared that nothing records, and on a metric the Helm chart's alerts, the lab's Prometheus rules or its Grafana dashboards read that the server never records.
 
 </details>
 

@@ -913,7 +913,7 @@
     },
     {
       "type": "stat",
-      "title": "Decisions acknowledged / s",
+      "title": "Evidence freshness p99",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -924,20 +924,35 @@
         "x": 0,
         "y": 59
       },
-      "description": "Records the Control Plane acknowledged durable, from every Data Plane that ships to it over `decisions.ship`. Each is acknowledged only after it survives a restart of the Control Plane's Host — the producer deletes its only other copy on the strength of that number.",
+      "description": "The p99, over five minutes, of the wait from an append to its acknowledgement by the Control Plane. The product's target is 2 s for a member and 1 s for a Host shipping to its own Control Plane.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
-          "legendFormat": "decision batches / s",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(permguard_stream_ship_freshness_seconds_bucket[5m])))",
+          "legendFormat": "p99",
           "refId": "A"
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          },
+          "unit": "s"
+        },
         "overrides": []
       },
       "options": {
@@ -946,13 +961,13 @@
             "lastNotNull"
           ]
         },
-        "colorMode": "value",
+        "colorMode": "background",
         "graphMode": "none"
       }
     },
     {
       "type": "stat",
-      "title": "Records acknowledged / s",
+      "title": "Rounds caught up / s",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -963,20 +978,22 @@
         "x": 4,
         "y": 59
       },
-      "description": "Decision records the Control Plane acknowledged durable, across every tenant.",
+      "description": "Shipping rounds that reached the tail of every stream they ship, everything due acknowledged durable by the Control Plane.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
-          "legendFormat": "records / s",
+          "expr": "sum(rate(permguard_stream_ship_rounds_total{outcome=\"ok\"}[5m]))",
+          "legendFormat": "rounds / s",
           "refId": "A"
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "unit": "ops"
+        },
         "overrides": []
       },
       "options": {
@@ -991,7 +1008,7 @@
     },
     {
       "type": "stat",
-      "title": "Refused batches",
+      "title": "Dropped runs",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -1002,15 +1019,15 @@
         "x": 8,
         "y": 59
       },
-      "description": "Batches the Control Plane would not take: refused on their merits (`rejected`), or for a zone or ledger it does not hold (`ledger_not_held`), whose runs the producer drops. Every one is a producer that needs looking at.",
+      "description": "Batches a Control Plane refused `ledger_not_held`, for a zone or ledger it does not hold: the producer drops their runs and never sends them again. Expected while a tenant is deleted; anything else is a producer to look at. Every other refusal keeps its stream behind, and shows as a stall.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_shipped_total{outcome=\"rejected\"}[1h])) + sum(increase(permguard_stream_ship_dropped_total[1h]))",
-          "legendFormat": "refused batches",
+          "expr": "sum(increase(permguard_stream_ship_dropped_total[1h]))",
+          "legendFormat": "dropped batches",
           "refId": "A"
         }
       ],
@@ -1063,7 +1080,7 @@
             "uid": "permguard-prometheus"
           },
           "expr": "max(permguard_stream_shipping_stalled_seconds)",
-          "legendFormat": "streams closed",
+          "legendFormat": "longest stall",
           "refId": "A"
         }
       ],
@@ -1137,7 +1154,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Decisions received",
+      "title": "Shipping rounds, by outcome",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -1148,21 +1165,21 @@
         "x": 0,
         "y": 63
       },
-      "description": "Decision records the Control Plane acknowledged durable, as each Data Plane reads its acknowledgements back.",
+      "description": "The shippers' rounds: `ok` caught up, `partial` shipped and still behind, `deferred` behind with nothing shipped, the records still on the producer's disk, `empty` nothing due.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
-          "legendFormat": "decisions received",
+          "expr": "sum by (outcome) (rate(permguard_stream_ship_rounds_total[5m]))",
+          "legendFormat": "{{outcome}}",
           "refId": "A"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
+          "unit": "ops",
           "custom": {
             "fillOpacity": 20,
             "stacking": {
