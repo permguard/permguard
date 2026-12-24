@@ -361,6 +361,7 @@ async fn run(
     let mut keys_due = std::time::Instant::now();
     let mut retry = FIRST_RETRY;
     loop {
+        let known = source.platform.current().is_some();
         let outcome = async {
             let reach = Reach::of(&source)?;
             let keys = if trust.key_sets().is_none()
@@ -413,10 +414,15 @@ async fn run(
             }
         };
         // A token naming a key the set lacks, or a list none of which is held, wakes the next
-        // round early, within a quarter of a second (BUG-0336).
+        // round early, within a quarter of a second (BUG-0336); so does the first platform record
+        // after a round that had none, which names the Authority Plane to fetch from: every peer
+        // this Host proves waits on the Identity Sources it publishes.
         let until = std::time::Instant::now() + pause;
         while std::time::Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(250)).await;
+            if !known && source.platform.current().is_some() {
+                break;
+            }
             if trust.anchor().is_some() && trust.take_keys_wanted() {
                 keys_due = std::time::Instant::now();
                 break;
@@ -1104,6 +1110,60 @@ mod tests {
             lists.len()
         );
         assert!(trust.anchor().is_some(), "the key set is held");
+    }
+
+    /// A Host that starts before it holds its platform record fetches the Authority Plane's keys
+    /// as soon as the record arrives, within the quarter of a second a round's pause wakes at, not
+    /// at the retry after a failed fetch: the Identity Sources every peer is proved under come
+    /// with them.
+    #[tokio::test]
+    async fn the_first_platform_record_wakes_the_fetch_at_once() {
+        let authority = Arc::new(TestAuthority::new());
+        let seen: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>> = Arc::default();
+        let fixture = Fixture::seen(Arc::clone(&authority), Arc::clone(&seen)).await;
+        let platform = Arc::new(HeldPlatform::in_memory(
+            Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+        ));
+        let source = Source {
+            platform: Arc::clone(&platform),
+            ..fixture.source(Duration::from_secs(30))
+        };
+        let trust =
+            Arc::new(AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane()));
+        let running = tokio::spawn(run(
+            Arc::clone(&trust),
+            source,
+            permguard_core::Metrics::none(),
+            Arc::new(permguard_host::time::TimeGuard::system(
+                permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
+            )),
+        ));
+        // The first round finds no record and fails; the record arrives during its pause.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(trust.anchor().is_none(), "nothing fetched without a record");
+        assert!(seen.lock().expect("the record").is_empty());
+        let offered = std::time::Instant::now();
+        platform.offer(record(
+            AUTHORITY_PLANE,
+            &format!("https://127.0.0.1:{}", fixture.port),
+        ));
+        let deadline = offered + FIRST_RETRY;
+        while trust.anchor().is_none() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        running.abort();
+        assert!(trust.anchor().is_some(), "the key set is held");
+        let fetched = seen
+            .lock()
+            .expect("the record")
+            .iter()
+            .find(|(path, _)| path == paths::KEYS)
+            .map(|(_, at)| at.duration_since(offered))
+            .expect("the key set asked");
+        assert!(
+            fetched < Duration::from_secs(1),
+            "the key set asked {fetched:?} after the record"
+        );
     }
 
     /// SEC-013 at a Host elsewhere: the key sets and the published Identity Sources are fetched

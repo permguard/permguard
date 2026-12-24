@@ -4138,6 +4138,7 @@ impl Composition {
                      record",
                 )?),
                 followed: Arc::clone(&followed),
+                trust: Arc::clone(&trust),
                 spaces,
                 // The acknowledgements the Host keeps, the one store retention and the audit watch
                 // read: `host/shipped.cbor` on a volume, a row of the shared state on

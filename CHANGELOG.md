@@ -236,6 +236,9 @@ Nothing yet.
   The `spool_headroom` objective compared `log.spool.bytes` with it, and read nothing.
 - `permguard_authz_cache_evictions_total` counts every entry the decision cache evicts to stay inside its bounds; it read `0` whatever was evicted.
 - `task check:metrics`, in `task check`, fails when an alert of the Helm chart or of the lab, or a lab dashboard, reads a metric the server never records, or when the server declares one it never records.
+- A Data Plane's Host started fresh registers at the Control Plane it follows, and joins it, as soon as it can prove it, within seconds of its start.
+  Its first registering pass ran before it held the Identity Sources the Control Plane's credential is proved under, was refused `tls_handshake_failed`, and was made again an `audit.ship_interval` later: the join at start had waited its minute by then, and was refused `forbidden` and asked again a minute after, so the Compose lab's `split-plane` Data Plane joined two minutes after its start.
+  The Authority Plane's keys and Identity Sources are now fetched as soon as the first platform record is held, not five seconds after, and the pass runs again at once when the Identity Sources are held or change, as it does when a key set rotates.
 
 ## [0.1.40] - 2026-12-20
 

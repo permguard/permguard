@@ -6,8 +6,9 @@
 //! Memberships step 3, Audit Plane, Inventory Plane, Instances, Platform Plane).
 //!
 //! ```text
-//! at start, once each coordinator is reached, within a second of a key set's rotation, and
-//! every audit.ship_interval:
+//! at start, once each coordinator is reached, within a second of a key set's rotation or of the
+//! Identity Sources a Control Plane is proved under being held or changed, and every
+//! audit.ship_interval:
 //!   Inventory Plane  ◀── the Host's enrollment, with its own token
 //!   Audit Plane      ◀── the Host's enrollment, then each space's keys, each with its own token
 //!   Control Plane    ◀── the Host's enrollment, then the keys of each space that follows it,
@@ -39,6 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::identifier::Identifier;
+use permguard_host::authz::AuthorityTrust;
 use permguard_host::first_contact::SigningCredential;
 use permguard_host::identity::Identity;
 use permguard_host::jobs::Jobs;
@@ -137,6 +139,9 @@ pub struct Driving {
     pub platform: Arc<HeldPlatform>,
     /// The Control Plane each space follows, once its Plane published it.
     pub followed: Arc<Followed>,
+    /// What the Host trusts of its Authority Plane: the Identity Sources it publishes are the only
+    /// ones a Control Plane's credential is proved under ([`proving`]).
+    pub trust: Arc<AuthorityTrust>,
     pub spaces: Vec<Registers>,
     /// The shared Planes an embedded Host's application composes beside it, facades it reaches in
     /// process: registered nowhere, shipped and reported to never (D-584, D-889).
@@ -677,7 +682,19 @@ fn signing(driving: &Driving) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Runs the pass at once each coordinator is reached, at once a key set rotates, and every
+/// The revision of the Identity Sources in force the Host holds, `None` while it holds none: no
+/// connection to a Control Plane opens before they are held, so a pass that ran without them, at a
+/// fresh start, did not register there, and the one after them registers there at once, not an
+/// `audit.ship_interval` later (SEC-002); a new revision may prove a peer the last one did not.
+fn proving(driving: &Driving) -> Option<u64> {
+    driving
+        .trust
+        .identity_sources(driving.time.now_secs())
+        .map(|document| document.claims.revision)
+}
+
+/// Runs the pass at once each coordinator is reached, at once a key set rotates, at once the
+/// Identity Sources a Control Plane is proved under are held or change, and every
 /// `audit.ship_interval` after; the report at once and every `inventory.report_interval` after.
 pub fn drive(driving: Driving) -> Driven {
     let driving = Arc::new(driving);
@@ -690,6 +707,7 @@ pub fn drive(driving: Driving) -> Driven {
             looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut reached: Reached = (None, None, 0);
             let mut signed = Vec::new();
+            let mut proved = None;
             let mut last: Option<tokio::time::Instant> = None;
             let mut reported: Option<tokio::time::Instant> = None;
             loop {
@@ -702,10 +720,12 @@ pub fn drive(driving: Driving) -> Driven {
                     .nudged
                     .swap(false, std::sync::atomic::Ordering::SeqCst);
                 let signing = signing(&driving);
+                let proving = proving(&driving);
                 let due = Due {
                     register: nudged
                         || published != reached
                         || signing != signed
+                        || proving != proved
                         || last.is_none_or(|last| last.elapsed() >= driving.every),
                     report: published.1.is_some()
                         && (published.1 != reached.1
@@ -716,6 +736,7 @@ pub fn drive(driving: Driving) -> Driven {
                 }
                 if due.register {
                     signed = signing;
+                    proved = proving;
                 }
                 let (held, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
                 let running = Arc::clone(&running);
