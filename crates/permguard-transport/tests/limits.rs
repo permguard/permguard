@@ -695,8 +695,10 @@ async fn test_a_released_peer_share_is_usable_again() {
 /// what lets a deployment rotate connections instead of watching one live for a week.
 #[tokio::test]
 async fn test_a_connection_past_its_lifetime_is_ended() {
+    // Long enough that no runner takes it to serve the first request.
+    const LIFETIME: Duration = Duration::from_secs(1);
     let surface = Surface::listener("test", "127.0.0.1:0", router())
-        .limits(Limits::new().with_connection_lifetime(Some(Duration::from_millis(300))))
+        .limits(Limits::new().with_connection_lifetime(Some(LIFETIME)))
         .start()
         .await
         .expect("the surface starts");
@@ -716,13 +718,17 @@ async fn test_a_connection_past_its_lifetime_is_ended() {
         .expect("an answer arrives in time")
         .expect("the answer is readable");
 
+    let answered_at = tokio::time::Instant::now();
+
     assert!(
         String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1 200 OK"),
         "the first request on a young connection was not served"
     );
 
-    // Old: the next request on the same connection finds it ended.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Old: the next request on the same connection finds it ended. The connection was accepted
+    // before its first answer, so past that answer by the lifetime and a margin it is past its
+    // lifetime by construction.
+    tokio::time::sleep_until(answered_at + LIFETIME + Duration::from_millis(200)).await;
 
     stream
         .write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")

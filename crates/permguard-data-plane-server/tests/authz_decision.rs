@@ -1850,6 +1850,7 @@ mod surface {
 /// Revocation). Every other call on the zone past the bound is WP-39's.
 #[tokio::test]
 async fn sec_012_no_decision_is_made_on_a_mirror_older_than_its_expire_after() {
+    const EXPIRE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
     let root = scratch("expiry").join("mirrors");
     let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
     let mirror = provision(
@@ -1867,10 +1868,12 @@ async fn sec_012_no_decision_is_made_on_a_mirror_older_than_its_expire_after() {
             None,
             256,
         )
-        .with_expiry(Some(std::time::Duration::from_millis(40))),
+        .with_expiry(Some(EXPIRE_AFTER)),
     );
 
-    // Freshly confirmed: served.
+    // Freshly confirmed: served, with the whole bound left for one decision however slow the
+    // machine.
+    let confirmed = std::time::Instant::now();
     permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     let answer = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
@@ -1878,8 +1881,13 @@ async fn sec_012_no_decision_is_made_on_a_mirror_older_than_its_expire_after() {
         .expect("a fresh mirror answers");
     assert!(answer.decision);
 
-    // Past the bound: refused as unavailable, not decided from the old state.
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    // Past the bound: refused as unavailable, not decided from the old state. Asked once the
+    // bound and a margin have passed since the confirmation, by construction, not after a sleep
+    // raced against the decision above.
+    std::thread::sleep(
+        (confirmed + EXPIRE_AFTER + std::time::Duration::from_millis(100))
+            .saturating_duration_since(std::time::Instant::now()),
+    );
     let refused = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await

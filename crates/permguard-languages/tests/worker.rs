@@ -435,11 +435,17 @@ mod unix {
             Some(permguard_core::codes::pdp_native::EVALUATION_DEADLINE_EXCEEDED),
             "{verdict:?}"
         );
-        std::thread::sleep(Duration::from_millis(1_500));
-        assert!(
-            slow.evaluate(&within(200)).permitted(),
-            "the compile finished in the background and the worker came back holding it"
-        );
+        // Asked again within a budget shorter than the compile, until the background compile has
+        // finished, however slow the machine: a compile killed by each request would never be
+        // held, and no request of 200 ms would ever be permitted.
+        let until = Instant::now() + Duration::from_secs(30);
+        while !slow.evaluate(&within(200)).permitted() {
+            assert!(
+                Instant::now() < until,
+                "the compile finished in the background and the worker came back holding it"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
         true
     }
 

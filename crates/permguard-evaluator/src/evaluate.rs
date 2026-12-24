@@ -223,12 +223,20 @@ mod tests {
 
     /// A synchronous provider may return after its caller's budget; its permit
     /// is then too late to be an authorization answer.
+    ///
+    /// The provider is entered with a second of the budget left, room no runner takes to start a
+    /// partition, and returns only once the deadline has passed: late by construction, not by a
+    /// sleep raced against the clock. A decision already out of time before its partition starts
+    /// is `a_decision_out_of_time_does_not_start_its_partitions`.
     #[test]
     fn a_partition_that_finishes_after_the_deadline_fails_closed() {
-        struct SlowPermit;
+        struct SlowPermit(std::sync::Arc<std::sync::atomic::AtomicBool>);
         impl Evaluator for SlowPermit {
-            fn evaluate(&self, _query: &Query) -> Verdict {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+            fn evaluate(&self, query: &Query) -> Verdict {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                while !query.expired() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
                 Verdict::permit(vec!["late-permit".to_owned()])
             }
             fn footprint(&self) -> usize {
@@ -239,16 +247,24 @@ mod tests {
             }
         }
 
+        let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let query = Query {
-            deadline: Some(std::time::Instant::now() + std::time::Duration::from_millis(5)),
+            deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(1)),
             ..Query::default()
         };
         let outcome = resolve(
-            evaluate_all(vec![(std::sync::Arc::new(SlowPermit), query)])
-                .into_iter()
-                .map(|held| held.verdict),
+            evaluate_all(vec![(
+                std::sync::Arc::new(SlowPermit(std::sync::Arc::clone(&entered))),
+                query,
+            )])
+            .into_iter()
+            .map(|held| held.verdict),
         );
 
+        assert!(
+            entered.load(std::sync::atomic::Ordering::SeqCst),
+            "the partition was entered in time"
+        );
         assert!(!outcome.permitted(), "a late permit is never released");
         assert_eq!(outcome.errors.len(), 1);
         assert!(
