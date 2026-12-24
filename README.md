@@ -750,8 +750,8 @@ Use `task`:
 
 ```sh
 task build                         # build the workspace
-task run:all                       # every Plane in one process; the Control and Data Planes in the clear
-task run-as-tls:all                # every Plane in one process, each over TLS with its credential
+task run:all                       # every Plane in one process, each over TLS with its credential
+task run-as-tls:all                # the same, the Host's discovery, health and metrics listener over TLS too
 task run-as-mtls:all               # the same, the Control and Data Planes under mutual TLS
 task run:experimental              # every Plane in one process over TLS, the temporal interface on
 task run:platform                  # one Plane alone; also run:authority, run:audit, run:control, run:data, run:inventory
@@ -779,7 +779,7 @@ cargo run -p permguard-control-plane-server --bin permguard-control-plane -- cra
 cargo run -p permguard-data-plane-server --bin permguard-data-plane -- crates/permguard-data-plane/config.local.yml
 ```
 
-`task run:all` serves the Control and Data Planes in the clear, where the CLI sends no credential: what it may do there is only what `host.authz.public` grants, which creates no zone, so the [Five minutes](#five-minutes) run `task run-as-tls:all`.
+`task run:all` serves every Plane over TLS with the development credential its first start writes under `.volume/all-in-one/`, and the Host's discovery, health and metrics listener, `:5443`, in the clear on the loopback; `task run-as-tls:all`, which the [Five minutes](#five-minutes) run, serves that one over TLS too, on a volume of its own, `.volume/all-in-one-tls/`.
 Every Host reads its partition at start from the Platform Plane its `platform` section names, `url`, `identifier` and `anchor`, never the Authority, Audit or Inventory Plane from its own file; the all-in-one runs its own Platform Plane first.
 The all-in-one mirrors its own Control Plane in-process and serves at once, and ships its decisions and events to that Control Plane the same way, so `permguard decisions list` and `permguard events list` read them within seconds.
 It is a member of that Control Plane through its Operations API, `admin`, or its Peer API, `peer`: every shipped all-in-one file binds one, and one that binds neither ships nothing.
@@ -808,13 +808,12 @@ Each server crate ships `config.local.yml` and `config.template.yml`, every sett
 
 | Configuration                       | For                                                                       |
 | ----------------------------------- | ------------------------------------------------------------------------- |
-| `config.local.yml`                  | a laptop, the Control and Data Planes in the clear                        |
-| `config.local-tls.yml`              | a laptop, with TLS                                                        |
+| `config.local.yml`                  | a laptop, every Plane over TLS, the Host listener clear on loopback       |
+| `config.local-tls.yml`              | a laptop, every listener over TLS, the Host listener included             |
 | `config.local-mtls.yml`             | a laptop, the Control and Data Planes under mutual TLS                    |
 | `config.local-experimental-tls.yml` | a laptop, the all-in-one over TLS with the temporal interface on          |
 | `config.local-experimental.yml`     | a laptop, a Control or Data Plane alone with the temporal interface on    |
-| `config.lab.yml`                    | the observability lab                                                     |
-| `config.docker*.yml`                | the container images, plain, TLS and mutual TLS                           |
+| `config.docker-*.yml`               | the container images, TLS and mutual TLS                                  |
 | `config.template.yml`               | every setting, documented                                                 |
 
 The Helm chart, `charts/permguard/`, deploys the Platform, Audit and Inventory Planes, the Control Plane, the Data Plane groups or the all-in-one, each enabled on its own.

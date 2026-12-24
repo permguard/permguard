@@ -58,7 +58,7 @@ fn shipped() -> Vec<PathBuf> {
     }
     files.sort();
     assert!(
-        files.len() >= 30,
+        files.len() >= 28,
         "the crates ship every environment, plus the Dogwood variant: {files:?}"
     );
 
@@ -178,10 +178,7 @@ fn the_all_in_one_image_exposes_every_port_its_docker_templates_bind() {
             );
         }
     }
-    assert_eq!(
-        templates, 3,
-        "the plain, TLS and mutual-TLS Docker templates"
-    );
+    assert_eq!(templates, 2, "the TLS and mutual-TLS Docker templates");
 }
 
 #[test]
@@ -310,7 +307,7 @@ fn a_data_plane_configuration_says_where_its_policies_come_from() {
         mirror_local(value).expect("the sync block starts");
         examined += 1;
     }
-    assert_eq!(examined, 8, "every environment beside the template");
+    assert_eq!(examined, 6, "every environment beside the template");
 }
 
 /// One commented example, uncommented: the lines it would contribute if an operator used it.
@@ -972,7 +969,7 @@ fn every_plane_listener_a_client_reaches_names_where_it_is_reached() {
         "no `public_url`:\n{}",
         missing.join("\n")
     );
-    assert!(examined > 70, "the shipped listeners: {examined}");
+    assert!(examined > 60, "the shipped listeners: {examined}");
 }
 
 /// A served Host is a member through its Operations API or its Peer API (`1-architecture/3`, A
@@ -998,5 +995,39 @@ fn every_all_in_one_serves_the_listener_its_membership_side_needs() {
             path.display()
         );
     }
-    assert_eq!(hosts, 9, "every all-in-one file");
+    assert_eq!(hosts, 7, "every all-in-one file");
+}
+
+/// `req1-iam-community.md` Transport: TLS on every listener. Every call to a Control or Data Plane
+/// but the public grants carries a token, which a listener in the clear refuses unless it is on a
+/// loopback address (`2-security/1` Methods and profiles), and the CLI resolves every Plane to
+/// `https://` (Workspace remotes, Resolution): a shipped Plane listener in the clear is one whose
+/// documented route cannot work. Every Plane listener of every shipped file serves TLS, or declares
+/// that an ingress or a sidecar terminates it in front (`tls.terminated_upstream`), and names an
+/// `https://` URL.
+#[test]
+fn every_plane_listener_of_every_shipped_file_serves_tls() {
+    let mut examined = 0;
+    let mut clear = Vec::new();
+    for path in shipped() {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        for listener in plane_listeners(&file) {
+            examined += 1;
+            let https = listener
+                .public_url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://"));
+            if !listener.tls || !https {
+                clear.push(format!(
+                    "{} {} at {} ({:?})",
+                    path.display(),
+                    listener.section,
+                    listener.addr,
+                    listener.public_url
+                ));
+            }
+        }
+    }
+    assert!(clear.is_empty(), "in the clear:\n{}", clear.join("\n"));
+    assert!(examined > 60, "the shipped listeners: {examined}");
 }

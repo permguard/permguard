@@ -108,16 +108,16 @@ run-experimental-data: ## Run the data plane with the temporal interface on.
 run-experimental: ## Run every Plane in one process over TLS, with every experimental runtime turned on.
 	$(MAKE) run-all CONFIG=config.local-experimental-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-run-as-tls-authority: ## Run the authority plane locally, with TLS.
+run-as-tls-authority: ## Run the authority plane locally, with TLS on every listener, the Host's included.
 	$(MAKE) plane-run PLANE=authority CONFIG=config.local-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-run-as-tls-control: ## Run the control plane locally, with TLS.
+run-as-tls-control: ## Run the control plane locally, with TLS on every listener, the Host's included.
 	$(MAKE) plane-run PLANE=control CONFIG=config.local-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-run-as-tls-data: ## Run the data plane locally, with TLS.
+run-as-tls-data: ## Run the data plane locally, with TLS on every listener, the Host's included.
 	$(MAKE) plane-run PLANE=data CONFIG=config.local-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-run-as-tls-all: ## Run the all-in-one runtime locally, with TLS.
+run-as-tls-all: ## Run the all-in-one runtime locally, with TLS on every listener, the Host's included.
 	$(MAKE) run-all CONFIG=config.local-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-as-mtls-control: ## Run the control plane locally, with mutual TLS on its shared HTTP+gRPC listener.

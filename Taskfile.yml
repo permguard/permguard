@@ -382,25 +382,25 @@ tasks:
         vars: { CONFIG: config.local-experimental-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:authority:
-    desc: Run the authority plane locally, with TLS.
+    desc: Run the authority plane locally, with TLS on every listener, the Host's included.
     cmds:
       - task: plane:run
         vars: { PLANE: authority, CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:control:
-    desc: Run the control plane locally, with TLS.
+    desc: Run the control plane locally, with TLS on every listener, the Host's included.
     cmds:
       - task: plane:run
         vars: { PLANE: control, CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:data:
-    desc: Run the data plane locally, with TLS.
+    desc: Run the data plane locally, with TLS on every listener, the Host's included.
     cmds:
       - task: plane:run
         vars: { PLANE: data, CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:all:
-    desc: Run the all-in-one runtime locally, with TLS.
+    desc: Run the all-in-one runtime locally, with TLS on every listener, the Host's included.
     cmds:
       - task: run:all
         vars: { CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }

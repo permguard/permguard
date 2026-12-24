@@ -283,7 +283,7 @@ that never starts is a refused request. The ask comes first for that reason.
 ## Run it
 
 ```bash
-task run:all
+task run-as-tls:all
 ```
 
 then follow **[examples/release-pipeline/README.md](../../examples/release-pipeline/README.md)**,

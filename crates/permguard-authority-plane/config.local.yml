@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The Authority Plane on its own: the Server of a cluster that issues the tokens every other
-# verifies. Plain HTTP and gRPC on the loopback, which is the one place a credential travels in
-# clear: off the loopback this listener refuses a token sent without TLS, so a
-# container or a host of a cluster runs config.local-tls.yml or config.docker-tls.yml instead.
+# verifies. Its listener serves TLS with the development credential `autogenerate` writes; the
+# Host's discovery, health and metrics listener is in the clear on the loopback, and
+# config.local-tls.yml serves that one over TLS too.
 development_mode: true
 autogenerate: true
 

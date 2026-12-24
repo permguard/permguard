@@ -185,6 +185,9 @@ is cut.
 
 - The token status `suspended`: nothing ever set it, as a suspended identity's tokens are revoked.
   `authority tokens list --status`, `GET /authority/v1/tokens?status=` and `ListTokensRequest.status` take `valid` or `invalid`, and refuse `suspended` as any other word; a token's record holds `0` or `1`, and a Plane refuses a token whose list entry is anything but `0`, `revoked`.
+- **No shipped configuration serves a Plane in the clear.**
+  `config.docker.yml` and `config.lab.yml` of the all-in-one, the Control Plane and the Data Plane are gone: a Docker container runs `config.docker-tls.yml` or `config.docker-mtls.yml`, as the getting-started does, and a laptop `config.local.yml`, which `config.lab.yml` repeated.
+  A Plane listener in the clear refuses every token off the loopback, and the command line reaches every Plane at `https://`: through the clear files no zone could be created, and the command line failed `plaintext_expected`.
 
 ### Fixed
 
@@ -204,10 +207,13 @@ is cut.
 - `permguard discover` shows the credential, `--credential-cert` and `--credential-key` or `PERMGUARD_CREDENTIAL_CERT` and `PERMGUARD_CREDENTIAL_KEY`, to every listener of the walk that asks for a client certificate, over HTTPS and over gRPC.
   It showed it to the start address's host and port alone, so a Plane the process document links to on a listener with `client_auth: credential`, a Data Plane as a cluster runs it, was reported unreachable and the walk exited `69` with the credential given.
   Without a credential such a Plane or interface answered: it is reported `asks_client_certificate`, never unreachable, and the walk exits `64`, the operator's to fix, as every command does before such a listener.
+- `config.local.yml` of the all-in-one, the Control Plane and the Data Plane, and `config.local-experimental.yml` of the Control Plane and the Data Plane, serve every Plane over TLS with the development credential the first start writes, as the other Planes' local files already did; the Host's discovery, health and metrics listener stays in the clear on the loopback, and `config.local-tls.yml` serves it over TLS too.
+  `task run:all`, `task run:control` and `task run:data` served the Control and Data Planes in the clear, where the command line, which reaches them at `https://localhost:6443` and `:7443`, failed `plaintext_expected`: the documented route now runs, and the inventory reports each space's `endpoint`.
+  The benchmarks reach the Planes at `https://localhost`, the volume's CA trusted for the run.
 
-- Every shipped configuration names where its Control and Data Plane listeners are reached, `public_url`: the Docker, local, lab and template files of the all-in-one, the Control Plane and the Data Plane, and the Helm chart's all-in-one, `https://<release>-all-in-one:6443` and `:7443`, `localhost` under `developmentLocal`.
+- Every shipped configuration names where its Control and Data Plane listeners are reached, `public_url`: the Docker, local and template files of the all-in-one, the Control Plane and the Data Plane, and the Helm chart's all-in-one, `https://<release>-all-in-one:6443` and `:7443`, `localhost` under `developmentLocal`.
   A DPoP proof names the URL its client dialed, `https://localhost:6443`, and the Plane compared it with `https://0.0.0.0:6443` or `http://127.0.0.1:6443`, its bound address: every token-bound call to the documented Docker all-in-one, `zones create` the first, was refused `invalid_dpop_proof`, and discovery published an address nothing dials.
-- The Docker all-in-one files, `config.docker.yml` and `config.docker-tls.yml`, serve the Operations API on the container's loopback, `127.0.0.1:5444`, and `config.template.yml` on every interface with `client_auth: credential`.
+- The Docker all-in-one file, `config.docker-tls.yml`, serves the Operations API on the container's loopback, `127.0.0.1:5444`, and `config.template.yml` on every interface with `client_auth: credential`.
   A served Host is a member through that listener: without it the Data Plane shipped no decision and no event to the Control Plane beside it, `registration.unserved` at start, and `permguard decisions list` read none.
 - A zone named by a name that names none is `not_found` to a caller holding the operation on every native resource of the call's tenant, `…/tenant/<tenant>/profile/native/*`, as the documented `ledger-manager` is: `ledgers create --zone nowhere` answered it `forbidden`.
   A caller of one zone, or of another tenant, is still answered as for a zone it is not granted.

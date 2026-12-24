@@ -221,7 +221,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
               "identifier": "permguard://localhost/global/local/control-plane/local",
               "host_id": "01a27eec-d520-728c-a2fc-cc3c6983ec39",
               "plane_id": "01a27eec-d520-7373-9048-e42dbef46c6d",
-              "endpoint": null,
+              "endpoint": "https://localhost:6443",
               "state": "ready",
               "tenants": []
             }
@@ -235,7 +235,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 ```
 
 </div>
-    <p class="pgx-anatomy__note"><code>permguard inventory show -o json</code> on a development all-in-one, shortened: two of its four shared Planes and one of its two clusters. Its Control Plane is served in the clear there, so it reports no <code>endpoint</code>.</p>
+    <p class="pgx-anatomy__note"><code>permguard inventory show -o json</code> on a development all-in-one, shortened: two of its four shared Planes and one of its two clusters. Each space reports the <code>endpoint</code> its listener names, its <code>public_url</code>, over TLS like every Plane listener.</p>
   </section>
 
   <section class="pgx-section" id="liveness">

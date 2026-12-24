@@ -82,7 +82,7 @@ permguard test --remote           # the same cases, on the Data Plane
 
 ## What you can watch
 
-The mirror loop is declared under `dataPlane.mirrors`; this is the block of the [Docker configuration](https://github.com/permguard/permguard/blob/main/crates/permguard-all-in-one/config.docker.yml), comments trimmed:
+The mirror loop is declared under `dataPlane.mirrors`; this is the block of the [Docker configuration](https://github.com/permguard/permguard/blob/main/crates/permguard-all-in-one/config.docker-tls.yml), comments trimmed:
 
 ```yaml
 dataPlane:

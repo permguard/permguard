@@ -530,7 +530,7 @@ pub struct TokenView {
     pub identity_source: Option<String>,
     pub issued_at: String,
     pub expires_at: String,
-    /// `valid`, `invalid` or `suspended`.
+    /// `valid` or `invalid`.
     pub status: String,
     pub status_list: String,
     pub index: u64,

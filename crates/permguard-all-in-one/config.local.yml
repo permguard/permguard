@@ -1,6 +1,9 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
+# The all-in-one runtime on a laptop: every Plane over TLS with the development credential
+# `autogenerate` writes, the Host's discovery, health and metrics listener in the clear on the
+# loopback. config.local-tls.yml serves that one over TLS too.
 development_mode: true
 autogenerate: true
 
@@ -180,11 +183,17 @@ controlPlane:
     http:
       enabled: true
       addr: 127.0.0.1:6443
-      public_url: "http://localhost:6443"
+      public_url: "https://localhost:6443"
+      tls:
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
     grpc:
       enabled: true
       addr: 127.0.0.1:6443
-      public_url: "http://localhost:6443"
+      public_url: "https://localhost:6443"
+      tls:
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
   # the floor this server accepts — below it, a sweep could delete the uploads of a push in flight.
@@ -217,11 +226,17 @@ dataPlane:
     http:
       enabled: true
       addr: 127.0.0.1:7443
-      public_url: "http://localhost:7443"
+      public_url: "https://localhost:7443"
+      tls:
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
     grpc:
       enabled: true
       addr: 127.0.0.1:7443
-      public_url: "http://localhost:7443"
+      public_url: "https://localhost:7443"
+      tls:
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
 
   # Mirroring, in one process. The control plane in this very binary is where the ledgers are, and
   # this data plane keeps its own verified copy of them on the same volume — over the loopback, the

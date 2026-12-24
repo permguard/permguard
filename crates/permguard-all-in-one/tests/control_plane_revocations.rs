@@ -65,9 +65,9 @@ impl Drop for Running {
     }
 }
 
-/// The development configuration of `config.local.yml`: the Planes a Control Plane reads its
-/// revocations through, the Operations API its Host serves its memberships on, and the bounds of
-/// this test. Answers the Platform Plane's port.
+/// A development configuration: the Planes a Control Plane reads its revocations through, the
+/// Operations API its Host serves its memberships on, and the bounds of this test. Answers the
+/// Platform Plane's port.
 fn configure(dir: &Path) -> u16 {
     let (platform, authority) = (free_port(), free_port());
     std::fs::write(
