@@ -232,7 +232,7 @@ check-chart: ## Lint the Helm chart and run its rendering tests; `make test` run
 check-metrics: ## Check that every metric the chart's alerts and the lab's rules and dashboards read is one the server records, and that it declares none it never records.
 	cargo test -p permguard-conformance --test metrics --locked
 
-check-literals: ## Check that no Rust string literal holds a run of eight spaces between two words of prose, the trace of a lost line continuation.
+check-literals: ## Check that no Rust string literal keeps a broken line continuation in its prose, a line joined with its indentation or a lost `\` and its line break.
 	cargo test -p permguard-conformance --test literals --locked
 
 check-durability: ## Check that every durability primitive lives in the storage library or is allow-listed.

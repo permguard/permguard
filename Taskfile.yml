@@ -169,7 +169,7 @@ tasks:
       - cargo test -p permguard-conformance --test metrics --locked
 
   check:literals:
-    desc: Check that no Rust string literal holds a run of eight spaces between two words of prose, the trace of a lost line continuation.
+    desc: Check that no Rust string literal keeps a broken line continuation in its prose, a line joined with its indentation or a lost `\` and its line break.
     cmds:
       - cargo test -p permguard-conformance --test literals --locked
 

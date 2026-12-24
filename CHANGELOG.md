@@ -257,7 +257,7 @@ Nothing yet.
 - The Audit and Inventory Planes' own `config.local.yml` bind the Peer API two ports above their Host, `5465` and `5475`, where the Platform Plane's local file publishes them.
   They bound none, so every other Host run from its local file, the Platform Plane's first, was refused `connection_refused` at each registration, trail shipment and report there.
 - The CLI's refusal of a JWT file that holds no JWT reads "…, of base64url": the message had lost its line continuation and showed fourteen spaces inside it.
-  `task check:literals`, in `task check`, fails on a Rust string literal of the workspace that holds a run of eight spaces or more between two words of prose.
+  `task check:literals`, in `task check`, fails on a Rust string literal of the workspace that keeps a broken line continuation in its prose: a line joined to the one before with its indentation, a run of eight spaces or more between two words, or a lost `\`, a line break written in the source and the next line's indentation of eight spaces or more.
 - The contracts, the error-code registry, the traceability index and map, and the Host's sources name the Host's contract by its blueprint path, `7-contracts/8-contract-operations-peer-apis.md`, and the identity and membership documents' `#operations-and-peer-apis` sections.
   They named the contract and the sections by their former Host API names, which the blueprint no longer has.
 - The Helm chart publishes a listener behind `tls.terminatedUpstream` at `https://`, as the all-in-one did: a split Control Plane and each Data Plane group published `http://`, which no client behind the terminator dials and a DPoP proof's `htu` does not name.

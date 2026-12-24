@@ -1,14 +1,20 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! No Rust string literal of the workspace holds a run of eight spaces or more between two words of
-//! prose.
+//! No Rust string literal of the workspace keeps the trace of a broken line continuation in its
+//! prose, in either of its two shapes:
 //!
-//! That run is what a lost line continuation leaves: a message split over two source lines with
-//! its `\` gone keeps the second line's indentation inside the string, and an operator reads
-//! "a JWS, of              base64url". A literal is read as the compiler reads it, escapes and
-//! continuations applied, so a continuation kept is never a run; a doc comment is no literal here.
-//! A row of columns, or a label and its value aligned, is no prose, and stays.
+//! | Shape                     | What the literal holds                                                         |
+//! | ------------------------- | ------------------------------------------------------------------------------ |
+//! | A line joined to the last | one run of eight spaces or more between two words: the joined line's indent    |
+//! | A lost `\`                | a line break written in the source, then the next line's indent, eight or more |
+//!
+//! An operator would read "a JWS, of              base64url", or the same words over two lines,
+//! the second indented. A literal is read as the compiler reads it, escapes and continuations
+//! applied, so a continuation kept is neither; a doc comment is no literal here. A row of columns,
+//! or a label and its value aligned, is no prose, and stays; so does a raw literal, a byte string,
+//! a text of several lines laid out on purpose, a YAML document or a usage block, whose lines do
+//! not all start indented, and a statement for the database, whose whitespace it ignores.
 
 use std::path::{Path, PathBuf};
 
@@ -65,8 +71,55 @@ pub fn has_run(value: &str) -> bool {
     })
 }
 
-/// The string literals of `text` that hold a run, each with its line, as the compiler reads them;
-/// a file that does not lex is an error.
+/// Whether `source`, a string literal as written, keeps a line break whose `\` was lost: a
+/// non-raw literal that breaks its source line without a `\` before the break, every such break
+/// followed by [`RUN`] spaces or more of the next line's indentation, and no `\n` written beside
+/// them. A text whose lines are not all indented so, a YAML document or a usage block, is laid
+/// out on purpose, and so is a statement for the database ([`SQL`]), whose whitespace it ignores.
+pub fn lost_continuation(source: &str) -> bool {
+    let Some(body) = source
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return false;
+    };
+    let mut characters = body.chars().peekable();
+    let mut breaks = 0;
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => match characters.next() {
+                // A continuation: the break and the next line's indentation are not in the string.
+                Some('\n') => {}
+                Some('\r') => {
+                    characters.next_if_eq(&'\n');
+                }
+                Some('n') => return false,
+                _ => {}
+            },
+            '\n' => {
+                let mut indent = 0;
+                while characters.next_if_eq(&' ').is_some() {
+                    indent += 1;
+                }
+                if indent < RUN {
+                    return false;
+                }
+                breaks += 1;
+            }
+            _ => {}
+        }
+    }
+    breaks > 0
+        && !body
+            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .any(|word| SQL.contains(&word))
+}
+
+/// The words, in capitals, that make a literal a statement for the database.
+pub const SQL: [&str; 6] = ["SELECT", "INSERT", "UPDATE", "DELETE", "WHERE", "VALUES"];
+
+/// The string literals of `text` that hold a run or a lost continuation, each with its line, as
+/// the compiler reads them; a file that does not lex is an error.
 pub fn runs(text: &str) -> Result<Vec<(usize, String)>, String> {
     let stream: TokenStream = text.parse().map_err(|error| format!("{error}"))?;
     let mut found = Vec::new();
@@ -99,9 +152,10 @@ fn walk(stream: TokenStream, found: &mut Vec<(usize, String)>) {
             }
             TokenTree::Group(group) => walk(group.stream(), found),
             TokenTree::Literal(literal) => {
-                if let Ok(string) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                let source = literal.to_string();
+                if let Ok(string) = syn::parse_str::<syn::LitStr>(&source) {
                     let value = string.value();
-                    if has_run(&value) {
+                    if has_run(&value) || lost_continuation(&source) {
                         found.push((literal.span().start().line, value));
                     }
                 }
