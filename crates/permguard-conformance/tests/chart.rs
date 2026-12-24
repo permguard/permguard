@@ -13,6 +13,7 @@
 //! | assurance        | the profile rendered per group; what `regulated` and `production` refuse                         |
 //! | compatibility    | the legacy single group becomes `groups[0]`, and never beside `groups`                          |
 //! | bootstrap        | the bundle's identities bound to the infrastructure's sources, the trust root's by `anchor`      |
+//! | bundles judged   | every rendered bundle, each CI shape's too, judged as `authority bootstrap` judges it            |
 //! | Authority Plane  | `authorityPlane.enabled: false`: none runs, the one `platformPlane.authority` names is used      |
 //!
 //! `helm` must be on the `PATH`: the CI jobs that run the workspace's tests install it.
@@ -98,20 +99,27 @@ fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
     let file = directory.join("values.yaml");
     std::fs::write(&base, BASE).expect("the base values are written");
     std::fs::write(&file, values).expect("the values are written");
+    let mut args = vec!["--namespace".to_owned(), "pg".to_owned()];
+    for path in [base, production_controls(), file] {
+        args.extend(["-f".to_owned(), path.display().to_string()]);
+    }
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    let rendered = template(&args);
+    let _ = std::fs::remove_dir_all(&directory);
+    rendered
+}
+
+/// `helm template permguard <chart> <args>`: the rendered documents, the bootstrap bundle among
+/// them read and judged as `authority bootstrap` reads and judges it ([`judged`]), or helm's
+/// error.
+fn template(args: &[String]) -> Result<Rendered, String> {
     let output = Command::new("helm")
         .arg("template")
         .arg("permguard")
         .arg(chart())
-        .args(["--namespace", "pg", "-f"])
-        .arg(&base)
-        .arg("-f")
-        .arg(production_controls())
-        .arg("-f")
-        .arg(&file)
-        .args(extra)
+        .args(args)
         .output()
         .expect("helm runs: install it and put it on the PATH");
-    let _ = std::fs::remove_dir_all(&directory);
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
@@ -120,7 +128,215 @@ fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
         .map(|document| Value::deserialize(document).expect("each document is YAML"))
         .filter(|document| !document.is_null())
         .collect();
-    Ok(Rendered(documents))
+    let rendered = Rendered(documents);
+    if rendered.has("ConfigMap", "permguard-bootstrap") {
+        let bundle = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+            .as_str()
+            .expect("the bundle");
+        if let Err(refused) = judged(bundle, &infrastructure(&values_of(args))) {
+            panic!(
+                "`authority bootstrap` refuses the bundle `helm template {}` renders: \
+                 {refused}\n{bundle}",
+                args.join(" ")
+            );
+        }
+    }
+    Ok(rendered)
+}
+
+/// The values a render with `args` reads: the chart's defaults, then each values file and each
+/// `--set` in order, maps merged and anything else replaced, as Helm merges them; a `--set` value
+/// is a boolean or text.
+fn values_of(args: &[String]) -> Value {
+    fn merge(into: &mut Value, from: Value) {
+        match (into, from) {
+            (Value::Object(into), Value::Object(from)) => {
+                for (key, value) in from {
+                    merge(into.entry(key).or_insert(Value::Null), value);
+                }
+            }
+            (into, from) => *into = from,
+        }
+    }
+    let file = |path: &Path| -> Value {
+        let text = std::fs::read_to_string(path).expect("a values file reads");
+        // An empty file states nothing, as Helm reads it.
+        match serde_norway::from_str(&text).expect("a values file is YAML") {
+            Value::Null => json!({}),
+            values => values,
+        }
+    };
+    let mut values = file(&chart().join("values.yaml"));
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-f" | "--values" => merge(
+                &mut values,
+                file(Path::new(args.next().expect("a values file"))),
+            ),
+            "--set" => {
+                let pairs = args.next().expect("what --set sets");
+                let mut depth = 0;
+                let mut start = 0;
+                let mut each = Vec::new();
+                for (at, character) in pairs.char_indices() {
+                    match character {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        ',' if depth == 0 => {
+                            each.push(&pairs[start..at]);
+                            start = at + 1;
+                        }
+                        _ => {}
+                    }
+                }
+                each.push(&pairs[start..]);
+                for pair in each {
+                    let (path, value) = pair.split_once('=').expect("key=value");
+                    let value = match value {
+                        "true" => Value::Bool(true),
+                        "false" => Value::Bool(false),
+                        text => Value::String(text.to_owned()),
+                    };
+                    let set = path
+                        .rsplit('.')
+                        .fold(value, |value, key| json!({ key: value }));
+                    merge(&mut values, set);
+                }
+            }
+            _ => {}
+        }
+    }
+    values
+}
+
+/// The infrastructure's sources `values` names, `(name, kind)`, as the chart's
+/// `permguard.infrastructureSources` reads them: `platformPlane.infrastructure.sources`, or, under
+/// `autogenerate` with none named, the development CA's, `local`.
+fn infrastructure(values: &Value) -> Vec<(String, String)> {
+    let named: Vec<(String, String)> = values["platformPlane"]["infrastructure"]["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|source| {
+            let text = |key: &str| {
+                source[key]
+                    .as_str()
+                    .expect("a source's name and kind")
+                    .to_owned()
+            };
+            (text("name"), text("kind"))
+        })
+        .collect();
+    if named.is_empty() && values["autogenerate"] == true {
+        return vec![("local".to_owned(), "x509".to_owned())];
+    }
+    named
+}
+
+/// Judges a rendered bootstrap bundle as `authority bootstrap` does (`req1-iam-community.md`
+/// Manage identities and permissions, `bootstrap`, One check): read as its `Bundle`, each identity
+/// written as the Authority Plane writes it, every assignment read against the catalog, and the
+/// identities after the change judged by the one check, offline, on the Authority Plane the
+/// bundle's Control Planes report their keys to, holding the bundle's Identity Sources and the
+/// infrastructure's, each `active`. A source's material is the deployment's, never the chart's:
+/// what reads it, the subject an exact identity's source maps and the settings a kind checks, is
+/// left to the Authority Plane; so is the administrator, which a release may name later.
+fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String> {
+    use permguard_authority_plane::bootstrap::Bundle;
+    use permguard_authority_plane::identities::check::{Giver, Rules, check};
+    use permguard_authority_plane::identities::{Assignment, Identity, IdentityState};
+    use permguard_authority_plane::identity_sources::{IdentitySource, SourceRef, SourceState};
+    use permguard_authority_plane::key::Key;
+    use permguard_core::identifier::{Identifier, Tenant};
+
+    let bundle: Bundle = serde_norway::from_str(text).map_err(|error| error.to_string())?;
+    if bundle.version != 1 || bundle.tenant != "administration" {
+        return Err("a bundle is version 1 of the tenant `administration`".to_owned());
+    }
+    let permissions = &permguard_authority_contract::permissions::catalog().permissions;
+    let source = |name: &str, kind: &str, settings| IdentitySource {
+        tenant: Tenant::Administration,
+        name: name.trim().to_owned(),
+        kind: kind.to_owned(),
+        state: SourceState::Active,
+        settings,
+        material: None,
+    };
+    let mut sources: Vec<IdentitySource> = bundle
+        .identity_sources
+        .iter()
+        .map(|body| source(&body.name, &body.kind, body.settings.clone()))
+        .collect();
+    for (name, kind) in infrastructure {
+        if !sources.iter().any(|held| held.name == *name) {
+            sources.push(source(name, kind, Default::default()));
+        }
+    }
+    let key = |text: &str| Key::parse(text).map_err(|error| format!("{text}: {error}"));
+    let mut identities = Vec::new();
+    for document in &bundle.identities {
+        let mut assignments = Vec::new();
+        for destination in &document.permissions {
+            for written in &destination.assignments {
+                let read = permguard_core::authz::Assignment::parse(written.trim(), permissions)
+                    .map_err(|error| format!("{}: {error}", document.name))?;
+                assignments.push(Assignment {
+                    id: format!(
+                        "0198f2aa-0000-7000-8000-{:012x}",
+                        identities.len() * 1000 + assignments.len()
+                    ),
+                    resource: key(&destination.resource)?,
+                    permission: read.permission().to_owned(),
+                    selector: read.selector().to_string(),
+                });
+            }
+        }
+        identities.push(Identity {
+            tenant: Tenant::Administration,
+            name: document.name.trim().to_owned(),
+            identifier: key(&document.identifier)?,
+            subject: document.subject.clone(),
+            sources: document
+                .sources
+                .iter()
+                .map(|name| SourceRef {
+                    tenant: Tenant::Administration,
+                    name: name.trim().to_owned(),
+                })
+                .collect(),
+            state: document.state.unwrap_or(IdentityState::Active),
+            description: document.description.clone().unwrap_or_default(),
+            assignments,
+            created_at: 1,
+            updated_at: 1,
+        });
+    }
+    let own = bundle
+        .identities
+        .iter()
+        .flat_map(|identity| &identity.permissions)
+        .find(|destination| {
+            destination
+                .assignments
+                .iter()
+                .any(|written| written.starts_with("key-reporter@"))
+        })
+        .map(|destination| Identifier::parse(&destination.resource))
+        .ok_or("the bundle gives no Plane `key-reporter` toward its Authority Plane")?
+        .map_err(|error| error.to_string())?;
+    let rules = Rules {
+        own: &own,
+        directory: &permguard_core::extension::FixedTenants,
+        policy: &permguard_core::extension::TenantBound,
+        platform: None,
+        profile: permguard_core::assurance::AssuranceProfile::Development,
+        sources: &sources,
+        permissions,
+    };
+    check(&rules, &Giver::Offline, &[], &identities, false)
+        .map(|_| ())
+        .map_err(|refused| format!("{refused:?}"))
 }
 
 fn render(values: &str) -> Rendered {
@@ -202,15 +418,12 @@ impl Rendered {
             .collect()
     }
 
-    /// The Plane configuration a ConfigMap carries, as data.
     /// The bootstrap bundle the release renders, `<release>-bootstrap`, which `authority
-    /// bootstrap` reads.
+    /// bootstrap` reads: every render judged it already ([`template`]).
     fn bundle(&self) -> Value {
         let text = self.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
             .as_str()
             .expect("the bundle");
-        serde_norway::from_str::<permguard_authority_plane::bootstrap::Bundle>(text)
-            .expect("the bundle `authority bootstrap` reads");
         serde_norway::from_str(text).expect("the bundle is YAML")
     }
 
@@ -225,6 +438,7 @@ impl Rendered {
             .clone()
     }
 
+    /// The Plane configuration a ConfigMap carries, as data.
     fn config(&self, name: &str) -> Value {
         let text = self.get("ConfigMap", name)["data"]["config.yml"]
             .as_str()
@@ -3430,6 +3644,87 @@ fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastr
     refused(
         "authorityPlane:\n  administrator: { name: mario }\n",
         "authorityPlane.administrator names no source",
+    );
+}
+
+/// Every shape the CI's chart job renders (`.github/workflows/ci.yml`, `helm chart`), with the same
+/// values files and `--set`s: it renders, and its bootstrap bundle is one `authority bootstrap`
+/// reads and accepts ([`template`]); with the drain controller on, a persisted group's reads
+/// toward its Control Plane among them.
+#[test]
+fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
+    let file = |path: &str| chart().join(path).display().to_string();
+    let ids = vec!["--values".to_owned(), file("ci/identities.yaml")];
+    let mut tls = vec!["--values".to_owned(), file("ci/production-controls.yaml")];
+    tls.extend(ids.clone());
+    tls.extend([
+        "--set".to_owned(),
+        "controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls".to_owned(),
+    ]);
+    let with = |shape: &[String], extra: &[&str]| -> Vec<String> {
+        shape
+            .iter()
+            .cloned()
+            .chain(extra.iter().map(|arg| (*arg).to_owned()))
+            .collect()
+    };
+    let production = [
+        "--values",
+        &file("values-production.yaml"),
+        "--values",
+        &file("ci/image-verification.yaml"),
+        "--values",
+        &file("ci/production-controls.yaml"),
+    ]
+    .map(str::to_owned);
+    let shapes = [
+        tls.clone(),
+        with(&production, &["--values", &file("ci/identities.yaml")]),
+        with(
+            &tls,
+            &[
+                "--set",
+                "allInOne.enabled=true,controlPlane.enabled=false,dataPlane.enabled=false",
+            ],
+        ),
+        with(&tls, &["--set", "persistence.enabled=true"]),
+        with(&tls, &["--set", "dataPlane.replicaCount=1"]),
+        with(&tls, &["--set", "metrics.serviceMonitor.enabled=true"]),
+        with(&tls, &["--set", "image.registry=ghcr.io"]),
+        with(
+            &ids,
+            &[
+                "--set",
+                "developmentMode=true,autogenerate=true,controlPlane.assurance.profile=development,dataPlane.groupDefaults.assurance.profile=development",
+            ],
+        ),
+        with(
+            &tls,
+            &[
+                "--set",
+                "controlPlane.hostListener.enabled=true,controlPlane.hostListener.tls.secretName=control-plane-host,dataPlane.hostListener.enabled=true,dataPlane.hostListener.tls.secretName=data-plane-host,dataPlane.drainController.enabled=true,dataPlane.drainController.credential.secretName=reclaim-key,dataPlane.drainController.tls.secretName=reclaim-ca",
+            ],
+        ),
+    ];
+    for shape in &shapes {
+        let rendered = template(shape)
+            .unwrap_or_else(|error| panic!("`{}` renders: {error}", shape.join(" ")));
+        assert!(
+            rendered.has("ConfigMap", "permguard-bootstrap"),
+            "`{}` renders the bootstrap bundle",
+            shape.join(" ")
+        );
+    }
+    let drained = template(&shapes[8]).expect("rendered").identity("reclaim");
+    assert!(
+        drained["permissions"][0]["assignments"]
+            .as_array()
+            .expect("the drain controller's reads")
+            .iter()
+            .any(|written| written
+                .as_str()
+                .is_some_and(|written| written.starts_with("streams.read@plane/data/"))),
+        "{drained:#}"
     );
 }
 

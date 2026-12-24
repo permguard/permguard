@@ -2276,6 +2276,107 @@ fn sec_013_sources_never_go_back_to_an_older_revision() {
     );
 }
 
+/// `pem` written with `\r\n` line ends and its base64 in lines of 76 characters, as another
+/// platform or another tool writes the same certificates.
+fn rewrapped(pem: &str) -> String {
+    let base64: String = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let lines: Vec<&str> = base64
+        .as_bytes()
+        .chunks(76)
+        .map(|chunk| std::str::from_utf8(chunk).expect("base64 is ASCII"))
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\r\n{}\r\n-----END CERTIFICATE-----\r\n",
+        lines.join("\r\n")
+    )
+}
+
+/// A source's certificates are compared in the one form a source holds them (D-WP16.gh-3,
+/// D-WP16.gh2): the same certificates with other line ends and wrapping, sent by an apply or held
+/// as a writer before that form sent them, are the same source, so an export applied back, or the
+/// same file written on another platform, changes nothing and raises no revision; another
+/// certificate still changes it.
+#[test]
+fn the_same_certificates_in_another_armour_are_the_same_source() {
+    let bench = bench("same-armour");
+    let ca = Ca::new("wrapped CA", None);
+    let mut held = x509_source(Tenant::Administration, "wrapped-ca", &ca);
+    held.settings = settings(serde_json::json!({ "anchor": { "pem": rewrapped(&ca.pem()) } }));
+    assert_ne!(held.settings["anchor"]["pem"], ca.pem().as_str());
+    bench.trust(&held);
+    let before = bench.authority.identity_sources().revision().expect("read");
+    let exported = bench
+        .authority
+        .export_identity_sources(&operator(), "administration")
+        .expect("exported");
+    for dry_run in [true, false] {
+        let answer = bench
+            .authority
+            .apply_identity_sources(
+                &operator(),
+                "administration",
+                ApplyIdentitySources {
+                    dry_run,
+                    ..apply(exported.clone(), false)
+                },
+            )
+            .expect("applied");
+        assert!(answer.changes.is_empty(), "{:?}", answer.changes);
+    }
+    // The canonical form sent against the one held in another armour, and the other way round.
+    let mut sent = exported.clone();
+    let wrapped = sent
+        .identity_sources
+        .iter_mut()
+        .find(|body| body.name == "wrapped-ca")
+        .expect("exported");
+    wrapped.settings = settings(serde_json::json!({ "anchor": { "pem": ca.pem() } }));
+    let answer = bench
+        .authority
+        .apply_identity_sources(&operator(), "administration", apply(sent.clone(), false))
+        .expect("applied");
+    assert!(answer.changes.is_empty(), "{:?}", answer.changes);
+    for body in &mut sent.identity_sources {
+        if let Some(pem) = body.settings["anchor"]["pem"].as_str().map(rewrapped) {
+            body.settings["anchor"]["pem"] = serde_json::Value::String(pem);
+        }
+    }
+    let answer = bench
+        .authority
+        .apply_identity_sources(&operator(), "administration", apply(sent.clone(), false))
+        .expect("applied");
+    assert!(answer.changes.is_empty(), "{:?}", answer.changes);
+    assert_eq!(
+        bench.authority.identity_sources().revision().expect("read"),
+        before,
+        "nothing changed, no revision raised"
+    );
+    // Another certificate is another source.
+    let other = Ca::new("another CA", None);
+    let mut changed = exported;
+    changed
+        .identity_sources
+        .iter_mut()
+        .find(|body| body.name == "wrapped-ca")
+        .expect("exported")
+        .settings = settings(serde_json::json!({ "anchor": { "pem": rewrapped(&other.pem()) } }));
+    let answer = bench
+        .authority
+        .apply_identity_sources(&operator(), "administration", apply(changed, false))
+        .expect("applied");
+    assert_eq!(
+        answer
+            .changes
+            .iter()
+            .map(|change| (change.name.as_str(), change.action.as_str()))
+            .collect::<Vec<_>>(),
+        [("wrapped-ca", "changed")]
+    );
+}
+
 /// An identity of `administration`, admitting `sources`, given `authority-admin` on
 /// `plane/authority` toward the bench's Authority Plane.
 fn administrator(identifier: &str, sources: &[&str]) -> Identity {

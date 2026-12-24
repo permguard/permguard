@@ -175,13 +175,20 @@ impl IdentitySource {
     }
 
     /// Whether `other` states the same source: what its tenant states, never what the fetcher
-    /// read for it.
+    /// read for it, its certificates compared in the one form a source holds them
+    /// ([`armoured_again`]), so the same certificates sent with other line ends or wrapping, or
+    /// held as a writer before that form sent them, are the same source.
     pub fn same(&self, other: &IdentitySource) -> bool {
+        let canonical = |settings: &Settings| {
+            let mut settings = settings.clone();
+            armoured_again(&mut settings);
+            settings
+        };
         self.tenant == other.tenant
             && self.name == other.name
             && self.kind == other.kind
             && self.state == other.state
-            && self.settings == other.settings
+            && canonical(&self.settings) == canonical(&other.settings)
     }
 }
 

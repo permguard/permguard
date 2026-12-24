@@ -155,6 +155,7 @@ is cut.
   A record of the Authority Plane's journals on a volume takes what one frame of a Host's journal carries, 16 MiB, so the file backend refuses no change the PostgreSQL backend keeps.
 - **A source holds its certificates and CRLs in one form, whatever line ends or wrapping they were sent with.**
   Each PEM block a source is given is written again from its base64, in lines of 64 characters ended by a line feed, so the source a `restore reconcile` replay rebuilds is the one held, on every platform, and the same certificates sent with other line ends change nothing.
+  The development Authority Plane's `local` source is seeded in that form too, and two sources are compared in it: an `apply`, its `--dry-run` and a repeated `create` of the same certificates in another armour, or of a source held before this form, report no change and raise no revision.
 - **The trust fetcher reaches public unicast addresses only.**
   Beside loopback, private, link-local and unspecified, it refuses `100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/24`, `0.0.0.0/8`, `240.0.0.0/4`, multicast and documentation ranges, and judges an IPv6 address that carries an IPv4 one, mapped, compatible, NAT64 or 6to4, by that address; `authorityPlane.egress.allow` stays the way in.
 - **`/token` admits as the infrastructure's sources and the trust root say.**
@@ -187,6 +188,9 @@ is cut.
   Both refuse a file without their part, and any field but `version`, `tenant`, `revision`, `identity_sources` and `identities`: `identity-sources apply` ignored an unknown field, a misspelt `revision` among them.
 - A volume released by a process is free at once: the lock on `host/LOCK` is released before its descriptor is closed.
   A child another thread was starting held a copy of the descriptor until it ran its program, and with it the lock, so a claim right after a release could be refused as held by another process.
+- Toward a Control Plane, `streams.read` on a selector of the Data Plane's tree fits the destination, as a member's operations and the grant operations do: the frontier of the streams the group's members ship there is read there.
+  The Authority Plane refused the drain controller's `streams.read@<group selector>` toward its group's Control Plane, `invalid_selector`, so the Helm chart's bundle with `dataPlane.drainController` and a group that keeps a volume could not be bootstrapped or applied, and `/token` would have left the operation out of its token.
+- The Helm chart's CI values, `ci/identities.yaml`, name the infrastructure's source the chart requires, so every shape the CI renders renders again; the chart's tests judge every bootstrap bundle they render as `authority bootstrap` does.
 
 ## [0.1.40] - 2026-12-20
 

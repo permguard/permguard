@@ -31,7 +31,7 @@ use permguard_core::identifier::{Identifier, SCHEME, Tenant};
 
 use crate::identities::{Assignment, Identity, IdentityState};
 use crate::identity_sources::settings::{Anchor, Crl, X509Settings, written};
-use crate::identity_sources::{IdentitySource, SourceRef, SourceState, X509};
+use crate::identity_sources::{IdentitySource, SourceRef, SourceState, X509, armoured_again};
 use crate::key::Key;
 use crate::ports::{
     BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
@@ -273,7 +273,7 @@ pub fn seed(
             )
             .map_err(unavailable)?;
     }
-    let settings = written(&X509Settings {
+    let mut settings = written(&X509Settings {
         anchor: Anchor {
             pem: anchor.to_owned(),
         },
@@ -285,6 +285,9 @@ pub fn seed(
         map: Vec::new(),
     })
     .map_err(StateError::Invalid)?;
+    // Held in the one form every source is, whatever line ends the provisioned PEM was written
+    // with.
+    armoured_again(&mut settings);
     sources
         .change(
             None,
@@ -340,9 +343,18 @@ mod tests {
         let own = Identifier::parse(AP).expect("an identifier");
         let ca = Ca::new("local", None);
         let crl = ca.crl_pem(&[]);
+        // Provisioned with `\r\n` line ends, as on Windows, and held in the one form every source
+        // is (D-WP16.gh2): an export of it applied back changes nothing.
+        let crlf = |pem: &str| pem.replace("\r\n", "\n").replace('\n', "\r\n");
+        let canonical = |pem: &str| {
+            let mut settings = crate::identity_sources::Settings::new();
+            settings.insert("pem".to_owned(), serde_json::json!(pem));
+            armoured_again(&mut settings);
+            settings["pem"].as_str().expect("text").to_owned()
+        };
 
         assert_eq!(
-            seed(&own, &directory, &sources, &ca.pem(), &crl, 1).expect("seeded"),
+            seed(&own, &directory, &sources, &crlf(&ca.pem()), &crlf(&crl), 1).expect("seeded"),
             Seeded::Now
         );
         let local = sources
@@ -356,9 +368,14 @@ mod tests {
         assert_eq!(local.kind, X509);
         let settings: X509Settings =
             crate::identity_sources::settings::read(&local.settings).expect("x509 settings");
-        assert_eq!(settings.anchor.pem, ca.pem());
+        assert_eq!(settings.anchor.pem, canonical(&ca.pem()));
+        assert!(
+            !settings.anchor.pem.contains('\r'),
+            "{}",
+            settings.anchor.pem
+        );
         assert!(settings.map.is_empty(), "the local CA writes Permguard IDs");
-        assert_eq!(settings.crl[0].pem, Some(crl.clone()));
+        assert_eq!(settings.crl[0].pem, Some(canonical(&crl)));
         let [administrator, developer] = identities();
         assert_eq!(
             administrator.to_string(),

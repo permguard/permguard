@@ -354,24 +354,26 @@ pub fn plane_of(destination: Kind) -> Option<Option<&'static str>> {
 /// Whether `operation` on `selector` fits a token for `destination` (Identities and permissions,
 /// Effective details): the selector names the destination's Plane, or, toward a Control Plane, it
 /// is the selector of a membership task the Control Plane coordinates, on the Data Plane's tree: a
-/// member's operation, or the grant, the approval, the revocation and the reading of the grants
-/// and memberships that carry such a task (Grants and delegation).
+/// member's operation; the grant, the approval, the revocation and the reading of the grants and
+/// memberships that carry such a task (Grants and delegation); or the reading of the streams its
+/// members ship there, whose frontier the drain controller reads (Configure).
 pub fn fits(destination: Kind, selector: &Selector, operation: &str) -> bool {
     let Some(plane) = plane_of(destination) else {
         return false;
     };
-    let manages_memberships = matches!(
+    let coordinated = matches!(
         operation,
         operations::MEMBERS_GRANT
             | operations::MEMBERS_APPROVE
             | operations::MEMBERS_REVOKE
             | operations::MEMBERSHIP_READ
             | operations::MEMBERSHIP_ADMIN
+            | operations::STREAMS_READ
     );
     selector.plane() == plane
         || (destination == Kind::ControlPlane
             && selector.plane() == Some("data")
-            && (operations::reach(operation) == Some(Reach::Member) || manages_memberships))
+            && (operations::reach(operation) == Some(Reach::Member) || coordinated))
 }
 
 /// What a token for `destination` carries of `assignments` (Identities and permissions, Effective
