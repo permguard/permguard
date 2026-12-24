@@ -994,12 +994,6 @@ pub fn declaration(_config: &Config) -> permguard_host::composition::Declaration
         .audits::<crate::recovery::AuditPlaneAudit>()
 }
 
-/// The Audit Plane's own identifier: the one URI SAN of its credential's certificate, of the
-/// kind `audit-plane`.
-pub fn own_identifier(config: &Config) -> Result<Identifier, String> {
-    permguard_host::credential::own_identifier(config, &permguard_host::credential::AUDIT_PLANE)
-}
-
 fn compose(context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
     let config = context.config();
     let fail = |what: &str, error: &dyn std::fmt::Display| {
@@ -1014,12 +1008,12 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
         fail("no Host registered it", &"no registration");
         return None;
     };
-    let own = match own_identifier(config) {
-        Ok(own) => own,
-        Err(error) => {
-            fail("it does not know its identifier", &error);
-            return None;
-        }
+    // Its identifier is its space's, which its Host took from its credential at start: a
+    // certificate's URI SAN, or what the published Identity Sources map an SVID or an external
+    // PKI's names to (The infrastructure's sources).
+    let Some(own) = registration.space().map(|space| space.identifier().clone()) else {
+        fail("the Host gives it no space", &"no space");
+        return None;
     };
     let Some(platform) = context.extension::<HeldPlatform>() else {
         fail(

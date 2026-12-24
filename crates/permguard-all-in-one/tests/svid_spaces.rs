@@ -14,7 +14,10 @@
 //! 2. a second Host, under the same development CA, runs the Control Plane `payments`, proved by
 //!    the SVID its Workload API gives: holding no published Identity Sources yet, it reads them
 //!    from the Authority Plane the Platform Plane names, and its Control Plane takes the identifier
-//!    the source's rules give its SPIFFE ID, which the identity of `payments` admits.
+//!    the source's rules give its SPIFFE ID, which the identity of `payments` admits;
+//! 3. on the same Host the Audit and the Inventory Plane, each proved by its own SVID, take the
+//!    identifier the rules give it and serve, as every Plane but the trust root's does on an SVID
+//!    (The infrastructure's sources).
 
 #![allow(clippy::expect_used)]
 
@@ -31,6 +34,10 @@ use support::hosts::{self, Cli, Scratch};
 
 const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
 const PAYMENTS_SVID: &str = "spiffe://localhost/payments";
+const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+const AUDIT_SVID: &str = "spiffe://localhost/planes/audit";
+const INVENTORY: &str = "permguard://localhost/global/local/inventory-plane";
+const INVENTORY_SVID: &str = "spiffe://localhost/planes/inventory";
 
 /// The ports the first Host listens on.
 #[derive(Clone, Copy)]
@@ -63,21 +70,65 @@ fn first_config(ports: Ports, credential: &str) -> String {
     )
 }
 
-/// The second Host: the Control Plane `payments`, attested by the SVID of the Workload API at
-/// `socket`, its listener serving the volume's server certificate.
-fn second_config(platform: u16, socket: &str) -> String {
+/// The sockets of the second Host's Workload APIs, one SVID each, and the ports its Audit and
+/// Inventory Plane listen on.
+struct Second<'a> {
+    payments: &'a str,
+    audit: &'a str,
+    inventory: &'a str,
+    audit_port: u16,
+    inventory_port: u16,
+}
+
+/// The second Host: the Control Plane `payments`, the Audit and the Inventory Plane, each attested
+/// by the SVID of its own Workload API, their listeners serving the volume's server certificate.
+fn second_config(platform: u16, second: &Second<'_>) -> String {
+    let svid =
+        |socket: &str, id: &str| format!("{{ spiffe: {{ socket: \"{socket}\", id: \"{id}\" }} }}");
     format!(
         "{host}controlPlane:\n\
-         \x20 - credential: {{ spiffe: {{ socket: \"{socket}\", id: \"{PAYMENTS_SVID}\" }} }}\n\
-         \x20   public:\n      {listener}\n",
+         \x20 - credential: {payments}\n\
+         \x20   public:\n      {listener}\n\
+         auditPlane:\n  credential: {audit}\n  public:\n    {audit_listener}\n\
+         inventoryPlane:\n  credential: {inventory}\n  public:\n    {inventory_listener}\n",
         host = hosts::host_config(
             hosts::free_port(),
             None,
-            "[control]",
+            "[control, audit, inventory]",
             &hosts::platform_reader(platform),
         ),
+        payments = svid(second.payments, PAYMENTS_SVID),
         listener = hosts::public(hosts::free_port(), "server", "credential", "      "),
+        audit = svid(second.audit, AUDIT_SVID),
+        audit_listener = hosts::public(second.audit_port, "server", "none", "    "),
+        inventory = svid(second.inventory, INVENTORY_SVID),
+        inventory_listener = hosts::public(second.inventory_port, "server", "none", "    "),
     )
+}
+
+/// The identifier the discovery document of the Plane listening on `port` names, read under the
+/// volume `dir`'s authority.
+fn discovered(dir: &Path, port: u16) -> String {
+    let output = std::process::Command::new("curl")
+        .args(["-sS", "--max-time", "10", "--cacert"])
+        .arg(dir.join("tls/ca.pem"))
+        .arg(format!(
+            "https://localhost:{port}/.well-known/server-configuration"
+        ))
+        .output()
+        .expect("curl runs");
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "no discovery document on {port}: {error}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                hosts::logged(dir)
+            )
+        });
+    document["identifier"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{document}"))
+        .to_owned()
 }
 
 /// The start of the runtime on `dir` refused, with what it said; at most a minute.
@@ -156,7 +207,11 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         first.join("spire.yml"),
         "name: spire\nkind: spiffe\ntrust_domain: localhost\nanchor: { file: spire.pem }\n\
          map:\n  - spiffe: \"spiffe://localhost/{name}\"\n    \
-         permguard: \"permguard://localhost/global/local/control-plane/{name}\"\n",
+         permguard: \"permguard://localhost/global/local/control-plane/{name}\"\n  \
+         - spiffe: \"spiffe://localhost/planes/audit\"\n    \
+         permguard: \"permguard://localhost/global/local/audit-plane\"\n  \
+         - spiffe: \"spiffe://localhost/planes/inventory\"\n    \
+         permguard: \"permguard://localhost/global/local/inventory-plane\"\n",
     )
     .expect("written");
     let file = first.join("spire.yml").display().to_string();
@@ -182,12 +237,53 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         PAYMENTS_SVID,
     ]);
 
+    // The Audit and the Inventory Plane are proved by their SVIDs alone: their identities admit
+    // the trust domain, their subjects their SPIFFE IDs.
+    for (name, svid) in [
+        ("audit-plane", AUDIT_SVID),
+        ("inventory-plane", INVENTORY_SVID),
+    ] {
+        cli.ok(&[
+            "authority",
+            "identities",
+            "delete",
+            name,
+            "--tenant",
+            "administration",
+            "--allow-widen",
+        ]);
+        cli.ok(&[
+            "authority",
+            "identities",
+            "create",
+            name,
+            "--tenant",
+            "administration",
+            "--source",
+            "spire",
+            "--subject",
+            svid,
+        ]);
+    }
+
     // 2. A Host that runs neither Plane of the trust root starts its Control Plane on its SVID.
     hosts::share_authority(&first, &second);
     let (socket, asked) = workload_api::workload_api(&spire, PAYMENTS_SVID);
+    let (audit_socket, audit_asked) = workload_api::workload_api(&spire, AUDIT_SVID);
+    let (inventory_socket, inventory_asked) = workload_api::workload_api(&spire, INVENTORY_SVID);
+    let (audit_port, inventory_port) = (hosts::free_port(), hosts::free_port());
     std::fs::write(
         second.join("config.yml"),
-        second_config(ports.platform, &socket),
+        second_config(
+            ports.platform,
+            &Second {
+                payments: &socket,
+                audit: &audit_socket,
+                inventory: &inventory_socket,
+                audit_port,
+                inventory_port,
+            },
+        ),
     )
     .expect("written");
     let second_host = hosts::start(&second);
@@ -195,8 +291,26 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         asked.load(Ordering::SeqCst) > 0,
         "the second Host read its Control Plane's SVID from its Workload API"
     );
+    // 3. The Audit and the Inventory Plane serve, each under the identifier its SVID maps to.
+    assert!(
+        audit_asked.load(Ordering::SeqCst) > 0,
+        "the Audit Plane's SVID"
+    );
+    assert!(
+        inventory_asked.load(Ordering::SeqCst) > 0,
+        "the Inventory Plane's SVID"
+    );
+    assert_eq!(discovered(&second, audit_port), AUDIT);
+    assert_eq!(discovered(&second, inventory_port), INVENTORY);
+    let said = hosts::logged(&second);
+    assert!(
+        !said.contains("audit.unserved") && !said.contains("inventory.unserved"),
+        "{said}"
+    );
     second_host.stop();
-    // Its space is registered under the identifier the mapping gives the SVID, and no other.
-    permguard_host::spaces::testing::registered(&second, PAYMENTS)
-        .unwrap_or_else(|error| panic!("{PAYMENTS}: {error}\n{}", hosts::logged(&second)));
+    // Each space is registered under the identifier the mapping gives its SVID, and no other.
+    for identifier in [PAYMENTS, AUDIT, INVENTORY] {
+        permguard_host::spaces::testing::registered(&second, identifier)
+            .unwrap_or_else(|error| panic!("{identifier}: {error}\n{}", hosts::logged(&second)));
+    }
 }

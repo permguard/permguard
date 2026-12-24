@@ -87,9 +87,16 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
 }
 
 /// What the Inventory Plane requires before the process starts: its own credential, unless
-/// `autogenerate` writes the development one.
+/// `autogenerate` writes the development one: an SVID, or a certificate an external PKI names by
+/// its own names, whose identifier its Host maps at start, or a certificate naming its
+/// identifier.
 pub fn startup_check(config: &permguard_core::Config) -> Result<(), String> {
     if dormant(config) || config.autogenerate() {
+        return Ok(());
+    }
+    if credential::svid_of(config, &INVENTORY_PLANE)?.is_some()
+        || credential::unnamed_chain(config, &INVENTORY_PLANE)?.is_some()
+    {
         return Ok(());
     }
     own_identifier(config).map(|_| ())
@@ -111,12 +118,12 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Inventory>> {
         fail("no Host registered it", &"no registration");
         return None;
     };
-    let own = match own_identifier(config) {
-        Ok(own) => own,
-        Err(error) => {
-            fail("it does not know its identifier", &error);
-            return None;
-        }
+    // Its identifier is its space's, which its Host took from its credential at start: a
+    // certificate's URI SAN, or what the published Identity Sources map an SVID or an external
+    // PKI's names to (The infrastructure's sources).
+    let Some(own) = registration.space().map(|space| space.identifier().clone()) else {
+        fail("the Host gives it no space", &"no space");
+        return None;
     };
     let Some(platform) = context.extension::<HeldPlatform>() else {
         fail(
