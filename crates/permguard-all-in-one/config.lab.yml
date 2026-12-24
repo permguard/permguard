@@ -183,9 +183,11 @@ controlPlane:
     http:
       enabled: true
       addr: 127.0.0.1:6443
+      public_url: "http://localhost:6443"
     grpc:
       enabled: true
       addr: 127.0.0.1:6443
+      public_url: "http://localhost:6443"
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
   # the floor this server accepts — below it, a sweep could delete the uploads of a push in flight.
@@ -218,9 +220,11 @@ dataPlane:
     http:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
     grpc:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
 
   # Mirroring, in one process. The control plane in this very binary is where the ledgers are, and
   # this data plane keeps its own verified copy of them on the same volume — over the loopback, the

@@ -1364,8 +1364,8 @@ impl Backups {
 
 /// The Host's backups on whichever backend keeps its state (`req1-iam-community.md` One semantics
 /// on both backends; Storage backends: backup as on a volume): a volume's, [`OnVolume`], or the
-/// shared backend's, with one prepare, finalize, abort, expiry and listing, so the Host API serves
-/// both the same way.
+/// shared backend's, with one prepare, finalize, abort, expiry and listing, so the Operations API
+/// serves both the same way.
 pub trait BackupStore: Send + Sync {
     /// Raises the barrier, binds what the snapshot must hold in a manifest signed as `signing`
     /// says, and answers the token once.

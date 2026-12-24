@@ -59,9 +59,11 @@ dataPlane:
     http:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
     grpc:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
 
   # This plane mirrors the control plane running beside it on this laptop. No `zones` and no
   # `ledgers`: everything that server lists is followed, including a ledger created a minute from

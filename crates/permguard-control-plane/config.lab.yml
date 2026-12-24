@@ -63,9 +63,11 @@ controlPlane:
     http:
       enabled: true
       addr: 127.0.0.1:6443
+      public_url: "http://localhost:6443"
     grpc:
       enabled: true
       addr: 127.0.0.1:6443
+      public_url: "http://localhost:6443"
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
   # the floor this server accepts — below it, a sweep could delete the uploads of a push in flight.

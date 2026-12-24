@@ -59,9 +59,11 @@ dataPlane:
     http:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
     grpc:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
 
   # The lab's data plane mirrors the lab's control plane. Everything it lists: the URL alone means
   # every zone and every ledger.

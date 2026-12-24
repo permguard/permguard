@@ -161,7 +161,8 @@ permguard -w /tmp/permguard-quickstart plan
 permguard -w /tmp/permguard-quickstart apply -m "first policy"
 ```
 
-`remote add` checks the Control Plane's proof under the platform anchor, then asks you to pin its Host identity.
+`remote add` checks the Control Plane's proof under the platform anchor.
+The first `checkout` shows the Host identity the Control Plane presents and asks you to pin it; a script names it with `--accept-identity`, as the refusal prints it.
 `apply` uploads missing content-addressed objects and advances the signed ledger head.
 
 ## 6. Ask the Data Plane

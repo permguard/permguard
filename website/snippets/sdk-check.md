@@ -1,7 +1,8 @@
 <!-- Copyright (c) 2022 Nitro Agility S.r.l. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-<!-- The running example's check, asked of the PDP from application code with each SDK: any failure is a deny. -->
+<!-- The running example's check, asked of the PDP from application code with each SDK, over TLS under the
+     development all-in-one's local authority: any failure is a deny. -->
 
 ::: code-group
 
@@ -16,7 +17,7 @@ request = EvaluateRequest(
     resource=Entity(type="Document", id="budget"),
 )
 try:
-    with Client("grpc://localhost:7443") as pdp:
+    with Client("grpcs://localhost:7443", ca_file="/tmp/permguard-tls/ca.pem") as pdp:
         permitted = pdp.evaluate(request).decision
 except Exception:
     permitted = False  # no answer is a no: fail closed
@@ -26,7 +27,9 @@ except Exception:
 import permguard "github.com/permguard/sdk-go"
 
 permitted := false // no answer is a no: fail closed
-if pdp, err := permguard.NewClient("grpc://localhost:7443"); err == nil {
+pdp, err := permguard.NewClient("grpcs://localhost:7443",
+	permguard.WithCAFile("/tmp/permguard-tls/ca.pem"))
+if err == nil {
 	defer pdp.Close()
 	answer, err := pdp.Evaluate(ctx, &permguard.EvaluateRequest{
 		Zone:     "quickstart",
@@ -42,6 +45,7 @@ if pdp, err := permguard.NewClient("grpc://localhost:7443"); err == nil {
 ```java [App.java]
 import com.permguard.Client;
 import com.permguard.Pdp;
+import java.nio.file.Path;
 
 var request = Pdp.EvaluateRequest.builder("quickstart", "policies")
         .subject(new Pdp.Entity("User", "alice"))
@@ -49,7 +53,10 @@ var request = Pdp.EvaluateRequest.builder("quickstart", "policies")
         .resource(new Pdp.Entity("Document", "budget"))
         .build();
 boolean permitted;
-try (var pdp = new Client("grpc://localhost:7443")) {
+var options = Client.Options.builder()
+        .caFile(Path.of("/tmp/permguard-tls/ca.pem"))
+        .build();
+try (var pdp = new Client("grpcs://localhost:7443", options)) {
     permitted = pdp.evaluate(request).decision();
 } catch (RuntimeException e) {
     permitted = false; // no answer is a no: fail closed
@@ -63,7 +70,10 @@ using PdpAction = Permguard.Action;
 bool permitted;
 try
 {
-    await using var pdp = new Client("grpc://localhost:7443");
+    await using var pdp = new Client("grpcs://localhost:7443", new ClientOptions
+    {
+        CaFile = "/tmp/permguard-tls/ca.pem",
+    });
     var answer = await pdp.EvaluateAsync(new EvaluateRequest("quickstart", "policies")
     {
         Subject = new Entity("User", "alice"),
@@ -81,7 +91,7 @@ catch (Exception)
 ```ts [app.ts]
 import { Client } from "@permguard/permguard";
 
-const pdp = new Client("grpc://localhost:7443");
+const pdp = new Client("grpcs://localhost:7443", { caFile: "/tmp/permguard-tls/ca.pem" });
 let permitted: boolean;
 try {
   const answer = await pdp.evaluate({
@@ -100,7 +110,7 @@ try {
 ```
 
 ```rust [main.rs]
-use permguard::{Action, Client, Entity, EvaluateRequest};
+use permguard::{Action, Client, ClientOptions, Entity, EvaluateRequest};
 
 let mut request = EvaluateRequest::new("quickstart", "policies");
 request.subject = Some(Entity::new("User", "alice"));
@@ -108,7 +118,11 @@ request.action = Some(Action::new("read"));
 request.resource = Some(Entity::new("Document", "budget"));
 
 // no answer is a no: fail closed
-let permitted = match Client::new("grpc://localhost:7443") {
+let pdp = Client::with_options(
+    "grpcs://localhost:7443",
+    ClientOptions::default().with_ca_file("/tmp/permguard-tls/ca.pem"),
+);
+let permitted = match pdp {
     Ok(pdp) => pdp.evaluate(&request).await.is_ok_and(|answer| answer.decision),
     Err(_) => false,
 };

@@ -268,14 +268,15 @@ host:
 # by the caller's access token; the recovery principal proves a certificate's key on a listener
 # with `client_auth: credential`, which checks no authority. A loopback bind in development may
 # serve plain TLS; anywhere else `client_auth: credential` is required. Peer Hosts reach the Peer
-# API, `peer`, never this listener.
-# admin:
-#   addr: 0.0.0.0:5444
-#   public_url: "https://ops.example.com:5444"   # where it is reached from outside, optional
-#   tls:
-#     cert: tls/server.pem
-#     key: tls/server.key
-#     client_auth: credential
+# API, `peer`, never this listener. A served Host is a member through this listener or the Peer
+# API: without either, the Data Plane ships no decision and no event to the Control Plane beside it.
+admin:
+  addr: 0.0.0.0:5444
+  # public_url: "https://ops.example.com:5444"   # where it is reached from outside, optional
+  tls:
+    cert: tls/server.pem
+    key: tls/server.key
+    client_auth: credential
 
 runtime:
   planes:
@@ -415,12 +416,17 @@ authorityPlane:
     http:
       enabled: true
       addr: 0.0.0.0:8443
+      # Where callers reach it, `https://` and `addr` when absent: what a DPoP proof's `htu` names,
+      # and what discovery publishes. A bind of every interface is no address to dial, so state the
+      # name callers use, a gateway's behind one.
+      public_url: "https://localhost:8443"
       tls:
         cert: tls/control-server.pem
         key: tls/control-server.key
     grpc:
       enabled: true
       addr: 0.0.0.0:8443
+      public_url: "https://localhost:8443"
       tls:
         cert: tls/control-server.pem
         key: tls/control-server.key
@@ -453,6 +459,10 @@ controlPlane:
     http:
       enabled: true
       addr: 0.0.0.0:6443
+      # Where callers reach it, `https://` and `addr` when absent: what a DPoP proof's `htu` names,
+      # and what discovery publishes. A bind of every interface is no address to dial, so state the
+      # name callers use, a gateway's behind one.
+      public_url: "https://localhost:6443"
       # From the `production` profile a public listener beyond loopback serves TLS, or the
       # deployment says an ingress or a mesh sidecar terminates TLS in front of it (WP-2.11).
       # HTTP and gRPC share this address, so they state the same block.
@@ -469,6 +479,7 @@ controlPlane:
     grpc:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: tls/control-server.pem
         key: tls/control-server.key
@@ -537,6 +548,10 @@ dataPlane:
     http:
       enabled: true
       addr: 0.0.0.0:7443
+      # Where callers reach it, `https://` and `addr` when absent: what a DPoP proof's `htu` names,
+      # and what discovery publishes. A bind of every interface is no address to dial, so state the
+      # name callers use, a gateway's behind one.
+      public_url: "https://localhost:7443"
       # From the `production` profile a public listener beyond loopback serves TLS, or the
       # deployment says an ingress or a mesh sidecar terminates TLS in front of it (WP-2.11).
       # HTTP and gRPC share this address, so they state the same block.
@@ -553,6 +568,7 @@ dataPlane:
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "https://localhost:7443"
       tls:
         cert: tls/data-server.pem
         key: tls/data-server.key

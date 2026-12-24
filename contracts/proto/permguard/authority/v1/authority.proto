@@ -317,7 +317,7 @@ message ListTokensRequest {
   // A tenant's identity's tokens are `IdentityService.ListIdentityTokens`.
   reserved 1, 3;
   reserved "account", "tenant";
-  // `valid`, `invalid` or `suspended`; every status when empty.
+  // `valid` or `invalid`; every status when empty.
   string status = 2;
   // 100 when 0, at most 1 000.
   uint32 page_size = 4;
@@ -341,7 +341,7 @@ message TokenSummary {
   // RFC 3339.
   string issued_at = 8;
   string expires_at = 9;
-  // `valid`, `invalid` or `suspended`.
+  // `valid` or `invalid`.
   string status = 10;
   // The `uri` of the list its status is read in, and its index there.
   string status_list = 11;
@@ -883,7 +883,7 @@ message DetachPermissionRequest {
 message ListIdentityTokensRequest {
   string tenant = 1;
   string name = 2;
-  // `valid`, `invalid` or `suspended`; every status when empty.
+  // `valid` or `invalid`; every status when empty.
   string status = 3;
   // 100 when 0, at most 1 000.
   uint32 page_size = 4;

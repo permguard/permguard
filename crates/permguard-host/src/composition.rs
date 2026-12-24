@@ -424,8 +424,8 @@ impl Declaration {
         self
     }
 
-    /// Declares that this Plane provides the garbage-collection `job` the Host API plans and runs
-    /// (WP-7.11b): one of [`crate::gc::JOBS`], provided by one Plane.
+    /// Declares that this Plane provides the garbage-collection `job` the Operations API plans and
+    /// runs (WP-7.11b): one of [`crate::gc::JOBS`], provided by one Plane.
     pub fn provides_gc_job(mut self, job: &'static str) -> Self {
         if !self.gc_jobs.contains(&job) {
             self.gc_jobs.push(job);
@@ -854,8 +854,8 @@ impl HostBuilder {
         self
     }
 
-    /// The Host API's garbage-collection jobs (WP-7.11b): a Plane that declared a job provides it
-    /// there.
+    /// The Operations API's garbage-collection jobs (WP-7.11b): a Plane that declared a job
+    /// provides it there.
     pub fn gc_jobs(mut self, jobs: Arc<crate::gc::Jobs>) -> Self {
         self.gc_jobs = Some(jobs);
         self
@@ -1704,9 +1704,9 @@ impl Presenter for crate::api::HostApi {
     }
 }
 
-/// The key registry presents as the Host API does, from the identity and the rings it holds: a
-/// Server whose Host API has no listener still presents its Host, or a workspace pinning it could
-/// pull nothing from its Control Plane (iteration 06, D9).
+/// The key registry presents as the Operations API does, from the identity and the rings it holds:
+/// a Server whose Operations API has no listener still presents its Host, or a workspace pinning it
+/// could pull nothing from its Control Plane (iteration 06, D9).
 impl Presenter for crate::keys::registry::Registry {
     fn presentation(&self) -> Result<Vec<u8>, String> {
         crate::api::identity::presentation_of(served(self)?)
@@ -1780,9 +1780,9 @@ impl ServingMembers for crate::api::HostApi {
 }
 
 /// One space's side of the Host's memberships, as the Plane of that space is handed it
-/// (`req1-iam-community.md` Host Space Capabilities, Membership sides): what the Host API answers
-/// of that side alone, so two Data Planes of one Host each mirror from their own Control Plane and
-/// two Control Planes each serve their own members.
+/// (`req1-iam-community.md` Host Space Capabilities, Membership sides): what the Operations API
+/// answers of that side alone, so two Data Planes of one Host each mirror from their own Control
+/// Plane and two Control Planes each serve their own members.
 pub struct SpaceSide {
     pub api: Arc<crate::api::HostApi>,
     pub space: crate::spaces::PlaneId,
@@ -2143,8 +2143,8 @@ impl Registration {
     }
 
     /// Provides the garbage-collection `job` this Plane declared with `handler` (WP-7.11b): the
-    /// Host API plans and runs it from now on. Answers whether the Host serves the jobs at all;
-    /// one without a Host API does not.
+    /// Operations API plans and runs it from now on. Answers whether the Host serves the jobs at
+    /// all; one without an Operations API does not.
     pub fn provide_gc_job(
         &self,
         job: &'static str,
@@ -6342,7 +6342,7 @@ mod tests {
             quiet.provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob)),
             Err(CompositionError::Undeclared { .. })
         ));
-        // A Host without a Host API serves no job, and says so.
+        // A Host without an Operations API serves no job, and says so.
         let bare = Host::builder().build();
         let control = bare
             .register(Declaration::new("control").provides_gc_job(crate::gc::OBJECTS))

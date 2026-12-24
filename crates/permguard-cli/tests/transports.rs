@@ -11,7 +11,7 @@
 //!
 //! Pull, push and clone are covered at the client by the wire tests of
 //! `permguard-client`, the Control Plane's NOTP routers being private (owner decision).
-//! The Host facade of the client is run here against the real Host API on its own listener.
+//! The Host facade of the client is run here against the real Operations API on its own listener.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -1834,7 +1834,7 @@ fn the_token_given_travels_with_its_key_on_both_transports_and_never_in_a_report
     );
 }
 
-/// The Host facade of the client, against the real Host API on its own listener: status and
+/// The Host facade of the client, against the real Operations API on its own listener: status and
 /// identity read the same over `https` and `grpcs`; an absent membership service refuses alike.
 #[test]
 fn the_host_facade_reads_the_same_over_https_and_grpcs() {
@@ -1984,7 +1984,7 @@ impl permguard_core::authz::Authenticator for Bearers {
     }
 }
 
-/// A Host API over its own volume, served on a TLS listener with [`Bearers`].
+/// An Operations API over its own volume, served on a TLS listener with [`Bearers`].
 fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_host::api::{Assurance, Composition, Effective, HostApi};

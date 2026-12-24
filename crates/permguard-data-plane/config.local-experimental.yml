@@ -57,9 +57,11 @@ dataPlane:
     http:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
     grpc:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "http://localhost:7443"
 
   mirrors:
     enabled: "true"

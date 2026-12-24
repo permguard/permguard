@@ -378,7 +378,7 @@ permguard host identity provision --if-missing --server-config /etc/permguard/se
 ## host grants
 
 Commits the Host's one recovery principal, offline, by the SHA-256 fingerprint of its certificate.
-That certificate holds the per-Host operations on its own Host API.
+That certificate holds the per-Host operations on its own Operations API.
 
 ```sh
 permguard host grants bootstrap [OPTIONS] --fingerprint <FINGERPRINT>
@@ -617,7 +617,7 @@ permguard host keys bundle export [OPTIONS] --resource <RESOURCE> --out <FILE>
 | `--expected-epoch <N>`       | `rotate`, `revoke plan`: the ring's epoch the operator read; a ring that moved is refused |
 | `--reason <REASON>`          | `revoke plan`: why the key is revoked                                                     |
 | `--compromised-at <INSTANT>` | `revoke plan`: since when the key is held compromised, RFC 3339                           |
-| `--resource <RESOURCE>`      | `bundle export`: the resource, in the Host API's grammar                                  |
+| `--resource <RESOURCE>`      | `bundle export`: the resource, in the Operations API's grammar                            |
 
 ```sh
 permguard host keys list
@@ -658,7 +658,7 @@ permguard host audit copy [OPTIONS] --out <DIRECTORY>
 | Flag                    | Meaning                                                                                              |
 | ----------------------- | ---------------------------------------------------------------------------------------------------- |
 | `--class <CLASS>`       | the trail's class: `security`, `operations` or `access`                                              |
-| `--resource <RESOURCE>` | the trail's resource, in the Host API's grammar, such as `host`                                      |
+| `--resource <RESOURCE>` | the trail's resource, in the Operations API's grammar, such as `host`                                |
 | `--from`, `--to`        | `query`: the earliest and latest record time, RFC 3339, inclusive                                    |
 | `--cursor`, `--limit`   | `query`: where the page starts; how many records, 1 to 1000                                          |
 | `--period <YYYY-MM-DD>` | `checkpoints`: one UTC day; every day when left out                                                  |
@@ -702,7 +702,7 @@ permguard host --space <IDENTIFIER> streams anchors [OPTIONS] --resource <RESOUR
 | `gaps`          | the durable gaps: each run whose prefix retention deleted                                |
 | `anchors`       | the retained prefix anchors of one stream                                                |
 
-`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Host API's grammar, such as `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
+`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Operations API's grammar, such as `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
 
 ```sh
 permguard host streams list

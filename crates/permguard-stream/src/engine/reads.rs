@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host API's stream reads over the engine (WP-5.7a): every producer and consumer handle the
-//! server serves, answering the Host's [`StreamReads`] by plane and type. A read never creates a
-//! stream, a directory or a run it does not find.
+//! The Operations API's stream reads over the engine (WP-5.7a): every producer and consumer handle
+//! the server serves, answering the Host's [`StreamReads`] by plane and type. A read never creates
+//! a stream, a directory or a run it does not find.
 
 use permguard_core::encoding::hex;
 use std::sync::Arc;
@@ -100,7 +100,7 @@ pub(crate) fn page_view(
     })
 }
 
-/// Every handle the server serves, answering the Host API.
+/// Every handle the server serves, answering the Operations API.
 #[derive(Default)]
 pub struct Reads {
     handles: Vec<Arc<dyn Inspect>>,
@@ -248,7 +248,7 @@ impl Reads {
     }
 }
 
-/// `span` as the Host API shows it.
+/// `span` as the Operations API shows it.
 pub(crate) fn span_view(span: &super::producer::Span) -> SpanView {
     SpanView {
         from_seq: span.from_seq,

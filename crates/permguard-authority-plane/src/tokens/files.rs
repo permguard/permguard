@@ -561,7 +561,7 @@ impl TokenStore for FileTokens {
         by: &str,
         now: u64,
     ) -> Result<usize, TokenError> {
-        if !matches!(value, status::VALID | status::INVALID | status::SUSPENDED) {
+        if !matches!(value, status::VALID | status::INVALID) {
             return Err(TokenError::Invalid(format!(
                 "{value} is not a token status"
             )));
@@ -851,9 +851,7 @@ fn on_lists(
                 let value = transition
                     .status
                     .and_then(|value| u8::try_from(value).ok())
-                    .filter(|value| {
-                        matches!(*value, status::VALID | status::INVALID | status::SUSPENDED)
-                    })
+                    .filter(|value| matches!(*value, status::VALID | status::INVALID))
                     .ok_or_else(|| corrupt("a status names no value".to_owned()))?;
                 let list = state.lists.get_mut(&list_id).ok_or_else(|| {
                     corrupt(format!("the list {} is not held", uuid_text(&list_id)))
@@ -1111,18 +1109,6 @@ mod tests {
         assert_ne!(first.list_id, second.list_id, "several lists open at once");
         assert_eq!((first.index, second.index), (0, 0), "each list's counter");
         assert_eq!(registry.list_ids().expect("read").len(), 2);
-        assert_eq!(
-            registry
-                .set_status(
-                    None,
-                    &|token| token.subject == "billing",
-                    status::SUSPENDED,
-                    "t",
-                    NOW
-                )
-                .expect("set"),
-            1
-        );
         assert_eq!(
             registry
                 .set_status(

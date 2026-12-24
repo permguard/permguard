@@ -70,6 +70,7 @@ dataPlane:
     http:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "https://localhost:7443"
       tls:
         cert: tls/data-plane.pem
         key: tls/data-plane.key
@@ -80,6 +81,7 @@ dataPlane:
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "https://localhost:7443"
       tls:
         cert: tls/data-plane.pem
         key: tls/data-plane.key

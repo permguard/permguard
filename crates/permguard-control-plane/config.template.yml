@@ -254,6 +254,10 @@ controlPlane:
     http:
       enabled: true
       addr: 0.0.0.0:6443
+      # Where callers reach it, `https://` and `addr` when absent: what a DPoP proof's `htu` names,
+      # and what discovery publishes. A bind of every interface is no address to dial, so state the
+      # name callers use, a gateway's behind one.
+      public_url: "https://localhost:6443"
       # From the `production` profile a public listener beyond loopback serves TLS, or the
       # deployment says an ingress or a mesh sidecar terminates TLS in front of it (WP-2.11).
       # HTTP and gRPC share this address, so they state the same block. The certificate is the
@@ -272,6 +276,7 @@ controlPlane:
     grpc:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: /etc/permguard/credentials/control-plane.pem
         key: /etc/permguard/credentials/control-plane.key

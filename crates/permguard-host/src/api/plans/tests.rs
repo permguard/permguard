@@ -501,7 +501,8 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
         "no dual control"
     );
 
-    // Planned offline, as `host identity reset plan` keeps it; alice approves over the Host API.
+    // Planned offline, as `host identity reset plan` keeps it; alice approves over the Operations
+    // API.
     api.replay
         .plan(
             &crate::operations::mutation::Applying::for_tests(1),

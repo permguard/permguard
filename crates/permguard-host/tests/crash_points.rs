@@ -1235,7 +1235,7 @@ mod stores {
         }
     }
 
-    /// One operation of the plans' domain on `target`, as the Host API begins it.
+    /// One operation of the plans' domain on `target`, as the Operations API begins it.
     fn begin(operation: &'static str, target: &str) -> Begin {
         Begin {
             domain: replay::DOMAIN,

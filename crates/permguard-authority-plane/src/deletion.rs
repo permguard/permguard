@@ -3,8 +3,9 @@
 
 //! Deleting a tenant at the Authority Plane (`req1-iam-community.md` Tenants on the volume,
 //! deleting a tenant; D-885): `permguard gc tenant plan` and `run` toward the Authority Plane's
-//! space, the Host API's garbage-collection job `tenant` on `plane/authority/tenant/<tenant>`,
-//! under `gc.manage`, the deletion's right, as on a Control Plane.
+//! space, the Operations API's garbage-collection job `tenant` on
+//! `plane/authority/tenant/<tenant>`, under `gc.manage`, the deletion's right, as on a Control
+//! Plane.
 //!
 //! | The run                        | Refused unless                                                  |
 //! | ------------------------------ | --------------------------------------------------------------- |

@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The memberships on the Host API (WP-4.1, owner decisions of 2026-10-09).
+//! The memberships on the Operations API (WP-4.1, owner decisions of 2026-10-09).
 //!
 //! | Route                                          | Grant              | Answer                                   |
 //! | ---------------------------------------------- | ------------------ | ---------------------------------------- |
@@ -126,7 +126,7 @@ pub struct MemberSessions {
     pub sessions: Vec<SessionView>,
 }
 
-/// A task's limits, as the Host API spells them.
+/// A task's limits, as the Operations API spells them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LimitsView {
@@ -137,7 +137,7 @@ pub struct LimitsView {
     pub retention_seconds: u64,
 }
 
-/// A task, as the Host API spells it.
+/// A task, as the Operations API spells it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskView {
@@ -326,8 +326,8 @@ impl From<&AuthorityView> for crate::membership::record::Authority {
     }
 }
 
-/// A membership's party, as the Host API spells it: a space, by its identifier and plane id, on
-/// its Host.
+/// A membership's party, as the Operations API spells it: a space, by its identifier and plane id,
+/// on its Host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceView {
     pub identifier: String,
@@ -350,7 +350,7 @@ impl From<&SpaceRef> for SpaceView {
     }
 }
 
-/// A lease policy, as the Host API spells it.
+/// A lease policy, as the Operations API spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeasePolicyView {
@@ -1205,7 +1205,7 @@ pub struct MemberVerification {
     pub member: MemberView,
 }
 
-/// A membership refusal, as the Host API answers it.
+/// A membership refusal, as the Operations API answers it.
 /// The codes a peer answers when it cannot take a request now and may later: a transport that did
 /// not reach it, or a coordinator busy or starting. Anything else it refused is its decision.
 pub const TRANSIENT_PEER_CODES: [&str; 2] =

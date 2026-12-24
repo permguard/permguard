@@ -118,8 +118,8 @@ pub mod operations {
     pub const BACKUP_MANAGE: &str = "backup.manage";
     /// List the snapshot manifests the Host knows (WP-7.8).
     pub const BACKUP_READ: &str = "backup.read";
-    /// Plan and run a garbage-collection job on the Host API, on the scope it sweeps (WP-7.11b,
-    /// `6-command-line/2-command-line-commands.md` garbage collection).
+    /// Plan and run a garbage-collection job on the Operations API, on the scope it sweeps
+    /// (WP-7.11b, `6-command-line/2-command-line-commands.md` garbage collection).
     pub const GC_MANAGE: &str = "gc.manage";
     /// Create, rename and delete zones on a Control Plane.
     pub const ZONES_WRITE: &str = "zones.write";

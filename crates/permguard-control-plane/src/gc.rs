@@ -197,7 +197,7 @@ impl PlaneTask for GcService {
                 cursor: Arc::new(Mutex::new(None)),
                 serial: Arc::new(Mutex::new(())),
             };
-            // The operator's plan and run on the Host API, over this very sweep (WP-7.11b). A
+            // The operator's plan and run on the Operations API, over this very sweep (WP-7.11b). A
             // store whose collection is switched off keeps every object, an operator's run
             // included: the job is not provided then.
             if let Some(registration) = crate::handles::registration(context) {
@@ -813,7 +813,7 @@ fn scope_label(scope: &Scope) -> String {
     }
 }
 
-/// The operator's object sweep the Host API plans and runs (WP-7.11b): the background pass's
+/// The operator's object sweep the Operations API plans and runs (WP-7.11b): the background pass's
 /// sweep, scoped, serialized with it and within its bound.
 struct ObjectsJob {
     sweep: Sweep,

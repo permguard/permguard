@@ -120,7 +120,7 @@ impl StatusLists for HeldLists {
 /// judged by when the plan runs (BUG-0099).
 pub trait TokenStanding: Send + Sync {
     /// Whether the token at `index` of the list `uri` is still `VALID` at `now`: `Some(false)`
-    /// once revoked or suspended, `None` while the list is not held or has expired, which a
+    /// once revoked, `None` while the list is not held or has expired, which a
     /// caller must read as not standing.
     fn standing(&self, uri: &str, index: u64, now: u64) -> Option<bool>;
 
@@ -576,8 +576,9 @@ pub fn verify(
         .ok()
         .and_then(|index| list.list.get(index).ok())
         .ok_or_else(|| refused(6, "the index is out of the list's range"))?;
+    // `VALID` alone stands: a value the Authority Plane never writes is refused with `INVALID`.
     if entry != VALID {
-        return Err(refused(6, "revoked or suspended"));
+        return Err(refused(6, "revoked"));
     }
     // Past `revocation.max_staleness` the Plane runs degraded: `decision.evaluate` alone, and
     // nothing under `regulated` (When the Authority Plane is unreachable).
@@ -860,8 +861,8 @@ mod tests {
         )
     }
 
-    /// The issuer's list holding entry 1 revoked and entry 2 suspended, `exp` as given, signed
-    /// ten seconds before `NOW`.
+    /// The issuer's list holding entry 1 revoked and entry 2 at a value no Authority Plane writes,
+    /// `exp` as given, signed ten seconds before `NOW`.
     fn list_of(exp: u64) -> HeldList {
         list_signed(NOW - 10, exp)
     }
@@ -869,7 +870,7 @@ mod tests {
     fn list_signed(iat: u64, exp: u64) -> HeldList {
         let mut list = StatusList::new(2, permguard_objects::status_list::ENTRIES).expect("a list");
         list.set(1, 1).expect("revoked");
-        list.set(2, 2).expect("suspended");
+        list.set(2, 2).expect("never written");
         HeldList {
             issuer: ISSUER.to_owned(),
             uri: URI.to_owned(),
@@ -1748,7 +1749,7 @@ mod tests {
             ),
             (
                 json!({"status": {"status_list": {"idx": 2, "uri": URI}}}),
-                "suspended",
+                "a value never written",
             ),
             (
                 json!({"status": {"status_list": {"idx": 0, "uri": "https://x/other"}}}),

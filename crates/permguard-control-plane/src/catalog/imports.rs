@@ -221,7 +221,7 @@ pub(crate) async fn import_with<'z>(
         )
         .into());
     }
-    // Named, as every catalog change names it, and bounded as the Host API bounds it: a retry
+    // Named, as every catalog change names it, and bounded as the Operations API bounds it: a retry
     // repeats it, and both modes answer a retry by it (BUG-0187).
     if request.idempotency.key()?.is_none() {
         return Err(invalid(

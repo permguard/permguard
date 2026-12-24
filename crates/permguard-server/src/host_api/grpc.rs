@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gRPC binding of the Host API: `permguard.host.v1`, each served rpc one call into the
+//! The gRPC binding of the Operations API: `permguard.host.v1`, each served rpc one call into the
 //! facade, the same facade the REST routes call. An rpc of the contract no package serves yet is
 //! `UNIMPLEMENTED`, the protocol's own word for it, where REST has no route.
 

@@ -15,7 +15,8 @@ repository.workspace = true
 # repository.
 publish = false
 
-# The Host API stub of `contracts/proto/`, compiled so it stays valid protobuf; nothing serves it.
+# The Operations API stub of `contracts/proto/`, compiled so it stays valid protobuf; nothing serves
+# it.
 
 [dependencies]
 axum.workspace = true

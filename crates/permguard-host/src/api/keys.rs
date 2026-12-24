@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The key rings on the Host API (WP-3.1).
+//! The key rings on the Operations API (WP-3.1).
 //!
 //! | Route                                   | Grant                     | Answer                                     |
 //! | --------------------------------------- | ------------------------- | ------------------------------------------ |
@@ -158,7 +158,7 @@ pub struct RingBindings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBundleQuery {
-    /// The resource the bundle covers, in the Host API's grammar: `host`, `plane/<p>`, …
+    /// The resource the bundle covers, in the Operations API's grammar: `host`, `plane/<p>`, …
     pub resource: String,
     /// The manifest a first page answered, which fixes the frontier; absent on the first page.
     #[serde(default)]

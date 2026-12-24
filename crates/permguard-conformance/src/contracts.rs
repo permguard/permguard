@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The generated halves of the Host API, `permguard.host.v1`: the servers, so the stub test
+/// The generated halves of the Operations API, `permguard.host.v1`: the servers, so the stub test
 /// names every service, and the clients, so the vectors drive the listener over gRPC.
 #[allow(clippy::all, missing_docs)]
 pub mod host_v1 {

@@ -597,7 +597,7 @@ sections:
       - crates/permguard-server/tests/peer_session.rs::a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it
       - crates/permguard-host/src/membership/zone/tests.rs::the_member_view_shows_receipts_never_keys
     gaps:
-      - "open (code, deferred to WP-4.3 in status.md): a peer reading its membership's safe status through the Host API"
+      - "open (code, deferred to WP-4.3 in status.md): a peer reading its membership's safe status through the Operations API"
   "1-architecture/3-architecture-server-host-membership.md#a-member-with-no-listener":
     paths:
       - crates/permguard-embedded/src/lib.rs
@@ -883,7 +883,7 @@ sections:
     gaps:
       - "open (test): the suites run on the file backend alone until WP-27.2 adds the PostgreSQL one"
       - "open (design): the mutation engine and the audit engine are their own file backends until WP-27.2 and WP-27.4 put a second implementation behind their interfaces (E33)"
-      - "open (test): two runs of one garbage-collection receipt from two instances are proven by the store's suite, not by a test of two Host APIs on one store, until WP-28.1"
+      - "open (test): two runs of one garbage-collection receipt from two instances are proven by the store's suite, not by a test of two Operations APIs on one store, until WP-28.1"
   "1-architecture/5-architecture-server-host-audit.md#attribution-resource-and-privacy":
     paths:
       - crates/permguard-host/src/audit/pseudonym.rs
@@ -4778,7 +4778,7 @@ sections:
       - crates/permguard-host/src/api/keys/tests.rs::the_bundle_pages_keep_one_signed_frontier_and_verify_offline
       - crates/permguard-host/src/api/keys/tests.rs::the_bundle_needs_the_operations_ring_and_keys_read_on_the_resource
     gaps:
-      - "open (code): the secrets routes are not in the Host API of this build, neither REST nor gRPC; a secret rotates through operations.secrets"
+      - "open (code): the secrets routes are not in the Operations API of this build, neither REST nor gRPC; a secret rotates through operations.secrets"
   "7-contracts/8-contract-host-api.md#audit":
     paths:
       - crates/permguard-host/src/api/audit.rs
@@ -4818,7 +4818,7 @@ sections:
       - crates/permguard-host/src/api/plans/tests.rs::plans_are_listed_to_the_holders_of_their_operations_grant
       - crates/permguard-host/src/api/plans/tests.rs::the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per_principal
     gaps:
-      - "open (code): drain, maintenance, storage quota and storage probe are not in the Host API of this build, neither REST nor gRPC"
+      - "open (code): drain, maintenance, storage quota and storage probe are not in the Operations API of this build, neither REST nor gRPC"
   "7-contracts/8-contract-host-api.md#current-implementation-and-target":
     paths:
       - crates/permguard-server/src/host_api/mod.rs

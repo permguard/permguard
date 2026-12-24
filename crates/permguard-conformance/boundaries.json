@@ -846,7 +846,7 @@
       "item": "Role::from_str",
       "entry": "permguard_host::membership::record::Role::from_str",
       "max_input_bytes": 262144,
-      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body or query",
+      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), an Operations API body or query",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },
@@ -1176,7 +1176,7 @@
       "item": "TaskType::from_str",
       "entry": "permguard_host::membership::record::TaskType::from_str",
       "max_input_bytes": 262144,
-      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body or query",
+      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), an Operations API body or query",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },
@@ -1186,7 +1186,7 @@
       "item": "Admits::parse",
       "entry": "permguard_host::membership::record::Admits::parse",
       "max_input_bytes": 2048,
-      "limit": "`identifier::MAX_BYTES`, checked by `Prefix::parse` and `Identifier::parse`, which it calls: a grant's prefix in a Host API body or a membership record",
+      "limit": "`identifier::MAX_BYTES`, checked by `Prefix::parse` and `Identifier::parse`, which it calls: a grant's prefix in an Operations API body or a membership record",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -1196,7 +1196,7 @@
       "item": "Approval::from_str",
       "entry": "permguard_host::membership::record::Approval::from_str",
       "max_input_bytes": 262144,
-      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body",
+      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), an Operations API body",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },
@@ -1206,7 +1206,7 @@
       "item": "Status::from_str",
       "entry": "permguard_host::membership::record::Status::from_str",
       "max_input_bytes": 262144,
-      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body or query",
+      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), an Operations API body or query",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },
@@ -1216,7 +1216,7 @@
       "item": "Action::from_str",
       "entry": "permguard_host::membership::record::Action::from_str",
       "max_input_bytes": 262144,
-      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body or query",
+      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), an Operations API body or query",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },
@@ -1226,7 +1226,7 @@
       "item": "Kind::from_str",
       "entry": "permguard_host::membership::record::Kind::from_str",
       "max_input_bytes": 262144,
-      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body or query",
+      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), an Operations API body or query",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },
@@ -1446,7 +1446,7 @@
       "item": "parse",
       "entry": "permguard_authority_plane::tokens::status::parse",
       "max_input_bytes": 8192,
-      "limit": "a query member of `GET /authority/v1/tokens` or a field of `ListTokensRequest`, inside the request line or the message ceiling; matched against three words",
+      "limit": "a query member of `GET /authority/v1/tokens` or a field of `ListTokensRequest`, inside the request line or the message ceiling; matched against two words",
       "enforced_at_decoder": false,
       "fuzz": "token_transition"
     },

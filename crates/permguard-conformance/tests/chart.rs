@@ -4508,3 +4508,67 @@ fn the_alerts_read_every_degraded_state_of_the_iteration() {
         assert!(text.contains(metric), "no alert reads {metric}: {text}");
     }
 }
+
+/// `req1-iam-community.md` What a Plane checks: a DPoP proof's `htu` is compared with the
+/// listener's `public_url`, `https://` and its address when none is named. Every Plane listener the
+/// chart renders binds `0.0.0.0`, which nothing dials, so each names its Service on its own port,
+/// over the scheme it serves; gRPC on the HTTP listener's port is that listener.
+#[test]
+fn every_plane_listener_names_where_it_is_reached() {
+    let all_in_one = "\
+allInOne: { enabled: true, tls: { secretName: aio-tls } }
+controlPlane: { enabled: false }
+dataPlane: { enabled: false }
+";
+    let mut examined = 0;
+    for values in [TWO_GROUPS, all_in_one] {
+        let rendered = render(values);
+        for document in &rendered.0 {
+            let Some(text) = document["data"]["config.yml"].as_str() else {
+                continue;
+            };
+            let config: Value = serde_norway::from_str(text).expect("config.yml is YAML");
+            for section in [
+                "platformPlane",
+                "authorityPlane",
+                "auditPlane",
+                "inventoryPlane",
+                "controlPlane",
+                "dataPlane",
+            ] {
+                let public = &config[section]["public"];
+                let http = &public["http"];
+                let grpc = &public["grpc"];
+                for listener in [http, grpc] {
+                    let Some(addr) = listener["addr"].as_str() else {
+                        continue;
+                    };
+                    if std::ptr::eq(listener, grpc) && grpc["addr"] == http["addr"] {
+                        continue;
+                    }
+                    let port = addr.rsplit_once(':').map(|(_, port)| port);
+                    let url = listener["public_url"].as_str().unwrap_or_else(|| {
+                        panic!("{section} at {addr} names no `public_url`: {text}")
+                    });
+                    let scheme = if section == "controlPlane" || section == "dataPlane" {
+                        if listener["tls"].is_null() {
+                            "http"
+                        } else {
+                            "https"
+                        }
+                    } else {
+                        "https"
+                    };
+                    assert!(url.starts_with(&format!("{scheme}://")), "{section}: {url}");
+                    assert_eq!(
+                        url.rsplit_once(':').map(|(_, port)| port),
+                        port,
+                        "{section}"
+                    );
+                    examined += 1;
+                }
+            }
+        }
+    }
+    assert!(examined >= 8, "the rendered listeners: {examined}");
+}

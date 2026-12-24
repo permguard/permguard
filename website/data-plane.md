@@ -158,7 +158,7 @@ import { withBase } from 'vitepress'
 <!--@include: ./snippets/sdk-check.md-->
 
 </div>
-    <p class="pgx-anatomy__note">The same check in every SDK language, against the development all-in-one, whose Data Plane answers in the clear and lets anyone ask. The whole round, from an empty folder to this answer, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
+    <p class="pgx-anatomy__note">The same check in every SDK language, against the development all-in-one, whose Data Plane answers over TLS under its local authority and lets anyone ask. The whole round, from an empty folder to this answer, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
   </section>
 
   <section class="pgx-section" id="credentials">

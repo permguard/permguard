@@ -113,8 +113,8 @@ impl Service for PeerApiService {
             };
             let Some(api) = context.host_handles::<HostApi>() else {
                 bail!(
-                    "`peer.addr` is {configured} and the composition built no Host API: the Peer \
-                     API has nothing to serve"
+                    "`peer.addr` is {configured} and the composition built no Peer API: it has nothing \
+                     to serve"
                 );
             };
             let spaces = context

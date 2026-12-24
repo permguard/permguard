@@ -470,7 +470,7 @@ impl TokenStore for PostgresTokens {
         _by: &str,
         now: u64,
     ) -> Result<usize, TokenError> {
-        if !matches!(value, status::VALID | status::INVALID | status::SUSPENDED) {
+        if !matches!(value, status::VALID | status::INVALID) {
             return Err(TokenError::Invalid(format!(
                 "{value} is not a token status"
             )));

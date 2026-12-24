@@ -6,7 +6,7 @@
 //! | Path                                    | Reads                                      |
 //! | --------------------------------------- | ------------------------------------------ |
 //! | identity: `permguard-host/src/authz/`   | the guard: token expiry, key-set staleness |
-//! | the Host API: `permguard-host/src/api/` | the guard: grant expiry, the replay window |
+//! | operations: `permguard-host/src/api/`   | the guard: grant expiry, the replay window |
 //! | signing: `composition.rs`               | the guard: time-sensitive artifacts        |
 //! | `signed_at`: the NOTP engine            | the signing ring's time, the guard's       |
 //! | keys: the server's key rings            | the guard, the Host's rings' own           |

@@ -139,18 +139,18 @@ Only that tenant's data is read or decided: a zone of another tenant is one the 
 
 ## Keys and secrets
 
-| Command                       | Grant            | State   | Why                                                                                           |
-| ----------------------------- | ---------------- | ------- | --------------------------------------------------------------------------------------------- |
-| `host keys list`              | `keys.read`      | present |                                                                                               |
-| `host keys show`              | public           | present |                                                                                               |
-| `host keys rotate`            | `keys.admin`     | present |                                                                                               |
-| `host keys revoke plan`       | `keys.admin`     | present |                                                                                               |
-| `host keys revoke run`        | `keys.admin`     | present |                                                                                               |
-| `host keys bundle export`     | `keys.read`      | present |                                                                                               |
-| `keys export`                 | offline          | server  |                                                                                               |
-| `host secrets list`           | `secrets.read`   | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
-| `host secrets witness verify` | `secrets.read`   | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
-| `host secrets rotate`         | `secrets.manage` | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
+| Command                       | Grant            | State   | Why                                                                                                 |
+| ----------------------------- | ---------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `host keys list`              | `keys.read`      | present |                                                                                                     |
+| `host keys show`              | public           | present |                                                                                                     |
+| `host keys rotate`            | `keys.admin`     | present |                                                                                                     |
+| `host keys revoke plan`       | `keys.admin`     | present |                                                                                                     |
+| `host keys revoke run`        | `keys.admin`     | present |                                                                                                     |
+| `host keys bundle export`     | `keys.read`      | present |                                                                                                     |
+| `keys export`                 | offline          | server  |                                                                                                     |
+| `host secrets list`           | `secrets.read`   | blocked | the Operations API serves no secrets route: its request and answer are not fixed by any package yet |
+| `host secrets witness verify` | `secrets.read`   | blocked | the Operations API serves no secrets route: its request and answer are not fixed by any package yet |
+| `host secrets rotate`         | `secrets.manage` | blocked | the Operations API serves no secrets route: its request and answer are not fixed by any package yet |
 
 ## Identities, Identity Sources, permissions and tokens (`authority`)
 
@@ -265,15 +265,15 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Lifecycle
 
-| Command                  | Grant                                                                                                     | State   | Why                                                                                               |
-| ------------------------ | --------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `host status`            | `lifecycle.read`                                                                                          | present |                                                                                                   |
-| `host drain`             | `lifecycle.manage`                                                                                        | blocked | the Host API serves no drain route: its request and answer are not fixed by any package yet       |
-| `host maintenance enter` | `lifecycle.manage`                                                                                        | blocked | the Host API serves no maintenance route: its request and answer are not fixed by any package yet |
-| `host maintenance exit`  | `lifecycle.manage`                                                                                        | blocked | the Host API serves no maintenance route: its request and answer are not fixed by any package yet |
-| `host plans list`        | grant of the planned operation                                                                            | present |                                                                                                   |
-| `host plans approve`     | grant of the planned operation                                                                            | present |                                                                                                   |
-| `reclaim run`            | `membership.read`, `streams.read` on the coordinator's space (`--space`); the namespace's Kubernetes Role | present |                                                                                                   |
+| Command                  | Grant                                                                                                     | State   | Why                                                                                                     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `host status`            | `lifecycle.read`                                                                                          | present |                                                                                                         |
+| `host drain`             | `lifecycle.manage`                                                                                        | blocked | the Operations API serves no drain route: its request and answer are not fixed by any package yet       |
+| `host maintenance enter` | `lifecycle.manage`                                                                                        | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
+| `host maintenance exit`  | `lifecycle.manage`                                                                                        | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
+| `host plans list`        | grant of the planned operation                                                                            | present |                                                                                                         |
+| `host plans approve`     | grant of the planned operation                                                                            | present |                                                                                                         |
+| `reclaim run`            | `membership.read`, `streams.read` on the coordinator's space (`--space`); the namespace's Kubernetes Role | present |                                                                                                         |
 
 ## Backup, restore and migration
 
@@ -299,17 +299,17 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Garbage collection and pressure
 
-| Command              | Grant          | State   | Why                                                                                           |
-| -------------------- | -------------- | ------- | --------------------------------------------------------------------------------------------- |
-| `gc objects plan`    | `gc.manage`    | present |                                                                                               |
-| `gc objects run`     | `gc.manage`    | present |                                                                                               |
-| `gc tenant plan`     | `gc.manage`    | present |                                                                                               |
-| `gc tenant run`      | `gc.manage`    | present |                                                                                               |
-| `gc mirrors plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc mirrors run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc imports plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc imports run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc streams plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc streams run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `storage quota show` | `storage.read` | blocked | the Host API serves no storage route: its request and answer are not fixed by any package yet |
-| `storage probe`      | `storage.read` | blocked | the Host API serves no storage route: its request and answer are not fixed by any package yet |
+| Command              | Grant          | State   | Why                                                                                                 |
+| -------------------- | -------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `gc objects plan`    | `gc.manage`    | present |                                                                                                     |
+| `gc objects run`     | `gc.manage`    | present |                                                                                                     |
+| `gc tenant plan`     | `gc.manage`    | present |                                                                                                     |
+| `gc tenant run`      | `gc.manage`    | present |                                                                                                     |
+| `gc mirrors plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc mirrors run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc imports plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc imports run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc streams plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc streams run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `storage quota show` | `storage.read` | blocked | the Operations API serves no storage route: its request and answer are not fixed by any package yet |
+| `storage probe`      | `storage.read` | blocked | the Operations API serves no storage route: its request and answer are not fixed by any package yet |

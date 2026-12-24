@@ -32,8 +32,8 @@ permguard-objects.workspace = true
 # The canonical JSON of the published Identity Sources, which their digest names
 # (`authz::published`).
 permguard-canonical.workspace = true
-# The compact JWS of an access token and of a status list (`authz`); the Host API's documents and
-# the replay journal's frames (`api`).
+# The compact JWS of an access token and of a status list (`authz`); the Operations API's documents
+# and the replay journal's frames (`api`).
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -65,7 +65,7 @@ required-features = ["crash-points"]
 [dev-dependencies]
 # Credentials of the tests (`credential`).
 rcgen.workspace = true
-# The audit handle and the Host API mutations are async (`composition` and `api` tests).
+# The audit handle and the Operations API mutations are async (`composition` and `api` tests).
 tokio = { workspace = true, features = ["macros", "rt"] }
 # The Platform Plane's configuration the platform record's tests publish from (`platform`).
 serde_norway.workspace = true

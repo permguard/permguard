@@ -6,7 +6,7 @@
 //! token, and is the only one that signs tokens. An Identity Source says who the caller is, the
 //! permissions attached to the identity its credential proves say what the caller may do, and the
 //! token carries them; it issues the access tokens, publishes the keys that verify them and the
-//! lists that revoke them. Every other Plane, and every Host API, verifies a token by itself, with
+//! lists that revoke them. Every other Plane, and every Host, verifies a token by itself, with
 //! no call to this plane on the request path.
 //!
 //! | Concept              | Module                   | Port                              |

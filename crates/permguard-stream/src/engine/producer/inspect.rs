@@ -1,8 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a producer handle answers the Host API (WP-5.7a): its streams, runs, records, signers,
-//! subscriptions and anchors, read from the streams it already holds, never one it would create.
+//! What a producer handle answers the Operations API (WP-5.7a): its streams, runs, records,
+//! signers, subscriptions and anchors, read from the streams it already holds, never one it would
+//! create.
 
 use permguard_core::encoding::hex;
 use std::sync::Arc;

@@ -95,7 +95,7 @@ pkcs11 = ["permguard-offline/pkcs11"]
 crash-points = ["permguard-host/crash-points"]
 
 [dev-dependencies]
-# The tests stand real listeners and a real Host API to drive the command line against.
+# The tests stand real listeners and a real Operations API to drive the command line against.
 permguard-server = { workspace = true, features = ["cli", "signals", "authority-refresh", "otel", "kms"] }
 permguard-transport.workspace = true
 # The server stubs of the contracts, for the tests that stand a fake server on them.

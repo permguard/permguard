@@ -37,10 +37,10 @@ fn the_old_vocabulary_is_named_nowhere_but_the_changelog() {
     );
 }
 
-/// The list catches the credential's old verb and the published Identity Sources' old name,
-/// wherever a line says them, a supply-chain file's included: an allowance holds by what the line
-/// says, so a credential called an attestation there is a hit, and the build attestation beside it
-/// is not.
+/// The list catches the credential's old verb, the published Identity Sources' old name and the
+/// Operations API's, wherever a line says them, a supply-chain file's included: an allowance holds
+/// by what the line says, so a credential called an attestation there is a hit, and the build
+/// attestation beside it is not; an identifier, `host_api`, is no name.
 #[test]
 fn the_old_names_are_caught_by_what_the_line_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -88,6 +88,11 @@ fn the_old_names_are_caught_by_what_the_line_says() {
             "# a Host proves itself by its attestation",
             "attestation",
         ),
+        (
+            "crates/permguard-host/src/api/mod.rs",
+            "/// The Host API facade: one instance per process, shared by both transports.",
+            "Host API",
+        ),
     ] {
         assert_eq!(named(&mut rules, path, line), [name], "{path}: {line}");
     }
@@ -103,6 +108,10 @@ fn the_old_names_are_caught_by_what_the_line_says() {
         (
             "crates/permguard-host/src/membership/appraisal.rs",
             "/// A verifier of attestation evidence, registered in the composition",
+        ),
+        (
+            "crates/permguard-server/src/host_api/service.rs",
+            "event.name = \"host_api.listening\",",
         ),
     ] {
         assert!(named(&mut rules, path, line).is_empty(), "{path}: {line}");

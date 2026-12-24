@@ -81,7 +81,7 @@ pub fn declaration() -> Declaration {
         .mutates(crate::fences::DOMAIN)
         // The garbage collection keeps what a hold names (WP-7.3c).
         .reads_holds()
-        // The operator's object sweep on the Host API (WP-7.11b).
+        // The operator's object sweep on the Operations API (WP-7.11b).
         .provides_gc_job(permguard_host::gc::OBJECTS)
         // The deletion of a tenant's data (Tenants on the volume, step 6).
         .provides_gc_job(permguard_host::gc::TENANT)
@@ -504,7 +504,7 @@ mod task_contract_tests {
     }
 
     /// WP-7.11b: the plane declares the object sweep, so its registration provides it to the
-    /// Host API.
+    /// Operations API.
     #[test]
     fn the_plane_provides_the_object_sweep() {
         let jobs = std::sync::Arc::new(permguard_host::gc::Jobs::default());

@@ -505,7 +505,7 @@ async fn export_zone(
 }
 
 /// The source Host's keys bundle an import verifies an archive from: the bundle's manifest and
-/// items, base64url, as the Host API's key bundle answers them.
+/// items, base64url, as the Operations API's key bundle answers them.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BundleBody {

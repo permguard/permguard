@@ -473,7 +473,7 @@ permguard authority tokens revoke [OPTIONS] <JTI>
 | `--resource <IDENTIFIER>` | `whoami`, `token`: the destination, a Plane's or a Host's identifier; the Authority Plane when absent |
 | `--lifetime <SECONDS>`    | `token`: shorter than the Authority Plane's lifetime, never longer                                    |
 | `--tenant`, `--identity`  | `tokens list`: only the tokens of this identity, those whose `sub` it is the longest match for        |
-| `--status <STATUS>`       | `tokens list`: only `valid`, `invalid` or `suspended` tokens                                          |
+| `--status <STATUS>`       | `tokens list`: only `valid` or `invalid` tokens                                                       |
 
 ```sh
 permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing

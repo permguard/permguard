@@ -71,6 +71,11 @@
       "name": "attested credential",
       "pattern": "\\bAttest(ed|ing)\\b|(?i:unattested)|\\battested_|\\battest_(dns|server|named|for|own|key\\b)",
       "now": "a credential, which proves, or which a CA issues: `permguard_client::credentials::CertificateCredential`, a client's; `permguard_host::first_contact::SigningCredential`, the one a space signs its proofs with (D30)"
+    },
+    {
+      "name": "Host API",
+      "pattern": "\\bHost APIs?\\b",
+      "now": "the Operations API, `admin`, `/host/v1` and `permguard.host.v1`; the Peer API, `peer`, for what other Hosts reach (`req1-iam-community.md` APIs)"
     }
   ],
   "allowed": [
@@ -88,7 +93,8 @@
         "identity credentials",
         "SDK TLS variables",
         "authority_forbidden",
-        "attested credential"
+        "attested credential",
+        "Host API"
       ],
       "paths": [
         "crates/permguard-conformance/vocabulary.json",
@@ -540,6 +546,16 @@
       ],
       "line": "EvidenceClass::Attested|Self::Attested|^\\s*Attested,$",
       "reason": "a membership's remote attestation: `EvidenceClass::Attested`, the class of evidence a verifier appraised for a control (D-155)"
+    },
+    {
+      "names": [
+        "Host API"
+      ],
+      "paths": [
+        "crates/permguard-conformance/traceability/blueprint.json"
+      ],
+      "line": "\"heading\": \"Host API\"",
+      "reason": "the headings of the architecture documents the traceability map points to, as those documents write them: the blueprint copies them, it does not name the API"
     }
   ]
 }

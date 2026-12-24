@@ -65,9 +65,11 @@ dataPlane:
     http:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "http://localhost:7443"
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "http://localhost:7443"
 
   # Everything the control plane beside it in the compose network holds, on a cadence a demo can
   # watch. The URL alone means every zone and every ledger that server lists.

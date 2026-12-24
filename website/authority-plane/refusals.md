@@ -141,13 +141,13 @@ Filter on `event.name` to keep only what the SIEM needs.
 
 | Step | What it checks                                                                                     |
 | ---: | -------------------------------------------------------------------------------------------------- |
-|    1 | the token's form: a compact JWS whose header and claims read                                       |
-|    2 | an access token, signed with a key of the Authority Plane's `tokens` set this Plane holds          |
-|    3 | the signature                                                                                      |
-|    4 | the issuer, an `aud` that is this Plane, a `sub` that is an identifier, and its `permguard_tenant` |
-|    5 | its times                                                                                          |
-|    6 | its status list: revoked or suspended, and the list's own freshness                                |
-|    7 | its key: the certificate on a mutual TLS connection for `cnf.x5t#S256`, a DPoP proof for `cnf.jkt` |
+| 1    | the token's form: a compact JWS whose header and claims read                                       |
+| 2    | an access token, signed with a key of the Authority Plane's `tokens` set this Plane holds          |
+| 3    | the signature                                                                                      |
+| 4    | the issuer, an `aud` that is this Plane, a `sub` that is an identifier, and its `permguard_tenant` |
+| 5    | its times                                                                                          |
+| 6    | its status list: revoked, and the list's own freshness                                             |
+| 7    | its key: the certificate on a mutual TLS connection for `cnf.x5t#S256`, a DPoP proof for `cnf.jkt` |
 
 `authz.dpop_refused` is written for a DPoP proof refused, with its `error.code`.
 Neither line carries a private key, a JWT, a proof or a token.
@@ -162,7 +162,7 @@ Neither line carries a private key, a JWT, a proof or a token.
 | `slow_down` from one `source`                                 | a client in a loop, or a flood                                         |
 | `authz.token_refused` at step 7                               | a token used without the key it is bound to: a copy                    |
 | `authz.token_refused` at step 4, another audience             | a token sent to a Plane it was not issued for                          |
-| `authz.token_refused` at step 6, `revoked or suspended`       | a revoked client still trying                                          |
+| `authz.token_refused` at step 6, `revoked`                    | a revoked client still trying                                          |
 | `authz.dpop_refused` with `dpop_proof_replayed`               | a DPoP proof sent twice: a replayed request                            |
 
 ## The audit trail keeps no address

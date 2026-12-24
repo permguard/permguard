@@ -308,6 +308,63 @@ async fn f21_the_catalog_answers_401_to_nobody_and_a_stranger_and_nothing_is_rea
     assert_eq!(status, StatusCode::OK);
 }
 
+/// A zone's name is resolved in the call's tenant, so a caller holding the operation on every
+/// native resource of that tenant could have been answered any zone of it: a name that resolves
+/// to nothing is `not_found` to it, a read and a ledger's creation alike, while a caller of one
+/// zone and one of another tenant are answered as for a zone they are not granted (F-22).
+#[tokio::test]
+async fn an_unknown_zone_name_is_not_found_to_a_caller_of_its_whole_tenant() {
+    let deployed = deployment("unknown-zone", &[]);
+    let tenant_wide = Caller::Bearer(deployed.authority.token(
+        "ledger-manager",
+        &[(
+            &[operations::CATALOG_READ, operations::CATALOG_WRITE],
+            "plane/control/tenant/application/profile/native/*",
+        )],
+    ));
+    let other_tenant = Caller::Bearer(deployed.authority.token(
+        "administrator",
+        &[(
+            &[operations::CATALOG_READ, operations::CATALOG_WRITE],
+            "plane/control/tenant/administration/profile/native/*",
+        )],
+    ));
+    let asked = [
+        ("GET", "/catalog/v1/zones/nowhere", None),
+        (
+            "POST",
+            "/catalog/v1/zones/nowhere/ledgers",
+            Some(r#"{"name":"other"}"#),
+        ),
+    ];
+    for (method, path, body) in asked {
+        let (status, _, answered) = send(
+            &deployed.router,
+            method,
+            path,
+            Some(tenant_wide.clone()),
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answered}");
+        let refusal: serde_json::Value = serde_json::from_str(&answered).expect("JSON");
+        assert_eq!(refusal["code"], "not_found", "{answered}");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("nowhere")),
+            "{answered}"
+        );
+        for outside in [deployed.billing.clone(), other_tenant.clone()] {
+            let (status, _, answered) =
+                send(&deployed.router, method, path, Some(outside), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answered}");
+            let refusal: serde_json::Value = serde_json::from_str(&answered).expect("JSON");
+            assert_eq!(refusal["code"], "forbidden", "{answered}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn f22_billing_reads_billing_and_cannot_read_people_nor_tell_it_from_a_zone_that_is_not_there()
  {

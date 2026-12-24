@@ -897,7 +897,7 @@ impl Composition {
         self
     }
 
-    /// Supplies the listeners of the process, as the Host API and discovery publish them.
+    /// Supplies the listeners of the process, as the Operations API and discovery publish them.
     pub fn with_listeners<F>(mut self, report: F) -> Self
     where
         F: Fn(&Config) -> Vec<permguard_core::listener::ListenerReport> + Send + Sync + 'static,
@@ -2797,7 +2797,7 @@ impl Composition {
         // The memberships a consumer's retention reads, bound once they are open below.
         let retention_members = Arc::new(std::sync::OnceLock::new());
         let mut prunables: Vec<Arc<dyn permguard_stream::engine::retention::Prunable>> = Vec::new();
-        // What the Host API reads of the streams (WP-5.7a).
+        // What the Operations API reads of the streams (WP-5.7a).
         let mut stream_reads: Option<Arc<dyn permguard_host::api::streams::StreamReads>> = None;
         // On a volume each stream lives in a space (Files on the volume; Host Space Capabilities,
         // Streams: each space its own): the producers in each Data Plane's, the consumers in each
@@ -3462,7 +3462,7 @@ impl Composition {
                 ));
         }
 
-        // The Host API facade (WP-2.5), when the deployment has a Host listener: the replay
+        // The Operations API facade (WP-2.5), when the deployment has a Host listener: the replay
         // journal on the volume, the grant store, every ring this process composes and the
         // lifecycle, built once and served by both transports. Without `admin.addr` nothing is
         // opened: a volume without a listener keeps no replay window.
@@ -3822,8 +3822,8 @@ impl Composition {
                             resource_types: grant.resource_types,
                         }),
                 ),
-                // The trail every Host API mutation is recorded in, as the audit routes name it
-                // (BUG-0095): never the name of the sink.
+                // The trail every Operations API mutation is recorded in, as the audit routes name
+                // it (BUG-0095): never the name of the sink.
                 trail: format!(
                     "{}:{}",
                     permguard_host::audit::Class::Security.as_str(),
@@ -4613,13 +4613,13 @@ impl Composition {
         }
         if let Some(api) = serving {
             host = host
-                // The garbage-collection jobs the Planes provide to the Host API (WP-7.11b).
+                // The garbage-collection jobs the Planes provide to the Operations API (WP-7.11b).
                 .gc_jobs(api.gc_jobs())
                 // The presentation and ring statements a pinning caller reads (iteration 06, D9).
                 .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>);
         } else {
-            // No Host API listener: the Host is still presented, from the identity and the rings
-            // the key registry holds, or no workspace pinning it could pull from this Server.
+            // No Operations API listener: the Host is still presented, from the identity and the
+            // rings the key registry holds, or no workspace pinning it could pull from this Server.
             host = host.presenter(
                 Arc::clone(&key_registry) as Arc<dyn permguard_host::composition::Presenter>
             );

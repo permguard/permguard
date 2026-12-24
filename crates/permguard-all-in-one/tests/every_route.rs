@@ -11,8 +11,8 @@
 //! permission gives, and any other refuses its verified token `403`, never `401`. The token endpoint
 //! takes a credential, never a token; the one route a certificate opens rather than a token, the
 //! Audit Plane's recovery read, answers any token `401`. A route added without authorizing, or one
-//! that reads its body before it knows the caller, fails here. The Host API's routes have the same
-//! walk on both bindings in `permguard-server`.
+//! that reads its body before it knows the caller, fails here. The Operations API's routes have the
+//! same walk on both bindings in `permguard-server`.
 
 #![allow(clippy::expect_used)]
 
@@ -587,7 +587,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 serde_json::from_slice(&std::fs::read(&path).map_err(|error| error.to_string())?)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
             for route in routes_of(&document, &mut seed) {
-                // The Host API has its own walk, on both bindings, in `permguard-server`.
+                // The Operations API has its own walk, on both bindings, in `permguard-server`.
                 if route.plane == "host" {
                     continue;
                 }

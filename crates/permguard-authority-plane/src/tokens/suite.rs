@@ -332,11 +332,11 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
         .expect("the list is held");
 
     let set = |value: u8| store.set_status(None, &of("billing"), value, "t", NOW);
-    assert_eq!(set(status::SUSPENDED).expect("set"), 1);
-    let suspended = revision(store);
-    assert!(suspended > before, "a status changed is a change");
-    assert_eq!(held(store, &billing).status, status::SUSPENDED);
-    assert_eq!(entry(store, &billing), status::SUSPENDED);
+    assert_eq!(set(status::INVALID).expect("set"), 1);
+    let ended = revision(store);
+    assert!(ended > before, "a status changed is a change");
+    assert_eq!(held(store, &billing).status, status::INVALID);
+    assert_eq!(entry(store, &billing), status::INVALID);
     assert!(
         store
             .changed_at(&billing.list_id)
@@ -346,21 +346,16 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
         "a status change is a change of its list"
     );
     assert_eq!(
-        set(status::SUSPENDED).expect("nothing"),
+        set(status::INVALID).expect("nothing"),
         0,
         "the status it holds"
     );
-    assert_eq!(set(status::INVALID).expect("set"), 1);
-    assert_eq!(entry(store, &billing), status::INVALID);
     assert_eq!(
         set(status::VALID).expect("nothing"),
         0,
         "INVALID is terminal"
     );
-    assert_eq!(set(status::SUSPENDED).expect("nothing"), 0);
     assert_eq!(held(store, &billing).status, status::INVALID);
-    let ended = revision(store);
-    assert!(ended > suspended);
 
     // The other identity's token was never selected.
     assert_eq!(held(store, &payroll).status, status::VALID);
@@ -371,10 +366,16 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
             .expect("nothing"),
         0
     );
-    assert!(matches!(
-        store.set_status(None, &of("payroll"), 9, "t", NOW),
-        Err(TokenError::Invalid(_))
-    ));
+    // Valid and revoked are the only values written: a suspended identity's tokens are revoked.
+    for value in [2, 9] {
+        assert!(
+            matches!(
+                store.set_status(None, &of("payroll"), value, "t", NOW),
+                Err(TokenError::Invalid(ref said)) if said == &format!("{value} is not a token status")
+            ),
+            "{value}"
+        );
+    }
     assert_eq!(
         revision(store),
         ended,

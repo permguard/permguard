@@ -3024,7 +3024,7 @@
           "items"
         ],
         "additionalProperties": false,
-        "description": "The source Host's keys bundle, as the Host API's key bundle answers it.",
+        "description": "The source Host's keys bundle, as the Operations API's key bundle answers it.",
         "x-grpc-message": null,
         "x-grpc-note": "gRPC carries the manifest and the items as `bundle_manifest` and `bundle_items` of ImportRequest, bytes."
       },

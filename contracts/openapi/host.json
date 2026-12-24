@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "info": {
-    "title": "Permguard Host API",
+    "title": "Permguard Operations API",
     "version": "1",
     "description": "The Host listener (WP-2.5): `/host/v1` over TLS on `admin.addr`, and `permguard.host.v1` on the same port, one facade behind both. Every route authorizes with the Host's grants; every mutation may carry an idempotency key (`Idempotency-Key`, `idempotency_key` over gRPC), may state the revision it expects, and answers a receipt. Identity, membership, evidence and the key and configuration mutations arrive with their packages; this document describes what this build serves."
   },
@@ -1522,7 +1522,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The resource the bundle covers, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`.",
+            "description": "The resource the bundle covers, in the Operations API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`.",
             "x-grpc-field": "resource"
           },
           {
@@ -4234,7 +4234,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
+            "description": "The trail's resource, in the Operations API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
             "x-grpc-field": "resource"
           },
           {
@@ -4374,7 +4374,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
+            "description": "The trail's resource, in the Operations API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
             "x-grpc-field": "resource"
           },
           {
@@ -4575,7 +4575,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
+            "description": "The trail's resource, in the Operations API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
             "x-grpc-field": "resource"
           },
           {
@@ -4778,7 +4778,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The stream's resource, in the Host API's grammar. Authorized under `streams.read` before anything else the query names is read.",
+            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` before anything else the query names is read.",
             "x-grpc-field": "resource"
           }
         ],
@@ -4894,7 +4894,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The stream's resource, in the Host API's grammar. Authorized under `streams.read` before anything else the query names is read.",
+            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` before anything else the query names is read.",
             "x-grpc-field": "resource"
           },
           {
@@ -5053,7 +5053,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The stream's resource, in the Host API's grammar. Authorized under `streams.read` before anything else the query names is read.",
+            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` before anything else the query names is read.",
             "x-grpc-field": "resource"
           }
         ],
@@ -5169,7 +5169,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The stream's resource, in the Host API's grammar. Authorized under `streams.read` before anything else the query names is read.",
+            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` before anything else the query names is read.",
             "x-grpc-field": "resource"
           }
         ],
@@ -5285,7 +5285,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The stream's resource, in the Host API's grammar. Authorized under `streams.read` before anything else the query names is read.",
+            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` before anything else the query names is read.",
             "x-grpc-field": "resource"
           }
         ],
@@ -5401,7 +5401,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The stream's resource, in the Host API's grammar. Authorized under `streams.read` before anything else the query names is read.",
+            "description": "The stream's resource, in the Operations API's grammar. Authorized under `streams.read` before anything else the query names is read.",
             "x-grpc-field": "resource"
           }
         ],
@@ -7778,7 +7778,7 @@
           },
           "code": {
             "type": "string",
-            "description": "The stable name of the exact condition; the Host API's own codes are owned by 7-contracts/8-contract-host-api.md.",
+            "description": "The stable name of the exact condition; the Operations API's own codes are owned by 7-contracts/8-contract-host-api.md.",
             "x-grpc-field": null,
             "x-grpc-note": "gRPC carries the code as the `permguard-error-code` metadata of the status."
           },
@@ -7802,7 +7802,7 @@
           "message"
         ],
         "additionalProperties": false,
-        "description": "A refusal of the Host API: the shared `{class, code, message}`, and the current revision beside a conflict (the common envelope's *errors*).",
+        "description": "A refusal of the Operations API: the shared `{class, code, message}`, and the current revision beside a conflict (the common envelope's *errors*).",
         "x-grpc-message": null,
         "x-grpc-note": "gRPC answers a refusal with a status whose metadata carries `permguard-error-class`, `permguard-error-code` and, beside a conflict, `permguard-revision`; no proto message carries the fields."
       },
@@ -7811,7 +7811,7 @@
         "properties": {
           "trail": {
             "type": "string",
-            "description": "The audit trail that recorded the mutation, as the audit routes name it: `<class>:<resource>`, `security:host` for every Host API mutation.",
+            "description": "The audit trail that recorded the mutation, as the audit routes name it: `<class>:<resource>`, `security:host` for every Operations API mutation.",
             "x-grpc-field": "trail"
           },
           "seq": {
@@ -12683,7 +12683,7 @@
           },
           "lapsed": {
             "type": "boolean",
-            "description": "Whether the approval no longer stands: older than `operations.dual_control.approval_ttl`, or the approver's access token revoked, suspended or of a status list not held now (BUG-0099). A lapsed approval does not count, and its principal may approve again.",
+            "description": "Whether the approval no longer stands: older than `operations.dual_control.approval_ttl`, or the approver's access token revoked or of a status list not held now (BUG-0099). A lapsed approval does not count, and its principal may approve again.",
             "x-grpc-field": "lapsed"
           }
         },
@@ -13205,7 +13205,7 @@
         "properties": {
           "resource": {
             "type": "string",
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.checkpoint` before the class is read.",
+            "description": "The trail's resource, in the Operations API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.checkpoint` before the class is read.",
             "x-grpc-field": "resource"
           }
         },

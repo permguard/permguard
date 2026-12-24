@@ -548,7 +548,7 @@ impl Frontier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub host_id: [u8; 16],
-    /// The resource the bundle was asked for, in the Host API's grammar.
+    /// The resource the bundle was asked for, in the Operations API's grammar.
     pub resource: String,
     pub frontier: Frontier,
     /// How many items the bundle holds.

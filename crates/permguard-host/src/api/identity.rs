@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host identity on the Host API (WP-2.2): `GET /host/v1/identity` under `identity.read`,
+//! The Host identity on the Operations API (WP-2.2): `GET /host/v1/identity` under `identity.read`,
 //! and `POST /host/v1/identity/rotate` under `identity.admin` (owner decision of 2026-10-08), a
 //! security mutation of the domain `identity`. The reset arrives with the memberships (WP-11).
 //!
@@ -373,7 +373,8 @@ impl HostApi {
 }
 
 /// The presentation of `identity`, as a peer session carries it: its document, its successions
-/// and its first public key (iteration 06, D9). The Host API's and the key registry's, one encoding.
+/// and its first public key (iteration 06, D9). The Operations API's and the key registry's, one
+/// encoding.
 pub(crate) fn presentation_of(identity: &Identity) -> Result<Vec<u8>, String> {
     let presented = identity.presented().map_err(|error| error.to_string())?;
     crate::session::record::Presentation {

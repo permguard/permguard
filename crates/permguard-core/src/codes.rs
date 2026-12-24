@@ -463,8 +463,8 @@ pub mod storage {
     pub const BACKEND_UNSUPPORTED: &str = "storage_backend_unsupported";
 }
 
-/// The Host API, `/host/v1` and `permguard.host.v1` (WP-2.5): what the common envelope refuses
-/// beyond the shared codes.
+/// The Operations API, `/host/v1` and `permguard.host.v1` (WP-2.5): what the common envelope
+/// refuses beyond the shared codes.
 pub mod host {
     /// A request id a principal already used for a different mutation inside the replay window.
     pub const REQUEST_ID_REUSED: &str = "request_id_reused";

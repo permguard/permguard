@@ -861,3 +861,142 @@ fn a_configuration_that_serves_dogwood_openly_also_takes_its_submissions() {
     );
     assert!(missing.is_empty(), "no event.submit: {missing:?}");
 }
+
+/// A listener as a client reaches it: its section, address, whether it serves TLS, and the
+/// `public_url` it names. HTTP and gRPC on one address are one listener, whose `public_url` is the
+/// HTTP block's; gRPC on an address of its own is a listener of its own.
+struct Reached {
+    section: &'static str,
+    addr: String,
+    tls: bool,
+    public_url: Option<String>,
+}
+
+/// The listeners of every Plane a shipped file configures. The Platform, Authority, Audit and
+/// Inventory Planes serve their credential whatever the block says; the Control and Data Planes
+/// serve TLS when their block has one, a certificate or `terminated_upstream`.
+fn plane_listeners(file: &ConfigFile) -> Vec<Reached> {
+    let mut listeners = Vec::new();
+    for section in [
+        "platformPlane",
+        "authorityPlane",
+        "auditPlane",
+        "inventoryPlane",
+        "controlPlane",
+        "dataPlane",
+    ] {
+        let Some(public) = file.section(section).and_then(|value| value.get("public")) else {
+            continue;
+        };
+        let always_tls = !matches!(section, "controlPlane" | "dataPlane");
+        let block = |transport: &str| {
+            let block = public.get(transport)?;
+            let addr = block.get("addr")?.as_str()?.to_owned();
+            Some(Reached {
+                section,
+                addr,
+                tls: always_tls || block.get("tls").is_some(),
+                public_url: block
+                    .get("public_url")
+                    .and_then(|url| url.as_str())
+                    .map(str::to_owned),
+            })
+        };
+        let http = block("http");
+        let grpc = block("grpc");
+        let shared = matches!((&http, &grpc), (Some(http), Some(grpc)) if http.addr == grpc.addr);
+        listeners.extend(http);
+        if !shared {
+            listeners.extend(grpc);
+        }
+    }
+
+    listeners
+}
+
+/// `req1-iam-community.md` What a Plane checks: a DPoP proof's `htu` is compared with the
+/// listener's `public_url`, `https://` and its address when the file names none. A client reaches
+/// a development Host at `localhost`, the one name its certificates carry, and a container through
+/// the port it publishes, so a listener bound to `127.0.0.1` or to every interface refuses every
+/// token-bound call unless it names where it is reached, and one bound to every interface publishes
+/// in its discovery documents an address nothing dials. Every such listener of every shipped file
+/// names it, on its own port, over the scheme it serves.
+#[test]
+fn every_plane_listener_a_client_reaches_names_where_it_is_reached() {
+    let mut examined = 0;
+    let mut missing = Vec::new();
+    for path in shipped() {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        let development =
+            setting(&path, permguard_core::config::SETTING_AUTOGENERATE).as_deref() == Some("true");
+        for listener in plane_listeners(&file) {
+            let (_, port) = listener
+                .addr
+                .rsplit_once(':')
+                .expect("an address names its port");
+            examined += 1;
+            let Some(url) = listener.public_url else {
+                missing.push(format!(
+                    "{} {} at {}",
+                    path.display(),
+                    listener.section,
+                    listener.addr
+                ));
+                continue;
+            };
+            let scheme = if listener.tls { "https" } else { "http" };
+            let authority = url
+                .strip_prefix(&format!("{scheme}://"))
+                .unwrap_or_else(|| panic!("{}: {url} is not {scheme}://", path.display()));
+            let (name, named_port) = authority
+                .rsplit_once(':')
+                .unwrap_or_else(|| panic!("{}: {url} names no port", path.display()));
+            assert_eq!(
+                named_port,
+                port,
+                "{}: {url} at {}",
+                path.display(),
+                listener.addr
+            );
+            if development {
+                assert!(
+                    name == "localhost" || name.ends_with(".localhost"),
+                    "{}: {url} is not a name the development certificates carry",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "no `public_url`:\n{}",
+        missing.join("\n")
+    );
+    assert!(examined > 70, "the shipped listeners: {examined}");
+}
+
+/// A served Host is a member through its Operations API or its Peer API (`1-architecture/3`, A
+/// member with no listener): a Host running both the Control Plane and the Data Plane ships its
+/// decisions and events to its own Control Plane only through that membership side, so without
+/// either `permguard decisions list` reads nothing and its registrations are unserved. Every
+/// shipped all-in-one file binds one.
+#[test]
+fn every_all_in_one_serves_the_listener_its_membership_side_needs() {
+    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_PEER_ADDR};
+
+    let mut hosts = 0;
+    for path in shipped() {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        if file.section("controlPlane").is_none() || file.section("dataPlane").is_none() {
+            continue;
+        }
+        hosts += 1;
+        assert!(
+            setting(&path, SETTING_ADMIN_ADDR).is_some()
+                || setting(&path, SETTING_PEER_ADDR).is_some(),
+            "{} binds neither `admin` nor `peer`",
+            path.display()
+        );
+    }
+    assert_eq!(hosts, 9, "every all-in-one file");
+}

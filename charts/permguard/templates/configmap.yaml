@@ -137,6 +137,15 @@ data:
     {{- $_ := set $http "public_url" (include "permguard.serviceUrl" (dict "root" $ "name" "audit-plane" "port" $port)) }}
     {{- else if eq $section "inventoryPlane" }}
     {{- $_ := set $http "public_url" (include "permguard.serviceUrl" (dict "root" $ "name" "inventory-plane" "port" $port)) }}
+    {{- else }}
+    {{- /*
+    The Control and Data Planes at the all-in-one's Service, `localhost` when reached by a
+    port-forward: what a DPoP proof's `htu` names and discovery publishes, never `0.0.0.0`.
+    */ -}}
+    {{- $host := ternary "localhost" (printf "%s-all-in-one" (include "permguard.fullname" $)) (eq (include "permguard.developmentLocal" $) "true") }}
+    {{- $url := printf "%s://%s:%d" (ternary "https" "http" (not (empty $tls))) $host (int $port) }}
+    {{- $_ := set $http "public_url" $url }}
+    {{- $_ := set $grpc "public_url" $url }}
     {{- end }}
     {{- $listenerTls := $tls }}
     {{- if has $section (list "auditPlane" "inventoryPlane") }}

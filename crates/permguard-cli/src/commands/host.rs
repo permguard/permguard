@@ -1194,7 +1194,7 @@ impl Report for JsonReport {
     }
 }
 
-/// `permguard host streams …` (WP-5.7b): the Host API's stream reads, printed as it answers
+/// `permguard host streams …` (WP-5.7b): the Operations API's stream reads, printed as it answers
 /// them; `runs` lists the frontier's runs, the producer's and each consumer's, as one history.
 fn streams(
     globals: &Globals,
@@ -1668,7 +1668,8 @@ struct ResetPlan {
     plan_digest: String,
     /// RFC 3339.
     expires: String,
-    /// The approvals the Host API must record before the run, under `operations.dual_control`.
+    /// The approvals the Operations API must record before the run, under
+    /// `operations.dual_control`.
     approvals_required: u64,
 }
 
@@ -1687,7 +1688,7 @@ struct ResetPlanned {
 /// The mode an offline reset runs in: no coordinator is reached.
 const RESET_MODE: &str = "emergency";
 
-/// What a Host API refusal says, for a CLI failure.
+/// What an Operations API refusal says, for a CLI failure.
 pub(super) fn refusal_text(refusal: &permguard_host::api::Refusal) -> String {
     refusal
         .error()
@@ -1723,7 +1724,7 @@ impl Report for ResetPlan {
                 out,
                 "The plan requires {} approval(s) before it runs, each by a distinct holder of \
                  `identity.admin`: planned offline, its planner is unauthenticated and counts for \
-                 nobody. `POST /host/v1/plans/{}/approve` on the Host API.",
+                 nobody. `POST /host/v1/plans/{}/approve` on the Operations API.",
                 self.approvals_required, self.plan_id
             )?;
         }
@@ -1902,7 +1903,7 @@ fn reset(
                 .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
             let (mut plan, bound) = reset_plan(&opened, &store, reason);
 
-            // The receipt is signed by the volume's `host.operations`, as the Host API's are.
+            // The receipt is signed by the volume's `host.operations`, as the Operations API's are.
             let time = std::sync::Arc::new(permguard_host::time::TimeGuard::system(
                 config.time_max_clock_skew(),
             ));
@@ -1952,8 +1953,8 @@ fn reset(
                 Failure::unavailable(format!("{}: {remedy}", refusal_text(&refusal)))
             })?;
 
-            // The plans store the Host API reads, approvals included; then the receipt file, so
-            // an `--out` already there records nothing; then the plan.
+            // The plans store the Operations API reads, approvals included; then the receipt file,
+            // so an `--out` already there records nothing; then the plan.
             let replay = open_plans(&held, &mutations, now)?;
             write_new(&out, &issued.envelope)?;
             let target = Some(format!("reset:{}", opened.host_id_text()));

@@ -35,7 +35,7 @@ use super::{HostApi, Refusal};
 /// `GET /host/v1/audit/{class}/records`'s query.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditQuery {
-    /// The trail's resource, in the Host API's grammar.
+    /// The trail's resource, in the Operations API's grammar.
     pub resource: String,
     /// The earliest record time, seconds since the epoch, inclusive.
     #[serde(default)]
@@ -86,7 +86,7 @@ pub struct AuditCheckpointQuery {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditCheckpointRequest {
-    /// The trail's resource, in the Host API's grammar.
+    /// The trail's resource, in the Operations API's grammar.
     pub resource: String,
 }
 

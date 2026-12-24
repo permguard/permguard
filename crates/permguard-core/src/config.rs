@@ -1750,7 +1750,7 @@ pub struct Config {
     declared: BTreeSet<String>,
     declared_values: BTreeMap<String, String>,
     // Which layer each effective setting came from, for the effective-configuration document the
-    // Host API answers (WP-2.5): the last layer that supplied a non-empty value wins, as in
+    // Operations API answers (WP-2.5): the last layer that supplied a non-empty value wins, as in
     // `from_layers`.
     origins: BTreeMap<String, (String, SettingOrigin)>,
     sections: BTreeMap<&'static str, Arc<dyn AnyConfigSection>>,
@@ -5108,7 +5108,7 @@ impl Config {
     }
 
     /// Every setting this build reads that a layer supplied, with the layer it came from: the
-    /// effective configuration as the Host API reports it, values included. A pair no setting
+    /// effective configuration as the Operations API reports it, values included. A pair no setting
     /// reads — the rest of the process environment — is not here. The caller masks what is secret.
     pub fn supplied_settings(&self) -> impl Iterator<Item = (&str, &str, SettingOrigin)> {
         self.origins

@@ -164,6 +164,10 @@ is cut.
   The token form's body and its client assertion are held zeroized.
 - An `oidc` source is verified through its kind as every kind is: a kind whose credential is a JWT, Community's or one composed in, names the sources of its issuer and fills `Verified::asserted`, and the Authority Plane spends its `jti`; `Unproved::Refused` carries the reason a source gave.
 
+- **The Host's `admin` listener is called by its specification's name, the Operations API, wherever it was the Host API: the command line's help and errors, the contracts' descriptions, the documentation and the code.**
+  `/host/v1` and `permguard.host.v1` are unchanged, as are the identifiers that carry the old name, `host_api.listening` and the `host_api` modules among them; `task check:vocabulary` refuses `Host API` outside this file.
+  A Host started with `admin.addr` or `peer.addr` and no Operations API composed says `the composition built no Operations API` or `no Peer API`.
+
 ### Removed
 
 - The Helm chart's `<fullname>-member-rights` and its `rights.sh`, and `controlPlane.authority.enabled`: the bootstrap bundle and `authorityPlane.enabled` take their place.
@@ -178,6 +182,9 @@ is cut.
 - **A tenant's automation is a workload.**
   The principal segment of a tenant's identifier is `identity` or `workload`, `…/authority-plane/tenants/<tenant>/workload/<name>`; `service-account` and any other segment are refused, and `contracts/vectors/identifiers.json` says so.
   A workload's token carries its tenant, stays inside it and follows its fences and its suspension as a person's does.
+
+- The token status `suspended`: nothing ever set it, as a suspended identity's tokens are revoked.
+  `authority tokens list --status`, `GET /authority/v1/tokens?status=` and `ListTokensRequest.status` take `valid` or `invalid`, and refuse `suspended` as any other word; a token's record holds `0` or `1`, and a Plane refuses a token whose list entry is anything but `0`, `revoked`.
 
 ### Fixed
 
@@ -197,6 +204,15 @@ is cut.
 - `permguard discover` shows the credential, `--credential-cert` and `--credential-key` or `PERMGUARD_CREDENTIAL_CERT` and `PERMGUARD_CREDENTIAL_KEY`, to every listener of the walk that asks for a client certificate, over HTTPS and over gRPC.
   It showed it to the start address's host and port alone, so a Plane the process document links to on a listener with `client_auth: credential`, a Data Plane as a cluster runs it, was reported unreachable and the walk exited `69` with the credential given.
   Without a credential such a Plane or interface answered: it is reported `asks_client_certificate`, never unreachable, and the walk exits `64`, the operator's to fix, as every command does before such a listener.
+
+- Every shipped configuration names where its Control and Data Plane listeners are reached, `public_url`: the Docker, local, lab and template files of the all-in-one, the Control Plane and the Data Plane, and the Helm chart's all-in-one, `https://<release>-all-in-one:6443` and `:7443`, `localhost` under `developmentLocal`.
+  A DPoP proof names the URL its client dialed, `https://localhost:6443`, and the Plane compared it with `https://0.0.0.0:6443` or `http://127.0.0.1:6443`, its bound address: every token-bound call to the documented Docker all-in-one, `zones create` the first, was refused `invalid_dpop_proof`, and discovery published an address nothing dials.
+- The Docker all-in-one files, `config.docker.yml` and `config.docker-tls.yml`, serve the Operations API on the container's loopback, `127.0.0.1:5444`, and `config.template.yml` on every interface with `client_auth: credential`.
+  A served Host is a member through that listener: without it the Data Plane shipped no decision and no event to the Control Plane beside it, `registration.unserved` at start, and `permguard decisions list` read none.
+- A zone named by a name that names none is `not_found` to a caller holding the operation on every native resource of the call's tenant, `…/tenant/<tenant>/profile/native/*`, as the documented `ledger-manager` is: `ledgers create --zone nowhere` answered it `forbidden`.
+  A caller of one zone, or of another tenant, is still answered as for a zone it is not granted.
+- The SDK pages check the getting-started's Data Plane over TLS, `grpcs://localhost:7443`, under the local authority it wrote; they named `grpc://`, which that all-in-one does not serve.
+  `authority identities create --help` names a source by its bare name, `--source acme-ca`, its tenant's or else `administration`'s, as the specification's example does; the getting-started says it is the first `checkout` that asks to pin the Control Plane's Host identity.
 
 ## [0.1.40] - 2026-12-20
 

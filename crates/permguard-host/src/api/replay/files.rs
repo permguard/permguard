@@ -201,9 +201,9 @@ impl FileReplay {
         Ok(())
     }
 
-    /// Records the `result` of `(principal, request_id)`, durably: what the Host API did before
-    /// WP-3.6, whose answers now live in the mutation journal's commits. Kept for the tests of
-    /// the results such a journal still holds, which answer until their window ends.
+    /// Records the `result` of `(principal, request_id)`, durably: what the Operations API did
+    /// before WP-3.6, whose answers now live in the mutation journal's commits. Kept for the tests
+    /// of the results such a journal still holds, which answer until their window ends.
     #[cfg(test)]
     pub(crate) fn record<T: Serialize>(
         &self,

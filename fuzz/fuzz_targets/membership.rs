@@ -133,7 +133,7 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(record) = import::State::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
-    // The tokens a record or a Host API request names: whatever reads back spells itself.
+    // The tokens a record or an Operations API request names: whatever reads back spells itself.
     if let Ok(text) = std::str::from_utf8(data) {
         if let Ok(role) = Role::from_str(text) {
             assert_eq!(role.as_str(), text);

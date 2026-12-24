@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host API facade (WP-2.5): every operation of `/host/v1` and `permguard.host.v1` defined
-//! once, behind the common envelope of the Host API contract. The transports own decoding, the
-//! authenticated context and response mapping, and nothing else.
+//! The Operations API facade (WP-2.5): every operation of `/host/v1` and `permguard.host.v1`
+//! defined once, behind the common envelope of the Operations API contract. The transports own
+//! decoding, the authenticated context and response mapping, and nothing else.
 //!
 //! The envelope, as the contract names it:
 //!
@@ -163,10 +163,10 @@ impl Mutation {
 }
 
 /// Where the audit trail recorded a mutation: the trail as the audit routes name it
-/// (`<class>:<resource>`, `security:host` for every Host API mutation) and the `seq` and `digest`
-/// of the operation's intent record, which the records of its other phases follow under the same
-/// operation id (BUG-0095). They are absent, never invented, only for an operation this process
-/// did not record itself: one reconciled after a restart (owner decision, 2026-10-06).
+/// (`<class>:<resource>`, `security:host` for every Operations API mutation) and the `seq` and
+/// `digest` of the operation's intent record, which the records of its other phases follow under
+/// the same operation id (BUG-0095). They are absent, never invented, only for an operation this
+/// process did not record itself: one reconciled after a restart (owner decision, 2026-10-06).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditReference {
     /// The trail that recorded the event.
@@ -226,7 +226,7 @@ pub struct Composition {
     pub audit: Option<Arc<crate::audit::Engine>>,
 }
 
-/// The Host API facade: one instance per process, shared by both transports.
+/// The Operations API facade: one instance per process, shared by both transports.
 pub struct HostApi {
     authorization: Arc<Authorization>,
     replay: Replay,
@@ -304,7 +304,7 @@ impl std::fmt::Debug for HostApi {
 }
 
 impl HostApi {
-    /// The Host's authorization, what every route of the Host API decides with.
+    /// The Host's authorization, what every route of the Operations API decides with.
     pub fn authorization(&self) -> Arc<Authorization> {
         Arc::clone(&self.authorization)
     }

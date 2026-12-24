@@ -17,7 +17,7 @@ publish = false
 autobenches = false
 
 [dependencies]
-# The Host API answers binary members as base64url over REST and as bytes over gRPC (WP-2.2).
+# The Operations API answers binary members as base64url over REST and as bytes over gRPC (WP-2.2).
 base64.workspace = true
 anyhow.workspace = true
 axum.workspace = true
@@ -89,7 +89,7 @@ tracing-opentelemetry = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, optional = true }
 
-# The kit by default: the composition, the listeners, the Host API and the registration of a
+# The kit by default: the composition, the listeners, the Operations API and the registration of a
 # Plane's module. What a program owns beside them is a feature its binary selects, none by default
 # (`11-refactoring/1-dependencies.md`, The server kit and other editions).
 [features]
@@ -127,7 +127,8 @@ axum-server.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 # `start_paused` lets the shutdown-budget test exhaust a thirty second budget instantly.
 tokio = { workspace = true, features = ["test-util"] }
-# The cross-transport vectors of the Host API: the parity harness and the generated gRPC client.
+# The cross-transport vectors of the Operations API: the parity harness and the generated gRPC
+# client.
 permguard-conformance.workspace = true
 http-body-util.workspace = true
 # Two Hosts' listeners and their peers' client certificates, over loopback mutual TLS (WP-2.3).

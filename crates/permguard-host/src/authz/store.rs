@@ -4,11 +4,11 @@
 //! The Host's recovery principal: its commitment, and the contract of the store that keeps it
 //! (`1-architecture/2` Stores).
 //!
-//! Every caller of a Plane or a Host API is a token of the Authority Plane, or anonymous under a
-//! public grant; the bootstrap principal is the one exception, an offline certificate that holds
-//! the per-Host operations on its own Host API (`2-security/8` Authorization). It is committed
-//! once, offline, by `permguard host grants bootstrap`, and never rewritten: a second commitment
-//! to the same certificate is the first, one to another is refused.
+//! Every caller of a Plane or an Operations API is a token of the Authority Plane, or anonymous
+//! under a public grant; the bootstrap principal is the one exception, an offline certificate that
+//! holds the per-Host operations on its own Operations API (`2-security/8` Authorization). It is
+//! committed once, offline, by `permguard host grants bootstrap`, and never rewritten: a second
+//! commitment to the same certificate is the first, one to another is refused.
 //!
 //! | Backend            | Keeps the commitment in                |
 //! | ------------------ | -------------------------------------- |

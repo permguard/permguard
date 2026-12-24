@@ -56,7 +56,7 @@
       "keys": "int",
       "fields": [
         { "label": 1, "name": "host_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes" },
-        { "label": 2, "name": "resource", "type": "text", "occurs": "required", "note": "the canonical resource text of the Host API grammar" },
+        { "label": 2, "name": "resource", "type": "text", "occurs": "required", "note": "the canonical resource text of the Operations API grammar" },
         { "label": 3, "name": "frontier", "type": "cbor:map:frontier", "occurs": "required" },
         { "label": 4, "name": "items", "type": "uint", "occurs": "required", "note": "how many items the bundle holds" },
         { "label": 5, "name": "bundle_digest", "type": "bytes", "occurs": "required", "note": "32 bytes" },

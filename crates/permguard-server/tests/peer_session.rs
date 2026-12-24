@@ -3940,8 +3940,8 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         data_signing_keys_for, key_manager_for, secret_store_for,
     };
 
-    /// A service of the application's own: it hands the test the Host API the composition built
-    /// in process, which no listener serves.
+    /// A service of the application's own: it hands the test the Operations API the composition
+    /// built in process, which no listener serves.
     struct Probe(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<Arc<HostApi>>>>>);
 
     impl permguard_core::Service for Probe {
@@ -4276,7 +4276,8 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
     const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 
-    /// A service of the application's own: it hands the test the Host API composed in process.
+    /// A service of the application's own: it hands the test the Operations API composed in
+    /// process.
     struct Probe(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<Arc<HostApi>>>>>);
 
     impl permguard_core::Service for Probe {

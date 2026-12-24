@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-// The Host API, `permguard.host.v1`: the five services of the Host API contract, one RPC per
-// operation it names, and `RegistrationService` and `SharedPlaneService`, which the Peer API
-// alone serves.
+// The Operations API, `permguard.host.v1`: the five services of the Operations API contract, one
+// RPC per operation it names, and `RegistrationService` and `SharedPlaneService`, which the Peer
+// API alone serves.
 //
 // The contract names its operations and their REST paths, not their message fields, so a message
 // gets its fields when the package that serves its operation defines the shape from the
@@ -1128,7 +1128,7 @@ message RunKeyRevokeResponse {
   string kid = 2;
 }
 message GetKeyBundleRequest {
-  // The resource the bundle covers, in the Host API's grammar: `host`, `plane/<p>`, ...
+  // The resource the bundle covers, in the Operations API's grammar: `host`, `plane/<p>`, ...
   string resource = 1;
   // The manifest a first page answered, base64url, which fixes the frontier; empty on the first
   // page (WP-3.4).
@@ -1160,7 +1160,7 @@ message GetKeyBundleResponse {
 message ListAuditRecordsRequest {
   // `security`, `operations` or `access`.
   string class = 1;
-  // The trail's resource, in the Host API's grammar.
+  // The trail's resource, in the Operations API's grammar.
   string resource = 2;
   // The earliest record time, seconds since the epoch, inclusive.
   optional uint64 from = 3;
@@ -1715,7 +1715,7 @@ message OperationPlanApproval {
   // COSE_Sign1 `permguard.operation.approval.v1`.
   bytes approval = 3;
   // Whether the approval no longer stands: older than `operations.dual_control.approval_ttl`, or
-  // the approver's access token revoked, suspended or of a status list not held now (BUG-0099).
+  // the approver's access token revoked or of a status list not held now (BUG-0099).
   bool lapsed = 4;
 }
 // `POST /host/v1/plans/{id}/approve` (WP-3.9), under the plan's operation grant.

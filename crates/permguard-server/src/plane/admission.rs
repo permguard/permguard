@@ -281,7 +281,7 @@ mod tests {
     }
 
     /// Every Plane admits what its contract says, by the operation and the plane of the target;
-    /// the Host API's routes on a Plane's resources admit under that plane too.
+    /// the Operations API's routes on a Plane's resources admit under that plane too.
     #[test]
     fn the_routes_are_the_contracts() {
         let authority = routes_of("authority");

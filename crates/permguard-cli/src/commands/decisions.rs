@@ -715,7 +715,7 @@ pub(crate) fn idle_after_an_early_answer(wait_ms: u64, asked: std::time::Instant
 
 /// Why a followed tail's read failed, as [`Recovery`] weighs it.
 pub(crate) enum Failed<'a> {
-    /// The surface refused the token sent: expired, revoked or suspended.
+    /// The surface refused the token sent: expired or revoked.
     TokenRefused,
     /// The surface could not be reached, or answered it could not serve now.
     Unreachable(&'a str),

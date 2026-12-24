@@ -626,7 +626,7 @@ fn tampered(receipt: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// One transport of the Host API, driven as a client would drive it.
+/// One transport of the Operations API, driven as a client would drive it.
 enum Transport {
     Rest(axum::Router),
     Grpc(String),
@@ -3054,7 +3054,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
         .await
         .expect_err("an address and no facade is a composition error");
     assert!(
-        format!("{refused:#}").contains("no Host API"),
+        format!("{refused:#}").contains("no Operations API"),
         "{refused:#}"
     );
 
@@ -3085,7 +3085,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
     );
 }
 
-/// Whether `text` reads as an RFC 3339 UTC second, as every Host API time is written.
+/// Whether `text` reads as an RFC 3339 UTC second, as every Operations API time is written.
 fn chrono_like(text: &str) -> bool {
     let bytes = text.as_bytes();
     text.len() == 20
@@ -3438,11 +3438,11 @@ fn open_offence(
     (!fine).then(|| format!("{route} ({open:?}): answered {nobody:?}, {stranger:?}, {admin:?}"))
 }
 
-/// G5 (WP-8.1): every route of the Host API, REST from `host.json` and gRPC from `host.proto`,
-/// served on one router behind the authentication boundary as the server serves it. Nobody is
-/// refused `401` (`UNAUTHENTICATED`), a principal without a grant `403` (`PERMISSION_DENIED`), and
-/// the administrator is never refused for who it is. A route added without authorizing fails
-/// here, unless `OPEN_ROUTES` says why it is open.
+/// G5 (WP-8.1): every route of the Operations API, REST from `host.json` and gRPC from
+/// `host.proto`, served on one router behind the authentication boundary as the server serves it.
+/// Nobody is refused `401` (`UNAUTHENTICATED`), a principal without a grant `403`
+/// (`PERMISSION_DENIED`), and the administrator is never refused for who it is. A route added
+/// without authorizing fails here, unless `OPEN_ROUTES` says why it is open.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator() {
     let router = host_api::routes(facade("walk"), Disclosure::Minimal)
@@ -3712,9 +3712,9 @@ impl Authenticator for TokenBearers {
     }
 }
 
-/// WP-12.4: a Host API call an access token allowed is recorded in the `access` trail with the
-/// token's `jti`, never the token, so an administration through a token is traced to the issuance
-/// the Authority Plane recorded.
+/// WP-12.4: an Operations API call an access token allowed is recorded in the `access` trail with
+/// the token's `jti`, never the token, so an administration through a token is traced to the
+/// issuance the Authority Plane recorded.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
     const OPERATOR: &str = "sa:operator";
@@ -3770,7 +3770,7 @@ async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
     assert!(!record.contains(TOKEN_BYTES), "never the token: {found}");
 }
 
-/// Management APIs, Retry: every Host API mutation takes its idempotency key as the
+/// Management APIs, Retry: every Operations API mutation takes its idempotency key as the
 /// `Idempotency-Key` header, mapped to the `idempotency_key` of its gRPC message, and no body
 /// carries one.
 #[test]
@@ -3820,9 +3820,9 @@ fn every_rest_mutation_takes_its_idempotency_key_as_a_header() {
     assert!(offences.is_empty(), "{}", offences.join("\n"));
 }
 
-/// BUG-0167: a Host API read refuses an unknown, a repeated, an empty or a valueless parameter as
-/// `invalid_argument`, to a caller holding its grant only; nobody and strangers are refused as the
-/// route refuses them, before anything of the query is read.
+/// BUG-0167: an Operations API read refuses an unknown, a repeated, an empty or a valueless
+/// parameter as `invalid_argument`, to a caller holding its grant only; nobody and strangers are
+/// refused as the route refuses them, before anything of the query is read.
 #[tokio::test]
 async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_else() {
     let router = host_api::routes(facade("malformed-query"), Disclosure::Minimal)

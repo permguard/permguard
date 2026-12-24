@@ -599,7 +599,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
-    // A Host API call an access token allowed: its `jti` and operation.
+    // An Operations API call an access token allowed: its `jti` and operation.
     ActionSchema {
         action: AUTHZ_TOKEN,
         class: Class::Access,

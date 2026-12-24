@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Host listener as a [`Service`]: binds `admin.addr` over `admin.tls` and serves both
-//! transports of the Host API on it. It starts and stops with
+//! transports of the Operations API on it. It starts and stops with
 //! the Host's other services and is listed by the lifecycle like them.
 
 use std::sync::Mutex;
@@ -58,7 +58,7 @@ impl Service for HostApiService {
             };
             let Some(api) = context.host_handles::<HostApi>() else {
                 bail!(
-                    "`admin.addr` is {configured} and the composition built no Host API: the \
+                    "`admin.addr` is {configured} and the composition built no Operations API: the \
                      listener has nothing to serve"
                 );
             };

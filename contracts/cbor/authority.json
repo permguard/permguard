@@ -55,7 +55,7 @@
         { "label": 9, "name": "subject", "type": "text", "occurs": "optional", "note": "token.issue: its sub, the identifier it was issued to" },
         { "label": 10, "name": "details", "type": "array<map:detail>", "occurs": "optional", "note": "token.issue: the authorization_details it carries, 1 to 64" },
         { "label": 11, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, assertion.spend: seconds UTC" },
-        { "label": 12, "name": "status", "type": "uint", "occurs": "optional", "note": "token.status: 0 valid, 1 invalid, 2 suspended" },
+        { "label": 12, "name": "status", "type": "uint", "occurs": "optional", "note": "token.status: 0 valid, 1 invalid" },
         { "label": 13, "name": "audience", "type": "text", "occurs": "optional", "note": "token.issue: its aud, the one destination it is for" },
         { "label": 14, "name": "identity_source", "type": "text", "occurs": "optional", "note": "token.issue: the Identity Source that proved its credential, <tenant>/<name>" },
         { "label": 15, "name": "anchor", "type": "text", "occurs": "optional", "note": "token.issue: the SHA-256 of the anchor the credential chained to, hex, or the RFC 7638 thumbprint of the JWKS key that signed its JWT" },

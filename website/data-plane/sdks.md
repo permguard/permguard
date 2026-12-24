@@ -30,8 +30,8 @@ Each one reads a credential from the environment, gets the token for the Data Pl
 
 ## In development
 
-The development all-in-one serves its Data Plane in the clear, `grpc://localhost:7443`, and its configuration lets anyone ask for a decision, so the client needs no credential.
-This is the running example of [Getting Started](/how-it-works/getting-started).
+The development all-in-one of [Getting Started](/how-it-works/getting-started) serves its Data Plane over TLS, `grpcs://localhost:7443`, under the local authority its first start wrote, copied to `/tmp/permguard-tls/ca.pem`.
+Its configuration lets anyone ask for a decision, so the client needs no credential, only that authority.
 
 <!--@include: ../snippets/sdk-check.md-->
 

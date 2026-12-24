@@ -854,7 +854,7 @@ pub(super) fn backup(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The Control Plane, as the Host API's resources name it.
+/// The Control Plane, as the Operations API's resources name it.
 const CONTROL_PLANE: &str = "control";
 
 /// Runs `permguard gc …` (TC-4).

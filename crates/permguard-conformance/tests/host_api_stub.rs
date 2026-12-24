@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host API proto declares the services of the Host API contract and the Authority Plane's
-//! proto its own, and a Host API message gets its fields only when the package that serves its
-//! operation defines the shape.
+//! The Operations API proto declares the services of the Operations API contract and the Authority
+//! Plane's proto its own, and an Operations API message gets its fields only when the package that
+//! serves its operation defines the shape.
 
 use std::collections::BTreeSet;
 

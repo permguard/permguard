@@ -4,8 +4,8 @@
 //! The Host listener, as a client sees it (TC-1): one facade over REST and gRPC, the scheme of
 //! one URL deciding which (`https` or `grpcs`).
 //!
-//! The answers are the Host API's own views (`permguard_host::api`), read from JSON over REST and
-//! mapped field for field from the generated messages over gRPC, so a command built on this
+//! The answers are the Operations API's own views (`permguard_host::api`), read from JSON over REST
+//! and mapped field for field from the generated messages over gRPC, so a command built on this
 //! facade prints the same report whichever transport carried it. A refusal is the same
 //! `{class, code, message}` on both: the REST body, or the gRPC status and its metadata.
 //!
@@ -226,7 +226,7 @@ fn query_value(value: &str) -> String {
         .collect()
 }
 
-/// A path segment the Host API names: an id, refused when it would leave its segment.
+/// A path segment the Operations API names: an id, refused when it would leave its segment.
 fn segment(id: &str) -> Result<&str, Failure> {
     // Only visible ASCII: a space or a line break would leave the request line (after the TC-2
     // review).

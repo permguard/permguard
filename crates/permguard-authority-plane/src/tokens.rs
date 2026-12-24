@@ -49,19 +49,19 @@ pub const DOMAIN: &str = "authority.tokens";
 /// `rate_limited` until entries expire, and no other issuer is touched (SEC-064).
 pub const MAX_SPENT_PER_ISSUER: usize = 100_000;
 
-/// The entry values (`2-security/9` The list).
+/// The entry values the Authority Plane writes (`2-security/9` The list): a token is valid until
+/// it is revoked, and a revocation is terminal. A suspended identity's tokens are revoked like any
+/// other's (`req1-iam-community.md` Revocation), so no other value is written.
 pub mod status {
     pub const VALID: u8 = 0;
     /// Terminal.
     pub const INVALID: u8 = 1;
-    pub const SUSPENDED: u8 = 2;
 
     /// The value's name, as the API answers it.
     pub fn name(value: u8) -> &'static str {
         match value {
             VALID => "valid",
             INVALID => "invalid",
-            SUSPENDED => "suspended",
             _ => "unknown",
         }
     }
@@ -71,7 +71,6 @@ pub mod status {
         match name {
             "valid" => Some(VALID),
             "invalid" => Some(INVALID),
-            "suspended" => Some(SUSPENDED),
             _ => None,
         }
     }

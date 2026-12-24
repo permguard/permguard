@@ -69,9 +69,11 @@ controlPlane:
     http:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "http://localhost:6443"
     grpc:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "http://localhost:6443"
 
   # Reclaiming what nothing references, on a cadence a demo can watch.
   storage:

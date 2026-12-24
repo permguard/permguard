@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(degraded.http_status(), 503);
     }
 
-    /// BUG-0396: a token revoked or suspended since it was verified no longer stands; one whose
+    /// BUG-0396: a token revoked since it was verified no longer stands; one whose
     /// list is not held now, and a caller with no token, are not refused for it.
     #[test]
     fn a_token_ended_since_it_was_verified_no_longer_stands() {
@@ -871,7 +871,7 @@ mod tests {
         };
         let ended = with(Some(false))
             .token_stands(&bearer)
-            .expect_err("revoked or suspended");
+            .expect_err("revoked");
         assert!(
             matches!(&ended, AccessDenial::Unauthenticated { .. }),
             "{ended:?}"

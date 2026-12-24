@@ -1558,7 +1558,7 @@ Examples:\n  permguard zones import delivery.export --as delivery --mode re-home
         #[arg(long, value_parser = ["archive", "re-home"])]
         mode: String,
         /// The source Host's keys bundle: a JSON file `{"manifest": "<base64url>", "items":
-        /// ["<base64url>", …]}`, the pages its Host API answers joined.
+        /// ["<base64url>", …]}`, the pages its Operations API answers joined.
         #[arg(long, value_name = "FILE")]
         bundle: PathBuf,
         /// The source Host's identity pin.
@@ -1682,7 +1682,7 @@ Examples:\n  permguard ledgers update --zone delivery release-pipeline --name re
         #[arg(long, value_parser = ["archive", "re-home"])]
         mode: String,
         /// The source Host's keys bundle: a JSON file `{"manifest": "<base64url>", "items":
-        /// ["<base64url>", …]}`, the pages its Host API answers joined.
+        /// ["<base64url>", …]}`, the pages its Operations API answers joined.
         #[arg(long, value_name = "FILE")]
         bundle: PathBuf,
         /// The source Host's identity pin.
@@ -2653,7 +2653,7 @@ pub enum BundleAction {
 Examples:\n  permguard host keys bundle export --resource plane/control/tenant/application/profile/native/zone/z1 --out bundle.json\n  permguard --host-endpoint grpcs://host.example:9443 host keys bundle export --resource host --out bundle.json -o json"
     )]
     Export {
-        /// The resource, in the Host API's grammar.
+        /// The resource, in the Operations API's grammar.
         #[arg(long)]
         resource: String,
         /// A new owner-only file that receives the bundle.
@@ -2674,7 +2674,7 @@ pub enum AuditAction {
         /// The trail's class: `security`, `operations` or `access`.
         #[arg(long)]
         class: String,
-        /// The trail's resource, in the Host API's grammar.
+        /// The trail's resource, in the Operations API's grammar.
         #[arg(long)]
         resource: String,
         /// The earliest record time, RFC 3339, inclusive.
@@ -2698,7 +2698,7 @@ pub enum AuditAction {
         /// The trail's class.
         #[arg(long)]
         class: String,
-        /// The trail's resource, in the Host API's grammar.
+        /// The trail's resource, in the Operations API's grammar.
         #[arg(long)]
         resource: String,
         /// One UTC day, `YYYY-MM-DD`; every day when left out.
@@ -2718,7 +2718,7 @@ Examples:\n  permguard host audit checkpoint --class security --resource host\n 
         /// The trail's class.
         #[arg(long)]
         class: String,
-        /// The trail's resource, in the Host API's grammar.
+        /// The trail's resource, in the Operations API's grammar.
         #[arg(long)]
         resource: String,
         /// A new owner-only file that receives the checkpoint's COSE envelope, the file
@@ -2735,7 +2735,7 @@ Examples:\n  permguard host audit checkpoint --class security --resource host\n 
         /// The trail's class.
         #[arg(long)]
         class: String,
-        /// The trail's resource, in the Host API's grammar.
+        /// The trail's resource, in the Operations API's grammar.
         #[arg(long)]
         resource: String,
         /// The sequence the export stops before; the trail's next one when left out.
@@ -2855,7 +2855,7 @@ pub struct StreamArgs {
     pub plane: String,
     /// The stream's type, as `host streams list` names it.
     pub stream_type: String,
-    /// The stream's resource, in the Host API's grammar, such as
+    /// The stream's resource, in the Operations API's grammar, such as
     /// `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
     #[arg(long)]
     pub resource: String,
@@ -2957,7 +2957,7 @@ Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://h
     /// No coordinator is reached, so every membership this Host is a member of is marked
     /// `orphaned` and its coordinator named, every one it coordinates is ended here, and a new
     /// identity replaces the old. The normal reset, with revocation receipts, runs through the
-    /// Host API.
+    /// Operations API.
     Reset {
         #[command(subcommand)]
         action: ResetAction,
@@ -3929,7 +3929,7 @@ pub enum IdentitiesAction {
     },
     /// Create an identity, exact by its subject or a prefix, with no credential made for it.
     #[command(
-        after_help = "Examples:\n  permguard authority identities create lucia --tenant application --source administration/acme-ca --subject permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia\n  permguard authority identities create hosts --tenant administration --source acme-ca --source acme-spire --identifier permguard://acme.com/global/eu-west-1/host/"
+        after_help = "Examples:\n  permguard authority identities create lucia --tenant application --source acme-ca --subject permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia\n  permguard authority identities create hosts --tenant administration --source acme-ca --source acme-spire --identifier permguard://acme.com/global/eu-west-1/host/"
     )]
     Create {
         /// The identity's name: lower case letters, digits and `-`, unique within its tenant.
@@ -3937,8 +3937,8 @@ pub enum IdentitiesAction {
         /// The identity's tenant.
         #[arg(long)]
         tenant: String,
-        /// A source it admits, by name, or `administration/<name>` for the platform's; repeat for
-        /// a prefix identity's sources.
+        /// A source it admits: a name, its tenant's source of that name or else `administration`'s,
+        /// or `administration/<name>`; repeat for a prefix identity's sources.
         #[arg(long = "source", value_name = "SOURCE", required = true)]
         sources: Vec<String>,
         /// An exact identity's subject: a SAN URI or DNS name, a SPIFFE ID, or an `oidc` claim's
@@ -3965,7 +3965,8 @@ pub enum IdentitiesAction {
         /// Its new description.
         #[arg(long)]
         description: Option<String>,
-        /// The sources a prefix identity admits, each in place of those it admitted.
+        /// The sources a prefix identity admits, in place of those it admitted, each named as
+        /// `create` names it.
         #[arg(long = "source", value_name = "SOURCE")]
         sources: Vec<String>,
         /// The tenant's revision the change is made against.
@@ -4249,7 +4250,7 @@ pub enum TokensAction {
         /// The identity's tenant.
         #[arg(long, requires = "identity")]
         tenant: Option<String>,
-        /// Only the tokens in this status: `valid`, `invalid` or `suspended`.
+        /// Only the tokens in this status: `valid` or `invalid`.
         #[arg(long)]
         status: Option<String>,
     },
@@ -4268,7 +4269,7 @@ pub enum TokensAction {
 pub enum HostGrantsAction {
     /// Commit the Host's one recovery principal, by the SHA-256 fingerprint of its certificate.
     #[command(
-        after_help = "It holds the per-Host operations on its own Host API, presented by that certificate. Written once: a second bootstrap naming the same fingerprint is the first, one naming another is refused.
+        after_help = "It holds the per-Host operations on its own Operations API, presented by that certificate. Written once: a second bootstrap naming the same fingerprint is the first, one naming another is refused.
 
 On the postgresql-s3 backend the stopped server's configuration names where it is, in place of a volume: --server-config <file>.
 

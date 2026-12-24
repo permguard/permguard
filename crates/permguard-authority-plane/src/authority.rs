@@ -1497,8 +1497,7 @@ impl Authority {
         let wanted = wanted
             .filter(|wanted| !wanted.is_empty())
             .map(|wanted| {
-                status::parse(wanted)
-                    .ok_or_else(|| invalid("`status` is `valid`, `invalid` or `suspended`"))
+                status::parse(wanted).ok_or_else(|| invalid("`status` is `valid` or `invalid`"))
             })
             .transpose()?;
         let live: Vec<IssuedToken> = self

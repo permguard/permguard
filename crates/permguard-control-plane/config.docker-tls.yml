@@ -71,12 +71,14 @@ controlPlane:
     http:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: tls/control-plane.pem
         key: tls/control-plane.key
     grpc:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: tls/control-plane.pem
         key: tls/control-plane.key

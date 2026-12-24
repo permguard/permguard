@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The REST binding of the Host API: `/host/v1/…`, each route one call into the facade.
+//! The REST binding of the Operations API: `/host/v1/…`, each route one call into the facade.
 
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ impl Served {
     }
 }
 
-/// The routes of the Host API.
+/// The routes of the Operations API.
 pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     host_routes().with_state(Served { api, disclosure })
 }

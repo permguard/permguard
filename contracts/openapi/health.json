@@ -331,7 +331,7 @@
           }
         },
         "x-grpc-rpc": null,
-        "x-grpc-note": "The telemetry listener has no gRPC. The ring's Host API counterpart is `permguard.host.v1.KeyService/GetKeyRing`, served by the Host listener and described in `host.json`; this endpoint redirects to its REST path once a Host listener is configured.",
+        "x-grpc-note": "The telemetry listener has no gRPC. The ring's Operations API counterpart is `permguard.host.v1.KeyService/GetKeyRing`, served by the Host listener and described in `host.json`; this endpoint redirects to its REST path once a Host listener is configured.",
         "description": "The legacy route of the operations ring. Without a Host listener (`admin.addr`), or with one that demands a client certificate, it publishes the ring; with a Host listener over plain TLS it answers `308 Permanent Redirect` to that listener's `/host/v1/keys/host.operations`, the place the process registry's `jwks_uri` then names, and publishes nothing itself (WP-2.5).",
         "x-permguard-endpoint": {
           "plane": "every surface",
