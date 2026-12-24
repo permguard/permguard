@@ -103,13 +103,9 @@ pub struct PlaneView {
     /// The transport its document was read over: `http`, or `grpc` for a plane serving gRPC alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub over: Option<&'static str>,
-    /// Whether its listener asks for a client certificate and no credential is configured: it
-    /// answered, and its document was not read.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub asks_client_certificate: bool,
-    /// Why its document could not be read, when it did not answer.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unreachable: Option<String>,
+    /// Whether its document was read.
+    #[serde(flatten)]
+    pub reach: Reach,
     pub interfaces: Vec<InterfaceView>,
     /// The interfaces it listed beyond [`MAX_INTERFACES`], not followed.
     #[serde(skip_serializing_if = "is_zero")]
@@ -135,11 +131,20 @@ pub struct InterfaceView {
     /// Whether its address was already read in this walk, and not read again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub repeated: bool,
+    /// Whether its document was read.
+    #[serde(flatten)]
+    pub reach: Reach,
+}
+
+/// Whether a plane's or an interface's document was read, and why not when it was not.
+#[derive(Debug, Default, Serialize)]
+pub struct Reach {
     /// Whether its listener asks for a client certificate and no credential is configured: it
     /// answered, and its document was not read.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub asks_client_certificate: bool,
-    /// Why its document could not be read, when it did not answer and is not retired.
+    /// Why its document could not be read, when it did not answer, or answered nothing the walk
+    /// reads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreachable: Option<String>,
 }
@@ -232,16 +237,8 @@ impl Unread {
     }
 }
 
-impl PlaneView {
-    fn unread(&mut self, unread: Unread) {
-        match unread {
-            Unread::CertificateAsked(_) => self.asks_client_certificate = true,
-            Unread::Unreachable(why) => self.unreachable = Some(why),
-        }
-    }
-}
-
-impl InterfaceView {
+impl Reach {
+    /// Records why a document was not read.
     fn unread(&mut self, unread: Unread) {
         match unread {
             Unread::CertificateAsked(_) => self.asks_client_certificate = true,
@@ -318,7 +315,7 @@ impl Walk<'_> {
             return;
         }
         let Some(plane) = Plane::of_name(name) else {
-            view.unreachable = Some(format!("`{name}` is not a plane read over gRPC"));
+            view.reach.unreachable = Some(format!("`{name}` is not a plane read over gRPC"));
             return;
         };
         self.trace.say(format!("gRPC {url} GetServerConfiguration"));
@@ -330,7 +327,7 @@ impl Walk<'_> {
         ) {
             Ok(read) => read,
             Err(why) => {
-                view.unreachable = Some(format!("`{url}`: {why}"));
+                view.reach.unreachable = Some(format!("`{url}`: {why}"));
                 return;
             }
         };
@@ -351,7 +348,7 @@ impl Walk<'_> {
                     .map(|(id, link)| self.interface_grpc(read.as_ref(), &url, id, link))
                     .collect();
             }
-            Err(failure) => view.unread(Unread::of(
+            Err(failure) => view.reach.unread(Unread::of(
                 &failure.reason,
                 format!("`{url}` did not answer: {}", failure.detail),
             )),
@@ -374,11 +371,11 @@ impl Walk<'_> {
             header: None,
             retired: false,
             repeated: false,
-            asks_client_certificate: false,
-            unreachable: None,
+            reach: Reach::default(),
         };
         let Some(interface) = Interface::of_id(id) else {
-            view.unreachable = Some(format!("no gRPC method reads the configuration of `{id}`"));
+            view.reach.unreachable =
+                Some(format!("no gRPC method reads the configuration of `{id}`"));
             return view;
         };
         self.trace.say(format!("gRPC {url} {id}"));
@@ -386,7 +383,7 @@ impl Walk<'_> {
             Ok(document) => match serde_json::from_value::<Header>(document) {
                 Ok(header) => view.header = Some(header),
                 Err(error) => {
-                    view.unreachable = Some(format!(
+                    view.reach.unreachable = Some(format!(
                         "`{url}` answered `{id}` with something unreadable: {error}"
                     ));
                 }
@@ -394,7 +391,7 @@ impl Walk<'_> {
             Err(failure) if failure.reason == permguard_core::codes::common::INTERFACE_RETIRED => {
                 view.retired = true;
             }
-            Err(failure) => view.unread(Unread::of(
+            Err(failure) => view.reach.unread(Unread::of(
                 &failure.reason,
                 format!("`{url}` `{id}`: {}", failure.detail),
             )),
@@ -412,11 +409,10 @@ impl Walk<'_> {
             header: None,
             retired: false,
             repeated: false,
-            asks_client_certificate: false,
-            unreachable: None,
+            reach: Reach::default(),
         };
         if configuration.is_empty() {
-            view.unreachable = Some("its link names no configuration".to_owned());
+            view.reach.unreachable = Some("its link names no configuration".to_owned());
             return view;
         }
         if !self.visited.insert(configuration.clone()) {
@@ -427,7 +423,7 @@ impl Walk<'_> {
             Ok((200, body)) => match serde_json::from_str::<Header>(&body) {
                 Ok(header) => view.header = Some(header),
                 Err(error) => {
-                    view.unreachable = Some(format!(
+                    view.reach.unreachable = Some(format!(
                         "`{configuration}` answered something unreadable: {error}"
                     ));
                 }
@@ -439,10 +435,10 @@ impl Walk<'_> {
                 if code.as_deref() == Some(permguard_core::codes::common::INTERFACE_RETIRED) {
                     view.retired = true;
                 } else {
-                    view.unreachable = Some(format!("`{configuration}` answered {status}"));
+                    view.reach.unreachable = Some(format!("`{configuration}` answered {status}"));
                 }
             }
-            Err(unread) => view.unread(unread),
+            Err(unread) => view.reach.unread(unread),
         }
         view
     }
@@ -506,8 +502,7 @@ pub fn discover(
                 configuration: text(link, "server_configuration"),
                 grpc_endpoint: text(link, "grpc_endpoint"),
                 over: None,
-                asks_client_certificate: false,
-                unreachable: None,
+                reach: Reach::default(),
                 interfaces: Vec::new(),
                 not_followed: 0,
             };
@@ -519,7 +514,7 @@ pub fn discover(
                             view.state = text(&plane, "state").or(view.state);
                             (view.interfaces, view.not_followed) = walk.interfaces(&plane);
                         }
-                        Err(unread) => view.unread(unread),
+                        Err(unread) => view.reach.unread(unread),
                     }
                 }
             } else if let Some(endpoint) = view.grpc_endpoint.clone() {
@@ -535,8 +530,7 @@ pub fn discover(
             configuration: Some(root_url),
             grpc_endpoint: None,
             over: Some("http"),
-            asks_client_certificate: false,
-            unreachable: None,
+            reach: Reach::default(),
             interfaces,
             not_followed,
         });
@@ -549,22 +543,22 @@ impl DiscoverReport {
     /// Whether a listener of the walk asks for a client certificate no credential was shown for.
     pub fn asks_client_certificate(&self) -> bool {
         self.planes.iter().any(|plane| {
-            plane.asks_client_certificate
+            plane.reach.asks_client_certificate
                 || plane
                     .interfaces
                     .iter()
-                    .any(|interface| interface.asks_client_certificate)
+                    .any(|interface| interface.reach.asks_client_certificate)
         })
     }
 
     /// Whether a link of the walk did not answer.
     fn unreachable(&self) -> bool {
         self.planes.iter().any(|plane| {
-            plane.unreachable.is_some()
+            plane.reach.unreachable.is_some()
                 || plane
                     .interfaces
                     .iter()
-                    .any(|interface| interface.unreachable.is_some())
+                    .any(|interface| interface.reach.unreachable.is_some())
         })
     }
 }
@@ -603,10 +597,10 @@ impl Report for DiscoverReport {
                 };
                 writeln!(out, "  grpc:     {} ({followed})", printable(endpoint))?;
             }
-            if plane.asks_client_certificate {
+            if plane.reach.asks_client_certificate {
                 writeln!(out, "  {CERTIFICATE_ASKED}")?;
             }
-            if let Some(why) = &plane.unreachable {
+            if let Some(why) = &plane.reach.unreachable {
                 writeln!(out, "  unreachable: {}", printable(why))?;
             }
             for interface in &plane.interfaces {
@@ -654,10 +648,10 @@ impl Report for DiscoverReport {
                         )?;
                     }
                 }
-                if interface.asks_client_certificate {
+                if interface.reach.asks_client_certificate {
                     writeln!(out, "    {CERTIFICATE_ASKED}")?;
                 }
-                if let Some(why) = &interface.unreachable {
+                if let Some(why) = &interface.reach.unreachable {
                     writeln!(out, "    unreachable: {}", printable(why))?;
                 }
             }
