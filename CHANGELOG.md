@@ -191,6 +191,9 @@ is cut.
 - Toward a Control Plane, `streams.read` on a selector of the Data Plane's tree fits the destination, as a member's operations and the grant operations do: the frontier of the streams the group's members ship there is read there.
   The Authority Plane refused the drain controller's `streams.read@<group selector>` toward its group's Control Plane, `invalid_selector`, so the Helm chart's bundle with `dataPlane.drainController` and a group that keeps a volume could not be bootstrapped or applied, and `/token` would have left the operation out of its token.
 - The Helm chart's CI values, `ci/identities.yaml`, name the infrastructure's source the chart requires, so every shape the CI renders renders again; the chart's tests judge every bootstrap bundle they render as `authority bootstrap` does.
+- No pod of the Helm chart takes Service links, `enableServiceLinks: false`: every Plane's, the all-in-one's, each Data Plane group's, the drain controller's and the drain Job's.
+  Under a release named `permguard` Kubernetes handed each pod a `PERMGUARD_<SERVICE>_PORT` and `_SERVICE_HOST` for every Service of the release, and the server, which refuses at start a `PERMGUARD_*` variable that is not one of its settings, never started.
+- The Helm chart's all-in-one with persistence is replaced on an upgrade, `strategy: Recreate`, as a Plane over one claim already was: its new pod waited for ever on the volume's lock, held by the pod it was to replace.
 
 ## [0.1.40] - 2026-12-20
 

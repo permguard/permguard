@@ -15,6 +15,8 @@
 //! | bootstrap        | the bundle's identities bound to the infrastructure's sources, the trust root's by `anchor`      |
 //! | bundles judged   | every rendered bundle, each CI shape's too, judged as `authority bootstrap` judges it            |
 //! | Authority Plane  | `authorityPlane.enabled: false`: none runs, the one `platformPlane.authority` names is used      |
+//! | rollout          | a Deployment over a claim, the all-in-one's too, is recreated; one without surges               |
+//! | service links    | no pod, the drain Job's included, takes Service links under a release named `permguard`         |
 //!
 //! `helm` must be on the `PATH`: the CI jobs that run the workspace's tests install it.
 
@@ -974,6 +976,177 @@ fn a_deployment_over_one_claim_is_recreated_and_one_without_rolls() {
     assert_eq!(strategy["type"], "RollingUpdate");
     assert_eq!(strategy["rollingUpdate"]["maxSurge"], 1);
     assert_eq!(strategy["rollingUpdate"]["maxUnavailable"], 0);
+}
+
+/// The Platform, Audit and Inventory Plane, each in its own workload.
+const SHARED_PLANES: &str = "\
+platform: { url: \"\" }
+platformPlane:
+  enabled: true
+  credentials: { host: { secretName: pp-host, key: \"pkcs11:pp-host\" }, platform: { secretName: pp, key: \"pkcs11:pp\" } }
+auditPlane:
+  enabled: true
+  tls: { secretName: audit-tls }
+  credentials: { host: { secretName: au-host, key: \"pkcs11:au-host\" }, audit: { secretName: au, key: \"pkcs11:au\" } }
+inventoryPlane:
+  enabled: true
+  tls: { secretName: inventory-tls }
+  credentials: { host: { secretName: in-host, key: \"pkcs11:in-host\" }, inventory: { secretName: in, key: \"pkcs11:in\" } }
+";
+
+/// Every workload the chart renders over a volume, each Plane's, the all-in-one's and the groups':
+/// on one claim and with persistence off, and with a claim per replica.
+fn workloads() -> [String; 4] {
+    [
+        format!("persistence: {{ enabled: true }}\n{SHARED_PLANES}"),
+        format!(
+            "persistence: {{ enabled: false }}\ncontrolPlane: {{ assurance: {{ profile: development }} }}\n{SHARED_PLANES}"
+        ),
+        ALL_IN_ONE
+            .replace("PERSISTS", "true")
+            .replace("PROFILE", "production"),
+        ALL_IN_ONE
+            .replace("PERSISTS", "false")
+            .replace("PROFILE", "development"),
+    ]
+}
+
+/// The all-in-one alone, `PERSISTS` and `PROFILE` to fill.
+const ALL_IN_ONE: &str = "\
+persistence: { enabled: PERSISTS }
+allInOne: { enabled: true, tls: { secretName: all-in-one-tls }, assurance: { profile: PROFILE } }
+controlPlane: { enabled: false }
+dataPlane: { enabled: false }
+platform: { url: \"\" }
+";
+
+/// Every Deployment that mounts a claim is replaced, never surged, the all-in-one's included: the
+/// volume's LOCK admits one writer, and a surge pod would wait on it for ever while the pod it
+/// replaces holds it (found running the all-in-one with persistence). One without a claim surges;
+/// a StatefulSet keeps its own rolling update, one claim per replica.
+#[test]
+fn every_deployment_over_a_claim_is_recreated() {
+    let mut recreated = Vec::new();
+    let mut stateful = 0;
+    for values in workloads() {
+        let rendered = render(&values);
+        for workload in rendered.all("Deployment") {
+            let name = workload["metadata"]["name"].as_str().unwrap();
+            let claims = workload["spec"]["template"]["spec"]["volumes"]
+                .as_array()
+                .is_some_and(|volumes| {
+                    volumes
+                        .iter()
+                        .any(|volume| volume.get("persistentVolumeClaim").is_some())
+                });
+            let strategy = &workload["spec"]["strategy"];
+            if claims {
+                assert_eq!(strategy, &json!({ "type": "Recreate" }), "{name}");
+                recreated.push(name.to_owned());
+            } else {
+                assert_eq!(
+                    strategy,
+                    &json!({ "type": "RollingUpdate", "rollingUpdate": { "maxUnavailable": 0, "maxSurge": 1 } }),
+                    "{name}"
+                );
+            }
+        }
+        for workload in rendered.all("StatefulSet") {
+            assert!(workload["spec"].get("strategy").is_none());
+            assert_eq!(workload["spec"]["updateStrategy"]["type"], "RollingUpdate");
+            stateful += 1;
+        }
+    }
+    assert!(stateful > 0, "a group with a claim per replica");
+    for name in [
+        "permguard-control-plane",
+        "permguard-platform-plane",
+        "permguard-all-in-one",
+    ] {
+        assert!(
+            recreated.iter().any(|seen| seen == name),
+            "{name} over its claim: {recreated:?}"
+        );
+    }
+}
+
+/// The pod specs a document holds, the drain Job's template of a ConfigMap's `job.json` included:
+/// every object that lists `containers`.
+fn pod_specs(document: &Value, found: &mut Vec<Value>) {
+    match document {
+        Value::Object(map) => {
+            if map.get("containers").is_some_and(Value::is_array) {
+                found.push(document.clone());
+            }
+            for (key, value) in map {
+                match value.as_str() {
+                    Some(text) if key.ends_with(".json") => {
+                        let embedded: Value = serde_json::from_str(text).expect("the JSON parses");
+                        pod_specs(&embedded, found);
+                    }
+                    _ => pod_specs(value, found),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| pod_specs(item, found)),
+        _ => {}
+    }
+}
+
+/// No pod the chart renders takes Service links. Under a release named `permguard` every Service
+/// is `permguard-<component>`, and Kubernetes would hand each pod `PERMGUARD_<COMPONENT>_PORT` and
+/// the like, which the server refuses at start as unknown settings (SEC-058): the release of
+/// [`template`] is that one. Each Plane, the all-in-one, a stateful and a stateless group, the drain
+/// controller and the drain Job it creates.
+#[test]
+fn no_pod_takes_service_links_under_a_release_named_permguard() {
+    let renders = [
+        render_with(
+            &verified(SHARED_PLANES),
+            &[
+                "--set",
+                &format!(
+                    "platformPlane.digest={DIGEST},auditPlane.digest={DIGEST},inventoryPlane.digest={DIGEST}"
+                ),
+            ],
+        )
+        .unwrap_or_else(|error| panic!("the chart renders: {error}")),
+        render(&workloads()[2]),
+    ];
+    let mut seen = Vec::new();
+    for rendered in &renders {
+        // Every Service is the release's, so every link variable would be a `PERMGUARD_*` one.
+        for service in rendered.all("Service") {
+            let name = service["metadata"]["name"].as_str().unwrap();
+            assert!(name.starts_with("permguard-"), "{name}");
+        }
+        for document in &rendered.0 {
+            let mut pods = Vec::new();
+            pod_specs(document, &mut pods);
+            for pod in pods {
+                let name = format!(
+                    "{} {}",
+                    document["kind"].as_str().unwrap(),
+                    document["metadata"]["name"].as_str().unwrap()
+                );
+                assert_eq!(pod["enableServiceLinks"], false, "{name}");
+                seen.push(name);
+            }
+        }
+    }
+    for name in [
+        "Deployment permguard-control-plane",
+        "Deployment permguard-platform-plane",
+        "Deployment permguard-audit-plane",
+        "Deployment permguard-inventory-plane",
+        "StatefulSet permguard-data-plane-billing",
+        "Deployment permguard-data-plane-edge",
+        "CronJob permguard-data-plane-billing-reclaim",
+        "ConfigMap permguard-data-plane-billing-drain-job",
+        "Deployment permguard-all-in-one",
+    ] {
+        assert!(seen.iter().any(|pod| pod == name), "{name}: {seen:#?}");
+    }
 }
 
 #[test]

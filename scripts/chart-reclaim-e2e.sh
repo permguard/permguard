@@ -185,13 +185,13 @@ k create configmap bootstrap-bundle --from-file=bootstrap.yaml="${pki}/bootstrap
 k scale "deployment/${cp}" --replicas 0
 k wait --for=delete pod -l "app.kubernetes.io/instance=${release},app.kubernetes.io/component=control-plane" --timeout 180s >/dev/null
 # The pod the chart's notes describe: what the control plane's server container mounts, its
-# volume, its configuration, its credentials and the platform's anchor, and the bundle; the command
-# reads the Authority Plane's identifier from its credential and \`platform.anchor\` from that
-# configuration.
+# volume, its configuration, its credentials and the platform's anchor, and the bundle, with no
+# Service links as in the chart's pods; the command reads the Authority Plane's identifier from its
+# credential and \`platform.anchor\` from that configuration.
 overrides="$(k get "deployment/${cp}" -o json | jq -c --arg image "${operator_image}" '
     .spec.template.spec as $pod
     | ($pod.containers[] | select(.name == "control-plane")) as $server
-    | {spec: {securityContext: $pod.securityContext,
+    | {spec: {securityContext: $pod.securityContext, enableServiceLinks: $pod.enableServiceLinks,
         containers: [{name: "bootstrap", image: $image,
             command: ["permguard", "authority", "bootstrap", "--volume", "/var/lib/permguard/volume",
                 "--server-config", "/etc/permguard/config.yml", "--file", "/bundle/bootstrap.yaml"],

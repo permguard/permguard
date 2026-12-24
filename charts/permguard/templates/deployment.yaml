@@ -61,6 +61,10 @@ spec:
         {{- include "permguard.metricsAnnotations" (dict "root" $ "telemetryPort" $plane.ports.telemetry) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "permguard.serviceAccountName" $ }}
+      # No Service links: Kubernetes would name a variable after every Service of the namespace,
+      # `PERMGUARD_<SERVICE>_PORT` and the like under a release named `permguard`, and the server
+      # refuses at start a `PERMGUARD_*` variable that is not one of its settings.
+      enableServiceLinks: false
       {{- with $.Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -276,6 +280,17 @@ spec:
   selector:
     matchLabels:
       {{- include "permguard.selectorLabels" (dict "root" . "component" "all-in-one") | nindent 6 }}
+  {{- if include "permguard.persists" (dict "root" . "plane" .Values.allInOne) }}
+  # One claim and one writer of it, held by the volume's LOCK, as for a plane over one claim.
+  strategy:
+    type: Recreate
+  {{- else }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   template:
     metadata:
       labels:
@@ -285,6 +300,8 @@ spec:
         {{- include "permguard.metricsAnnotations" (dict "root" . "telemetryPort" .Values.allInOne.ports.telemetry) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "permguard.serviceAccountName" . }}
+      # No Service links, as for every Plane: the server refuses an unknown `PERMGUARD_*` variable.
+      enableServiceLinks: false
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

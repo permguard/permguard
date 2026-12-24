@@ -147,6 +147,9 @@ spec:
         spec:
           serviceAccountName: {{ $account }}
           restartPolicy: Never
+          # No Service links, as in every pod of the chart: a Service's variables would mix with the
+          # `PERMGUARD_*` the command line reads.
+          enableServiceLinks: false
           {{- with $.Values.image.pullSecrets }}
           imagePullSecrets:
             {{- toYaml . | nindent 12 }}

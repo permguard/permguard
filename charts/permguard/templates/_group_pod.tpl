@@ -19,6 +19,8 @@ recovery drain (`shutdown.recover_drain`), which never restarts.
 {{- if $stateful }}{{ $ordinal = ternary "__ORDINAL__" "$(POD_INDEX)" (eq (toString .recover) "true") }}{{ end }}
 {{- $credentials := dict "credentials" $g.credentials "spaces" (list "host" "data") "ordinal" $ordinal }}
 serviceAccountName: {{ include "permguard.serviceAccountName" $root }}
+# No Service links, as for every Plane: the server refuses an unknown `PERMGUARD_*` variable.
+enableServiceLinks: false
 {{- with $root.Values.image.pullSecrets }}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
