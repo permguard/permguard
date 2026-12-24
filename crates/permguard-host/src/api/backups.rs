@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The application-consistent snapshot on the Operations API (WP-7.8,
-//! `7-contracts/8-contract-host-api.md` lifecycle, configuration and operations).
+//! `7-contracts/8-contract-operations-peer-apis.md` lifecycle, configuration and operations).
 //!
 //! | Route                               | Grant           | Request                  | Answer                                   |
 //! | ----------------------------------- | --------------- | ------------------------ | ---------------------------------------- |

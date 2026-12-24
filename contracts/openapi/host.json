@@ -7778,7 +7778,7 @@
           },
           "code": {
             "type": "string",
-            "description": "The stable name of the exact condition; the Operations API's own codes are owned by 7-contracts/8-contract-host-api.md.",
+            "description": "The stable name of the exact condition; the Operations API's own codes are owned by 7-contracts/8-contract-operations-peer-apis.md.",
             "x-grpc-field": null,
             "x-grpc-note": "gRPC carries the code as the `permguard-error-code` metadata of the status."
           },

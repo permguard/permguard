@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Garbage collection on the Operations API (WP-7.11b, `7-contracts/8-contract-host-api.md`
+//! Garbage collection on the Operations API (WP-7.11b, `7-contracts/8-contract-operations-peer-apis.md`
 //! lifecycle, configuration and operations).
 //!
 //! | Route                            | Grant       | Request                   | Answer                                            |

@@ -546,16 +546,6 @@
       ],
       "line": "EvidenceClass::Attested|Self::Attested|^\\s*Attested,$",
       "reason": "a membership's remote attestation: `EvidenceClass::Attested`, the class of evidence a verifier appraised for a control (D-155)"
-    },
-    {
-      "names": [
-        "Host API"
-      ],
-      "paths": [
-        "crates/permguard-conformance/traceability/blueprint.json"
-      ],
-      "line": "\"heading\": \"Host API\"",
-      "reason": "the headings of the architecture documents the traceability map points to, as those documents write them: the blueprint copies them, it does not name the API"
     }
   ]
 }

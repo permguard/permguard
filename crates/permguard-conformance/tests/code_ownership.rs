@@ -25,7 +25,7 @@ const CONTRACTS: [&str; 13] = [
     "7-contracts/5-contract-stream-common.md",
     "7-contracts/6-contract-ledger-notp.md",
     "7-contracts/7-contract-catalog-discovery.md",
-    "7-contracts/8-contract-host-api.md",
+    "7-contracts/8-contract-operations-peer-apis.md",
     "6-command-line/1-command-line.md",
     "req1-iam-community.md",
     "legacy",

@@ -345,7 +345,7 @@ sections:
       - crates/permguard-host/src/identity/tests.rs::an_interrupted_rotation_is_completed_at_open_and_a_stray_key_replaced_by_the_next
       - crates/permguard-host/src/keys/ring/tests.rs::every_epoch_is_bound_by_the_identity_and_the_binding_verifies_only_as_itself
       - crates/permguard-host/src/api/identity.rs::the_identity_is_read_under_identity_read_and_verifies_from_its_first_key
-  "1-architecture/2-architecture-server-host-identity.md#host-api":
+  "1-architecture/2-architecture-server-host-identity.md#operations-and-peer-apis":
     paths:
       - crates/permguard-host/src/api/identity.rs
       - crates/permguard-host/src/api/reset.rs
@@ -584,7 +584,7 @@ sections:
       - crates/permguard-host/src/api/members/tests.rs::arch_006_the_grants_keep_the_management_api_contract
       - crates/permguard-host/src/membership/task/tests.rs::the_member_keeps_its_lease_and_reads_it_back_after_a_restart
       - crates/permguard-host/src/membership/task/tests.rs::an_identical_repeat_is_answered_its_stored_answer_across_a_restart
-  "1-architecture/3-architecture-server-host-membership.md#host-api":
+  "1-architecture/3-architecture-server-host-membership.md#operations-and-peer-apis":
     paths:
       - crates/permguard-host/src/api/members.rs
       - crates/permguard-server/src/host_api/http.rs
@@ -4711,7 +4711,7 @@ sections:
     tests:
       - crates/permguard-data-plane-server/tests/module.rs::discovery_publishes_each_runtimes_gate_and_whether_it_is_served
       - crates/permguard-control-plane-server/src/service.rs::test_the_discovery_documents_match_openapi_discovery
-  "7-contracts/8-contract-host-api.md#common-envelope":
+  "7-contracts/8-contract-operations-peer-apis.md#common-envelope":
     paths:
       - crates/permguard-host/src/api/mod.rs
       - crates/permguard-host/src/api/replay.rs
@@ -4724,7 +4724,7 @@ sections:
       - crates/permguard-host/src/api/plans/tests.rs::under_regulated_reset_and_key_revocation_are_refused_below_the_approval_count
       - crates/permguard-host/src/api/bounds.rs::concurrency_is_bounded_per_principal_and_released_on_drop
       - crates/permguard-server/tests/host_api.rs::the_rest_vectors_refuse_with_the_contract_codes
-  "7-contracts/8-contract-host-api.md#identity":
+  "7-contracts/8-contract-operations-peer-apis.md#identity":
     paths:
       - crates/permguard-host/src/api/identity.rs
       - crates/permguard-host/src/api/reset.rs
@@ -4736,7 +4736,7 @@ sections:
       - crates/permguard-server/tests/peer_session.rs::two_hosts_prove_each_others_control_plane_over_loopback_mutual_tls_both_ways
       - crates/permguard-host/src/api/reset/tests.rs::a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergency_one_completes
       - crates/permguard-host/src/api/mod.rs::the_ring_bindings_are_read_under_identity_read
-  "7-contracts/8-contract-host-api.md#membership":
+  "7-contracts/8-contract-operations-peer-apis.md#membership":
     paths:
       - crates/permguard-host/src/api/members.rs
       - crates/permguard-host/src/membership/task.rs
@@ -4751,7 +4751,7 @@ sections:
       - crates/permguard-host/src/membership/task/tests.rs::a_progress_report_is_kept_with_its_received_at_and_a_lower_seq_is_refused
     gaps:
       - "open (code): dormancy in the member view is partial (status.md WP-4.6)"
-  "7-contracts/8-contract-host-api.md#transport-binding":
+  "7-contracts/8-contract-operations-peer-apis.md#transport-binding":
     paths:
       - crates/permguard-server/src/host_api/peer.rs
       - crates/permguard-server/src/host_api/http.rs
@@ -4766,7 +4766,7 @@ sections:
       - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
       - crates/permguard-host/src/membership/appraisal/tests.rs::a_declaration_never_satisfies_what_the_policy_wants_appraised
       - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
-  "7-contracts/8-contract-host-api.md#keys-and-secrets":
+  "7-contracts/8-contract-operations-peer-apis.md#keys-and-secrets":
     paths:
       - crates/permguard-host/src/api/keys.rs
       - crates/permguard-server/src/host_api/http.rs
@@ -4779,7 +4779,7 @@ sections:
       - crates/permguard-host/src/api/keys/tests.rs::the_bundle_needs_the_operations_ring_and_keys_read_on_the_resource
     gaps:
       - "open (code): the secrets routes are not in the Operations API of this build, neither REST nor gRPC; a secret rotates through operations.secrets"
-  "7-contracts/8-contract-host-api.md#audit":
+  "7-contracts/8-contract-operations-peer-apis.md#audit":
     paths:
       - crates/permguard-host/src/api/audit.rs
       - crates/permguard-server/src/host_api/http.rs
@@ -4789,7 +4789,7 @@ sections:
       - crates/permguard-host/src/api/audit.rs::a_tampered_cursor_is_refused
       - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
       - crates/permguard-server/tests/host_api.rs::every_rest_answer_conforms_to_the_host_api_document
-  "7-contracts/8-contract-host-api.md#streams":
+  "7-contracts/8-contract-operations-peer-apis.md#streams":
     paths:
       - crates/permguard-host/src/api/streams.rs
       - crates/permguard-stream/src/engine/reads.rs
@@ -4802,7 +4802,7 @@ sections:
       - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
     gaps:
       - "open (code, deferred by the owner): POST /host/v1/streams/{plane}/{type}/batches and ShipStreamBatch are not served"
-  "7-contracts/8-contract-host-api.md#lifecycle-configuration-and-operations":
+  "7-contracts/8-contract-operations-peer-apis.md#lifecycle-configuration-and-operations":
     paths:
       - crates/permguard-host/src/api/status.rs
       - crates/permguard-host/src/api/config.rs
@@ -4819,7 +4819,7 @@ sections:
       - crates/permguard-host/src/api/plans/tests.rs::the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per_principal
     gaps:
       - "open (code): drain, maintenance, storage quota and storage probe are not in the Operations API of this build, neither REST nor gRPC"
-  "7-contracts/8-contract-host-api.md#current-implementation-and-target":
+  "7-contracts/8-contract-operations-peer-apis.md#current-implementation-and-target":
     paths:
       - crates/permguard-server/src/host_api/mod.rs
       - crates/permguard-host/src/api/keys.rs
@@ -4830,7 +4830,7 @@ sections:
       - crates/permguard-telemetry/tests/probes.rs::test_the_keys_route_redirects_to_the_host_listener_once_one_is_named
       - crates/permguard-conformance/tests/host_api_stub.rs::test_the_host_api_declares_the_five_services_of_every_host
       - crates/permguard-host/src/api/keys/tests.rs::the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated
-  "7-contracts/8-contract-host-api.md#identities-and-tokens":
+  "7-contracts/8-contract-operations-peer-apis.md#identities-and-tokens":
     informative: "a pointer to 2-security/5, stating no rule of its own"
   "1-architecture/1-architecture-server.md#authentication":
     informative: "a pointer to the 2-security folder, stating no rule of its own"
