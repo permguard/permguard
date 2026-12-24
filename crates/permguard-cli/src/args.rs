@@ -3741,10 +3741,11 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
     #[command(
         after_help = "The bundle is the file the chart renders, in the format `identity-sources apply` and `identities apply` read: `version: 1`, `tenant: administration`, its `identity_sources` and its `identities` with their permissions. At least one administrator, a person of `administration` given `authority-admin@plane/authority`, proved by an `x509` source of the bundle with the certificate its subject names.
 
-Examples:\n  permguard authority bootstrap --volume /var/lib/permguard --file bootstrap.yaml\n  permguard authority bootstrap --server-config /etc/permguard/authority-plane.yml --file bootstrap.yaml -o json"
+Examples:\n  permguard authority bootstrap --volume /var/lib/permguard --server-config /etc/permguard/config.yml --file bootstrap.yaml\n  permguard authority bootstrap --server-config /etc/permguard/authority-plane.yml --file bootstrap.yaml -o json"
     )]
     Bootstrap {
-        /// The stopped server's configuration, on `postgresql-s3`, in place of --volume.
+        /// The stopped server's configuration: beside --volume, what the Authority Plane's
+        /// credential and `platform.anchor` are read from; on `postgresql-s3`, in place of --volume.
         #[arg(long, value_name = "FILE")]
         server_config: Option<PathBuf>,
         /// The bootstrap bundle.

@@ -22,6 +22,7 @@ permguard-notp = { path = "../crates/permguard-notp" }
 permguard-objects = { path = "../crates/permguard-objects" }
 permguard-host = { path = "../crates/permguard-host" }
 permguard-authority-plane = { path = "../crates/permguard-authority-plane" }
+permguard-authority-contract = { path = "../crates/permguard-authority-contract" }
 permguard-events = { path = "../crates/permguard-events" }
 permguard-canonical = { path = "../crates/permguard-canonical" }
 permguard-stream = { path = "../crates/permguard-stream" }

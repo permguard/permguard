@@ -3385,7 +3385,9 @@ fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastr
         .expect("the bundle")
         .to_owned();
     assert!(
-        script.contains("permguard authority bootstrap --volume <volume> --file bootstrap.yaml"),
+        script.contains(
+            "permguard authority bootstrap --volume <volume> --server-config <configuration> --file bootstrap.yaml"
+        ),
         "{script}"
     );
     assert!(!rendered.has("ConfigMap", "permguard-member-rights"));

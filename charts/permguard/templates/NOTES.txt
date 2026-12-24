@@ -52,6 +52,7 @@ once for every replica under the prefix.
 
 {{- if include "permguard.runsAuthority" . }}
 {{- $component := ternary "all-in-one" "control-plane" .Values.allInOne.enabled }}
+{{- $shared := and (not .Values.allInOne.enabled) (eq (toString (dig "backend" "files" (.Values.controlPlane.storage | default dict))) "postgresql-s3") }}
 
 The Authority Plane runs in the {{ $component }} workload and makes no identity at its first start{{ if .Values.autogenerate }}, but
 under `autogenerate`, where it makes the development CA's people, `administrator` and `developer`{{ end }}: until
@@ -60,10 +61,12 @@ it issues no token. They are the bootstrap bundle of the ConfigMap `{{ include "
 {{- if not .Values.authorityPlane.administrator.name }}, which names no
 administrator yet: state `authorityPlane.administrator`, a person proved by a certificate of an `x509`
 source, and upgrade{{ end }}. Apply it once, offline, every replica of the {{ $component }} stopped, from a pod of
-the `cli` image that mounts its volume:
+the `cli` image that mounts what the {{ $component }}'s server container mounts: its {{ if $shared }}configuration{{ else }}volume, its configuration{{ end }}
+`{{ include "permguard.fullname" . }}-{{ $component }}`, its credentials and the platform's anchor. The command reads the Authority
+Plane's identifier from its credential, and `platform.anchor`, which the source `anchor` holds, from that configuration:
 
   kubectl --namespace {{ .Release.Namespace }} get configmap {{ include "permguard.fullname" . }}-bootstrap -o jsonpath='{.data.bootstrap\.yaml}' > bootstrap.yaml
-  permguard authority bootstrap --volume <the volume> --file bootstrap.yaml
+  permguard authority bootstrap {{ if not $shared }}--volume /var/lib/permguard/volume {{ end }}--server-config /etc/permguard/config.yml --file bootstrap.yaml
 
 Run again with a bundle of an administrator and their source, it is the way back when every
 administrator is lost. When the release changes, apply what changed as an administrator, with their

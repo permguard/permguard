@@ -283,7 +283,7 @@ permguard authority identities apply --tenant administration --file administrati
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>The first administrator</b><span>Offline, every replica of the Authority Plane stopped: the bootstrap bundle, with a person proved by a certificate of an <code>x509</code> source it carries. Run again, it recovers a lost administrator.</span></div>
 
 ```bash
-permguard authority bootstrap --volume /var/lib/permguard --file bootstrap.yaml
+permguard authority bootstrap --volume /var/lib/permguard --server-config /etc/permguard/config.yml --file bootstrap.yaml
 ```
 
 </div>

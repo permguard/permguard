@@ -29,6 +29,9 @@ pub const MAX_ANCHORS: usize = 16;
 pub const MAX_CRLS: usize = 16;
 /// The most bytes one CRL takes, DER, given or read.
 pub const MAX_CRL_BYTES: usize = 256 * 1024;
+// A source with every CRL at its bound, each written as PEM in its JSON, fits the record its
+// change is journaled in, with room for its anchors and the rest of the change.
+const _: () = assert!(MAX_CRLS * MAX_CRL_BYTES * 2 <= crate::cbor::MAX_RECORD_BYTES);
 /// The most Identity Sources one tenant holds, whatever their state.
 pub const MAX_SOURCES_PER_TENANT: usize = 64;
 /// How long a bundle serves without a fresh one when `bundle.max_age` is left out: 24 hours.

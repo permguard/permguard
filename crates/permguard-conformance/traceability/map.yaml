@@ -3891,6 +3891,7 @@ sections:
       - crates/permguard-cli/tests/authority.rs::the_identity_sources_commands_create_disable_retire_export_and_apply_over_both_transports
       - crates/permguard-cli/tests/authority.rs::the_identities_commands_widen_cross_a_barrier_export_and_apply
       - crates/permguard-cli/tests/authority.rs::bootstrap_applies_the_bundle_offline_inside_its_namespace
+      - crates/permguard-cli/tests/authority.rs::bootstrap_on_a_volume_reads_the_configured_credential_and_platform_anchor
       - crates/permguard-cli/tests/authority.rs::sec_056_a_management_command_toward_an_authority_plane_managed_elsewhere_sends_nothing
       - crates/permguard-cli/tests/first_administrator.rs::no_command_of_the_management_of_before_remains
   "7-contracts/0-interfaces-model.md#registry":
@@ -6283,6 +6284,7 @@ gate:
       - crates/permguard-authority-plane/src/identity_sources/published.rs::a_tenant_s_source_and_a_source_no_host_or_plane_admits_are_never_published
       - crates/permguard-authority-plane/src/identity_sources/published.rs::an_anchor_is_published_from_its_der_never_as_the_text_sent
       - crates/permguard-authority-plane/src/identity_sources/settings.rs::a_crl_and_a_source_s_crls_are_bounded
+      - crates/permguard-authority-plane/src/bench.rs::a_source_holding_a_crl_near_its_bound_is_written_and_recorded
       - crates/permguard-authority-plane/src/identity_sources/settings.rs::a_crl_is_held_only_signed_by_an_anchor_or_the_intermediate_its_entry_names
   "SEC-047":
     tests:

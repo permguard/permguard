@@ -2224,6 +2224,137 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     );
 }
 
+/// `authority bootstrap --volume --server-config`, as the chart's notes run it (Manage identities
+/// and permissions, `bootstrap`; The infrastructure's sources, The trust root): the Authority
+/// Plane's credential is the one its configuration names, not one provisioning left on the
+/// volume, so its identifier is read from that credential, and `platform.anchor` from that
+/// configuration, which the source `anchor` must hold exactly; `--volume` alone names no
+/// identifier.
+#[test]
+fn bootstrap_on_a_volume_reads_the_configured_credential_and_platform_anchor() {
+    let dir = scratch("bootstrap-configured");
+    let root = dir.join("volume");
+    {
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        permguard_host::storage::layout::Layout::open(
+            &volume,
+            permguard_authority_plane::layout::SUBSYSTEM,
+        )
+        .and_then(|layout| layout.declare(permguard_authority_plane::layout::VERSION, 1))
+        .expect("laid out");
+        permguard_host::spaces::state_dir(&root, &authority_space(&volume))
+            .expect("the Authority Plane's directory");
+        permguard_host::identity::Identity::provision(
+            &volume,
+            Arc::new(permguard_host::keys::FileKeyProvider::new(
+                permguard_host::identity::directories(&volume)
+                    .expect("the identity directory")
+                    .1,
+            )),
+            permguard_host::identity::Suite::Ed25519Sha256V1,
+            permguard_core::time::unix_now(),
+            permguard_core::time::unix_now() * 1000,
+        )
+        .expect("provisioned");
+    }
+    // The platform's anchor, and the Authority Plane's credential it signed, mounted beside the
+    // configuration as the chart mounts them; the people's authority is another CA.
+    let platform = dir.join("platform");
+    let other = dir.join("other");
+    for folder in [&platform, &other] {
+        std::fs::create_dir_all(folder).expect("a folder");
+    }
+    let (anchor, certificate, key) = pki(&platform);
+    let (another, _, _) = pki(&other);
+    let (people, _, _) = pki(&dir);
+    let config = dir.join("server.yml");
+    std::fs::write(
+        &config,
+        format!(
+            "development_mode: true\nassurance:\n  profile: development\nworking_dir: {}\n\
+             authorityPlane:\n  credential:\n    cert: {}\n    key: {}\nplatform:\n  anchor: {}\n  \
+             identifier: {AUTHORITY_PLANE_ROOT}/platform-plane\n  url: https://localhost:11443\n",
+            root.display(),
+            certificate.display(),
+            key.display(),
+            anchor.display()
+        ),
+    )
+    .expect("written");
+    let pem = |ca: &Path| {
+        serde_json::to_string(&std::fs::read_to_string(ca).expect("the CA reads"))
+            .expect("a JSON string")
+    };
+    let mario = format!("{AUTHORITY_PLANE}/tenants/administration/identity/mario");
+    // The bundle of the chart's trust root: `anchor`, holding `ca`, beside the people's source.
+    let bundle = |file: &str, ca: &Path| {
+        let path = dir.join(format!("{file}.yaml"));
+        std::fs::write(
+            &path,
+            format!(
+                "version: 1\ntenant: administration\nidentity_sources:\n  - name: anchor\n    \
+                 kind: x509\n    anchor: {{ pem: {} }}\n  - name: localhost-ca\n    kind: x509\n    \
+                 anchor: {{ pem: {} }}\nidentities:\n  - name: mario\n    identifier: {mario}\n    \
+                 subject: {mario}\n    sources: [ localhost-ca ]\n    permissions:\n      - \
+                 resource: {AUTHORITY_PLANE}\n        assignments: [ \
+                 \"authority-admin@plane/authority\" ]\n",
+                pem(ca),
+                pem(&people)
+            ),
+        )
+        .expect("written");
+        path
+    };
+    let bootstrap = |file: &Path, configured: bool| {
+        let mut args = vec![
+            "-o",
+            "json",
+            "authority",
+            "bootstrap",
+            "--file",
+            file.to_str().expect("a UTF-8 path"),
+            "--volume",
+            root.to_str().expect("a UTF-8 path"),
+        ];
+        if configured {
+            args.extend(["--server-config", config.to_str().expect("a UTF-8 path")]);
+        }
+        cli(&dir, &args)
+    };
+    let anchored = bundle("anchored", &anchor);
+
+    let alone = bootstrap(&anchored, false);
+    assert_eq!(alone.status.code(), Some(64), "{alone:?}");
+    assert!(
+        String::from_utf8_lossy(&alone.stderr)
+            .contains("the Authority Plane's identifier is read from its credential"),
+        "{alone:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&alone.stderr)
+            .contains("name its configuration with --server-config <file>"),
+        "{alone:?}"
+    );
+
+    let mismatched = bootstrap(&bundle("mismatched", &another), true);
+    assert_eq!(mismatched.status.code(), Some(64), "{mismatched:?}");
+    assert!(
+        String::from_utf8_lossy(&mismatched.stderr).contains("infrastructure_mismatch"),
+        "{mismatched:?}"
+    );
+
+    let given = bootstrap(&anchored, true);
+    assert!(given.status.success(), "{given:?}");
+    let given: Value = serde_json::from_slice(&given.stdout).expect("JSON");
+    assert_eq!(
+        given["sources"],
+        serde_json::json!(["administration/anchor", "administration/localhost-ca"]),
+        "{given}"
+    );
+    assert_eq!(given["identities"], serde_json::json!(["mario"]), "{given}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `acme-ca`, an authority of the operators' certificates, and the certificate it issued to
 /// [`MARIO`], its one URI SAN his identifier.
 fn acme_ca(dir: &Path) -> (PathBuf, Issued) {

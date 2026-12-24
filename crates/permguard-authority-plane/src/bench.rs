@@ -1557,6 +1557,83 @@ fn a_change_that_would_publish_past_the_document_s_limit_is_refused_at_write() {
     );
 }
 
+/// WP-16 merge, `req1-iam-community.md` Register the CA as an Identity Source (Audit), Restore and
+/// clone: a source holding a CRL near [`MAX_CRL_BYTES`](crate::identity_sources::settings::MAX_CRL_BYTES)
+/// is written and recorded, its record naming the CRL by the SHA-256 of its DER, never its bytes,
+/// so it fits a record of the trail; a replay takes the bytes back from the source the restored
+/// state holds, and without them writes the source `disabled`, never one with a CRL it lacks.
+#[test]
+fn a_source_holding_a_crl_near_its_bound_is_written_and_recorded() {
+    use crate::identity_sources::settings::MAX_CRL_BYTES;
+    use permguard_host::x509;
+
+    let bench = bench("crl-near-its-bound");
+    let crl = bench.ca.crl_pem_listing(12_400);
+    let der = x509::pem_crl(&crl).expect("a CRL");
+    assert!(
+        der.len() > 240 * 1024 && der.len() <= MAX_CRL_BYTES,
+        "{} bytes",
+        der.len()
+    );
+    bench
+        .authority
+        .update_identity_source(
+            &operator(),
+            "administration",
+            "acme-ca",
+            write(source_body(
+                "acme-ca",
+                "x509",
+                serde_json::json!({ "anchor": { "pem": bench.ca.pem() }, "crl": [{ "pem": crl }] }),
+            )),
+        )
+        .expect("written");
+    let reference = SourceRef {
+        tenant: Tenant::Administration,
+        name: "acme-ca".to_owned(),
+    };
+    let held = bench
+        .authority
+        .identity_sources()
+        .get(&reference)
+        .expect("read")
+        .expect("held");
+    assert_eq!(held.settings["crl"][0]["pem"], crl.as_str(), "held whole");
+
+    let records = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::identity_sources::actions::RECORDED,
+    );
+    let record = records.last().expect("the change is recorded");
+    let after = permguard_host::restore::reconcile::replay_bytes(record);
+    let text = String::from_utf8_lossy(&after);
+    assert!(
+        text.contains(&format!("crl-sha256:{}", x509::sha256_hex(&der))),
+        "the CRL by its digest: {}",
+        &text[..text.len().min(512)]
+    );
+    assert!(after.len() < 64 * 1024, "the record holds no CRL's bytes");
+
+    let mut registry = permguard_core::security::MutationRegistry::default();
+    crate::security::register(&mut registry).expect("registered");
+    let crate::security::Mutation::IdentitySource(recorded) = registry
+        .decode(crate::security::IDENTITY_SOURCES, 1, &after)
+        .expect("replayed")
+    else {
+        panic!("an Identity Source");
+    };
+    assert_eq!(
+        crate::identity_sources::rebuilt(recorded.clone(), Some(&held)).expect("rebuilt"),
+        (held.clone(), 0),
+        "the CRL taken back from the restored state"
+    );
+    let (lacking, lost) = crate::identity_sources::rebuilt(recorded, None).expect("rebuilt");
+    assert_eq!(lost, 1);
+    assert_eq!(lacking.state, SourceState::Disabled);
+    assert_eq!(lacking.settings["crl"], serde_json::json!([]));
+    assert_eq!(lacking.settings["anchor"], held.settings["anchor"]);
+}
+
 /// SEC-046 and `req1-iam-community.md` Register the CA as an Identity Source (What a tenant's
 /// source proves, Who): a tenant manages only its own sources, each inside its tenant: a rule that
 /// maps outside it is refused `identity_source_forbidden`, a certificate its source maps outside

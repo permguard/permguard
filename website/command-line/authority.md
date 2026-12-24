@@ -396,14 +396,14 @@ An operation's name may stand for itself where no permission gives exactly it, s
 Applies the bootstrap bundle to a stopped Authority Plane's state, offline, every replica stopped: the first administrator and the source that proves them, and the Identity Sources and identities the cluster needs itself.
 
 ```sh
-permguard authority bootstrap [OPTIONS] (--volume <DIR> | --server-config <FILE>) --file <BUNDLE>
+permguard authority bootstrap [OPTIONS] (--volume <DIR> [--server-config <FILE>] | --server-config <FILE>) --file <BUNDLE>
 ```
 
-| Flag                     | Meaning                                                                        |
-| ------------------------ | ------------------------------------------------------------------------------ |
-| `--volume <DIR>`         | the stopped Authority Plane's volume, its `working_dir`                        |
-| `--server-config <FILE>` | on `postgresql-s3`, the stopped server's configuration, in place of `--volume` |
-| `--file <BUNDLE>`        | the bundle, in the format `identity-sources apply` and `identities apply` read |
+| Flag                     | Meaning                                                                                                                                                                      |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--volume <DIR>`         | the stopped Authority Plane's volume, its `working_dir`                                                                                                                      |
+| `--server-config <FILE>` | the stopped server's configuration: beside `--volume`, what the Authority Plane's credential and `platform.anchor` are read from; on `postgresql-s3`, in place of `--volume` |
+| `--file <BUNDLE>`        | the bundle, in the format `identity-sources apply` and `identities apply` read                                                                                               |
 
 The bundle holds `identity_sources` and `identities`, each new or replaced whole, applied in one change.
 It holds at least one person under `…/authority-plane/tenants/administration/identity/`, proved by an `x509` source of the bundle with the certificate its subject names, given `authority-admin@plane/authority` toward `…/authority-plane`; a bundle whose administrators are proved otherwise is refused, `invalid_argument`, and no workload is made an administrator.
@@ -434,8 +434,11 @@ identities:
         assignments: [ "authority-admin@plane/authority" ]
 ```
 
+The Authority Plane's identifier is read from its own credential, and `platform.anchor`, which the source `anchor` holds exactly, from its configuration.
+On a volume whose credential is not the one provisioning left there, as in the Helm chart, name the configuration beside the volume; without it, `anchor` is refused.
+
 ```sh
-permguard authority bootstrap --volume /var/lib/permguard --file bootstrap.yaml
+permguard authority bootstrap --volume /var/lib/permguard --server-config /etc/permguard/config.yml --file bootstrap.yaml
 permguard authority bootstrap --server-config /etc/permguard/authority-plane.yml --file bootstrap.yaml
 ```
 

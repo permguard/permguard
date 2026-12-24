@@ -43,8 +43,8 @@ The Platform Plane names the lab's CA as the infrastructure's Identity Source, `
 The Authority Plane gets the lab's CA once, offline, after a first start that lays its state out and stops: the bootstrap bundle, `pki/bootstrap.yaml`, carries the source `local`, the identities of the Hosts and Planes admitting it, and the first administrator, a person proved by a certificate of `local`.
 
 ```bash
-permguard authority bootstrap --volume <its volume> --file bootstrap.yaml          # on files
-permguard authority bootstrap --server-config <its configuration> --file bootstrap.yaml   # on PostgreSQL and S3
+permguard authority bootstrap --volume <its volume> --server-config <its configuration> --file bootstrap.yaml   # on files
+permguard authority bootstrap --server-config <its configuration> --file bootstrap.yaml                          # on PostgreSQL and S3
 ```
 
 Everything after goes through its API, as that administrator, with its certificate: the permissions the Hosts, the Planes and the administrator itself hold toward the Control Plane, the Audit and the Inventory Plane, the zones and ledgers, each Data Plane's exact identity toward its Control Plane, and the grants.

@@ -926,10 +926,9 @@ fn write_private(path: &Path, body: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        JWT_KEY, cache_name, jwt_key, own_file_refusal, read_checked, read_jwt_file,
-        secret_file_refusal,
-    };
+    #[cfg(unix)]
+    use super::{JWT_KEY, jwt_key, read_checked, read_jwt_file};
+    use super::{cache_name, own_file_refusal, secret_file_refusal};
 
     /// BUG-0466: a token kept with the margin of a short lifetime, 40 s obtained with 20 s ahead,
     /// is reused while more than that margin remains, as the client holds it within one command;
@@ -1046,9 +1045,6 @@ mod tests {
         assert!(secret_file_refusal(0, 0o100600, 0, true).is_some());
     }
 
-    /// On the filesystem: the reader's own key file is read when only its owner reads it, and
-    /// refused when its group may read it or when the path is a link to it.
-    #[cfg(unix)]
     /// D-334, `req1-iam-community.md` CLI: a `credential.jwt.file` is read as a secret key file
     /// is, the reader's own, named and private, and what it holds must be a compact JWS; its
     /// tokens' key is made once, kept owner-only in `tokens/`, and read again by the next command.
@@ -1122,6 +1118,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// On the filesystem: the reader's own key file is read when only its owner reads it, and
+    /// refused when its group may read it or when the path is a link to it.
+    #[cfg(unix)]
     #[test]
     fn the_reader_reads_its_own_key_file_named_and_private_only() {
         use std::os::unix::fs::PermissionsExt as _;

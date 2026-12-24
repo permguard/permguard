@@ -185,11 +185,21 @@ impl IdentitySource {
     }
 }
 
-/// `source` as its security record carries it, whole: every certificate and CRL, its own and what
-/// the fetcher read, its PEM armour taken off, since the trail refuses a fact shaped like a key or
-/// a certificate's armour; [`from_recorded`] puts the armour back.
-pub fn recorded(source: &IdentitySource) -> Result<String, serde_json::Error> {
-    let mut value = serde_json::to_value(source)?;
+/// `source` as its security record carries it: every certificate whole, its own and what the
+/// fetcher read, its PEM armour taken off, since the trail refuses a fact shaped like a key or a
+/// certificate's armour, which [`from_recorded`] puts back; each CRL, given or read, by the
+/// SHA-256 of its DER with its `thisUpdate` and `nextUpdate`, never its bytes. A source holds up
+/// to [`settings::MAX_CRLS`] CRLs of [`settings::MAX_CRL_BYTES`] each, past what one record
+/// holds, and the keys a CRL denies are recorded each in a record of its own; [`rebuilt`] takes
+/// the bytes back from the source a restored state holds.
+pub fn recorded(source: &IdentitySource) -> Result<String, String> {
+    let mut value = serde_json::to_value(source).map_err(|error| error.to_string())?;
+    if source.kind == X509 {
+        for pem in crls_of(&mut value) {
+            let der = permguard_host::x509::pem_crl(pem.as_str().unwrap_or_default())?;
+            *pem = serde_json::Value::String(crl_digest(&der));
+        }
+    }
     armour_walk(&mut value, &|text| {
         let blocks: Vec<String> = text
             .split("-----END ")
@@ -204,7 +214,126 @@ pub fn recorded(source: &IdentitySource) -> Result<String, serde_json::Error> {
             .collect();
         format!("{ARMOURLESS}{}", blocks.join(";"))
     });
-    serde_json::to_string(&value)
+    serde_json::to_string(&value).map_err(|error| error.to_string())
+}
+
+/// What marks a CRL [`recorded`] names by its digest: `crl-sha256:<hex>`, then its
+/// `;this_update=<seconds>` and, when it has one, `;next_update=<seconds>`.
+const CRL_DIGEST: &str = "crl-sha256:";
+
+/// A CRL's DER as [`recorded`] names it.
+fn crl_digest(der: &[u8]) -> String {
+    let mut named = format!("{CRL_DIGEST}{}", permguard_host::x509::sha256_hex(der));
+    if let Some((this_update, next_update)) = permguard_host::x509::crl_times(der) {
+        named.push_str(&format!(";this_update={this_update}"));
+        if let Some(next_update) = next_update {
+            named.push_str(&format!(";next_update={next_update}"));
+        }
+    }
+    named
+}
+
+/// The digest of the CRL `text` names, as [`recorded`] wrote it: `None` for a CRL's PEM.
+fn named_crl(text: &str) -> Option<&str> {
+    text.strip_prefix(CRL_DIGEST)
+        .map(|named| named.split(';').next().unwrap_or(named))
+}
+
+/// Each CRL an `x509` source's JSON holds: given, each `settings.crl[].pem`, and read, each value
+/// of `material.crls`.
+fn crls_of(value: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+    let serde_json::Value::Object(source) = value else {
+        return Vec::new();
+    };
+    let mut crls = Vec::new();
+    for (member, held) in source.iter_mut() {
+        match (member.as_str(), held) {
+            ("settings", serde_json::Value::Object(settings)) => {
+                if let Some(serde_json::Value::Array(given)) = settings.get_mut("crl") {
+                    crls.extend(
+                        given
+                            .iter_mut()
+                            .filter_map(|crl| crl.get_mut("pem"))
+                            .filter(|pem| pem.is_string()),
+                    );
+                }
+            }
+            ("material", serde_json::Value::Object(material)) => {
+                if let Some(serde_json::Value::Object(read)) = material.get_mut("crls") {
+                    crls.extend(read.values_mut().filter(|pem| pem.is_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    crls
+}
+
+/// `recorded`, a source as its record carries it, each CRL by its digest, with the bytes of each
+/// taken from `held`, the source the restored state holds, given or read, when it holds a CRL of
+/// that digest (`req1-iam-community.md` Restore and clone). A read CRL `held` lacks is left out:
+/// the source proves no chain under it until the fetcher reads its `url` again. A given one
+/// cannot be rebuilt: the source is written `disabled`, without it, until its tenant gives it
+/// again and enables it; the answer names how many were lost so.
+pub fn rebuilt(
+    recorded: IdentitySource,
+    held: Option<&IdentitySource>,
+) -> Result<(IdentitySource, usize), String> {
+    if recorded.kind != X509 {
+        return Ok((recorded, 0));
+    }
+    let mut known = std::collections::BTreeMap::new();
+    if let Some(held) = held {
+        let mut value = serde_json::to_value(held).map_err(|error| error.to_string())?;
+        for pem in crls_of(&mut value) {
+            let Some(text) = pem.as_str() else { continue };
+            if let Ok(der) = permguard_host::x509::pem_crl(text) {
+                known.insert(permguard_host::x509::sha256_hex(&der), text.to_owned());
+            }
+        }
+    }
+    let mut source = recorded;
+    let mut lost = 0;
+    if let Some(serde_json::Value::Array(given)) = source.settings.get_mut("crl") {
+        given.retain_mut(|crl| {
+            let Some(pem) = crl.get_mut("pem") else {
+                return true;
+            };
+            let Some(digest) = pem.as_str().and_then(named_crl) else {
+                return true;
+            };
+            match known.get(digest) {
+                Some(bytes) => {
+                    *pem = serde_json::Value::String(bytes.clone());
+                    true
+                }
+                None => {
+                    lost += 1;
+                    false
+                }
+            }
+        });
+    }
+    if let Some(serde_json::Value::Object(material)) = &mut source.material
+        && let Some(serde_json::Value::Object(read)) = material.get_mut("crls")
+    {
+        read.retain(|_, pem| {
+            let Some(digest) = pem.as_str().and_then(named_crl) else {
+                return true;
+            };
+            match known.get(digest) {
+                Some(bytes) => {
+                    *pem = serde_json::Value::String(bytes.clone());
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+    if lost > 0 && source.state == SourceState::Active {
+        source.state = SourceState::Disabled;
+    }
+    Ok((source, lost))
 }
 
 /// A source as [`recorded`] wrote it, its armour put back.

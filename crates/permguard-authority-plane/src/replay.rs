@@ -8,7 +8,7 @@
 //! | Mutation                     | Written back                                                       |
 //! | ---------------------------- | ------------------------------------------------------------------ |
 //! | an identity                  | the identity as the change left it, its assignments with it, or removed; its Data Plane's move recorded or ended |
-//! | an Identity Source           | the source as the change left it, its certificates whole           |
+//! | an Identity Source           | the source as the change left it, its certificates whole, each CRL taken back by its digest from the restored state; a given one it lacks leaves the source `disabled` without it |
 //! | a revocation                 | a Host or a key revoked or reported; a token by `jti` needs nothing: a `dr` retired every key that signed one |
 //! | a succession, a document read | the row, with its T                                              |
 //!
@@ -103,6 +103,22 @@ pub fn apply(
             }
         }
         Mutation::IdentitySource(source) => {
+            let held = state
+                .identity_sources
+                .get(&source.reference())
+                .map_err(|error| failed("an Identity Source", &error))?;
+            let (source, lost) = crate::identity_sources::rebuilt(source, held.as_ref())
+                .map_err(|error| failed("an Identity Source", &error))?;
+            if lost > 0 {
+                tracing::warn!(
+                    event.name = "authority.restore_crl_lost",
+                    component = crate::COMPONENT,
+                    identity_source = %source.reference(),
+                    lost,
+                    "a CRL given to the source after the snapshot is not in the restored state: \
+                     the source is written disabled without it; give the CRL again and enable it"
+                );
+            }
             state
                 .identity_sources
                 .change(

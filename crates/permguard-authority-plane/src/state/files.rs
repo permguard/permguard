@@ -49,6 +49,9 @@ use crate::cbor::{self, RecordError};
 use crate::tenants::{TenantJournals, merge};
 
 const JOURNAL: &str = "journal";
+// A record is one frame of the table's journal: the bound of the one is the other's.
+const _: () =
+    assert!(cbor::MAX_RECORD_BYTES == permguard_host::storage::journal::FRAME_LIMIT as usize);
 const FRAME_CHANGE: u16 = 1;
 const FRAME_COMMIT: u16 = 2;
 

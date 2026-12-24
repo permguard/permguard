@@ -1435,8 +1435,8 @@
       "source": "crates/permguard-authority-plane/src/cbor.rs",
       "item": "decode",
       "entry": "permguard_authority_plane::cbor::decode",
-      "max_input_bytes": 262144,
-      "limit": "`cbor::MAX_RECORD_BYTES`, checked before the canonical CBOR is parsed; a frame of the Authority Plane's own journals",
+      "max_input_bytes": 16777216,
+      "limit": "`cbor::MAX_RECORD_BYTES`, what one frame of a Host's journal carries, checked before the canonical CBOR is parsed; a frame of the Authority Plane's own journals",
       "enforced_at_decoder": true,
       "fuzz": "authority_record"
     },
@@ -1455,7 +1455,7 @@
       "source": "crates/permguard-authority-plane/src/state/files.rs",
       "item": "Change::decode",
       "entry": "permguard_authority_plane::state::files::Change::decode",
-      "max_input_bytes": 262144,
+      "max_input_bytes": 16777216,
       "limit": "`cbor::MAX_RECORD_BYTES`, checked by the decoder before it parses; read from the Authority Plane's own journals of its state only, its identities and its Identity Sources among them",
       "enforced_at_decoder": true,
       "fuzz": "authority_record"
@@ -1465,7 +1465,7 @@
       "source": "crates/permguard-authority-plane/src/state/files.rs",
       "item": "Commit::decode",
       "entry": "permguard_authority_plane::state::files::Commit::decode",
-      "max_input_bytes": 262144,
+      "max_input_bytes": 16777216,
       "limit": "`cbor::MAX_RECORD_BYTES`, checked by the decoder before it parses; read from the commits of a table of the tenants' data in the Authority Plane's own journals only, each tenant read by `Tenant::parse`",
       "enforced_at_decoder": true,
       "fuzz": "authority_record"
@@ -1625,7 +1625,7 @@
       "source": "crates/permguard-authority-plane/src/tokens/files.rs",
       "item": "TokenTransition::decode",
       "entry": "permguard_authority_plane::tokens::files::TokenTransition::decode",
-      "max_input_bytes": 262144,
+      "max_input_bytes": 16777216,
       "limit": "`cbor::MAX_RECORD_BYTES`, checked by the decoder before it parses; read from the Authority Plane's own token journal only",
       "enforced_at_decoder": true,
       "fuzz": "token_transition"

@@ -6,6 +6,7 @@
 use libfuzzer_sys::fuzz_target;
 use std::str::FromStr as _;
 
+use permguard_authority_contract::permissions::catalog;
 use permguard_core::ErrorClass;
 use permguard_core::trust::{HostTrust, parse_namespace};
 use permguard_core::authz;
@@ -33,7 +34,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = Selector::parse(text);
     let _ = authz::Resource::parse(text);
     let _ = authz::Selector::parse(text);
-    let _ = authz::Assignment::parse(text);
+    let _ = authz::Assignment::parse(text, &catalog().permissions);
     let _ = Identifier::parse(text);
     let _ = Prefix::parse(text);
     let _ = Reference::parse(text);

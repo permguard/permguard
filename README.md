@@ -868,7 +868,7 @@ Identity Sources, identities and permissions, at the Authority Plane the Platfor
 
 ```sh
 permguard authority whoami --resource <identifier>
-permguard authority bootstrap --volume <dir> --file <bundle>   # offline, every replica stopped
+permguard authority bootstrap --volume <dir> --server-config <file> --file <bundle>   # offline, every replica stopped
 permguard authority identity-sources list
 permguard authority identity-sources create --file <source.yml> --tenant <tenant>
 permguard authority identities list --tenant <tenant>

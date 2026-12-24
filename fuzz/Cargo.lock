@@ -775,6 +775,7 @@ name = "permguard-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "permguard-authority-contract",
  "permguard-authority-plane",
  "permguard-canonical",
  "permguard-core",

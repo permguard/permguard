@@ -266,8 +266,20 @@ grep -q "identity/administrator" "${work}/bootstrap.yaml" || fail "the bundle na
 k create configmap bootstrap-bundle --from-file=bootstrap.yaml="${work}/bootstrap.yaml" >/dev/null
 k scale "deployment/${cp}" --replicas 0
 k wait --for=delete pod -l "app.kubernetes.io/component=control-plane" --timeout 180s >/dev/null
-k run bootstrap --image permguard/lab:local --image-pull-policy Never --restart Never \
-    --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532,"fsGroup":65532},"containers":[{"name":"bootstrap","image":"permguard/lab:local","command":["permguard","authority","bootstrap","--volume","/var/lib/permguard/volume","--file","/bundle/bootstrap.yaml"],"volumeMounts":[{"name":"state","mountPath":"/var/lib/permguard"},{"name":"bundle","mountPath":"/bundle","readOnly":true}]}],"volumes":[{"name":"state","persistentVolumeClaim":{"claimName":"'"${cp}"'"}},{"name":"bundle","configMap":{"name":"bootstrap-bundle"}}]}}' >/dev/null
+# The pod the chart's notes describe: what the control plane's server container mounts, its
+# volume, its configuration, its credentials and the platform's anchor, and the bundle; the command
+# reads the Authority Plane's identifier from its credential and `platform.anchor` from that
+# configuration.
+overrides="$(k get "deployment/${cp}" -o json | jq -c --arg image "permguard/lab:local" '
+    .spec.template.spec as $pod
+    | ($pod.containers[] | select(.name == "control-plane")) as $server
+    | {spec: {securityContext: $pod.securityContext,
+        containers: [{name: "bootstrap", image: $image,
+            command: ["permguard", "authority", "bootstrap", "--volume", "/var/lib/permguard/volume",
+                "--server-config", "/etc/permguard/config.yml", "--file", "/bundle/bootstrap.yaml"],
+            volumeMounts: ($server.volumeMounts + [{name: "bundle", mountPath: "/bundle", readOnly: true}])}],
+        volumes: ($pod.volumes + [{name: "bundle", configMap: {name: "bootstrap-bundle"}}])}}')"
+k run bootstrap --image "permguard/lab:local" --image-pull-policy Never --restart Never --overrides "${overrides}" >/dev/null
 k wait --for=jsonpath='{.status.phase}'=Succeeded pod/bootstrap --timeout 180s >/dev/null ||
     fail "bootstrap did not apply the bundle: $(k logs pod/bootstrap 2>&1 | tail -5)"
 k delete pod/bootstrap configmap/bootstrap-bundle >/dev/null

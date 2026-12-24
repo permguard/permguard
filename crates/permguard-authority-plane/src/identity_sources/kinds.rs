@@ -519,15 +519,6 @@ impl IdentitySourceKind for OidcKind {
         if !self.names(source, credential) {
             return Err(Unproved::InvalidClient);
         }
-        // `client_id`, when sent, is the Permguard ID the JWT maps to, which the Authority Plane
-        // compares once mapped; no other form names it (SEC-053).
-        if !credential.client_id.is_empty()
-            && !credential
-                .client_id
-                .starts_with(permguard_core::identifier::SCHEME)
-        {
-            return Err(refused("client_id is not the Permguard ID the JWT maps to"));
-        }
         let checked = oidc::Checked::of(source, &assertion, now)
             .map_err(|(refusal, unknown_kid)| assertion_refused(&refusal, unknown_kid.is_some()))?;
         Ok(Verified {
