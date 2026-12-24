@@ -182,7 +182,7 @@ fn the_composed_runtime_starts_serves_and_stops() {
     // The runtime says it started; that record is the assertion.
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut seen = String::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut buffer = [0u8; 4096];
     while std::time::Instant::now() < deadline && !seen.contains("server.started") {
         match stdout.read(&mut buffer) {
@@ -238,7 +238,7 @@ fn a_zero_plane_deployment_serves_the_host_surface_and_nothing_else() {
     // Wait for the surface to bind, and learn where it bound from its own record.
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut seen = String::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut buffer = [0u8; 4096];
     while std::time::Instant::now() < deadline
         && !(seen.contains("server.started") && seen.contains("telemetry.listening"))

@@ -11,15 +11,19 @@
 //! Plain HTTP throughout. Whether the bytes arrived over TLS makes no difference to any of these, and
 //! doing it in the clear means the request can be written by hand and the answer read back literally.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
 use axum::routing::{get, post};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 
-use permguard_core::Limits;
-use permguard_transport::Surface;
+use permguard_core::metrics::{Label, Metric, Recorder, Sample};
+use permguard_core::{Limits, Metrics};
+use permguard_transport::{ACCEPTED, CONNECTIONS, Surface};
 
 /// A handler that reads its whole body, and one that takes longer than any timeout under test.
 fn router() -> Router {
@@ -38,6 +42,93 @@ fn router() -> Router {
                 "eventually\n"
             }),
         )
+}
+
+/// A count something under test moves, and a wake-up for whoever waits for it to reach a value.
+///
+/// What these tests wait for is an event the surface reports, never a span of time: a sleep long
+/// enough on a quiet machine is too short on a loaded one, and the test then fails for the wrong
+/// reason.
+#[derive(Debug, Default)]
+struct Tally {
+    count: AtomicUsize,
+    changed: Notify,
+}
+
+impl Tally {
+    fn add(&self) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.changed.notify_waiters();
+    }
+
+    fn get(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the count is at least `count`, for at most ten seconds.
+    async fn reached(&self, count: usize, what: &str) {
+        let waited = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let changed = self.changed.notified();
+                let mut changed = std::pin::pin!(changed);
+                // Registered before the count is read, so a change between the two is not missed.
+                changed.as_mut().enable();
+                if self.get() >= count {
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{what}: {} of {count}", self.get());
+    }
+}
+
+/// What a surface records about its connections: each one it accepts, and each move of the count
+/// it holds, up at an accept and down once a connection has given back everything it held.
+#[derive(Debug, Default)]
+struct Connections {
+    accepted: Tally,
+    moves: Tally,
+}
+
+impl Recorder for Connections {
+    fn record(&self, metric: &Metric, _labels: &[Label<'_>], _value: f64) {
+        if metric.name() == ACCEPTED.name() {
+            self.accepted.add();
+        } else if metric.name() == CONNECTIONS.name() {
+            self.moves.add();
+        }
+    }
+
+    fn snapshot(&self) -> Vec<Sample> {
+        Vec::new()
+    }
+}
+
+/// A recorder for a surface's connections, and the handle that records into it.
+fn connections() -> (Arc<Connections>, Metrics) {
+    let recorded = Arc::new(Connections::default());
+
+    (Arc::clone(&recorded), Metrics::new(recorded))
+}
+
+/// A route whose requests count themselves in as they reach it, holding a slot of the request
+/// budget, and then read their body, which a caller withholding it never finishes, or wait until
+/// `release` is notified.
+fn holding(entered: Arc<Tally>, release: Arc<Notify>) -> axum::routing::MethodRouter {
+    axum::routing::any(move |body: axum::body::Body| {
+        let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+        async move {
+            entered.add();
+            let read = axum::body::to_bytes(body, usize::MAX).await;
+            if read.is_ok() {
+                release.notified().await;
+            }
+
+            "released\n"
+        }
+    })
 }
 
 /// A handler that does not survive its own arithmetic.
@@ -232,6 +323,7 @@ async fn test_a_grpc_body_over_the_limit_is_refused_as_body_too_large() {
 /// they are closed and a new client is served.
 #[tokio::test]
 async fn test_sockets_that_send_nothing_do_not_hold_the_pool() {
+    let (recorded, metrics) = connections();
     let surface = Surface::listener("test", "127.0.0.1:0", router())
         .limits(
             Limits::default()
@@ -239,6 +331,7 @@ async fn test_sockets_that_send_nothing_do_not_hold_the_pool() {
                 .with_connections_per_peer(0)
                 .with_header_timeout(Duration::from_millis(300)),
         )
+        .metrics(metrics)
         .start()
         .await
         .expect("the listener binds");
@@ -252,7 +345,11 @@ async fn test_sockets_that_send_nothing_do_not_hold_the_pool() {
                 .expect("the surface accepts a connection"),
         );
     }
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    // The pool full, then emptied by the header timeout: four accepts and four releases.
+    recorded
+        .moves
+        .reached(8, "the silent sockets accepted and released")
+        .await;
 
     let answer = exchange(
         address,
@@ -423,8 +520,15 @@ async fn test_a_client_that_never_finishes_its_request_head_is_hung_up_on() {
 
 #[tokio::test]
 async fn test_sockets_beyond_the_limit_are_refused_and_a_released_one_is_reusable() {
+    let (recorded, metrics) = connections();
     let surface = Surface::listener("test", "127.0.0.1:0", router())
-        .limits(Limits::default().with_connections(2))
+        // A header timeout longer than the test, so only the client closing one frees a slot.
+        .limits(
+            Limits::default()
+                .with_connections(2)
+                .with_header_timeout(Duration::from_secs(60)),
+        )
+        .metrics(metrics)
         .start()
         .await
         .expect("the listener binds");
@@ -440,6 +544,7 @@ async fn test_sockets_beyond_the_limit_are_refused_and_a_released_one_is_reusabl
                 .expect("a connection under the limit is accepted"),
         );
     }
+    recorded.accepted.reached(2, "both held connections").await;
 
     // The kernel completes a third TCP handshake regardless — the backlog is not ours to refuse from.
     // What we control is whether it is ever served, so the proof is that a request on it gets nothing
@@ -461,7 +566,11 @@ async fn test_sockets_beyond_the_limit_are_refused_and_a_released_one_is_reusabl
     // Releasing one lets the next in. This is the half that matters in production: a limit that never
     // recovers is an outage with extra steps.
     held.pop();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Two accepts, then the release of the closed one; the refused third was never counted.
+    recorded
+        .moves
+        .reached(3, "the closed connection released")
+        .await;
 
     let answer = exchange(
         address,
@@ -578,12 +687,14 @@ async fn test_a_name_a_client_could_forge_a_log_line_with_is_replaced() {
 /// attack the bound exists for.
 #[tokio::test]
 async fn test_one_address_cannot_hold_the_pool() {
+    let (recorded, metrics) = connections();
     let surface = Surface::listener("test", "127.0.0.1:0", router())
         .limits(
             Limits::new()
                 .with_connections(10)
                 .with_connections_per_peer(2),
         )
+        .metrics(metrics)
         .start()
         .await
         .expect("the surface starts");
@@ -595,8 +706,10 @@ async fn test_one_address_cannot_hold_the_pool() {
     let _second = TcpStream::connect(address)
         .await
         .expect("the second socket");
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    recorded
+        .accepted
+        .reached(2, "both of the address's sockets")
+        .await;
 
     // The third is over this address's share. The refusal arrives as an immediate close: connect
     // itself may succeed (the backlog accepts), so what proves the refusal is the read.
@@ -656,12 +769,14 @@ async fn test_an_exempt_address_is_not_bounded_per_peer() {
 /// on what is held, not a strike count.
 #[tokio::test]
 async fn test_a_released_peer_share_is_usable_again() {
+    let (recorded, metrics) = connections();
     let surface = Surface::listener("test", "127.0.0.1:0", router())
         .limits(
             Limits::new()
                 .with_connections(10)
                 .with_connections_per_peer(1),
         )
+        .metrics(metrics)
         .start()
         .await
         .expect("the surface starts");
@@ -675,6 +790,11 @@ async fn test_a_released_peer_share_is_usable_again() {
     .await;
 
     assert_eq!(status(&first), "HTTP/1.1 200 OK", "{first}");
+    // The client hears the close before the surface has given the share back.
+    recorded
+        .moves
+        .reached(2, "the first connection released")
+        .await;
 
     // ...so the next connection from the same address gets it.
     let second = exchange(
@@ -819,11 +939,20 @@ async fn test_a_head_bound_below_the_floor_serves_with_the_floor() {
 async fn test_a_stopped_intake_serves_no_new_connection_and_finishes_the_open_one() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    let entered = Arc::new(Tally::default());
+    let release = Arc::new(Notify::new());
     let router = axum::Router::new().route(
         "/slow",
-        axum::routing::get(|| async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            "done"
+        axum::routing::get({
+            let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+            move || {
+                let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+                async move {
+                    entered.add();
+                    release.notified().await;
+                    "done"
+                }
+            }
         }),
     );
     let surface = permguard_transport::Surface::listener("test", "127.0.0.1:0", router)
@@ -842,19 +971,28 @@ async fn test_a_stopped_intake_serves_no_new_connection_and_finishes_the_open_on
     };
 
     let open = tokio::spawn(ask());
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The open request is in its handler, and stays there until it is released.
+    entered.reached(1, "the open request").await;
     surface.stop_intake();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    let late = ask().await;
+    // Every connection that comes after the intake stopped is refused or closed unserved, however
+    // soon after: the listener answers none once its shutdown is signalled.
+    let late = tokio::time::timeout(std::time::Duration::from_secs(10), ask())
+        .await
+        .expect("a late connection is turned away, not left waiting");
     assert!(
         late.as_ref().map_or(true, |said| !said.contains("done")),
         "a connection after the intake stopped is not served: {late:?}"
     );
+    assert_eq!(entered.get(), 1, "the late request reached no handler");
 
-    let (_, complete) = surface
-        .finish(tokio::time::Instant::now() + std::time::Duration::from_secs(5))
+    let finishing = tokio::spawn(
+        surface.finish(tokio::time::Instant::now() + std::time::Duration::from_secs(10)),
+    );
+    release.notify_one();
+    let (_, complete) = finishing
         .await
+        .expect("joined")
         .expect("the listener finishes");
     assert!(complete, "the open request finished within the deadline");
     let answered = open.await.expect("joined").expect("answered");
@@ -867,7 +1005,10 @@ async fn test_a_stopped_intake_serves_no_new_connection_and_finishes_the_open_on
 /// so a client can tell "come back" from a fault without reading a sentence.
 #[tokio::test]
 async fn test_a_request_past_the_bound_is_refused_typed_in_its_own_protocol() {
-    let surface = Surface::listener("test", "127.0.0.1:0", router())
+    let entered = Arc::new(Tally::default());
+    let release = Arc::new(Notify::new());
+    let router = router().route("/held", holding(Arc::clone(&entered), Arc::clone(&release)));
+    let surface = Surface::listener("test", "127.0.0.1:0", router)
         .limits(Limits::default().with_concurrent_requests(1))
         .start()
         .await
@@ -877,9 +1018,9 @@ async fn test_a_request_past_the_bound_is_refused_typed_in_its_own_protocol() {
     // The one slot, held by a request that does not finish while the others are asked.
     let held = tokio::spawn(exchange(
         address,
-        b"GET /slow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /held HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     ));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    entered.reached(1, "the request holding the slot").await;
 
     // Another route: the bound is the surface's, not each route's.
     let started = std::time::Instant::now();
@@ -934,7 +1075,12 @@ async fn test_a_request_past_the_bound_is_refused_typed_in_its_own_protocol() {
         Some(permguard_core::codes::common::UNAVAILABLE)
     );
 
-    held.abort();
+    release.notify_one();
+    let released = held.await.expect("the held exchange ends");
+    assert!(
+        status(&released).contains("200"),
+        "the held request is answered once released: {released}"
+    );
     surface
         .stop(Duration::from_secs(5))
         .await
@@ -945,7 +1091,13 @@ async fn test_a_request_past_the_bound_is_refused_typed_in_its_own_protocol() {
 /// only until the body's own deadline, and the probes answer while every slot is held.
 #[tokio::test]
 async fn test_a_withheld_body_is_cut_and_the_probes_answer_while_the_budget_is_held() {
-    let router = router().route("/health", get(|| async { "alive\n" }));
+    let entered = Arc::new(Tally::default());
+    let router = router()
+        .route("/health", get(|| async { "alive\n" }))
+        .route(
+            "/withheld",
+            holding(Arc::clone(&entered), Arc::new(Notify::new())),
+        );
     let surface = Surface::listener("test", "127.0.0.1:0", router)
         .limits(
             Limits::default()
@@ -961,9 +1113,9 @@ async fn test_a_withheld_body_is_cut_and_the_probes_answer_while_the_budget_is_h
     let started = std::time::Instant::now();
     let held = tokio::spawn(exchange(
         address,
-        b"POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx",
+        b"POST /withheld HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx",
     ));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    entered.reached(1, "the request holding the slot").await;
 
     let probe = exchange(
         address,
@@ -1220,7 +1372,13 @@ async fn test_a_request_says_whether_its_listener_can_authenticate_a_caller() {
 async fn test_one_address_holding_the_whole_budget_still_reaches_the_probes_by_default() {
     use tokio::io::AsyncWriteExt as _;
 
-    let router = router().route("/health", get(|| async { "alive\n" }));
+    let entered = Arc::new(Tally::default());
+    let router = router()
+        .route("/health", get(|| async { "alive\n" }))
+        .route(
+            "/withheld",
+            holding(Arc::clone(&entered), Arc::new(Notify::new())),
+        );
     let limits = Limits::default();
     let budget = limits.concurrent_requests() as usize;
     let surface = Surface::listener("test", "127.0.0.1:0", router)
@@ -1237,13 +1395,15 @@ async fn test_one_address_holding_the_whole_budget_still_reaches_the_probes_by_d
             .expect("connects");
         stream
             .write_all(
-                b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx",
+                b"POST /withheld HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx",
             )
             .await
             .expect("the head is sent");
         held.push(stream);
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    entered
+        .reached(budget, "the requests holding the whole budget")
+        .await;
 
     let probe = exchange(
         address,

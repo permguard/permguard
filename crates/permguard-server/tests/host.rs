@@ -28,6 +28,27 @@ fn at_once() -> BoxFuture<'static, ()> {
     Box::pin(std::future::ready(()))
 }
 
+/// Drives a run that waits for its shutdown until `reached` holds, for at most ten seconds: what
+/// the test waits for is the state, never a span of time it usually takes. The run must not end
+/// meanwhile.
+async fn drive_until<F: std::future::Future>(
+    mut run: std::pin::Pin<&mut F>,
+    reached: impl Fn() -> bool,
+    what: &str,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !reached() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what}, within ten seconds"
+        );
+        tokio::select! {
+            _ = run.as_mut() => panic!("the host returned before it was asked to stop"),
+            () = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+    }
+}
+
 /// A service that starts and stops without doing anything else.
 struct StubService(&'static str);
 
@@ -281,7 +302,9 @@ async fn test_the_host_waits_for_the_shutdown_it_was_given() {
     let run = host.run(&context, shutdown);
     tokio::pin!(run);
 
-    // The run does not finish on its own: it is waiting for the signal it was handed.
+    // The run does not finish on its own: it is waiting for the signal it was handed. It comes up,
+    // and once up it still waits.
+    drive_until(run.as_mut(), || health.is_ready(), "the server comes up").await;
     tokio::select! {
         _ = &mut run => panic!("the host returned before it was asked to stop"),
         () = tokio::time::sleep(Duration::from_millis(50)) => {}
@@ -464,10 +487,18 @@ async fn test_an_optional_plane_that_fails_to_start_is_listed_failed_and_does_no
     let host = DefaultServerHost::new();
     let run = host.run(&context, shutdown);
     tokio::pin!(run);
-    tokio::select! {
-        _ = &mut run => panic!("the host returned before it was asked to stop"),
-        () = tokio::time::sleep(Duration::from_millis(50)) => {}
-    }
+    drive_until(
+        run.as_mut(),
+        || {
+            health.is_ready()
+                && health
+                    .lifecycle()
+                    .component("control")
+                    .is_some_and(|control| control.state == State::Phase(Phase::Failed))
+        },
+        "the optional plane failed and the required one serves",
+    )
+    .await;
 
     let control = health.lifecycle().component("control").expect("listed");
     assert_eq!(control.state, State::Phase(Phase::Failed));
@@ -547,10 +578,18 @@ async fn test_a_required_plane_waiting_for_a_remote_keeps_readiness_off_and_live
     let host = DefaultServerHost::new();
     let run = host.run(&context, shutdown);
     tokio::pin!(run);
-    tokio::select! {
-        _ = &mut run => panic!("the host returned before it was asked to stop"),
-        () = tokio::time::sleep(Duration::from_millis(50)) => {}
-    }
+    drive_until(
+        run.as_mut(),
+        || {
+            health.lifecycle().phase(permguard_core::lifecycle::HOST) == Some(Phase::Serving)
+                && health
+                    .lifecycle()
+                    .component("data")
+                    .is_some_and(|data| data.stalled_since.is_some())
+        },
+        "the Host serves and the plane waits for its remote",
+    )
+    .await;
 
     let data = health.lifecycle().component("data").expect("listed");
     assert_eq!(data.state.as_str(), "load", "listed in load, never omitted");
@@ -713,10 +752,18 @@ async fn test_a_failed_plane_stops_the_duties_it_already_started() {
     let host = DefaultServerHost::new();
     let run = host.run(&context, shutdown);
     tokio::pin!(run);
-    tokio::select! {
-        _ = &mut run => panic!("the host returned before it was asked to stop"),
-        () = tokio::time::sleep(Duration::from_millis(50)) => {}
-    }
+    drive_until(
+        run.as_mut(),
+        || {
+            stopped.load(std::sync::atomic::Ordering::SeqCst)
+                && health
+                    .lifecycle()
+                    .component("duty-sync")
+                    .is_some_and(|duty| duty.state == State::Service(ServiceState::Failed))
+        },
+        "the failed plane's duty stopped",
+    )
+    .await;
 
     assert_eq!(health.lifecycle().phase("data"), Some(Phase::Failed));
     assert!(

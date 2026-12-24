@@ -956,8 +956,21 @@ fn restored_through(name: &str, handover: bool) -> Restored {
                     .then_some(())
             },
         );
-        // Every Host follows within `platform.refresh`.
-        std::thread::sleep(Duration::from_secs(5));
+        // Every Host follows within `platform.refresh`: each says so, naming the new document.
+        for dir in world.dirs() {
+            wait_for(
+                &world.dirs(),
+                &format!("the succession followed by the Host of {}", dir.display()),
+                || {
+                    logged(dir)
+                        .lines()
+                        .any(|line| {
+                            line.contains("host.platform_followed") && line.contains(&digest)
+                        })
+                        .then_some(())
+                },
+            );
+        }
         successor_dir
     } else {
         world.shared_dir.clone()

@@ -447,6 +447,7 @@ mod threaded_tests {
     fn work_that_does_not_fit_in_the_queue_is_done_rather_than_queued() {
         let pool = Fanout::with_workers(2);
         let held = Arc::new(Barrier::new(3));
+        let blocking = Arc::new(AtomicUsize::new(0));
         let watch = Arc::new(Watch::default());
 
         // Two jobs that sit on both workers until this thread joins them, so the queue is the only
@@ -456,9 +457,11 @@ mod threaded_tests {
             .map(|index| {
                 let watch = Arc::clone(&watch);
                 let held = Arc::clone(&held);
+                let blocking = Arc::clone(&blocking);
                 Box::new(move || {
                     watch.entered();
                     if index == 1 || index == 2 {
+                        blocking.fetch_add(1, Ordering::SeqCst);
                         held.wait();
                     }
                     watch.left();
@@ -469,8 +472,16 @@ mod threaded_tests {
             .collect();
 
         let answered = std::thread::spawn(move || pool.run(jobs));
-        // Let the two blockers take both workers, then release everything.
-        std::thread::sleep(Duration::from_millis(50));
+        // The two blockers on both workers, then everything released: waited for as it happens,
+        // never for a time that usually covers it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while blocking.load(Ordering::SeqCst) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the two blockers take both workers"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
         held.wait();
 
         let answered = answered

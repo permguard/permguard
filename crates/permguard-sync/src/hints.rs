@@ -290,6 +290,18 @@ mod tests {
         }
     }
 
+    /// Waits until `reached` holds, for at most five seconds: the state the test waits for, never
+    /// a span of time it usually takes.
+    async fn eventually(what: &str, reached: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !reached() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}, within five seconds"));
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "pg-mirror-hints-{tag}-{}-{:?}",
@@ -450,7 +462,10 @@ mod tests {
             }),
             stopped,
         ));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        eventually("the task is watched", || {
+            !tasks.opened.lock().expect("the log").is_empty()
+        })
+        .await;
         assert_eq!(
             tasks.opened.lock().expect("the log").len(),
             1,
@@ -461,11 +476,10 @@ mod tests {
             "a quiet watch is held"
         );
         *tasks.task.lock().expect("the task") = None;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(
-            tasks.dropped.load(Ordering::SeqCst),
-            "the watch of a task that went is let go"
-        );
+        eventually("the watch of a task that went is let go", || {
+            tasks.dropped.load(Ordering::SeqCst)
+        })
+        .await;
         let opened = tasks.opened.lock().expect("the log").len();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(
@@ -515,7 +529,10 @@ mod tests {
             max_concurrency: 2,
             ..task()
         });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        eventually("the task signed to two sessions is watched", || {
+            !tasks.opened.lock().expect("the log").is_empty()
+        })
+        .await;
         assert_eq!(tasks.opened.lock().expect("the log").len(), 1);
         let _ = stop.send(true);
         watching.await.expect("the watching ends");

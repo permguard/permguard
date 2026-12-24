@@ -2222,16 +2222,46 @@ fn a_followed_decision_tail_waits_out_a_surface_that_cannot_serve_now() {
     };
     for ledger in ["not-ready", "gateway-502", "gateway-503", "gateway-429"] {
         let mut child = tail(ledger);
-        std::thread::sleep(std::time::Duration::from_millis(2500));
+        // What it says, line by line, as it says it: the test waits for the tail to have read
+        // again after its wait, and to say it will once more, not for a time that usually covers it.
+        let stderr = child.stderr.take().expect("its errors are piped");
+        let (lines, said) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(stderr)) {
+                let Ok(line) = line else { break };
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut heard = Vec::new();
+        while heard
+            .iter()
+            .filter(|line: &&String| line.contains("read again"))
+            .count()
+            < 2
+        {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match said.recv_timeout(left) {
+                Ok(line) => heard.push(line),
+                Err(_) => break,
+            }
+        }
         let ended = child.try_wait().expect("the tail is polled");
         let _ = child.kill();
-        let output = child.wait_with_output().expect("the tail is reaped");
-        let said = String::from_utf8_lossy(&output.stderr);
+        child.wait().expect("the tail is reaped");
+        reader.join().expect("its errors are read to the end");
+        heard.extend(said.try_iter());
+        let heard = heard.join("\n");
         assert!(
             ended.is_none(),
-            "{ledger}: the tail ended ({ended:?}): {said}"
+            "{ledger}: the tail ended ({ended:?}): {heard}"
         );
-        assert!(said.contains("read again"), "{ledger}: {said}");
+        assert!(
+            heard.matches("read again").count() >= 2,
+            "{ledger}: the tail read again after its wait: {heard}"
+        );
     }
     let output = tail("refused").wait_with_output().expect("the tail ends");
     assert_eq!(output.status.code(), Some(64), "{output:?}");

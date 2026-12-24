@@ -380,9 +380,12 @@ pub struct Guarded<I> {
     /// it is a peer that stopped reading, and the connection ends instead of waiting for a TCP
     /// window that is never going to open.
     stalled: Option<Pin<Box<Sleep>>>,
+    // Dropped in this order: the pool's slot and the address's share are given back before the
+    // count of held connections comes down, so the count reads a connection as released only once
+    // everything it held is.
     _permit: OwnedSemaphorePermit,
-    _released: Released,
     _peer: Option<PeerReleased>,
+    _released: Released,
 }
 
 impl<I> Guarded<I> {
