@@ -362,7 +362,7 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
 /// The JWT a `credential.jwt.file` holds, read as a secret key file is (D-334): the reader's own
 /// file, named, which nobody else reads, or root's that its group may only read; what is read must
 /// be a compact JWS, else refused saying why.
-fn read_jwt_file(path: &Path) -> Result<Zeroizing<String>, Failure> {
+pub(crate) fn read_jwt_file(path: &Path) -> Result<Zeroizing<String>, Failure> {
     let held = read_checked(path, "the JWT file", secret_file_refusal)?;
     let text = Zeroizing::new(
         String::from_utf8(held.expose().to_vec())

@@ -1,8 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The operator's bearer token, read from its file the one way the CLI reads it, so a program that
-//! embeds the CLI refuses the same files the command does.
+//! The operator's bearer token and the JWT of a `credential.jwt.file`, each read from its file the
+//! one way the CLI reads it, so a program that embeds the CLI refuses the same files the command
+//! does.
 
 use std::path::Path;
 
@@ -141,6 +142,14 @@ pub fn write(path: &Path, token: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&aside);
         format!("writing {}: {error}", path.display())
     })
+}
+
+/// Reads the JWT of a `credential.jwt.file` from `path` exactly as the CLI's `--credential-jwt-file`
+/// does: the reader's own file that nobody else reads, or root's that its group may only read, a
+/// symbolic link refused, and what it holds one compact JWS; the refusal says why, never what the
+/// file holds.
+pub fn read_jwt(path: &Path) -> Result<zeroize::Zeroizing<String>, String> {
+    crate::client_token::read_jwt_file(path).map_err(|failure| failure.message)
 }
 
 #[cfg(all(test, unix))]

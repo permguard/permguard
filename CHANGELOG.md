@@ -64,6 +64,7 @@ Nothing yet.
 - `task check:vocabulary` (`make check-vocabulary`), in `task check` and in CI: no tracked file names a name this file lists as replaced, outside it, but where `crates/permguard-conformance/vocabulary.json` allows a word that keeps another meaning, each with its reason.
 - The operation `frontier.read`, of class read on a Plane's tree: it reads where each run of a stream stands, `GET /host/v1/streams/{plane}/{stream_type}/frontier` and `EvidenceService/GetStreamFrontier`, and no record, signer, subscription, gap or anchor, which `streams.read` alone reads.
   The drain controller's assignments, the Helm chart's included, name `frontier.read` toward its group's Control Plane in place of `streams.read`.
+- `permguard_cli::token::read_jwt`: a program that embeds the CLI reads a `credential.jwt.file` the one way `--credential-jwt-file` reads it, and refuses the same files.
 
 ### Changed
 
