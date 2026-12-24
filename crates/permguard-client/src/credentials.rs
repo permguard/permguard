@@ -47,7 +47,7 @@ impl Listener {
 
 /// A credential as read now: the certificate, the key it was issued for, and what a token is
 /// bound to. Never printed: `Debug` names the identifier and the thumbprints.
-pub struct Attested {
+pub struct Certificate {
     /// The identifier its one URI SAN names: the `client_id` at the token endpoint.
     pub identifier: String,
     /// The certificate and the chain after it, as the files hold them.
@@ -71,9 +71,9 @@ enum Key {
     Held(Arc<permguard_host::credential::HeldKey>),
 }
 
-impl std::fmt::Debug for Attested {
+impl std::fmt::Debug for Certificate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Attested")
+        f.debug_struct("Certificate")
             .field("identifier", &self.identifier)
             .field("x5t", &self.x5t)
             .field("jkt", &self.proof_key.jkt())
@@ -82,7 +82,7 @@ impl std::fmt::Debug for Attested {
     }
 }
 
-impl Attested {
+impl Certificate {
     /// Reads the credential at `certificate` and `key`: the certificate's one URI SAN, its end of
     /// validity, its thumbprint, and the key, refused unless it is the certificate's.
     pub fn read(certificate: &Path, key: &Path) -> Result<Self, String> {
@@ -230,12 +230,12 @@ pub fn held_signing_key(
 }
 
 /// A credential kept in files, its key a file or held by the Host's custody, or read from the
-/// SPIFFE Workload API: read again whenever a connection needs it, a new [`Attested`] only when
+/// SPIFFE Workload API: read again whenever a connection needs it, a new [`Certificate`] only when
 /// what it reads changed.
 #[derive(Debug)]
 pub struct CredentialFiles {
     source: Source,
-    held: std::sync::Mutex<Option<Arc<Attested>>>,
+    held: std::sync::Mutex<Option<Arc<Certificate>>>,
 }
 
 /// Where a credential is read from.
@@ -363,7 +363,7 @@ impl CredentialFiles {
     /// The credential as its source holds it now: the one held while it is unchanged, else the
     /// new one, so a certificate replaced on disk, or an SVID the Workload API rotated, is what
     /// the next connection shows.
-    pub fn current(&self) -> Result<Arc<Attested>, String> {
+    pub fn current(&self) -> Result<Arc<Certificate>, String> {
         // The chain, the key's PEM when it is read (none for a key the custody holds), the digest
         // that tells a change, and what the source is named in an error.
         let (chain_pem, key_pem, digest, named) = match &self.source {
@@ -407,7 +407,7 @@ impl CredentialFiles {
             return Ok(Arc::clone(kept));
         }
         let read = match (&self.source, key_pem) {
-            (_, Some(key_pem)) => Attested::of(chain_pem, key_pem),
+            (_, Some(key_pem)) => Certificate::of(chain_pem, key_pem),
             (
                 Source::Held {
                     certificate, key, ..
@@ -415,7 +415,7 @@ impl CredentialFiles {
                 None,
             ) => {
                 held_matches(certificate, key)?;
-                Attested::held(chain_pem, Arc::clone(key))
+                Certificate::held(chain_pem, Arc::clone(key))
             }
             (_, None) => unreachable!("only a key the custody holds is not read"),
         }
@@ -499,11 +499,15 @@ pub fn at_address(failure: Failure, address: &str) -> Failure {
 /// request on it.
 pub trait Authorizer: Send + Sync + std::fmt::Debug {
     /// The credential the next connection shows, read now; none for a client without one.
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure>;
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure>;
 
     /// Obtains, before the request is sent and outside any runtime, what a request on a connection
-    /// to `listener` showing `attested` needs: a token served from a cache costs nothing.
-    fn prepare(&self, listener: Listener, attested: Option<&Arc<Attested>>) -> Result<(), Failure>;
+    /// to `listener` showing `certificate` needs: a token served from a cache costs nothing.
+    fn prepare(
+        &self,
+        listener: Listener,
+        certificate: Option<&Arc<Certificate>>,
+    ) -> Result<(), Failure>;
 
     /// The headers of one request of `method` to `url` (without query) on such a connection, with
     /// the `nonce` the connection was given, once it was given one: `Authorization`, and toward a
@@ -511,7 +515,7 @@ pub trait Authorizer: Send + Sync + std::fmt::Debug {
     fn headers(
         &self,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
         method: &str,
         url: &str,
         nonce: Option<&str>,
@@ -524,15 +528,15 @@ pub trait Authorizer: Send + Sync + std::fmt::Debug {
 
 /// A credential past its `notAfter`: no new token is asked with it and no connection shows it,
 /// and renewing it is its holder's to do, a usage error on every transport.
-pub(crate) fn expired(attested: &Attested) -> Failure {
+pub(crate) fn expired(certificate: &Certificate) -> Failure {
     Failure {
         class: "validation".to_owned(),
         reason: permguard_core::codes::client::USAGE.to_owned(),
         detail: format!(
             "the credential of {} expired at {}: no new token is asked with it; renew the \
              certificate",
-            attested.identifier,
-            permguard_core::time::to_rfc3339(i64::try_from(attested.not_after).unwrap_or(0))
+            certificate.identifier,
+            permguard_core::time::to_rfc3339(i64::try_from(certificate.not_after).unwrap_or(0))
         ),
         usage: true,
     }
@@ -548,24 +552,24 @@ pub(crate) struct ShowingOnly(pub(crate) Arc<dyn Authorizer>);
 
 impl Authorizer for ShowingOnly {
     /// A credential past its `notAfter` is refused as the token source refuses it.
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
-        let attested = self.0.attested()?;
-        match &attested {
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
+        let certificate = self.0.certificate()?;
+        match &certificate {
             Some(shown) if shown.not_after <= permguard_core::time::unix_now() => {
                 Err(expired(shown))
             }
-            _ => Ok(attested),
+            _ => Ok(certificate),
         }
     }
 
-    fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+    fn prepare(&self, _: Listener, _: Option<&Arc<Certificate>>) -> Result<(), Failure> {
         Ok(())
     }
 
     fn headers(
         &self,
         _: Listener,
-        _: Option<&Arc<Attested>>,
+        _: Option<&Arc<Certificate>>,
         _: &str,
         _: &str,
         _: Option<&str>,
@@ -602,14 +606,16 @@ impl ResolvesClientCert for Showing {
     }
 }
 
-/// A connection's TLS configuration: `base`, showing `attested`, or no certificate without one,
+/// A connection's TLS configuration: `base`, showing `certificate`, or no certificate without one,
 /// and telling whether its server asked for one.
 pub(crate) fn showing(
     base: &Arc<rustls::ClientConfig>,
-    attested: Option<&Arc<Attested>>,
+    certificate: Option<&Arc<Certificate>>,
 ) -> Result<(Arc<rustls::ClientConfig>, Arc<Showing>), String> {
     let showing = Arc::new(Showing {
-        certified: attested.map(|attested| attested.certified()).transpose()?,
+        certified: certificate
+            .map(|certificate| certificate.certified())
+            .transpose()?,
         asked: AtomicBool::new(false),
     });
     let mut config = (**base).clone();

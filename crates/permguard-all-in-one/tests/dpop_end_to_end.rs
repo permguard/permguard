@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex};
 
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::authority::{Attach, NewIdentity, TokenAsk};
-use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Listener};
+use permguard_client::credentials::{Authorizer, Certificate, CredentialFiles, Listener};
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
@@ -426,18 +426,22 @@ impl Recorded {
 }
 
 impl Authorizer for Recorded {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
-        self.inner.attested()
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
+        self.inner.certificate()
     }
 
-    fn prepare(&self, listener: Listener, attested: Option<&Arc<Attested>>) -> Result<(), Failure> {
-        self.inner.prepare(listener, attested)
+    fn prepare(
+        &self,
+        listener: Listener,
+        certificate: Option<&Arc<Certificate>>,
+    ) -> Result<(), Failure> {
+        self.inner.prepare(listener, certificate)
     }
 
     fn headers(
         &self,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
         method: &str,
         url: &str,
         nonce: Option<&str>,
@@ -446,7 +450,8 @@ impl Authorizer for Recorded {
             .lock()
             .expect("the record")
             .push(nonce.map(str::to_owned));
-        self.inner.headers(listener, attested, method, url, nonce)
+        self.inner
+            .headers(listener, certificate, method, url, nonce)
     }
 
     fn refused(&self) {
@@ -459,18 +464,18 @@ impl Authorizer for Recorded {
 struct Fixed(Vec<(&'static str, String)>);
 
 impl Authorizer for Fixed {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
         Ok(None)
     }
 
-    fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+    fn prepare(&self, _: Listener, _: Option<&Arc<Certificate>>) -> Result<(), Failure> {
         Ok(())
     }
 
     fn headers(
         &self,
         _: Listener,
-        _: Option<&Arc<Attested>>,
+        _: Option<&Arc<Certificate>>,
         _: &str,
         _: &str,
         _: Option<&str>,
@@ -522,7 +527,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         );
         let jkt = |source: &TokenSource| {
             source
-                .attested()
+                .certificate()
                 .expect("read")
                 .expect("a credential")
                 .proof_key
@@ -627,7 +632,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
             ),
         };
         let proof = source
-            .attested()
+            .certificate()
             .expect("read")
             .expect("a credential")
             .proof_key

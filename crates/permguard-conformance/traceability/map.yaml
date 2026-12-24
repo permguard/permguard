@@ -6387,17 +6387,21 @@ gate:
     retired_by: "SEC-060"
   "SEC-053":
     tests:
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_any_other
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_private_ca_only_cluster_proves_its_hosts_by_certificates_and_refuses_any_other
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_spiffe_only_cluster_proves_its_hosts_by_svids_and_refuses_any_other
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_its_crls
       - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_053_token_refuses_a_credential_its_identity_does_not_admit
-    gaps:
-      - "the clusters by infrastructure source, SPIFFE only, a private CA only, an external PKI with an intermediate and a CRL by `url`, and SPIFFE beside a CA, each refusing a Host proved by another source at `/token` (WP-09, part A): their tests are named here when part A is merged"
   "SEC-054":
     tests:
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_any_other
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_private_ca_only_cluster_proves_its_hosts_by_certificates_and_refuses_any_other
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_spiffe_only_cluster_proves_its_hosts_by_svids_and_refuses_any_other
+      - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_its_crls
       - crates/permguard-authority-plane/src/identities/check.rs::sec_054_the_infrastructure_s_identities_admit_only_the_platform_s_sources
       - crates/permguard-host/src/platform/tests.rs::sec_054_a_credential_of_a_kind_no_infrastructure_source_has_is_refused_naming_its_setting
       - crates/permguard-host/src/platform/tests.rs::sec_054_the_first_document_without_a_source_of_a_held_credential_stops_the_host
       - crates/permguard-runtime/src/composition.rs::sec_054_the_start_checks_each_spaces_credential_by_its_kind_outside_the_trust_root
-    gaps:
-      - "the clusters by infrastructure source, SPIFFE only, a private CA only, an external PKI with an intermediate and a CRL by `url`, and SPIFFE beside a CA, each refusing a Host proved by another source (WP-09, part A): their tests are named here when part A is merged"
   "SEC-055":
     tests:
       - crates/permguard-authority-plane-server/tests/binary.rs::sec_055_a_volume_of_another_release_is_refused_at_start

@@ -544,7 +544,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
             };
             let jkt = |source: &TokenSource| {
                 source
-                    .attested()
+                    .certificate()
                     .expect("read")
                     .expect("a credential")
                     .proof_key

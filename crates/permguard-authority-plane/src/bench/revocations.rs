@@ -957,8 +957,8 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     };
     use permguard_objects::crypto::suite::Suite;
 
-    struct Attests(permguard_host::first_contact::Attesting, String);
-    impl Countersigner for Attests {
+    struct Countersigning(permguard_host::first_contact::SigningCredential, String);
+    impl Countersigner for Countersigning {
         fn countersign(
             &self,
             envelope: &mut permguard_objects::cose::Sign,
@@ -1011,8 +1011,11 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     std::fs::write(root.join("dp.pem"), pem("CERTIFICATE", certificate)).expect("written");
     std::fs::write(root.join("dp.key"), key.serialize_pem()).expect("written");
     let thumbprint = x509::key_of(certificate).expect("a thumbprint");
-    let attesting = Attests(
-        permguard_host::first_contact::Attesting::at(root.join("dp.pem"), root.join("dp.key")),
+    let credential = Countersigning(
+        permguard_host::first_contact::SigningCredential::at(
+            root.join("dp.pem"),
+            root.join("dp.key"),
+        ),
         thumbprint.clone(),
     );
     let (registered_key, signer) = ring.prepare().expect("prepared");
@@ -1033,7 +1036,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
         earlier: Vec::new(),
     };
     let registration =
-        Registration::sign(body, &identity, &attesting, &[signer.as_ref()]).expect("signed");
+        Registration::sign(body, &identity, &credential, &[signer.as_ref()]).expect("signed");
     let enrollment = Enrollment::sign(&identity, &challenge, now()).expect("enrolled");
     Registered {
         host: format!(

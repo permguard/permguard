@@ -17,7 +17,7 @@ use permguard_core::authz::{
 use permguard_core::identifier::Identifier;
 use permguard_core::tls::ServerTrust;
 
-use crate::first_contact::Attesting;
+use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
 use crate::membership::registration::control::{ControlRegistrations, ENROLL};
 use crate::membership::registration::host::RegisteringKey;
@@ -26,7 +26,7 @@ use crate::membership::registration::record::{
     Body, Countersigner, Enrollment, Generation, LIFETIME, Registration,
 };
 use crate::membership::registration::registrar::Registered;
-use crate::membership::registration::testing::Attests;
+use crate::membership::registration::testing::Countersigning;
 use crate::spaces::{PlaneId, Space};
 
 /// The Authority Plane every test token names as its issuer.
@@ -184,14 +184,14 @@ pub fn enroll(registrations: &ControlRegistrations, identity: &Identity, now: u6
 }
 
 /// Registers `space` of `identity`'s Host at `registrations`, with the space's token, on a
-/// connection proving `key`, the key `attesting` signs with: `keys` bound to its boot under
+/// connection proving `key`, the key `credential` signs with: `keys` bound to its boot under
 /// `generation`, continuing `previous`. The Host enrolls first.
 #[allow(clippy::too_many_arguments)]
 pub fn register(
     registrations: &ControlRegistrations,
     identity: &Identity,
     space: &Space,
-    attesting: &Attesting,
+    credential: &SigningCredential,
     key: &CredentialKey,
     keys: &[&dyn RegisteringKey],
     generation: Generation,
@@ -227,7 +227,7 @@ pub fn register(
     let registration = Registration::sign(
         body,
         identity,
-        &Attests(attesting, key.thumbprint().to_owned()),
+        &Countersigning(credential, key.thumbprint().to_owned()),
         &signers,
     )
     .expect("signed");

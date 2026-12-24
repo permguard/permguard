@@ -136,13 +136,13 @@ fn svid(ca: &Ca, id: &str) -> X509Svid {
 fn the_svid_named_is_the_credential() {
     let ca = Ca::new("acme", None);
     let (socket, headers) = serve(vec![svid(&ca, OTHER), svid(&ca, CHECKOUT)]);
-    let attested = CredentialFiles::svid(&socket, Some(CHECKOUT))
+    let certificate = CredentialFiles::svid(&socket, Some(CHECKOUT))
         .expect("a Workload API")
         .current()
         .expect("the SVID");
-    assert_eq!(attested.identifier, CHECKOUT);
-    assert_eq!(attested.chain().len(), 2, "the SVID and its chain");
-    assert!(attested.not_after > permguard_core::time::unix_now());
+    assert_eq!(certificate.identifier, CHECKOUT);
+    assert_eq!(certificate.chain().len(), 2, "the SVID and its chain");
+    assert!(certificate.not_after > permguard_core::time::unix_now());
     assert_eq!(
         headers.lock().unwrap().as_slice(),
         [Some("true".to_owned())]
@@ -176,11 +176,11 @@ fn the_svid_is_read_from_a_task_of_an_asynchronous_runtime() {
 fn several_svids_need_the_id_and_an_unknown_one_is_refused() {
     let ca = Ca::new("acme", None);
     let (one, _) = serve(vec![svid(&ca, CHECKOUT)]);
-    let attested = CredentialFiles::svid(&one, None)
+    let certificate = CredentialFiles::svid(&one, None)
         .expect("a Workload API")
         .current()
         .expect("the only SVID");
-    assert_eq!(attested.identifier, CHECKOUT);
+    assert_eq!(certificate.identifier, CHECKOUT);
 
     let (several, _) = serve(vec![svid(&ca, OTHER), svid(&ca, CHECKOUT)]);
     let refused = CredentialFiles::svid(&several, None)

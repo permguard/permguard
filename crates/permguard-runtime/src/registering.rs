@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::identifier::Identifier;
-use permguard_host::first_contact::Attesting;
+use permguard_host::first_contact::SigningCredential;
 use permguard_host::identity::Identity;
 use permguard_host::jobs::Jobs;
 use permguard_host::keys::ring::Ring;
@@ -69,25 +69,25 @@ pub const CLONE_WINDOW: permguard_core::metrics::Metric = permguard_core::metric
 pub struct Registers {
     pub registrant: Registrant,
     pub identifier: Identifier,
-    pub attesting: Attesting,
+    pub credential: SigningCredential,
     pub keys: Vec<RingKey>,
 }
 
 impl Registers {
-    /// The space of `kind` attested as `identifier`, registering `rings`, signing with `attesting`,
+    /// The space of `kind` attested as `identifier`, registering `rings`, signing with `credential`,
     /// its files or its X.509-SVID: `None` when it registers nowhere ([`key_sets`]), or when a key
     /// set it registers is not held or its credential cannot be read, said in the log.
     pub fn of(
         registrant: Registrant,
         identifier: Identifier,
-        attesting: Option<Attesting>,
+        credential: Option<SigningCredential>,
         rings: &dyn Fn(
             Option<permguard_host::spaces::PlaneId>,
             permguard_host::composition::RingId,
         ) -> Option<Arc<Ring>>,
     ) -> Option<Self> {
         let sets = key_sets(identifier.kind())?;
-        let Some(attesting) = attesting else {
+        let Some(credential) = credential else {
             tracing::warn!(
                 event.name = "host.registration_unattested",
                 component = "host",
@@ -119,7 +119,7 @@ impl Registers {
         Some(Self {
             registrant,
             identifier,
-            attesting,
+            credential,
             keys,
         })
     }
@@ -355,7 +355,7 @@ fn register(
         .map(|space| Space {
             registrant: space.registrant,
             identifier: space.identifier.clone(),
-            credential: &space.attesting,
+            credential: &space.credential,
             keys: space
                 .keys
                 .iter()

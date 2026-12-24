@@ -184,7 +184,7 @@ pub struct Registry {
     /// registration that named it: what a key report carries once its Host is revoked, a key a
     /// renewed certificate replaced included.
     #[serde(default)]
-    pub credentials: BTreeMap<String, Attested>,
+    pub credentials: BTreeMap<String, ProvedCredential>,
     /// The credential keys the Authority Plane revoked, by their thumbprint, with when this
     /// coordinator learnt it: a registration that names one is revoked, and none is accepted
     /// under it again (`req1-iam-community.md` Revocation, Key of a replica revoked).
@@ -235,7 +235,7 @@ pub struct Asked {
 /// A credential key a registration proved, and that registration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Attested {
+pub struct ProvedCredential {
     pub host_id: String,
     pub registration: String,
     pub credential: serde_json::Value,
@@ -376,7 +376,7 @@ impl Change {
                 }
                 registry.credentials.insert(
                     registration.body().credential.clone(),
-                    Attested {
+                    ProvedCredential {
                         host_id: held.host_id.clone(),
                         registration: held.registration.clone(),
                         credential: held.credential.clone(),

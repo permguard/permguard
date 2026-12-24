@@ -27,7 +27,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Listener};
+use permguard_client::credentials::{Authorizer, Certificate, CredentialFiles, Listener};
 use permguard_client::dpop::ProofKey;
 use permguard_client::failure::Failure as ClientFailure;
 use permguard_client::tls::{Credential, TlsOptions};
@@ -350,14 +350,14 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
             };
             // The certificate and its key are read before anything is asked of the Platform
             // Plane or the Authority Plane: a key that does not read is the operator's to fix.
-            let attested = files.current().map_err(Failure::usage)?;
-            if attested.not_after <= permguard_core::time::unix_now() {
+            let certificate = files.current().map_err(Failure::usage)?;
+            if certificate.not_after <= permguard_core::time::unix_now() {
                 return Err(Failure::usage(format!(
                     "the credential of {} expired at {}: no new token is asked with it; renew \
                      the certificate",
-                    attested.identifier,
+                    certificate.identifier,
                     permguard_core::time::to_rfc3339(
-                        i64::try_from(attested.not_after).unwrap_or(0)
+                        i64::try_from(certificate.not_after).unwrap_or(0)
                     )
                 )));
             }
@@ -515,11 +515,11 @@ impl Client {
         resource: Option<&str>,
         listener: Listener,
     ) -> Result<(Issued, Option<PathBuf>), Failure> {
-        let attested = self
+        let certificate = self
             .source
-            .attested()
+            .certificate()
             .map_err(|failure| Failure::from_client(&failure))?;
-        self.ensure(resource, listener, attested.as_ref())
+        self.ensure(resource, listener, certificate.as_ref())
             .map_err(|failure| Failure::from_client(&failure))
     }
 
@@ -544,15 +544,15 @@ impl Client {
 
     /// The kept token toward the Authority Plane, while it has not expired, and where it is kept.
     pub fn kept(&self) -> Result<Option<(Issued, PathBuf)>, Failure> {
-        let attested = self
+        let certificate = self
             .source
-            .attested()
+            .certificate()
             .map_err(|failure| Failure::from_client(&failure))?;
         let profile = self
             .source
             .profile(self.listener())
             .map_err(|failure| Failure::from_client(&failure))?;
-        let Some(path) = self.cache(None, profile, attested.as_ref()) else {
+        let Some(path) = self.cache(None, profile, certificate.as_ref()) else {
             return Ok(None);
         };
         Ok(read_kept(&path, Some(0)).map(|issued| (issued, path)))
@@ -560,31 +560,31 @@ impl Client {
 
     /// Where the token toward the Authority Plane is kept for a listener of [`Self::listener`].
     pub fn cache_toward_authority(&self) -> Result<Option<PathBuf>, Failure> {
-        let attested = self
+        let certificate = self
             .source
-            .attested()
+            .certificate()
             .map_err(|failure| Failure::from_client(&failure))?;
         let profile = self
             .source
             .profile(self.listener())
             .map_err(|failure| Failure::from_client(&failure))?;
-        Ok(self.cache(None, profile, attested.as_ref()))
+        Ok(self.cache(None, profile, certificate.as_ref()))
     }
 
-    /// The token toward `resource` for `listener` and `attested`: the one held or kept while it
+    /// The token toward `resource` for `listener` and `certificate`: the one held or kept while it
     /// serves, else obtained now and kept.
     fn ensure(
         &self,
         resource: Option<&str>,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
     ) -> Result<(Issued, Option<PathBuf>), ClientFailure> {
         let profile = self.source.profile(listener)?;
-        let path = self.cache(resource, profile, attested);
+        let path = self.cache(resource, profile, certificate);
         if let Some(held) = path.as_deref().and_then(read_cached) {
             self.source.hold(resource, held)?;
         }
-        let issued = self.source.token(resource, listener, attested)?;
+        let issued = self.source.token(resource, listener, certificate)?;
         if let Some(path) = &path {
             write_cached(path, &issued);
             SENT.lock()
@@ -594,15 +594,15 @@ impl Client {
         Ok((issued, path))
     }
 
-    /// The file the token toward `resource` of `profile`, bound to `attested`, is kept in.
+    /// The file the token toward `resource` of `profile`, bound to `certificate`, is kept in.
     fn cache(
         &self,
         resource: Option<&str>,
         profile: Profile,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
     ) -> Option<PathBuf> {
         let folder = self.folder.as_ref()?;
-        let (subject, confirmation) = match (attested, profile) {
+        let (subject, confirmation) = match (certificate, profile) {
             (None, Profile::Dpop) if self.jwt.is_some() => (
                 self.jwt
                     .as_deref()
@@ -610,11 +610,11 @@ impl Client {
                     .unwrap_or_default(),
                 self.source.bound_jkt().unwrap_or_default().to_owned(),
             ),
-            (Some(attested), Profile::Dpop) => (
-                attested.identifier.clone(),
-                attested.proof_key.jkt().to_owned(),
+            (Some(certificate), Profile::Dpop) => (
+                certificate.identifier.clone(),
+                certificate.proof_key.jkt().to_owned(),
             ),
-            (Some(attested), _) => (attested.identifier.clone(), attested.x5t.clone()),
+            (Some(certificate), _) => (certificate.identifier.clone(), certificate.x5t.clone()),
             (None, _) => return None,
         };
         Some(folder.join(format!(
@@ -652,20 +652,20 @@ impl Kept {
 }
 
 impl Authorizer for Kept {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, ClientFailure> {
-        self.toward.attested()
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, ClientFailure> {
+        self.toward.certificate()
     }
 
     fn prepare(
         &self,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
     ) -> Result<(), ClientFailure> {
         self.client
             .ensure(
                 self.resource.as_deref(),
                 self.profile_of(listener),
-                attested,
+                certificate,
             )
             .map(drop)
     }
@@ -673,15 +673,16 @@ impl Authorizer for Kept {
     fn headers(
         &self,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
         method: &str,
         url: &str,
         nonce: Option<&str>,
     ) -> Result<Vec<(&'static str, String)>, ClientFailure> {
         let listener = self.profile_of(listener);
         self.client
-            .ensure(self.resource.as_deref(), listener, attested)?;
-        self.toward.headers(listener, attested, method, url, nonce)
+            .ensure(self.resource.as_deref(), listener, certificate)?;
+        self.toward
+            .headers(listener, certificate, method, url, nonce)
     }
 
     fn refused(&self) {

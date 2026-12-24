@@ -23,7 +23,7 @@ use super::host::RegisteringKey;
 use super::keys::CredentialKey;
 use super::record::{Body, Countersigner, Enrollment, Generation, LIFETIME, Registration};
 use super::registrar::{Caller, Registrar, Sessions};
-use crate::first_contact::Attesting;
+use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
 use crate::keys::FileKeyProvider;
 use crate::keys::ring::testing::DATA_ATTEST;
@@ -155,14 +155,14 @@ impl TestHost {
     }
 
     /// A credential of `uri`, its files on the volume, and the key its certificate holds.
-    pub fn attest(&self, name: &str, uri: &str) -> (Attesting, CredentialKey) {
+    pub fn attest(&self, name: &str, uri: &str) -> (SigningCredential, CredentialKey) {
         let (der, key) = self.ca.attest(uri);
         let certificate = self.root.join(format!("{name}.pem"));
         let private = self.root.join(format!("{name}.key"));
         std::fs::write(&certificate, pem(&der)).expect("written");
         std::fs::write(&private, key.serialize_pem()).expect("written");
         (
-            Attesting::at(certificate, private),
+            SigningCredential::at(certificate, private),
             CredentialKey::of_certificate(&der).expect("its key"),
         )
     }
@@ -203,7 +203,7 @@ impl Sessions for Live {
 pub struct TestSpace {
     pub identifier: Identifier,
     pub plane_id: PlaneId,
-    pub attesting: Attesting,
+    pub credential: SigningCredential,
     pub key: CredentialKey,
 }
 
@@ -240,9 +240,9 @@ pub fn body<'k>(
     )
 }
 
-pub struct Attests<'a>(pub &'a Attesting, pub String);
+pub struct Countersigning<'a>(pub &'a SigningCredential, pub String);
 
-impl Countersigner for Attests<'_> {
+impl Countersigner for Countersigning<'_> {
     fn countersign(
         &self,
         envelope: &mut permguard_objects::cose::Sign,
@@ -262,7 +262,7 @@ pub fn signed(
     Registration::sign(
         body,
         &host.identity,
-        &Attests(&space.attesting, space.key.thumbprint().to_owned()),
+        &Countersigning(&space.credential, space.key.thumbprint().to_owned()),
         &signers,
     )
     .expect("signed")
@@ -308,11 +308,11 @@ pub fn register(
 }
 
 pub fn data_space(host: &TestHost) -> TestSpace {
-    let (attesting, key) = host.attest("data-plane", DATA_PLANE);
+    let (credential, key) = host.attest("data-plane", DATA_PLANE);
     TestSpace {
         identifier: identifier(DATA_PLANE),
         plane_id: PlaneId::from_bytes([2; 16]),
-        attesting,
+        credential,
         key,
     }
 }

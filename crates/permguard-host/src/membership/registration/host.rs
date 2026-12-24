@@ -46,7 +46,7 @@ use crate::composition::{
 use super::record::{
     Body, Countersigner, Enrollment, Generation, LIFETIME, RegisteredKey, Registration,
 };
-use crate::first_contact::Attesting;
+use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
 use crate::identity::record::uuid_text;
 use crate::keys::ring::Ring;
@@ -260,13 +260,13 @@ impl Countersigner for RingSigner<'_> {
 
 /// The credential key, as it was when the registration named it.
 struct CredentialSigner<'a> {
-    attesting: &'a Attesting,
+    credential: &'a SigningCredential,
     thumbprint: String,
 }
 
 impl Countersigner for CredentialSigner<'_> {
     fn countersign(&self, envelope: &mut Sign, kid: &[u8]) -> Result<(), String> {
-        self.attesting.countersign(envelope, kid, &self.thumbprint)
+        self.credential.countersign(envelope, kid, &self.thumbprint)
     }
 }
 
@@ -274,7 +274,7 @@ impl Countersigner for CredentialSigner<'_> {
 pub struct Space<'a> {
     pub registrant: Registrant,
     pub identifier: Identifier,
-    pub credential: &'a Attesting,
+    pub credential: &'a SigningCredential,
     pub keys: Vec<&'a dyn RegisteringKey>,
     /// The Host's own space at an Audit Plane only: the earlier `host.operations` epochs whose
     /// seals or records that Audit Plane receives past its predecessor's last checkpoint, carried
@@ -452,7 +452,7 @@ impl<'a> Registering<'a> {
             earlier: space.earlier.clone(),
         };
         let credential = CredentialSigner {
-            attesting: space.credential,
+            credential: space.credential,
             thumbprint,
         };
         let signers: Vec<&dyn Countersigner> =

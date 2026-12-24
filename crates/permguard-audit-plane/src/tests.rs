@@ -447,18 +447,18 @@ fn world_of(
         .recovering_for(options.recovery),
     );
     let host_identifier = host.host_identifier();
-    let (attesting, key) = host.attest("host", &host_identifier.to_string());
+    let (credential, key) = host.attest("host", &host_identifier.to_string());
     let own_space = TestSpace {
         identifier: host_identifier,
         plane_id: permguard_host::spaces::PlaneId::HOST,
-        attesting,
+        credential,
         key,
     };
-    let (attesting, key) = host.attest("billing", &space_subject());
+    let (credential, key) = host.attest("billing", &space_subject());
     let billing = TestSpace {
         identifier: billing_identifier,
         plane_id: permguard_host::spaces::PlaneId::from_bytes(space),
-        attesting,
+        credential,
         key,
     };
     let w = World {
@@ -1757,19 +1757,19 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         "plane/audit/*",
         expires,
     );
-    let (attesting, key) = host.attest("host", &host_identifier.to_string());
+    let (credential, key) = host.attest("host", &host_identifier.to_string());
     let host_space = TestSpace {
         identifier: host_identifier.clone(),
         plane_id: PlaneId::HOST,
-        attesting,
+        credential,
         key,
     };
     let data_uri = "permguard://localhost/global/local/data-plane/billing-dp-01";
-    let (attesting, key) = host.attest("data-plane", data_uri);
+    let (credential, key) = host.attest("data-plane", data_uri);
     let data = TestSpace {
         identifier: Identifier::parse(data_uri).unwrap(),
         plane_id: PlaneId::from_bytes([2; 16]),
-        attesting,
+        credential,
         key,
     };
     let data_actor = actor(
@@ -1939,19 +1939,19 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         "plane/audit/*",
         expires,
     );
-    let (attesting, key) = host.attest("host", &host_identifier.to_string());
+    let (credential, key) = host.attest("host", &host_identifier.to_string());
     let host_space = TestSpace {
         identifier: host_identifier.clone(),
         plane_id: PlaneId::HOST,
-        attesting,
+        credential,
         key,
     };
     let inventory_uri = "permguard://localhost/global/local/inventory-plane";
-    let (attesting, key) = host.attest("inventory-plane", inventory_uri);
+    let (credential, key) = host.attest("inventory-plane", inventory_uri);
     let inventory = TestSpace {
         identifier: Identifier::parse(inventory_uri).unwrap(),
         plane_id: PlaneId::from_bytes([4; 16]),
-        attesting,
+        credential,
         key,
     };
     let inventory_actor = actor(
@@ -2632,11 +2632,11 @@ fn a_replicas_key_revoked_revokes_its_registration_and_quarantines_its_batches()
         codes::common::FORBIDDEN,
         "no registration under a revoked key"
     );
-    let (attesting, key) = w.host.attest("billing-renewed", &space_subject());
+    let (credential, key) = w.host.attest("billing-renewed", &space_subject());
     let renewed = TestSpace {
         identifier: w.billing.identifier.clone(),
         plane_id: w.billing.plane_id,
-        attesting,
+        credential,
         key,
     };
     let next = w.registration(&renewed, &[], Some(held), 1);
@@ -3959,8 +3959,8 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
     let refused = permguard_host::membership::registration::record::Registration::sign(
         made,
         &w.host.identity,
-        &permguard_host::membership::registration::testing::Attests(
-            &w.own.attesting,
+        &permguard_host::membership::registration::testing::Countersigning(
+            &w.own.credential,
             w.own.key.thumbprint().to_owned(),
         ),
         &signers,
@@ -3982,8 +3982,8 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
     let refused = permguard_host::membership::registration::record::Registration::sign(
         made,
         &w.host.identity,
-        &permguard_host::membership::registration::testing::Attests(
-            &w.billing.attesting,
+        &permguard_host::membership::registration::testing::Countersigning(
+            &w.billing.credential,
             w.billing.key.thumbprint().to_owned(),
         ),
         &signers,

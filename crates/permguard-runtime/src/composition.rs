@@ -1694,12 +1694,12 @@ impl Composition {
     /// under `autogenerate`, the one provisioning wrote when none is configured. Every space needs
     /// one at start (`req1-iam-community.md` Run a Plane with its credential): a space without a
     /// credential, or a Host whose credential names another `host_id`, stops the start.
-    fn attested(
+    fn served_spaces(
         &self,
         config: &Config,
         host_id: &str,
         svids: &SvidIdentities<'_>,
-    ) -> Result<Vec<Attested>> {
+    ) -> Result<Vec<ServedSpace>> {
         use permguard_host::credential::{HOST, attested_identifier, check_key, svid_of};
 
         // An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated) holds no
@@ -1713,7 +1713,7 @@ impl Composition {
             )?;
             let identifier = permguard_core::trust::infrastructure_host(namespace, host_id)
                 .map_err(anyhow::Error::msg)?;
-            return Ok(vec![Attested {
+            return Ok(vec![ServedSpace {
                 plane: permguard_core::server::HOST_IDENTIFIER,
                 space: HOST,
                 config: Arc::new(config.clone()),
@@ -1730,7 +1730,7 @@ impl Composition {
         )];
         spaces.extend(self.plane_configs(config));
         refuse_svid_on_trust_root(&spaces)?;
-        let mut attested = Vec::new();
+        let mut served = Vec::new();
         for (key, space, config) in spaces {
             // A space proved by an X.509-SVID takes the identifier the published Identity Sources
             // map its SPIFFE ID to (Authority Plane and SPIFFE, One SVID per space).
@@ -1797,14 +1797,14 @@ impl Composition {
                     "{report}"
                 );
             }
-            attested.push(Attested {
+            served.push(ServedSpace {
                 plane: key,
                 space,
                 config,
                 identifier,
             });
         }
-        Ok(attested)
+        Ok(served)
     }
 
     /// Refuses a Plane that needs a space on an unfederated Host: Permguard's Planes each run in a
@@ -2238,10 +2238,10 @@ impl Composition {
             now: time.now_secs(),
             read: std::sync::OnceLock::new(),
         };
-        let attested = self.attested(config, &host_identity.host_id_text(), &svids)?;
-        let host_attested = attested
+        let served = self.served_spaces(config, &host_identity.host_id_text(), &svids)?;
+        let host_served = served
             .iter()
-            .find(|attested| attested.plane == permguard_core::server::HOST_IDENTIFIER)
+            .find(|served| served.plane == permguard_core::server::HOST_IDENTIFIER)
             .context("the Host's own credential is read first")?;
         // The Host's spaces (`req1-iam-community.md` Host, Configuration and runtime state): the
         // registry, reconciled with the Planes this configuration runs, the one record every
@@ -2251,14 +2251,14 @@ impl Composition {
         let registry = match (&volume, &shared) {
             (Some(volume), _) => opened_spaces(
                 &permguard_host::spaces::VolumeSpaces::new(volume),
-                &attested,
+                &served,
                 &time,
             )?,
-            (None, Some(shared)) => opened_spaces(&*(shared.spaces)(), &attested, &time)?,
+            (None, Some(shared)) => opened_spaces(&*(shared.spaces)(), &served, &time)?,
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
         // Each Plane under its key and in its space: several of one kind, each in its own.
-        let placed = placed(&attested, &registry)?;
+        let placed = placed(&served, &registry)?;
         let spaces: Option<
             std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>,
         > = Some(
@@ -2271,7 +2271,7 @@ impl Composition {
         // and matched to its certificate now, so one the custody does not hold stops the start
         // (`req1-iam-community.md` The key is the identity).
         let space_credentials = if config.host_trust().is_federated() {
-            space_credentials(host_attested, &placed, &custodian)?
+            space_credentials(host_served, &placed, &custodian)?
         } else {
             Vec::new()
         };
@@ -2559,14 +2559,14 @@ impl Composition {
         let mut catalogs: std::collections::BTreeMap<&'static str, Arc<dyn Catalog>> =
             std::collections::BTreeMap::new();
         for placed in &placed {
-            if placed.attested.plane != "control" || placed.key == "control" {
+            if placed.served.plane != "control" || placed.key == "control" {
                 continue;
             }
             let space = &placed.space;
             let catalog = match (&shared, &volume) {
                 (Some(shared), _) => Some((shared.catalog)(space.plane_id())),
                 (None, Some(volume)) => self.catalog_for(
-                    &placed.attested.config,
+                    &placed.served.config,
                     &volume
                         .root()
                         .join(space.directory())
@@ -3240,9 +3240,9 @@ impl Composition {
         // stops the Host when it names none of a kind; the trust root is excepted, SEC-050 governs
         // it.
         let held_credentials = permguard_host::platform::held_credentials(
-            attested
+            served
                 .iter()
-                .map(|attested| (&attested.space, attested.config.as_ref())),
+                .map(|served| (&served.space, served.config.as_ref())),
         )
         .map_err(anyhow::Error::msg)?;
         let (stop_infrastructure, infrastructure_refused) = tokio::sync::watch::channel(false);
@@ -3333,10 +3333,10 @@ impl Composition {
         // must name for their listeners to admit it (One audience a Plane).
         context = context.with_identifier(
             permguard_core::server::HOST_IDENTIFIER,
-            host_attested.identifier.clone(),
+            host_served.identifier.clone(),
         );
         for placed in &placed {
-            context = context.with_identifier(placed.key, placed.attested.identifier.clone());
+            context = context.with_identifier(placed.key, placed.served.identifier.clone());
         }
         // What the Audit Plane acknowledged of the Host's trails, and how far they stand behind
         // it: the one store and the one measure the shipper and the audit watch share.
@@ -3360,7 +3360,7 @@ impl Composition {
                     == permguard_core::assurance::AssuranceProfile::Regulated,
                 placed
                     .iter()
-                    .map(|placed| placed.attested.identifier.clone())
+                    .map(|placed| placed.served.identifier.clone())
                     .collect(),
                 {
                     let nudged = Arc::clone(&ship_nudged);
@@ -3525,7 +3525,7 @@ impl Composition {
                 .find(|placed| placed.space.plane_id() == space.plane_id())
             {
                 Some(placed) if space.kind() == permguard_core::identifier::Kind::DataPlane => {
-                    permguard_core::planes::settings::followed_control(&placed.attested.config)
+                    permguard_core::planes::settings::followed_control(&placed.served.config)
                 }
                 _ => Ok(None),
             }
@@ -3741,11 +3741,14 @@ impl Composition {
                     .with_context(|| {
                         format!("no registrations composed for {}", side.space.identifier())
                     })?;
-                let attesting = space_credentials
+                let credential = space_credentials
                     .iter()
                     .find(|credential| credential.space == Some(plane_id))
                     .and_then(|credential| {
-                        permguard_host::first_contact::Attesting::of(credential, svid_keys.as_ref())
+                        permguard_host::first_contact::SigningCredential::of(
+                            credential,
+                            svid_keys.as_ref(),
+                        )
                     })
                     .with_context(|| {
                         format!(
@@ -3758,7 +3761,7 @@ impl Composition {
                     plane_id,
                     registrations,
                     service: Arc::clone(&coordinating) as Arc<dyn permguard_host::session::Service>,
-                    attesting,
+                    credential,
                 });
                 coordinating_sides.push(coordinating);
             }
@@ -4029,7 +4032,7 @@ impl Composition {
         let local: Vec<permguard_core::identifier::Identifier> = if config.is_embedded() {
             placed
                 .iter()
-                .map(|placed| placed.attested.identifier.clone())
+                .map(|placed| placed.served.identifier.clone())
                 .filter(|identifier| {
                     matches!(
                         identifier.kind(),
@@ -4098,7 +4101,7 @@ impl Composition {
                             .space
                             .map_or(Registrant::Host, Registrant::Space),
                         credential.identifier.clone(),
-                        permguard_host::first_contact::Attesting::of(
+                        permguard_host::first_contact::SigningCredential::of(
                             credential,
                             svid_keys.as_ref(),
                         ),
@@ -4150,14 +4153,14 @@ impl Composition {
                                 .iter()
                                 .map(|placed| crate::reporting::Space {
                                     plane_id: placed.space.plane_id(),
-                                    identifier: placed.attested.identifier.clone(),
+                                    identifier: placed.served.identifier.clone(),
                                     endpoint: config
                                         .planes()
                                         .iter()
-                                        .find(|plane| plane.id().as_str() == placed.attested.plane)
+                                        .find(|plane| plane.id().as_str() == placed.served.plane)
                                         .and_then(|plane| {
                                             permguard_core::planes::discovery::advertised(
-                                                &placed.attested.config,
+                                                &placed.served.config,
                                                 plane,
                                             )
                                         })
@@ -4647,10 +4650,10 @@ impl Composition {
             };
             let mut instances: Vec<permguard_core::PlaneInstance> = placed
                 .iter()
-                .filter(|placed| placed.attested.plane == plane)
+                .filter(|placed| placed.served.plane == plane)
                 .map(|placed| permguard_core::PlaneInstance {
                     key: placed.key,
-                    config: Arc::clone(&placed.attested.config),
+                    config: Arc::clone(&placed.served.config),
                     catalog: catalogs
                         .get(placed.key)
                         .cloned()
@@ -4850,7 +4853,7 @@ fn objectives_checked(
 
 /// A space this Host serves, the Host's own or a Plane's: what its credential names, read from the
 /// configuration of that space.
-struct Attested {
+struct ServedSpace {
     /// The kind's Plane id (`control`), or [`permguard_core::server::HOST_IDENTIFIER`].
     plane: &'static str,
     space: permguard_host::credential::Space,
@@ -5048,57 +5051,47 @@ pub(crate) fn off_the_runtime<T: Send>(
 /// Plane id when the Host runs one Plane of the kind, else one of its space's own; and its space,
 /// from the registry.
 struct Placed<'a> {
-    attested: &'a Attested,
+    served: &'a ServedSpace,
     key: &'static str,
     space: permguard_host::spaces::Space,
 }
 
-/// The Planes `attested` names, each given its key and its space in `registry`. Several Planes of
+/// The Planes `served` names, each given its key and its space in `registry`. Several Planes of
 /// one kind are told apart by their plane id alone, on a volume and on the shared backend alike:
 /// each keeps its state, and its audit trails, under its own plane id.
 fn placed<'a>(
-    attested: &'a [Attested],
+    served: &'a [ServedSpace],
     registry: &permguard_host::spaces::Spaces,
 ) -> Result<Vec<Placed<'a>>> {
-    let planes: Vec<&Attested> = attested
+    let planes: Vec<&ServedSpace> = served
         .iter()
-        .filter(|attested| attested.plane != permguard_core::server::HOST_IDENTIFIER)
+        .filter(|served| served.plane != permguard_core::server::HOST_IDENTIFIER)
         .collect();
     planes
         .iter()
-        .map(|attested| {
-            let space = registry
-                .of(&attested.identifier)
-                .cloned()
-                .with_context(|| {
-                    format!(
-                        "{} has no space in the Host's registry",
-                        attested.space.what
-                    )
-                })?;
+        .map(|served| {
+            let space = registry.of(&served.identifier).cloned().with_context(|| {
+                format!("{} has no space in the Host's registry", served.space.what)
+            })?;
             let several = planes
                 .iter()
-                .filter(|other| other.plane == attested.plane)
+                .filter(|other| other.plane == served.plane)
                 .count()
                 > 1;
             let key = if several {
-                permguard_host::spaces::qualified(attested.plane, space.plane_id())
+                permguard_host::spaces::qualified(served.plane, space.plane_id())
             } else {
-                attested.plane
+                served.plane
             };
-            Ok(Placed {
-                attested,
-                key,
-                space,
-            })
+            Ok(Placed { served, key, space })
         })
         .collect()
 }
 
-/// Each space's credential, the Host's first: `attested` read again with its source and key, in
+/// Each space's credential, the Host's first: `served` read again with its source and key, in
 /// the space the registry holds for it, a key `custodian` holds opened and matched to its certificate.
 fn space_credentials(
-    host: &Attested,
+    host: &ServedSpace,
     planes: &[Placed<'_>],
     custodian: &permguard_host::keys::custody::Custodian,
 ) -> Result<Vec<permguard_host::credential::SpaceCredential>> {
@@ -5108,14 +5101,14 @@ fn space_credentials(
         .chain(
             planes
                 .iter()
-                .map(|placed| (placed.attested, Some(placed.space.plane_id()))),
+                .map(|placed| (placed.served, Some(placed.space.plane_id()))),
         )
-        .map(|(attested, plane_id)| {
+        .map(|(served, plane_id)| {
             SpaceCredential::read(
-                &attested.config,
-                &attested.space,
+                &served.config,
+                &served.space,
                 plane_id,
-                attested.identifier.clone(),
+                served.identifier.clone(),
                 custodian,
             )
             .map_err(anyhow::Error::msg)
@@ -5123,17 +5116,17 @@ fn space_credentials(
         .collect()
 }
 
-/// The Host's spaces kept in `registry`: reconciled with the Planes `attested` names, each added
+/// The Host's spaces kept in `registry`: reconciled with the Planes `served` names, each added
 /// space recorded in the log.
 fn opened_spaces(
     registry: &dyn permguard_host::spaces::SpaceStore,
-    attested: &[Attested],
+    served: &[ServedSpace],
     time: &permguard_host::time::TimeGuard,
 ) -> Result<permguard_host::spaces::Spaces> {
-    let configured: Vec<_> = attested
+    let configured: Vec<_> = served
         .iter()
-        .filter(|attested| attested.plane != permguard_core::server::HOST_IDENTIFIER)
-        .map(|attested| attested.identifier.clone())
+        .filter(|served| served.plane != permguard_core::server::HOST_IDENTIFIER)
+        .map(|served| served.identifier.clone())
         .collect();
     let reconciled =
         permguard_host::spaces::open(registry, &configured, time.now_secs().saturating_mul(1000))
@@ -5803,8 +5796,8 @@ mod tests {
 
     use super::*;
 
-    fn attested(path: &str) -> Attested {
-        Attested {
+    fn served(path: &str) -> ServedSpace {
+        ServedSpace {
             plane: "control",
             space: permguard_host::credential::Space::of_plane("control").expect("a space"),
             config: Arc::new(Config::default()),
@@ -5818,17 +5811,17 @@ mod tests {
     /// Two Control Planes of one Host, in the registry of a volume.
     fn two_control_planes(
         root: &std::path::Path,
-    ) -> (Vec<Attested>, permguard_host::spaces::Spaces) {
+    ) -> (Vec<ServedSpace>, permguard_host::spaces::Spaces) {
         let volume = permguard_host::storage::volume::Volume::claim(
             root,
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("claimed");
-        let attested = vec![
-            attested("control-plane/billing"),
-            attested("control-plane/payments"),
+        let served = vec![
+            served("control-plane/billing"),
+            served("control-plane/payments"),
         ];
-        let configured: Vec<_> = attested.iter().map(|a| a.identifier.clone()).collect();
+        let configured: Vec<_> = served.iter().map(|a| a.identifier.clone()).collect();
         let registry = permguard_host::spaces::open(
             &permguard_host::spaces::VolumeSpaces::new(&volume),
             &configured,
@@ -5836,7 +5829,7 @@ mod tests {
         )
         .expect("the registry")
         .spaces;
-        (attested, registry)
+        (served, registry)
     }
 
     /// SEC-018, Instances (`req1-iam-community.md`): two Planes of one kind are each kept under its
@@ -5847,8 +5840,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pg-placed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a folder");
-        let (attested, registry) = two_control_planes(&root);
-        let kept = placed(&attested, &registry).expect("kept apart");
+        let (served, registry) = two_control_planes(&root);
+        let kept = placed(&served, &registry).expect("kept apart");
         let keys: Vec<_> = kept.iter().map(|placed| placed.key).collect();
         for (placed, key) in kept.iter().zip(&keys) {
             assert_eq!(
@@ -5859,7 +5852,7 @@ mod tests {
         }
         assert_ne!(keys[0], keys[1]);
         // One Plane of a kind keeps the kind's key.
-        let one = placed(&attested[..1], &registry).expect("one Plane of a kind");
+        let one = placed(&served[..1], &registry).expect("one Plane of a kind");
         assert_eq!(one[0].key, "control");
         let _ = std::fs::remove_dir_all(root);
     }

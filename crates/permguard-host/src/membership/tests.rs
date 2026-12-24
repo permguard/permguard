@@ -169,14 +169,17 @@ impl Host {
         &self,
         name: &str,
     ) -> (
-        crate::first_contact::Attesting,
+        crate::first_contact::SigningCredential,
         crate::membership::registration::keys::CredentialKey,
     ) {
         let certificate = self.root.join(format!("{name}.pem"));
         let pem = std::fs::read_to_string(&certificate).expect("the credential reads");
         let der = crate::x509::pem_certificates(&pem).expect("PEM").remove(0);
         (
-            crate::first_contact::Attesting::at(certificate, self.root.join(format!("{name}.key"))),
+            crate::first_contact::SigningCredential::at(
+                certificate,
+                self.root.join(format!("{name}.key")),
+            ),
             crate::membership::registration::keys::CredentialKey::of_certificate(&der)
                 .expect("its key"),
         )
@@ -1848,7 +1851,7 @@ pub(crate) mod protocol {
                     plane_id: host.control_space().plane_id(),
                     registrations: slot,
                     service,
-                    attesting: host.credential("control").0,
+                    credential: host.credential("control").0,
                 }
             });
             let context = Context {
@@ -1915,7 +1918,7 @@ pub(crate) mod protocol {
         {
             crate::session::testing::enroll(&registrations, &m.host.identity, now);
         }
-        let (attesting, key) = m.host.credential("data");
+        let (credential, key) = m.host.credential("data");
         let data = crate::membership::registration::host::RingKey(
             m.host
                 .rings
@@ -1929,7 +1932,7 @@ pub(crate) mod protocol {
             &registrations,
             &m.host.identity,
             &m.host.data_space(),
-            &attesting,
+            &credential,
             &key,
             &[&data],
             crate::membership::registration::record::Generation::Claim(

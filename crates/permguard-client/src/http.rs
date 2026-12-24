@@ -455,8 +455,8 @@ impl Client {
                 source: crate::tls::Error::Config { detail },
             })?;
         let authorizer = self.tls.authorizer.as_ref();
-        let attested = authorizer
-            .map(|authorizer| authorizer.attested())
+        let certificate = authorizer
+            .map(|authorizer| authorizer.certificate())
             .transpose()
             .map_err(|failure| Error::Credential { failure })?
             .flatten();
@@ -467,7 +467,7 @@ impl Client {
         tcp.set_read_timeout(Some(self.timeout))
             .map_err(|source| Error::Transport { source })?;
 
-        let (mut stream, listener) = self.wrap(endpoint, &address, tcp, attested.as_ref())?;
+        let (mut stream, listener) = self.wrap(endpoint, &address, tcp, certificate.as_ref())?;
         // What a proof's `htu` names: the URL called, without query.
         let url = format!(
             "https://{}{}",
@@ -481,7 +481,13 @@ impl Client {
             let mut carried_token = false;
             if let Some(authorizer) = authorizer {
                 for (name, value) in authorizer
-                    .headers(listener, attested.as_ref(), method, &url, nonce.as_deref())
+                    .headers(
+                        listener,
+                        certificate.as_ref(),
+                        method,
+                        &url,
+                        nonce.as_deref(),
+                    )
                     .map_err(|failure| Error::Credential {
                         failure: crate::credentials::at_address(failure, &address),
                     })?
@@ -548,7 +554,7 @@ impl Client {
         endpoint: &Endpoint,
         address: &str,
         mut tcp: TcpStream,
-        attested: Option<&Arc<crate::credentials::Attested>>,
+        certificate: Option<&Arc<crate::credentials::Certificate>>,
     ) -> Result<(Box<dyn ReadWrite>, crate::credentials::Listener), Error> {
         if !endpoint.is_tls() {
             return Ok((Box::new(tcp), crate::credentials::Listener::Tls));
@@ -566,16 +572,17 @@ impl Client {
             .map_err(|source| Error::Tls { source })?;
         // With the client's own credential, the connection shows its credential, or nothing, and
         // tells the listener's profile; otherwise the configured client certificate, if any.
-        let (config, showing) = match &self.tls.authorizer {
-            Some(_) => {
-                let (config, showing) =
-                    crate::credentials::showing(config, attested).map_err(|detail| Error::Tls {
-                        source: tls::Error::Config { detail },
-                    })?;
-                (config, Some(showing))
-            }
-            None => (Arc::clone(config), None),
-        };
+        let (config, showing) =
+            match &self.tls.authorizer {
+                Some(_) => {
+                    let (config, showing) = crate::credentials::showing(config, certificate)
+                        .map_err(|detail| Error::Tls {
+                            source: tls::Error::Config { detail },
+                        })?;
+                    (config, Some(showing))
+                }
+                None => (Arc::clone(config), None),
+            };
         let mut connection =
             ClientConnection::new(config, name).map_err(|error| Error::Handshake {
                 address: address.to_owned(),

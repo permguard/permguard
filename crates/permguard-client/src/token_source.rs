@@ -31,7 +31,7 @@ use std::time::Duration;
 use permguard_core::platform::PlatformRecord;
 
 use crate::authority::TokenAsk;
-use crate::credentials::{Attested, Authorizer, CredentialFiles, Listener};
+use crate::credentials::{Authorizer, Certificate, CredentialFiles, Listener};
 use crate::dpop::ProofKey;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
@@ -323,9 +323,9 @@ impl TokenSource {
 
     /// The key a `DPoP` token of this source is proved with: the credential's, or the one the
     /// JWT's tokens are bound to.
-    fn proof_key<'a>(&'a self, attested: Option<&'a Arc<Attested>>) -> Option<&'a ProofKey> {
-        match attested {
-            Some(attested) => Some(&attested.proof_key),
+    fn proof_key<'a>(&'a self, certificate: Option<&'a Arc<Certificate>>) -> Option<&'a ProofKey> {
+        match certificate {
+            Some(certificate) => Some(&certificate.proof_key),
             None => self.bound.get().map(|key| &**key),
         }
     }
@@ -338,7 +338,7 @@ impl TokenSource {
 
     /// The credential as its files hold it now, re-read: the one a connection shows and a token
     /// is bound to.
-    pub fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+    pub fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
         match &self.credential {
             Credential::Jwt(_) => Ok(None),
             Credential::Certificate(files) => files.current().map(Some).map_err(usage),
@@ -360,30 +360,30 @@ impl TokenSource {
     }
 
     /// The token toward `resource`, the Authority Plane itself when `None`, for a connection to
-    /// `listener` showing `attested`: the one held while it serves, otherwise a new one. Once the
+    /// `listener` showing `certificate`: the one held while it serves, otherwise a new one. Once the
     /// credential has expired no new token is asked, and the one held serves until it ends; so
     /// does it while the Authority Plane cannot give another.
     pub fn token(
         &self,
         resource: Option<&str>,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
     ) -> Result<Issued, Failure> {
         let profile = self.profile(listener)?;
         let current;
-        let attested = match (&self.credential, attested) {
+        let certificate = match (&self.credential, certificate) {
             // A JWT's tokens are held under the key they are bound to, bound before the first.
             (Credential::Jwt(_), _) => {
                 self.bind()?;
                 None
             }
-            (Credential::Certificate(_), Some(attested)) => Some(attested),
+            (Credential::Certificate(_), Some(certificate)) => Some(certificate),
             (Credential::Certificate(_), None) => {
-                current = self.attested()?;
+                current = self.certificate()?;
                 current.as_ref()
             }
         };
-        let key = self.key(resource, profile, attested);
+        let key = self.key(resource, profile, certificate);
         let now = permguard_core::time::unix_now();
         let held = self
             .held
@@ -396,11 +396,11 @@ impl TokenSource {
         {
             return Ok(issued.clone());
         }
-        let obtained = match attested {
-            Some(attested) if attested.not_after <= now => {
-                Err(crate::credentials::expired(attested))
+        let obtained = match certificate {
+            Some(certificate) if certificate.not_after <= now => {
+                Err(crate::credentials::expired(certificate))
             }
-            _ => self.obtain(resource, profile, attested, now, None),
+            _ => self.obtain(resource, profile, certificate, now, None),
         };
         self.metrics.count(
             &RENEWALS,
@@ -439,21 +439,21 @@ impl TokenSource {
         lifetime: Option<u64>,
     ) -> Result<Issued, Failure> {
         let profile = self.profile(listener)?;
-        let attested = self.attested()?;
+        let certificate = self.certificate()?;
         let now = permguard_core::time::unix_now();
-        if let Some(attested) = &attested
-            && attested.not_after <= now
+        if let Some(certificate) = &certificate
+            && certificate.not_after <= now
         {
-            return Err(crate::credentials::expired(attested));
+            return Err(crate::credentials::expired(certificate));
         }
-        self.obtain(resource, profile, attested.as_ref(), now, lifetime)
+        self.obtain(resource, profile, certificate.as_ref(), now, lifetime)
     }
 
     /// Holds `issued`, a token toward `resource` obtained before and kept by the caller, when it
     /// still serves.
     pub fn hold(&self, resource: Option<&str>, issued: Issued) -> Result<(), Failure> {
-        let attested = self.attested()?;
-        let key = self.key(resource, issued.profile, attested.as_ref());
+        let certificate = self.certificate()?;
+        let key = self.key(resource, issued.profile, certificate.as_ref());
         if issued.serves(permguard_core::time::unix_now()) {
             self.held
                 .lock()
@@ -484,9 +484,9 @@ impl TokenSource {
         &self,
         resource: Option<&str>,
         profile: Profile,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
     ) -> Held {
-        let (subject, confirmation) = match (&self.credential, attested, profile) {
+        let (subject, confirmation) = match (&self.credential, certificate, profile) {
             // Its subject is what the JWT the provider gives maps to, unknown before a token: the
             // key it is bound to names it.
             (Credential::Jwt(_), _, _) => (
@@ -496,12 +496,12 @@ impl TokenSource {
                     .map(|key| key.jkt().to_owned())
                     .unwrap_or_default(),
             ),
-            (Credential::Certificate(_), Some(attested), Profile::Dpop) => (
-                attested.identifier.clone(),
-                attested.proof_key.jkt().to_owned(),
+            (Credential::Certificate(_), Some(certificate), Profile::Dpop) => (
+                certificate.identifier.clone(),
+                certificate.proof_key.jkt().to_owned(),
             ),
-            (Credential::Certificate(_), Some(attested), _) => {
-                (attested.identifier.clone(), attested.x5t.clone())
+            (Credential::Certificate(_), Some(certificate), _) => {
+                (certificate.identifier.clone(), certificate.x5t.clone())
             }
             (Credential::Certificate(_), None, _) => (String::new(), String::new()),
         };
@@ -525,28 +525,28 @@ impl TokenSource {
         &self,
         resource: Option<&str>,
         profile: Profile,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
         now: u64,
         lifetime: Option<u64>,
     ) -> Result<Issued, Failure> {
         let mut tls = self.tls.clone();
         let mut client_assertion = Zeroizing::new(String::new());
-        let client_id = match (&self.credential, attested) {
+        let client_id = match (&self.credential, certificate) {
             (Credential::Jwt(jwt), _) => {
                 let key = self.bind()?;
                 tls.authorizer = Some(Arc::new(AtTokenEndpoint {
-                    attested: None,
+                    certificate: None,
                     proof: Some(Proving::Bound(key)),
                 }));
                 client_assertion = jwt.current().map_err(usage)?;
                 String::new()
             }
-            (Credential::Certificate(_), Some(attested)) => {
+            (Credential::Certificate(_), Some(certificate)) => {
                 tls.authorizer = Some(Arc::new(AtTokenEndpoint {
-                    attested: Some(Arc::clone(attested)),
+                    certificate: Some(Arc::clone(certificate)),
                     proof: (profile == Profile::Dpop).then_some(Proving::Credential),
                 }));
-                attested.identifier.clone()
+                certificate.identifier.clone()
             }
             (Credential::Certificate(_), None) => {
                 return Err(usage("no credential is read: nothing to ask a token with"));
@@ -580,12 +580,12 @@ impl TokenSource {
                 answer.token_type
             )));
         }
-        let bound = match (profile, attested, self.proof_key(attested)) {
+        let bound = match (profile, certificate, self.proof_key(certificate)) {
             (Profile::Dpop, _, Some(key)) => {
                 claims["cnf"] == serde_json::json!({ "jkt": key.jkt() })
             }
-            (Profile::Certificate, Some(attested), _) => {
-                claims["cnf"] == serde_json::json!({ "x5t#S256": attested.x5t })
+            (Profile::Certificate, Some(certificate), _) => {
+                claims["cnf"] == serde_json::json!({ "x5t#S256": certificate.x5t })
             }
             _ => false,
         };
@@ -606,7 +606,7 @@ impl TokenSource {
         {
             return Err(refused(format!("the token is not for {resource}")));
         }
-        let ends = attested.map_or(u64::MAX, |attested| attested.not_after);
+        let ends = certificate.map_or(u64::MAX, |certificate| certificate.not_after);
         Ok(Issued {
             token: tls::Credential::new(answer.access_token.into_bytes()),
             profile,
@@ -624,32 +624,36 @@ struct Toward {
 }
 
 impl Authorizer for Toward {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
-        self.source.attested()
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
+        self.source.certificate()
     }
 
-    fn prepare(&self, listener: Listener, attested: Option<&Arc<Attested>>) -> Result<(), Failure> {
+    fn prepare(
+        &self,
+        listener: Listener,
+        certificate: Option<&Arc<Certificate>>,
+    ) -> Result<(), Failure> {
         self.source
-            .token(self.resource.as_deref(), listener, attested)
+            .token(self.resource.as_deref(), listener, certificate)
             .map(drop)
     }
 
     fn headers(
         &self,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
         method: &str,
         url: &str,
         nonce: Option<&str>,
     ) -> Result<Vec<(&'static str, String)>, Failure> {
         let issued = self
             .source
-            .token(self.resource.as_deref(), listener, attested)?;
+            .token(self.resource.as_deref(), listener, certificate)?;
         let token = std::str::from_utf8(issued.token.expose())
             .ok()
             .filter(|token| token.bytes().all(|byte| (0x21..0x7f).contains(&byte)))
             .ok_or_else(|| refused("the token is not one printable word"))?;
-        match (issued.profile, self.source.proof_key(attested)) {
+        match (issued.profile, self.source.proof_key(certificate)) {
             (Profile::Dpop, Some(key)) => {
                 let proof = key
                     .proof(
@@ -702,11 +706,11 @@ impl std::fmt::Debug for Given {
 }
 
 impl Authorizer for Given {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
         Ok(None)
     }
 
-    fn prepare(&self, listener: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+    fn prepare(&self, listener: Listener, _: Option<&Arc<Certificate>>) -> Result<(), Failure> {
         match listener {
             Listener::Tls => Ok(()),
             Listener::Mtls => Err(Failure {
@@ -719,12 +723,12 @@ impl Authorizer for Given {
     fn headers(
         &self,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
         method: &str,
         url: &str,
         nonce: Option<&str>,
     ) -> Result<Vec<(&'static str, String)>, Failure> {
-        self.prepare(listener, attested)?;
+        self.prepare(listener, certificate)?;
         let token = std::str::from_utf8(self.token.expose())
             .ok()
             .filter(|token| {
@@ -752,7 +756,7 @@ impl Authorizer for Given {
 /// and, when a token bound to a key is asked, a proof by the credential's own key.
 #[derive(Debug)]
 struct AtTokenEndpoint {
-    attested: Option<Arc<Attested>>,
+    certificate: Option<Arc<Certificate>>,
     proof: Option<Proving>,
 }
 
@@ -766,26 +770,26 @@ enum Proving {
 }
 
 impl Authorizer for AtTokenEndpoint {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
-        Ok(self.attested.clone())
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
+        Ok(self.certificate.clone())
     }
 
-    fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+    fn prepare(&self, _: Listener, _: Option<&Arc<Certificate>>) -> Result<(), Failure> {
         Ok(())
     }
 
     fn headers(
         &self,
         _: Listener,
-        _: Option<&Arc<Attested>>,
+        _: Option<&Arc<Certificate>>,
         method: &str,
         url: &str,
         nonce: Option<&str>,
     ) -> Result<Vec<(&'static str, String)>, Failure> {
-        let key = match (&self.proof, &self.attested) {
+        let key = match (&self.proof, &self.certificate) {
             (None, _) => return Ok(Vec::new()),
             (Some(Proving::Bound(key)), _) => &**key,
-            (Some(Proving::Credential), Some(attested)) => &attested.proof_key,
+            (Some(Proving::Credential), Some(certificate)) => &certificate.proof_key,
             (Some(Proving::Credential), None) => {
                 return Err(usage("no credential is read: nothing to prove with"));
             }

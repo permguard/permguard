@@ -66,6 +66,11 @@
       "name": "authority_forbidden",
       "pattern": "\\bauthority_forbidden\\b",
       "now": "`identity_source_forbidden`"
+    },
+    {
+      "name": "attested credential",
+      "pattern": "\\bAttest(ed|ing)\\b",
+      "now": "a credential: `permguard_client::credentials::Certificate`, the certificate and key a client shows; `permguard_host::first_contact::SigningCredential`, the one a space signs its proofs with (D30)"
     }
   ],
   "allowed": [
@@ -82,7 +87,8 @@
         "client secret",
         "identity credentials",
         "SDK TLS variables",
-        "authority_forbidden"
+        "authority_forbidden",
+        "attested credential"
       ],
       "paths": [
         "crates/permguard-conformance/vocabulary.json",
@@ -488,6 +494,45 @@
       ],
       "line": "\"invariant\": \"(A configuration key or a `PERMGUARD_\\*` variable named attestation|Permguard holds no secret of any identity)",
       "reason": "the Release gate's rows as the specification writes them: SEC-058 and SEC-059 name what they refuse"
+    },
+    {
+      "names": [
+        "attested credential"
+      ],
+      "paths": [
+        "crates/permguard-host/src/authz/authority.rs",
+        "crates/permguard-client/src/authority_refresh.rs",
+        "crates/permguard-runtime/src/composition.rs"
+      ],
+      "line": "Contact::Attested|Self::Attested =>|^\\s*Attested,$",
+      "reason": "`Contact::Attested`, how a Host first came to trust the Authority Plane's Host identity, over a connection proved under `platform.anchor`: written as `attested` into every Host's trail, a persisted record outside this iteration's stores, which `restore reconcile` reads back as written"
+    },
+    {
+      "names": [
+        "attested credential"
+      ],
+      "paths": [
+        "crates/permguard-core/src/assurance.rs",
+        "crates/permguard-core/tests/assurance.rs",
+        "crates/permguard-core/tests/config.rs",
+        "crates/permguard-host/src/membership/appraisal.rs",
+        "crates/permguard-host/src/membership/appraisal/",
+        "crates/permguard-host/tests/membership_vectors.rs",
+        "crates/permguard-conformance/tests/cbor_registries.rs",
+        "crates/permguard-cli/tests/host_membership_lifecycle.rs"
+      ],
+      "line": "EvidenceClass::Attested|Self::Attested|^\\s*Attested,$",
+      "reason": "a membership's remote attestation: `EvidenceClass::Attested`, the class of evidence a verifier appraised for a control (D-155)"
+    },
+    {
+      "names": [
+        "attested credential"
+      ],
+      "paths": [
+        "scripts/chart-supply-chain.sh"
+      ],
+      "line": "^# Attested for another repository",
+      "reason": "the build attestations of the supply chain: an image attested for another repository (D25, D30)"
     }
   ]
 }

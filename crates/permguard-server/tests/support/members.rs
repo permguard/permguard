@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use permguard_client::credentials::{Attested, CredentialFiles};
+use permguard_client::credentials::{Certificate, CredentialFiles};
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_client::token_source::{self, AuthorityPlane, Issued, Profile, Renewal, TokenSource};
 use permguard_core::Disclosure;
@@ -29,7 +29,7 @@ use permguard_core::identifier::{Identifier, Kind};
 use permguard_host::api::HostApi;
 use permguard_host::authz::testing::{TestAuthority, identity_source};
 use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper};
-use permguard_host::first_contact::Attesting;
+use permguard_host::first_contact::SigningCredential;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::registration::control::ControlRegistrations;
@@ -90,8 +90,8 @@ impl WorkloadCredential {
     }
 
     /// What signs with it: a registration's countersignature, a first-contact proof.
-    pub fn attesting(&self) -> Attesting {
-        Attesting::at(self.certificate.clone(), self.key.clone())
+    pub fn signing(&self) -> SigningCredential {
+        SigningCredential::at(self.certificate.clone(), self.key.clone())
     }
 
     /// The SHA-256 of its certificate in DER, unpadded base64url: what `cnf.x5t#S256` names. Read
@@ -238,11 +238,11 @@ impl Trusted {
             .clone();
         // A credential that does not read was never shown at `/token`: it holds no token, and
         // the session says so itself, before any connection.
-        let Ok(attested) = Attested::read(&credential.certificate, &credential.key) else {
+        let Ok(certificate) = Certificate::read(&credential.certificate, &credential.key) else {
             return Arc::new(source);
         };
         // As `/token` issues it: never past the certificate's `notAfter`.
-        let ends = attested
+        let ends = certificate
             .not_after
             .min(permguard_core::time::unix_now() + TOKEN_LIFETIME);
         for coordinator in coordinators {
@@ -352,7 +352,7 @@ pub fn coordinating(
             plane_id,
             registrations: slot,
             service: coordinator.service,
-            attesting: coordinator.credential.attesting(),
+            credential: coordinator.credential.signing(),
         },
         registrations,
     )
@@ -437,7 +437,7 @@ pub fn register(
         registrations,
         identity,
         space,
-        &credential.attesting(),
+        &credential.signing(),
         &credential.key(),
         &[&data],
         Generation::Claim(held.as_ref().map_or(0, |held| held.generation + 1)),

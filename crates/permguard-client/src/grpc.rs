@@ -178,7 +178,7 @@ struct Calls {
 struct Session {
     channel: Channel,
     listener: crate::credentials::Listener,
-    attested: Option<std::sync::Arc<crate::credentials::Attested>>,
+    certificate: Option<std::sync::Arc<crate::credentials::Certificate>>,
     /// The nonce this connection's replica gave last.
     nonce: Option<String>,
 }
@@ -235,7 +235,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
                     .ok_or_else(|| BoxError::from(tonic::Status::internal("no connection")))?;
                 return channel.oneshot(request).await.map_err(BoxError::from);
             };
-            let (channel, listener, attested, mut nonce) = {
+            let (channel, listener, certificate, mut nonce) = {
                 let session = calls
                     .session
                     .lock()
@@ -246,7 +246,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
                 (
                     session.channel.clone(),
                     session.listener,
-                    session.attested.clone(),
+                    session.certificate.clone(),
                     session.nonce.clone(),
                 )
             };
@@ -261,7 +261,13 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
             loop {
                 sent += 1;
                 let headers = authorizer
-                    .headers(listener, attested.as_ref(), "POST", &url, nonce.as_deref())
+                    .headers(
+                        listener,
+                        certificate.as_ref(),
+                        "POST",
+                        &url,
+                        nonce.as_deref(),
+                    )
                     .map_err(|failure| BoxError::from(status_of_failure(&failure)))?;
                 let mut request = http::Request::builder()
                     .method(parts.method.clone())
@@ -295,7 +301,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .as_mut()
-                        .filter(|session| match (&session.attested, &attested) {
+                        .filter(|session| match (&session.certificate, &certificate) {
                             (Some(held), Some(sent)) => held.same_as(sent),
                             (None, None) => true,
                             _ => false,
@@ -426,7 +432,7 @@ impl Dial {
     /// verifies the server as `name`: the credential's key signs the handshake wherever it is
     /// held, a file or the Host's custody (`req1-iam-community.md` The key is the identity). Lazy,
     /// as [`Self::channel`], every new connection through the same handshake.
-    fn attested_channel(
+    fn showing_channel(
         &self,
         runtime: &tokio::runtime::Runtime,
         config: std::sync::Arc<rustls::ClientConfig>,
@@ -583,7 +589,7 @@ impl GrpcChannel {
                 let name = crate::tls::server_name(tls.name_for(parsed.host()))
                     .map_err(|error| error.to_string())?;
                 let config = tls.client_config().map_err(|error| error.to_string())?;
-                Some(dial.attested_channel(&runtime, config, name)?)
+                Some(dial.showing_channel(&runtime, config, name)?)
             } else {
                 Some(dial.channel(&runtime, identity)?)
             }
@@ -628,8 +634,8 @@ impl GrpcChannel {
         let Some(authorizer) = &self.channel.0.authorizer else {
             return Ok(());
         };
-        let attested = authorizer
-            .attested()
+        let certificate = authorizer
+            .certificate()
             .map_err(|failure| status_of_failure(&failure))?;
         let mut session = self
             .channel
@@ -640,17 +646,17 @@ impl GrpcChannel {
         let current =
             session
                 .as_ref()
-                .is_some_and(|session| match (&session.attested, &attested) {
+                .is_some_and(|session| match (&session.certificate, &certificate) {
                     (Some(held), Some(read)) => held.same_as(read),
                     (None, None) => true,
                     _ => false,
                 });
         if !current {
             let unavailable = |detail: String| tonic::Status::unavailable(detail);
-            let own_tls = attested.is_some()
+            let own_tls = certificate.is_some()
                 || self.tls.expect_identifier.is_some()
                 || self.tls.server_trust.is_some();
-            let channel = match &attested {
+            let channel = match &certificate {
                 // Over TLS this client makes itself, so the credential's key signs the handshake
                 // wherever it is held, and a server proved by its identifier is checked as over
                 // HTTP.
@@ -663,26 +669,26 @@ impl GrpcChannel {
                         crate::credentials::showing(&base, shown.as_ref()).map_err(unavailable)?;
                     let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
                         .map_err(|error| unavailable(error.to_string()))?;
-                    self.dial.attested_channel(&self.runtime, config, name)
+                    self.dial.showing_channel(&self.runtime, config, name)
                 }
                 _ => self.dial.channel(&self.runtime, None),
             }
             .map_err(unavailable)?;
-            let listener = self.listener(attested.as_ref())?;
+            let listener = self.listener(certificate.as_ref())?;
             *session = Some(Session {
                 channel,
                 listener,
-                attested,
+                certificate,
                 nonce: None,
             });
         }
-        let (listener, attested) = session
+        let (listener, certificate) = session
             .as_ref()
-            .map(|session| (session.listener, session.attested.clone()))
+            .map(|session| (session.listener, session.certificate.clone()))
             .unwrap_or((crate::credentials::Listener::Tls, None));
         drop(session);
         authorizer
-            .prepare(listener, attested.as_ref())
+            .prepare(listener, certificate.as_ref())
             .map_err(|failure| {
                 status_of_failure(&crate::credentials::at_address(
                     failure,
@@ -691,11 +697,11 @@ impl GrpcChannel {
             })
     }
 
-    /// The listener's profile, told by a handshake that shows `attested`: whether the server asks
+    /// The listener's profile, told by a handshake that shows `certificate`: whether the server asks
     /// for a client certificate.
     fn listener(
         &self,
-        attested: Option<&std::sync::Arc<crate::credentials::Attested>>,
+        certificate: Option<&std::sync::Arc<crate::credentials::Certificate>>,
     ) -> Result<crate::credentials::Listener, tonic::Status> {
         use std::net::ToSocketAddrs as _;
         if !self.endpoint.is_tls() {
@@ -711,7 +717,7 @@ impl GrpcChannel {
             .tls
             .client_config()
             .map_err(|error| failed(error.to_string()))?;
-        let (config, showing) = crate::credentials::showing(&base, attested).map_err(failed)?;
+        let (config, showing) = crate::credentials::showing(&base, certificate).map_err(failed)?;
         let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
             .map_err(|error| failed(error.to_string()))?;
         let address = self.endpoint.authority();

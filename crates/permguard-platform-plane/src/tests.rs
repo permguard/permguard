@@ -110,7 +110,7 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
         "its own listener is no Plane it names: {text}"
     );
 
-    // Attested as another org: every Plane it names is of another partition, refused.
+    // Proved as another org: every Plane it names is of another partition, refused.
     permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),

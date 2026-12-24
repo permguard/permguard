@@ -48,7 +48,7 @@ use permguard_core::tls::ServerTrust;
 
 use crate::audit::Engine;
 use crate::composition::RegistrationSlot;
-use crate::first_contact::Attesting;
+use crate::first_contact::SigningCredential;
 use crate::identity::Verified;
 use crate::identity::record::uuid_text;
 use crate::keys::registry::Registry;
@@ -307,7 +307,7 @@ pub struct CoordinatingSpace {
     /// Its side of the memberships.
     pub service: Arc<dyn Service>,
     /// Its credential, what signs the first-contact proof a session opens with.
-    pub attesting: Attesting,
+    pub credential: SigningCredential,
 }
 
 impl std::fmt::Debug for CoordinatingSpace {
@@ -712,7 +712,7 @@ impl Responder {
                 .map_err(Refusal::unavailable)?;
         let proof = self
             .space
-            .attesting
+            .credential
             .prove(challenge, &presentation, &statement)
             .map_err(|error| Refusal::unavailable(format!("the first-contact proof: {error}")))?;
         let attest = crate::api::identity::ring_statement_of(

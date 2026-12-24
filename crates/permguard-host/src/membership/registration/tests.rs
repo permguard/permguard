@@ -25,7 +25,7 @@ use super::registrar::{Caller, Registrar};
 use super::report::{self, KeyReport, KeyReports};
 use super::store::{VolumeRegistered, VolumeRegistrations};
 use crate::composition::MutationHandle;
-use crate::first_contact::Attesting;
+use crate::first_contact::SigningCredential;
 use crate::identity::record::uuid_text;
 use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::mutation::{Mutations, Projection};
@@ -35,7 +35,7 @@ use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
 
 use super::testing::{
-    self, Attests, DATA_PLANE, Live, NOW, ORG, TestHost, TestSpace, asker, body, data_space,
+    self, Countersigning, DATA_PLANE, Live, NOW, ORG, TestHost, TestSpace, asker, body, data_space,
     identifier, principal, scratch, signed,
 };
 
@@ -208,11 +208,11 @@ fn two_hosts_register_their_own_spaces_at_one_coordinator() {
     for name in ["one", "two"] {
         let host = TestHost::new(root.join(name));
         enroll(&coordinator, &host);
-        let (attesting, key) = host.attest("host", &host.host_identifier().to_string());
+        let (credential, key) = host.attest("host", &host.host_identifier().to_string());
         let space = TestSpace {
             identifier: host.host_identifier(),
             plane_id: PlaneId::HOST,
-            attesting,
+            credential,
             key,
         };
         let operations = RingKey(
@@ -354,7 +354,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
     let by_stranger = Registration::sign(
         forged,
         &stranger.identity,
-        &Attests(&space.attesting, space.key.thumbprint().to_owned()),
+        &Countersigning(&space.credential, space.key.thumbprint().to_owned()),
         &signers_refs,
     )
     .expect("signed");
@@ -738,12 +738,12 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
     let other_space = TestSpace {
         identifier: identifier(DATA_PLANE),
         plane_id: space.plane_id,
-        attesting: other.attest("data-plane", DATA_PLANE).0,
+        credential: other.attest("data-plane", DATA_PLANE).0,
         key: other.attest("data-plane-2", DATA_PLANE).1,
     };
-    let (other_attesting, other_key) = other.attest("data-plane-3", DATA_PLANE);
+    let (other_credential, other_key) = other.attest("data-plane-3", DATA_PLANE);
     let other_space = TestSpace {
-        attesting: other_attesting,
+        credential: other_credential,
         key: other_key,
         ..other_space
     };
@@ -1273,7 +1273,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
-        credential: &space.attesting,
+        credential: &space.credential,
         keys: vec![&data],
         earlier: Vec::new(),
     };
@@ -1306,7 +1306,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let renewed_space = TestSpace {
         identifier: space.identifier.clone(),
         plane_id: space.plane_id,
-        attesting: Attesting::at(
+        credential: SigningCredential::at(
             host.root.join("data-plane.pem"),
             host.root.join("data-plane.key"),
         ),
@@ -1343,11 +1343,11 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     );
     // The Host's own space at the Audit Plane, its operations key with its own credential, and
     // the Host enrolled at the Inventory Plane: both the Planes its record names.
-    let (host_attesting, host_key) = host.attest("host", &host.host_identifier().to_string());
+    let (host_credential, host_key) = host.attest("host", &host.host_identifier().to_string());
     let host_space = TestSpace {
         identifier: host.host_identifier(),
         plane_id: PlaneId::HOST,
-        attesting: host_attesting,
+        credential: host_credential,
         key: host_key,
     };
     let audit = Link {
@@ -1372,7 +1372,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let own = Space {
         registrant: Registrant::Host,
         identifier: host.host_identifier(),
-        credential: &host_space.attesting,
+        credential: &host_space.credential,
         keys: vec![&operations],
         earlier: Vec::new(),
     };
@@ -1440,7 +1440,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
         let registered = Space {
             registrant: Registrant::Space(space.plane_id),
             identifier: space.identifier.clone(),
-            credential: &space.attesting,
+            credential: &space.credential,
             keys: vec![&data],
             earlier: Vec::new(),
         };
@@ -1464,7 +1464,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
-        credential: &space.attesting,
+        credential: &space.credential,
         keys: vec![&data],
         earlier: Vec::new(),
     };
@@ -1517,7 +1517,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
     let renewed_space = TestSpace {
         identifier: space.identifier.clone(),
         plane_id: space.plane_id,
-        attesting: Attesting::at(
+        credential: SigningCredential::at(
             host.root.join("data-plane.pem"),
             host.root.join("data-plane.key"),
         ),
@@ -1658,7 +1658,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
-        credential: &space.attesting,
+        credential: &space.credential,
         keys: vec![&data],
         earlier: Vec::new(),
     };
@@ -1957,11 +1957,11 @@ fn a_key_revoked_revokes_the_registration_that_proved_it() {
     )
     .expect_err("no registration under a revoked key");
     assert_eq!(refused.code, codes::common::FORBIDDEN);
-    let (attesting, key) = host.attest("data-plane-renewed", DATA_PLANE);
+    let (credential, key) = host.attest("data-plane-renewed", DATA_PLANE);
     let renewed = TestSpace {
         identifier: space.identifier.clone(),
         plane_id: space.plane_id,
-        attesting,
+        credential,
         key,
     };
     register(
@@ -2096,7 +2096,7 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
     let space = TestSpace {
         identifier: identifier(DATA_PLANE),
         plane_id,
-        attesting: Attesting::of(
+        credential: SigningCredential::of(
             &credential(plane_id),
             Some(&crate::first_contact::SvidKeysOf(
                 Arc::clone(&workload) as Arc<dyn crate::first_contact::SvidKeys>
@@ -2106,7 +2106,7 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
         key: CredentialKey::of_certificate(&der).expect("its key"),
     };
     assert_eq!(
-        space.attesting.thumbprint().expect("read"),
+        space.credential.thumbprint().expect("read"),
         space.key.thumbprint(),
         "the key the SVID holds"
     );
@@ -2135,7 +2135,7 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
         "read from the Workload API"
     );
     assert!(
-        Attesting::of(&credential(plane_id), None).is_none(),
+        SigningCredential::of(&credential(plane_id), None).is_none(),
         "no reader of the Workload API, no signature"
     );
     let _ = std::fs::remove_dir_all(root);

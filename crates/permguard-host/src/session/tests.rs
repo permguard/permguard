@@ -549,8 +549,10 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     )
     .expect("written");
     std::fs::write(root.join("second.key"), private.serialize_pem()).expect("written");
-    let attesting =
-        crate::first_contact::Attesting::at(root.join("second.pem"), root.join("second.key"));
+    let credential = crate::first_contact::SigningCredential::at(
+        root.join("second.pem"),
+        root.join("second.key"),
+    );
     let second_key = CredentialKey::of_certificate(&der).expect("its key");
     let data = RingKey(
         m.host
@@ -566,7 +568,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
         &registrations,
         &m.host.identity,
         &second,
-        &attesting,
+        &credential,
         &second_key,
         &[&data],
         Generation::Claim(0),

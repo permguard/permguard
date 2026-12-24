@@ -1117,7 +1117,7 @@ mod tests {
     /// carries, and a certificate of another key is refused before anything is signed.
     #[test]
     fn sec_015_a_held_credential_key_signs_the_first_contact_proof_in_the_custody() {
-        use crate::first_contact::{self, Attesting, Claims};
+        use crate::first_contact::{self, Claims, SigningCredential};
         use permguard_core::credential::KeyCustodian;
 
         const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
@@ -1158,9 +1158,9 @@ mod tests {
             key_ring: first_contact::ring_digest(b"statement"),
         };
 
-        let attesting =
-            Attesting::of(&attested(certificate), None).expect("a certificate's credential");
-        let proof = attesting.sign(&claims).expect("signed in the custody");
+        let credential = SigningCredential::of(&attested(certificate), None)
+            .expect("a certificate's credential");
+        let proof = credential.sign(&claims).expect("signed in the custody");
         let (verified, chain) = first_contact::verify(&proof).expect("the proof verifies");
         assert_eq!(verified, claims);
         assert_eq!(chain.len(), 1);
@@ -1168,7 +1168,7 @@ mod tests {
         let other = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
             .expect("another key");
         let stranger = certificate_of_key(&dir, "stranger", &other, BILLING);
-        let refused = Attesting::of(&attested(stranger), None)
+        let refused = SigningCredential::of(&attested(stranger), None)
             .expect("a certificate's credential")
             .sign(&claims)
             .expect_err("a certificate of another key");

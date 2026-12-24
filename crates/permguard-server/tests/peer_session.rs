@@ -1060,7 +1060,7 @@ async fn peer_api_of(root: &Path, shown: &Side, sessions: PeerSessions) -> Surfa
 /// coordinator that relays another's proof would answer.
 fn proving_as(side: &Side, proving: &Side) -> PeerSessions {
     let mut space = side.coordinating.clone();
-    space.attesting = proving.control_credential.attesting();
+    space.credential = proving.control_credential.signing();
     PeerSessions {
         report: SERVED,
         context: Some(Context {

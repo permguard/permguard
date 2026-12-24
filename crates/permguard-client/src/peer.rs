@@ -713,8 +713,8 @@ fn presenting(
         reason,
     };
     let source = sources(target.space).map_err(unreachable_peer)?;
-    let attested = source
-        .attested()
+    let certificate = source
+        .certificate()
         .map_err(|failure| {
             unconfigured(format!(
                 "the credential the session shows cannot be used: {}",
@@ -726,12 +726,12 @@ fn presenting(
         .token(
             Some(&target.identifier.to_string()),
             Listener::Mtls,
-            Some(&attested),
+            Some(&certificate),
         )
         .map_err(|failure| {
             let reason = format!(
                 "no token toward `{}` for `{}`: {}",
-                target.identifier, attested.identifier, failure.detail
+                target.identifier, certificate.identifier, failure.detail
             );
             // A credential past its dates asks no token: this Host's own to renew.
             if failure.usage {
@@ -753,7 +753,7 @@ fn presenting(
             UnderPublished::new(trust, target.identifier.clone()),
         )))
         .with_no_client_auth();
-    let (tls, _) = crate::credentials::showing(&Arc::new(base), Some(&attested))
+    let (tls, _) = crate::credentials::showing(&Arc::new(base), Some(&certificate))
         .map_err(|error| unconfigured(format!("the credential the session shows: {error}")))?;
     Ok(Presenting {
         tls,

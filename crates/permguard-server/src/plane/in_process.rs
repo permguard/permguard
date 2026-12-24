@@ -242,15 +242,15 @@ impl Registrants {
         let source = self
             .source(credential.space)
             .map_err(|why| unavailable(format!("{}: {why}", credential.identifier)))?;
-        let attested = source
-            .attested()
+        let certificate = source
+            .certificate()
             .map_err(|failure| unavailable(failure.detail))?
             .ok_or_else(|| unavailable("the credential does not read"))?;
         let issued = source
             .token(
                 Some(&coordinator.to_string()),
                 Listener::Mtls,
-                Some(&attested),
+                Some(&certificate),
             )
             .map_err(|failure| {
                 unavailable(format!(
@@ -258,7 +258,7 @@ impl Registrants {
                     credential.identifier, failure.detail, failure.reason
                 ))
             })?;
-        let chain = attested.chain();
+        let chain = certificate.chain();
         let leaf = chain
             .first()
             .ok_or_else(|| unavailable("the credential holds no certificate"))?;

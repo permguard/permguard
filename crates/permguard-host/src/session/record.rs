@@ -11,7 +11,7 @@
 //! | `proved`     | {1 proof, 2 presentation, 3 statement, 4 attest}                                                       |
 //!
 //! Every map is closed and canonical; an absent optional member is omitted, never null. The
-//! `proof` is the compact JWS `first_contact::Attesting::prove` signs, for the `open`'s challenge:
+//! `proof` is the compact JWS `first_contact::SigningCredential::prove` signs, for the `open`'s challenge:
 //! the coordinating Control Plane's identifier, its Host identity's first fingerprint and the
 //! digest of `statement`, the coordinator's `host.operations` ring statement.
 

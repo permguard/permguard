@@ -1240,13 +1240,9 @@ mod tests {
         let (presentation, _) = golden_presentation();
         let (facade, _, _) = testing_facade_with(None, None);
         let unattested = facade.clone().with_presentation(Some(presentation.clone()));
-        let facade =
-            unattested
-                .clone()
-                .with_attesting(Some(permguard_host::first_contact::Attesting::at(
-                    certificate,
-                    key_file,
-                )));
+        let facade = unattested.clone().with_credential(Some(
+            permguard_host::first_contact::SigningCredential::at(certificate, key_file),
+        ));
         let challenge = first_contact::challenge().expect("a challenge");
 
         let answer = routes(facade.clone())

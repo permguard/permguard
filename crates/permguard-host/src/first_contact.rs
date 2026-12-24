@@ -222,7 +222,7 @@ pub struct SvidKeysOf(pub Arc<dyn SvidKeys>);
 /// carries, and its key, a file read with it, a key the Host's custody holds, which signs there,
 /// or the SVID's own key.
 #[derive(Clone)]
-pub struct Attesting {
+pub struct SigningCredential {
     /// The identifier the space proves: for a certificate the one its URI SAN names; for an SVID
     /// the one the published Identity Sources map its SPIFFE ID to, as the Host read it at start.
     identifier: Option<Identifier>,
@@ -243,15 +243,15 @@ enum Material {
     },
 }
 
-impl std::fmt::Debug for Attesting {
+impl std::fmt::Debug for SigningCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.material {
             Material::Files { certificate, .. } => f
-                .debug_struct("Attesting")
+                .debug_struct("SigningCredential")
                 .field("certificate", certificate)
                 .finish_non_exhaustive(),
             Material::Svid { id, .. } => f
-                .debug_struct("Attesting")
+                .debug_struct("SigningCredential")
                 .field("svid", id)
                 .finish_non_exhaustive(),
         }
@@ -264,7 +264,7 @@ enum KeyRead {
     Held(Arc<HeldKey>),
 }
 
-impl Attesting {
+impl SigningCredential {
     /// The credential the Host read for a space at start. An SVID proves its identifier only
     /// when `svids` reads its key from the Workload API: `None` without it.
     pub fn of(credential: &SpaceCredential, svids: Option<&SvidKeysOf>) -> Option<Self> {
@@ -382,7 +382,7 @@ impl Attesting {
     }
 }
 
-impl Attesting {
+impl SigningCredential {
     /// The end entity of the credential as it is now, in DER, and the key that signs for it.
     fn leaf_and_signer(&self) -> Result<(Vec<u8>, Signer), String> {
         let (chain, key) = self.read()?;
@@ -631,15 +631,15 @@ mod tests {
                 id: spiffe.to_owned(),
             },
         };
-        assert!(Attesting::of(&svid, None).is_none());
+        assert!(SigningCredential::of(&svid, None).is_none());
         let (first, second) = (credential(spiffe), credential(spiffe));
         let keys = SvidKeysOf(Arc::new(Rotating(std::sync::Mutex::new(vec![
             first.clone(),
             second.clone(),
         ]))));
-        let attesting = Attesting::of(&svid, Some(&keys)).expect("an SVID's credential");
+        let credential = SigningCredential::of(&svid, Some(&keys)).expect("an SVID's credential");
         assert_eq!(
-            attesting
+            credential
                 .identifier
                 .as_ref()
                 .map(ToString::to_string)
@@ -649,7 +649,7 @@ mod tests {
         let leaf = |pem: &str| crate::x509::pem_certificates(pem).expect("PEM").remove(0);
         for held in [first, second] {
             let (verified, chain) =
-                verify(&attesting.sign(&claims()).expect("signed")).expect("the proof verifies");
+                verify(&credential.sign(&claims()).expect("signed")).expect("the proof verifies");
             assert_eq!(verified, claims_with(&verified));
             assert_eq!(chain[0], leaf(&held.0), "signed with the SVID read now");
         }

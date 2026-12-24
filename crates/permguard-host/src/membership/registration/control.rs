@@ -635,14 +635,14 @@ mod tests {
         assert_eq!(code(&refused), codes::common::FORBIDDEN);
         // A Host with an identity of its own, not enrolled, cannot register this one's space.
         let thief = TestHost::new(root.join("thief"));
-        let (attesting, key) = thief.attest("stolen", DATA_PLANE);
+        let (credential, key) = thief.attest("stolen", DATA_PLANE);
         let stolen = registration(
             &coordinating.control,
             &thief,
             &TestSpace {
                 identifier: space.identifier.clone(),
                 plane_id: space.plane_id,
-                attesting,
+                credential,
                 key,
             },
             Generation::Claim(0),

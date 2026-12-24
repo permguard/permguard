@@ -104,7 +104,7 @@ pub struct NotpFacade {
     /// The Control Plane's credential, which proves its identifier at a workspace's first
     /// contact (`req1-iam-community.md` Workspace remotes): `None` when it has none, and then it
     /// proves nothing.
-    pub attesting: Option<permguard_host::first_contact::Attesting>,
+    pub credential: Option<permguard_host::first_contact::SigningCredential>,
 }
 
 /// A head statement's `signed_at` is the signing ring's time: the Host's time guard for the ring
@@ -153,7 +153,7 @@ impl NotpFacade {
             metrics,
             authorization,
             presentation: None,
-            attesting: None,
+            credential: None,
         }
     }
 
@@ -751,12 +751,12 @@ impl NotpFacade {
             .map_err(|error| unavailable(format!("the ring statement: {error}")))
     }
 
-    /// The facade proving its identifier with `attesting` at first contact.
-    pub fn with_attesting(
+    /// The facade proving its identifier with `credential` at first contact.
+    pub fn with_credential(
         mut self,
-        attesting: Option<permguard_host::first_contact::Attesting>,
+        credential: Option<permguard_host::first_contact::SigningCredential>,
     ) -> Self {
-        self.attesting = attesting;
+        self.credential = credential;
         self
     }
 
@@ -784,13 +784,13 @@ impl NotpFacade {
                 detail,
             )
         };
-        let attesting = self.attesting.as_ref().ok_or_else(|| {
+        let credential = self.credential.as_ref().ok_or_else(|| {
             unavailable(
                 "this Control Plane has no credential: it proves no identifier at first contact"
                     .to_owned(),
             )
         })?;
-        let proof = attesting
+        let proof = credential
             .prove(challenge, &presented.presentation, &presented.statement)
             .map_err(|error| unavailable(format!("the first-contact proof: {error}")))?;
         Ok((presented, proof))
