@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::process::{Child, Command};
 
-use permguard_client::credentials::{CredentialFiles, Listener};
+use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::dpop::ProofKey;
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use serde_json::{Value, json};
@@ -496,7 +496,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
         // `resource` is named: bound to the certificate's key, for listeners without mutual TLS.
         let source = TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{authority}")),
-            Credential::Certificate(CredentialFiles::new(certificate.clone(), key.clone())),
+            Credential::Certificate(CertificateCredential::new(certificate.clone(), key.clone())),
             None,
             Renewal::Workload,
             permguard_client::tls::TlsOptions {

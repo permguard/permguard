@@ -12,7 +12,7 @@
 //! Host `hosts.enroll` toward the Control Plane, each Data Plane `data-plane-member` there, and the
 //! Control Plane `key-reporter` toward the Authority Plane. Then, with nothing else done:
 //!
-//! 1. the Host proves the Control Plane's credential under the published authorities, enrolls
+//! 1. the Host proves the Control Plane's credential under the published Identity Sources, enrolls
 //!    there with its own token, and registers each Data Plane's keys there with that space's own
 //!    token, read back from what the Control Plane keeps and from what the Host keeps; each Data
 //!    Plane then joins, at start, the Control Plane its own entry names, which answers no
@@ -33,7 +33,7 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use permguard_client::credentials::CredentialFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::Identifier;
@@ -290,7 +290,7 @@ fn administrator(dir: &Path, ports: Ports) -> permguard_client::http::Client {
     let source = Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credential::Certificate(CredentialFiles::new(
+            Credential::Certificate(CertificateCredential::new(
                 dir.join("tls/administrator.pem"),
                 dir.join("tls/administrator.key"),
             )),

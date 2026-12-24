@@ -634,7 +634,7 @@ fn lifecycle(scheme: &str) {
     };
     let (coordinator_certificate, coordinator_key) = pki.issue("coordinator", "127.0.0.1");
     let (member_certificate, member_key) = pki.issue("member", "127.0.0.1");
-    // One test Authority Plane for both Hosts: the coordinator's Control Plane attested under its
+    // One test Authority Plane for both Hosts: the coordinator's Control Plane proved under its
     // CA, the member's Data Plane following it.
     let trusted = members::Trusted::new();
     let coordinator = launch_host(
@@ -2176,17 +2176,17 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));
         // Each space's credential, the Host's first (`req1-iam-community.md` Run a Plane with its
-        // credential): its identifier, its credential, its source, its expiry and `x5t#S256`.
-        let attested = call(&["host", "credential", "show"]);
-        let host_credential = &attested["credentials"][0];
-        assert_eq!(host_credential["space"], "host", "{scheme}: {attested}");
+        // credential): its identifier, its kind, its issuer, its expiry and `x5t#S256`.
+        let listed = call(&["host", "credential", "show"]);
+        let host_credential = &listed["credentials"][0];
+        assert_eq!(host_credential["space"], "host", "{scheme}: {listed}");
         assert_eq!(
             host_credential["identifier"],
             format!("permguard://localhost/global/local/host/{}", host.host_id),
             "{scheme}"
         );
         assert_eq!(
-            (&host_credential["credential"], &host_credential["key"]),
+            (&host_credential["kind"], &host_credential["key"]),
             (&serde_json::json!("files"), &serde_json::json!("file")),
             "{scheme}"
         );
@@ -2194,8 +2194,9 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
             host_credential["x5t_s256"]
                 .as_str()
                 .is_some_and(|x5t| x5t.len() == 43),
-            "{scheme}: {attested}"
+            "{scheme}: {listed}"
         );
+        assert!(host_credential["issuer"].is_string(), "{scheme}: {listed}");
         assert!(host_credential["expires"].is_string(), "{scheme}");
         // The identity rotates to its next epoch online; a rotation from a stale epoch is refused.
         let shown = call(&["host", "identity", "show"]);

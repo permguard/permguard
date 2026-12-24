@@ -277,7 +277,7 @@ fn refused_text(refused: &Refused) -> String {
 #[tokio::test]
 async fn an_https_spiffe_endpoint_is_trusted_by_its_svid_only() {
     let spire = Ca::new("acme SPIRE", None);
-    let (certificate, key) = spire.attest_server("spiffe://acme.com/spire/server", &["localhost"]);
+    let (certificate, key) = spire.issue_server("spiffe://acme.com/spire/server", &["localhost"]);
     let bundle = permguard_host::spiffe::testing::bundle_json(&[spire.der()], 9, 300);
     let (address, _) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
     let fetcher = HttpFetch::new(loopback(), rustls::RootCertStore::empty());

@@ -108,7 +108,7 @@ fn presenting(dir: &Path, stem: &str, token: Option<&str>) -> permguard_client::
         ca_file: Some(tls.join("ca.pem")),
         cert_file: Some(tls.join(format!("{stem}.pem"))),
         key_file: Some(tls.join(format!("{stem}.key"))),
-        token: token.map(|token| permguard_client::tls::Credential::new(token.as_bytes().to_vec())),
+        token: token.map(|token| permguard_client::tls::Secret::new(token.as_bytes().to_vec())),
         ..permguard_client::tls::TlsOptions::default()
     }
 }
@@ -257,11 +257,11 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     };
     std::fs::write(first.join("config.yml"), billing_config(false)).expect("written");
     hosts::start(&first).stop();
-    hosts::attest(&first, &first, "billing", BILLING);
+    hosts::issue_credential(&first, &first, "billing", BILLING);
     std::fs::write(first.join("config.yml"), billing_config(true)).expect("written");
     let _billing = hosts::start(&first);
     hosts::share_authority(&first, &second);
-    hosts::attest(&first, &second, "payments", PAYMENTS);
+    hosts::issue_credential(&first, &second, "payments", PAYMENTS);
     std::fs::write(
         second.join("config.yml"),
         format!(
@@ -480,8 +480,8 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
 
     // The Data Planes' Host, under the same authority: each space follows its own Control Plane.
     hosts::share_authority(&first, &member);
-    hosts::attest(&first, &member, "billing-dp-01", BILLING_DP);
-    hosts::attest(&first, &member, "payments-dp-01", PAYMENTS_DP);
+    hosts::issue_credential(&first, &member, "billing-dp-01", BILLING_DP);
+    hosts::issue_credential(&first, &member, "payments-dp-01", PAYMENTS_DP);
     std::fs::write(
         member.join("config.yml"),
         format!(

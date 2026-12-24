@@ -22,6 +22,7 @@ use std::sync::LazyLock;
 use permguard_authority_contract::discovery::{
     Contract, Discovery, IdentitySourceKind, Transports,
 };
+use permguard_authority_contract::paths;
 use permguard_authority_contract::token::CLIENT_CREDENTIALS;
 
 use crate::authority::EDITION;
@@ -66,10 +67,10 @@ pub fn document(issuer: &str, state: &str) -> Discovery {
         state: state.to_owned(),
         edition: EDITION.to_owned(),
         issuer: issuer.to_owned(),
-        jwks_uri: format!("{issuer}/authority/v1/keys"),
-        token_endpoint: format!("{issuer}/authority/v1/token"),
-        status_lists_endpoint: format!("{issuer}/authority/v1/status-lists"),
-        authorization_server_metadata: format!("{issuer}/.well-known/oauth-authorization-server"),
+        jwks_uri: format!("{issuer}{}", paths::KEYS),
+        token_endpoint: format!("{issuer}{}", paths::TOKEN),
+        status_lists_endpoint: format!("{issuer}{}", paths::STATUS_LISTS),
+        authorization_server_metadata: format!("{issuer}{}", paths::METADATA),
         grant_types_supported: vec![CLIENT_CREDENTIALS.to_owned()],
         contract: Contract::managed(),
         identity_source_kinds: identity_source_kinds().to_vec(),

@@ -109,7 +109,8 @@ pub trait Coordinator: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Made {
-    pub credential: String,
+    /// The RFC 7638 thumbprint of the credential key the registration's call proved.
+    pub credential_key: String,
     /// Each key, `<set>/<epoch>` and the digest of its public bytes.
     pub keys: Vec<String>,
     /// The earlier `host.operations` epochs carried (D-942).
@@ -405,7 +406,7 @@ impl<'a> Registering<'a> {
             .map_err(unavailable)?;
         let thumbprint = space.credential.thumbprint().map_err(unavailable)?;
         let made = Made {
-            credential: thumbprint.clone(),
+            credential_key: thumbprint.clone(),
             keys: prepared
                 .iter()
                 .map(|(key, _)| format!("{} {}", key.kid(), key.digest()))
@@ -443,7 +444,7 @@ impl<'a> Registering<'a> {
             plane_id: *space.plane_id().as_bytes(),
             boot_id: self.identity.boot_id(),
             generation: self.generation,
-            credential: thumbprint.clone(),
+            credential_key: thumbprint.clone(),
             keys: prepared.iter().map(|(key, _)| key.clone()).collect(),
             previous,
             challenge,

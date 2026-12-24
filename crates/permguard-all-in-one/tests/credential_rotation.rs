@@ -31,9 +31,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use permguard_client::authority::{Attach, NewIdentity};
-use permguard_client::credentials::{CredentialFiles, Listener};
+use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::tls::{Secret, TlsOptions};
 use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
@@ -329,7 +329,7 @@ fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                token_source::Credential::Certificate(CredentialFiles::new(
+                token_source::Credential::Certificate(CertificateCredential::new(
                     pki.one.0.clone(),
                     pki.one.1.clone(),
                 )),
@@ -418,7 +418,7 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     let admin = permguard_client::authority::management(
         &endpoint,
         &TlsOptions {
-            token: Some(Credential::new(
+            token: Some(Secret::new(
                 permguard_client::authority::client(&endpoint, &administrator, Box::new(Silent))
                     .expect("the Authority Plane's client")
                     .issue_token(&permguard_client::authority::TokenAsk {

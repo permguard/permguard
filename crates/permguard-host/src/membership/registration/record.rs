@@ -6,7 +6,7 @@
 //! | Message                | Envelope                                         | Body labels |
 //! | ---------------------- | ------------------------------------------------ | ----------- |
 //! | Host enrollment        | COSE_Sign1 `permguard.host.enrollment.v1`, by the identity key, its epoch the kid | {1 version, 2 host_id, 3 document, 4 successions, 5 first_public_key, 6 challenge, 7 issued_at, 8 expires_at} |
-//! | Space key registration | COSE_Sign `permguard.host.key-registration.v1`, one signature a key: `host/identity`, `credential`, `<set>/<epoch>` | {1 version, 2 identifier, 3 host_id, 4 host_key, 5 plane_id, 6 boot_id, 7? claim_generation, 8? lease_generation, 9 credential, 10 keys, 11? previous, 12 challenge, 13 issued_at, 14 expires_at, 15? earlier} |
+//! | Space key registration | COSE_Sign `permguard.host.key-registration.v1`, one signature a key: `host/identity`, `credential`, `<set>/<epoch>` | {1 version, 2 identifier, 3 host_id, 4 host_key, 5 plane_id, 6 boot_id, 7? claim_generation, 8? lease_generation, 9 credential_key, 10 keys, 11? previous, 12 challenge, 13 issued_at, 14 expires_at, 15? earlier} |
 //! | A registered key       | an item of label 10                              | {1 set, 2 purpose, 3 epoch, 4 suite, 5 public} |
 //! | An earlier epoch       | an item of label 15, the Host's own space only    | {1 epoch, 2 suite, 3 keys [public], 4 binding} |
 //!
@@ -252,7 +252,7 @@ pub struct Body {
     pub boot_id: [u8; 16],
     pub generation: Generation,
     /// The RFC 7638 thumbprint of the credential key the call proves.
-    pub credential: String,
+    pub credential_key: String,
     pub keys: Vec<RegisteredKey>,
     /// The digest of the registration it replaces; none at the first.
     pub previous: Option<Digest>,
@@ -279,7 +279,7 @@ impl Body {
             Generation::Claim(value) => pairs.push((Value::Int(7), uint(value)?)),
             Generation::Lease(value) => pairs.push((Value::Int(8), uint(value)?)),
         }
-        pairs.push((Value::Int(9), Value::Text(self.credential.clone())));
+        pairs.push((Value::Int(9), Value::Text(self.credential_key.clone())));
         pairs.push((
             Value::Int(10),
             Value::Array(
@@ -333,7 +333,7 @@ impl Body {
                 ));
             }
         };
-        let credential = map.text(9)?;
+        let credential_key = map.text(9)?;
         let keys = map
             .array(10)?
             .into_iter()
@@ -364,7 +364,7 @@ impl Body {
             plane_id,
             boot_id,
             generation,
-            credential,
+            credential_key,
             keys,
             previous,
             challenge,
@@ -391,8 +391,8 @@ impl Body {
         if Digest::parse(&self.host_key).is_err() {
             return refused("its host_key is not a fingerprint");
         }
-        if !permguard_objects::crypto::thumbprint::is_thumbprint(&self.credential) {
-            return refused("its credential is not a thumbprint");
+        if !permguard_objects::crypto::thumbprint::is_thumbprint(&self.credential_key) {
+            return refused("its credential key is not a thumbprint");
         }
         if crate::first_contact::check_challenge(&self.challenge).is_err() {
             return refused("its challenge is not one a coordinator issues");

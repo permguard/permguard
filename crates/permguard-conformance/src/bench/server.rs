@@ -177,7 +177,7 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
     };
     // A shared Plane's section: its listener over TLS with its credential, `tls/<file>.pem`,
     // reached by the name that credential carries.
-    let attested = |section: &str, file: &str, name: &str, port: u16| {
+    let served = |section: &str, file: &str, name: &str, port: u16| {
         format!(
             "{section}:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://{name}:{port}\", tls: {{ cert: tls/{file}.pem, key: tls/{file}.key }} }}\n"
         )
@@ -245,19 +245,19 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
         control = ports.control,
         data = ports.data,
         id = PARTITION,
-        authority_plane = attested(
+        authority_plane = served(
             "authorityPlane",
             "authority-plane",
             "localhost",
             ports.authority
         ),
-        audit_plane = attested(
+        audit_plane = served(
             "auditPlane",
             "audit-plane",
             "audit-plane.localhost",
             ports.audit
         ),
-        inventory_plane = attested(
+        inventory_plane = served(
             "inventoryPlane",
             "inventory-plane",
             "inventory-plane.localhost",
@@ -441,7 +441,8 @@ fn cli(binaries: &Binaries, directory: &Path, args: &[&str]) -> Result<String, S
     }
 }
 
-/// Who the CLI acts as: one of the people the development volume's authority attests.
+/// Who the CLI acts as: one of the people the development volume's authority issues a credential
+/// to.
 #[derive(Debug, Clone, Copy)]
 enum Person {
     /// `…/tenants/administration/identity/administrator`, given `authority-admin` as

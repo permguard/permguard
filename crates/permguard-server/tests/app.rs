@@ -2323,11 +2323,11 @@ fn witnesses(
 /// Plane with its credential): a Host without one does not start, and says which setting.
 #[tokio::test]
 async fn test_a_host_without_its_credential_does_not_start() {
-    let path = config_file("unattested", SERVABLE);
+    let path = config_file("without-credential", SERVABLE);
     let text = fs::read_to_string(&path).expect("written");
-    let unattested: Vec<&str> = text.lines().skip(3).collect();
+    let without: Vec<&str> = text.lines().skip(3).collect();
     assert!(text.starts_with("credential:"), "{text}");
-    fs::write(&path, unattested.join("\n") + "\n").expect("rewritten");
+    fs::write(&path, without.join("\n") + "\n").expect("rewritten");
 
     let refused = app()
         .dispatch_to(&serve_action(&path), &mut Vec::new())

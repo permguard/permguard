@@ -62,9 +62,8 @@ fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
 /// them, under a new test CA: answers the CA's DER.
 fn attest(root: &std::path::Path, host_id: &[u8; 16], control: &crate::spaces::Space) -> Vec<u8> {
     let ca = crate::x509::testing::Ca::new("acme-ca", None);
-    let (data, data_key) = ca.attest(&data_space_of(host_id).identifier().to_string());
-    let (control, control_key) =
-        ca.attest_server(&control.identifier().to_string(), &["localhost"]);
+    let (data, data_key) = ca.issue(&data_space_of(host_id).identifier().to_string());
+    let (control, control_key) = ca.issue_server(&control.identifier().to_string(), &["localhost"]);
     for (name, der, key) in [("data", data, data_key), ("control", control, control_key)] {
         std::fs::write(
             root.join(format!("{name}.pem")),

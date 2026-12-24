@@ -98,7 +98,7 @@ fn certified(
         grant_type: permguard_authority_contract::token::CLIENT_CREDENTIALS.to_owned(),
         client_id: uri.to_owned(),
         resource: Some(resource.to_owned()),
-        chain: vec![ca.attest(uri).0],
+        chain: vec![ca.issue(uri).0],
         ..crate::authority::TokenRequest::default()
     }
 }
@@ -761,7 +761,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
             )],
         ),
     );
-    let (certificate, _) = ca.attest(HOST);
+    let (certificate, _) = ca.issue(HOST);
     let asked = TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
         client_id: HOST.to_owned(),
@@ -1223,7 +1223,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
             &[(CP, &["data-plane-member@plane/control/*"])],
         ),
     );
-    let (certificate, _) = ca.attest(DP);
+    let (certificate, _) = ca.issue(DP);
     let asked = TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
         client_id: DP.to_owned(),

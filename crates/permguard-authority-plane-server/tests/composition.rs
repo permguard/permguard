@@ -615,7 +615,7 @@ async fn discovery(dir: &std::path::Path, port: u16) -> Option<serde_json::Value
 /// The issuer's certificate for `example://idp/<name>` and its key, written as PEM files in `dir`.
 fn issued(issuer: &permguard_host::x509::testing::Ca, dir: &std::path::Path, name: &str) {
     use base64::Engine as _;
-    let (der, key) = issuer.attest(&format!("example://idp/{name}"));
+    let (der, key) = issuer.issue(&format!("example://idp/{name}"));
     let body = base64::engine::general_purpose::STANDARD.encode(der);
     let lines: Vec<&str> = body
         .as_bytes()

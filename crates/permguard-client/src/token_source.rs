@@ -31,7 +31,7 @@ use std::time::Duration;
 use permguard_core::platform::PlatformRecord;
 
 use crate::authority::TokenAsk;
-use crate::credentials::{Authorizer, Certificate, CredentialFiles, Listener};
+use crate::credentials::{Authorizer, Certificate, CertificateCredential, Listener};
 use crate::dpop::ProofKey;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
@@ -114,8 +114,9 @@ impl AuthorityPlane {
 /// secret of any identity, so a credential is never one.
 #[derive(Debug)]
 pub enum Credential {
-    /// A certificate and its key, attesting the client's identifier, read again on change.
-    Certificate(CredentialFiles),
+    /// A certificate and its key, or an X.509-SVID, proving the client's identifier, read again
+    /// on change.
+    Certificate(CertificateCredential),
     /// A JWT of an `oidc` source, asked of its provider at each token: TLS listeners only.
     Jwt(Jwt),
 }
@@ -148,7 +149,7 @@ impl std::fmt::Debug for Jwt {
 /// A token, its profile, and when it stops serving (seconds since the epoch).
 #[derive(Clone)]
 pub struct Issued {
-    pub token: tls::Credential,
+    pub token: tls::Secret,
     pub profile: Profile,
     pub expires_at: u64,
     /// How long before `expires_at` it is obtained again.
@@ -170,7 +171,7 @@ impl Issued {
 impl std::fmt::Debug for Issued {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Issued")
-            .field("token", &tls::Credential::MASK)
+            .field("token", &tls::Secret::MASK)
             .field("profile", &self.profile)
             .field("expires_at", &self.expires_at)
             .field("ahead", &self.ahead)
@@ -611,7 +612,7 @@ impl TokenSource {
         }
         let ends = certificate.map_or(u64::MAX, |certificate| certificate.not_after);
         Ok(Issued {
-            token: tls::Credential::new(answer.access_token.into_bytes()),
+            token: tls::Secret::new(answer.access_token.into_bytes()),
             profile,
             expires_at: now.saturating_add(answer.expires_in).min(ends),
             ahead: self.renewal.ahead(answer.expires_in),
@@ -688,13 +689,13 @@ impl Authorizer for Toward {
 /// key. A token bound to a certificate is given with that certificate instead, shown on mTLS
 /// beside [`TlsOptions::token`].
 pub struct Given {
-    token: tls::Credential,
+    token: tls::Secret,
     key: ProofKey,
 }
 
 impl Given {
     /// `token`, bound to `key`.
-    pub fn new(token: tls::Credential, key: ProofKey) -> Self {
+    pub fn new(token: tls::Secret, key: ProofKey) -> Self {
         Self { token, key }
     }
 }
@@ -702,7 +703,7 @@ impl Given {
 impl std::fmt::Debug for Given {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Given")
-            .field("token", &tls::Credential::MASK)
+            .field("token", &tls::Secret::MASK)
             .field("key", &self.key)
             .finish()
     }
@@ -821,7 +822,7 @@ mod tests {
         assert_eq!(Renewal::Cli.ahead(60), 30);
         assert_eq!(Renewal::Cli.ahead(1), 0);
         let issued = Issued {
-            token: tls::Credential::new(b"t".to_vec()),
+            token: tls::Secret::new(b"t".to_vec()),
             profile: Profile::Dpop,
             expires_at: 1_600,
             ahead: Renewal::Workload.ahead(600),
@@ -829,11 +830,14 @@ mod tests {
         assert!(issued.serves(1_399));
         assert!(!issued.serves(1_400));
         assert!(issued.valid(1_599));
-        assert!(format!("{issued:?}").contains(tls::Credential::MASK));
+        assert!(format!("{issued:?}").contains(tls::Secret::MASK));
     }
 
     fn certificate() -> Credential {
-        Credential::Certificate(CredentialFiles::new("cert.pem".into(), "key.pem".into()))
+        Credential::Certificate(CertificateCredential::new(
+            "cert.pem".into(),
+            "key.pem".into(),
+        ))
     }
 
     /// A credential is presented over verified TLS only; its token is bound to its key, by DPoP

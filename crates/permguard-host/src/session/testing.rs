@@ -215,7 +215,7 @@ pub fn register(
         plane_id: *space.plane_id().as_bytes(),
         boot_id: identity.boot_id(),
         generation,
-        credential: key.thumbprint().to_owned(),
+        credential_key: key.thumbprint().to_owned(),
         keys,
         previous,
         challenge,

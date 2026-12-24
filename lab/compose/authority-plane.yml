@@ -24,15 +24,15 @@ runtime: { planes: [authority] }
 host: { addr: 0.0.0.0:5443 }
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/credential/admin.crt, key: /var/lib/permguard/credential/admin.key, client_auth: credential }
+  tls: { cert: /var/lib/permguard/credentials/admin.crt, key: /var/lib/permguard/credentials/admin.key, client_auth: credential }
 
 platform:
   url: "https://platform-plane:11443"
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
 credential:
-  cert: /var/lib/permguard/credential/host.crt
-  key: /var/lib/permguard/credential/host.key
+  cert: /var/lib/permguard/credentials/host.crt
+  key: /var/lib/permguard/credentials/host.key
   chain: /lab/pki/ca.crt
 
 # Its listener serves its credential, `…/authority-plane`, which every Host and client proves
@@ -40,17 +40,17 @@ credential:
 # come with one, a JWT of an `oidc` source without.
 authorityPlane:
   credential:
-    cert: /var/lib/permguard/credential/authority-plane.crt
-    key: /var/lib/permguard/credential/authority-plane.key
+    cert: /var/lib/permguard/credentials/authority-plane.crt
+    key: /var/lib/permguard/credentials/authority-plane.key
     chain: /lab/pki/ca.crt
   public:
     http:
       addr: 0.0.0.0:8443
       public_url: "https://authority-plane:8443"
-      tls: { cert: /var/lib/permguard/credential/authority-plane.crt, key: /var/lib/permguard/credential/authority-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/authority-plane.crt, key: /var/lib/permguard/credentials/authority-plane.key }
     grpc:
       addr: 0.0.0.0:8443
-      tls: { cert: /var/lib/permguard/credential/authority-plane.crt, key: /var/lib/permguard/credential/authority-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/authority-plane.crt, key: /var/lib/permguard/credentials/authority-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }

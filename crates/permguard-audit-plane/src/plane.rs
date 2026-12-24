@@ -402,14 +402,14 @@ impl AuditPlane {
         })?;
         // The key the call proves is the registration's: a replica on another Host, or any other
         // holder of the identifier's token, ships nothing into this trail.
-        if shipper.credential != credential.thumbprint() {
+        if shipper.credential_key != credential.thumbprint() {
             return Err(denied(
                 "the call proves another credential key than the registration held here: a \
                  trail is shipped only on a call proving the key its registration proved"
                     .to_owned(),
             ));
         }
-        if registry.revoked_keys.contains_key(&shipper.credential) {
+        if registry.revoked_keys.contains_key(&shipper.credential_key) {
             return Ok(Shipping::KeyRevoked);
         }
         Ok(Shipping::Bound(shipper.boot_id))
@@ -501,8 +501,8 @@ impl AuditPlane {
                 "the Host {host_id} is revoked: it ships nothing here"
             )));
         }
-        if host.credential != credential.thumbprint()
-            || registry.revoked_keys.contains_key(&host.credential)
+        if host.credential_key != credential.thumbprint()
+            || registry.revoked_keys.contains_key(&host.credential_key)
         {
             return Err(denied(
                 "the call proves another credential key than the Host's registration held here, \
@@ -879,7 +879,7 @@ impl AuditPlane {
             identifier: registration.identifier.to_string(),
             host_id: registration.host_id,
             host_key: registration.host_key.clone(),
-            credential: registration.credential.clone(),
+            credential_key: registration.credential_key.clone(),
             plane_id: registration.plane_id,
             boot_id: registration.boot_id,
             generation: registration.generation,

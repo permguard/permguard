@@ -1,9 +1,9 @@
 {
-  "note": "The vocabulary iteration 2 replaced (`req1-iam-community.md` The old vocabulary, checked, What iteration 2 renamed; D25): every tracked file is read line by line, and a line that names an entry of `names` fails `task check:vocabulary` unless an entry of `allowed` names it, by the files it is in and, where given, by what else the line says. Each allowed entry carries its reason, and one that allows nothing fails the check too. `paths` are files, or directories when they end in `/`; `names` and `line` are regular expressions.",
+  "note": "The names replaced, as the CHANGELOG lists them (`req1-iam-community.md` The old vocabulary, checked; D25): every tracked file is read line by line, and a line that names an entry of `names` fails `task check:vocabulary` unless an entry of `allowed` names it, by the files it is in and, where given, by what else the line says. Each allowed entry carries its reason, and one that allows nothing fails the check too. `paths` are files, or directories when they end in `/`; `names` and `line` are regular expressions.",
   "skipped": [
     {
       "path": "CHANGELOG.md",
-      "reason": "the one place that names what iteration 2 renamed and removed, for whoever reads a store or a script of before (D7, D25)"
+      "reason": "the one place that names what was renamed and removed, for whoever reads a store or a script of before (D7, D25)"
     }
   ],
   "names": [
@@ -14,8 +14,8 @@
     },
     {
       "name": "authorities",
-      "pattern": "ListAuthorities|GetAuthorities|/authorities\\b|authorities\\+jwt|(?i:authorit(y|ies) that attests?)",
-      "now": "the published `identity-sources` document, `GetPublished`; an Identity Source"
+      "pattern": "ListAuthorities|GetAuthorities|/authorities\\b|authorities\\+jwt|(?i:authorit(y|ies) that attests?|published authorities|authorities the Authority Plane)",
+      "now": "the published Identity Sources, the `identity-sources` document, `GetPublished`; an Identity Source"
     },
     {
       "name": "service account",
@@ -69,8 +69,8 @@
     },
     {
       "name": "attested credential",
-      "pattern": "\\bAttest(ed|ing)\\b",
-      "now": "a credential: `permguard_client::credentials::Certificate`, the certificate and key a client shows; `permguard_host::first_contact::SigningCredential`, the one a space signs its proofs with (D30)"
+      "pattern": "\\bAttest(ed|ing)\\b|(?i:unattested)|\\battested_|\\battest_(dns|server|named|for|own|key\\b)",
+      "now": "a credential, which proves, or which a CA issues: `permguard_client::credentials::CertificateCredential`, a client's; `permguard_host::first_contact::SigningCredential`, the one a space signs its proofs with (D30)"
     }
   ],
   "allowed": [
@@ -92,7 +92,8 @@
       ],
       "paths": [
         "crates/permguard-conformance/vocabulary.json",
-        "crates/permguard-conformance/src/vocabulary.rs"
+        "crates/permguard-conformance/src/vocabulary.rs",
+        "crates/permguard-conformance/tests/vocabulary.rs"
       ],
       "reason": "the check's own list and its tests name what they look for"
     },
@@ -103,11 +104,23 @@
       "paths": [
         "crates/permguard-client/src/attestation.rs",
         "crates/permguard-client/src/attestation/",
+        "crates/permguard-language-core/src/attestation.rs",
+        "crates/permguard-language-core/src/attestation/",
+        "contracts/openapi/pdp-native-v1.json",
+        "contracts/proto/permguard/data/v1/pdp.proto",
+        "contracts/vectors/signed-response.json",
+        "contracts/vectors/signed_response.py"
+      ],
+      "reason": "the signed `attestation` of a decision response, which PEPs and SDKs verify, in the modules, the contract and the vectors that are that and nothing else: a signed statement, which is what the word means (D30, D-155)"
+    },
+    {
+      "names": [
+        "attestation"
+      ],
+      "paths": [
         "crates/permguard-client/src/lib.rs",
         "crates/permguard-client/src/grpc.rs",
         "crates/permguard-client/Cargo.toml",
-        "crates/permguard-language-core/src/attestation.rs",
-        "crates/permguard-language-core/src/attestation/",
         "crates/permguard-language-core/src/lib.rs",
         "crates/permguard-language-core/src/request.rs",
         "crates/permguard-language-core/Cargo.toml",
@@ -119,17 +132,15 @@
         "crates/permguard-data-plane-server/src/authz/translate.rs",
         "crates/permguard-data-plane-server/tests/authz_decision.rs",
         "crates/permguard-data-plane-server/tests/recorder/mod.rs",
-        "contracts/openapi/pdp-native-v1.json",
-        "contracts/proto/permguard/data/v1/pdp.proto",
-        "contracts/vectors/signed-response.json",
-        "contracts/vectors/signed_response.py",
         "contracts/vectors/README.md"
       ],
-      "reason": "the signed `attestation` of a decision response, which PEPs and SDKs verify: a signed statement, which is what the word means (D30, D-155)"
+      "line": "attestation::|mod attestation|[.&(]attestation\\b|\\battestation([.:,`/)]| =| aside)|\"attestation\"|\\bAttestation\\b|(?i:signed|\\bPEP\\b|decision|descriptors and attestations|request model, its attestation)",
+      "reason": "the signed `attestation` of a decision response, which PEPs and SDKs verify, where a file names it beside other things: by the module, the member or the type it is (D30, D-155)"
     },
     {
       "names": [
-        "attestation"
+        "attestation",
+        "attested credential"
       ],
       "paths": [
         ".github/workflows/",
@@ -149,13 +160,17 @@
         "crates/permguard-conformance/tests/release_scripts.rs",
         "crates/permguard-conformance/tests/exit_gate_evidence.rs"
       ],
-      "reason": "the build attestations of the supply chain: the provenance a release is signed with and an image verified by (D25, D30)"
+      "line": "(?i:gh attestation|\"?attestations\"?[:,]? \"?(read|write)|attestation API|artifact attestation|provenance|sigstore|slsa|manifest|image|digest|release|verif|sign|builder|commit|\\btag\\b|goreleaser|subject|served|registr|packaging|a job that compiles|GH_TOKEN|unattested|attested for another repository|no attestations?|missing attestation|attestation (below|first|found|does|not))",
+      "reason": "the build attestations of the supply chain: the provenance a release is signed with and an image verified by, and an image without one (D25, D30)"
     },
     {
       "names": [
-        "attestation"
+        "attestation",
+        "attested credential"
       ],
       "paths": [
+        "crates/permguard-host/src/api/members/tests.rs",
+        "crates/permguard-conformance/traceability/map.yaml",
         "crates/permguard-host/src/membership/appraisal.rs",
         "crates/permguard-host/src/membership/appraisal/",
         "crates/permguard-host/src/membership/tests.rs",
@@ -172,6 +187,7 @@
         "contracts/openapi/host.json",
         "contracts/cbor/session.json"
       ],
+      "line": "(?i:evidence|verifier|control|approv|attestation\\(|_attestation|golden-attestation|(not|never) attestation|attestation (of|satisfies|stands)|accepted attestation)",
       "reason": "a membership's remote attestation: the evidence a verifier appraises for a control, and a Host's signed statement of an approval (D-155)"
     },
     {
@@ -366,7 +382,7 @@
       "names": [
         "admin key"
       ],
-      "line": "(tls|credential)/admin\\.(key|pem|crt)|SETTING_ADMIN_TLS_KEY",
+      "line": "(tls|credentials)/admin\\.(key|pem|crt)|SETTING_ADMIN_TLS_KEY",
       "reason": "the key file of the Host's `admin` listener's TLS, beside its certificate: a listener's key, not an administrator's"
     },
     {
@@ -500,6 +516,19 @@
         "attested credential"
       ],
       "paths": [
+        "crates/permguard-host/src/keys/ring.rs",
+        "crates/permguard-host/src/keys/ring/tests.rs",
+        "crates/permguard-host/src/audit/checkpoint.rs",
+        "crates/permguard-host/src/membership/registration/record.rs"
+      ],
+      "line": "\\battested_binding\\(",
+      "reason": "what a ring binding attests: a statement the Host identity's key signs, read whatever its validity, which is what the word means"
+    },
+    {
+      "names": [
+        "attested credential"
+      ],
+      "paths": [
         "crates/permguard-core/src/assurance.rs",
         "crates/permguard-core/tests/assurance.rs",
         "crates/permguard-core/tests/config.rs",
@@ -511,16 +540,6 @@
       ],
       "line": "EvidenceClass::Attested|Self::Attested|^\\s*Attested,$",
       "reason": "a membership's remote attestation: `EvidenceClass::Attested`, the class of evidence a verifier appraised for a control (D-155)"
-    },
-    {
-      "names": [
-        "attested credential"
-      ],
-      "paths": [
-        "scripts/chart-supply-chain.sh"
-      ],
-      "line": "^# Attested for another repository",
-      "reason": "the build attestations of the supply chain: an image attested for another repository (D25, D30)"
     }
   ]
 }

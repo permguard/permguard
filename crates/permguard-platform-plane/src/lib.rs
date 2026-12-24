@@ -71,11 +71,12 @@ pub fn own_identifier(config: &Config) -> Result<Identifier, String> {
     credential::own_identifier(config, &PLATFORM_PLANE)
 }
 
-/// What the Platform Plane requires before the process starts: a credential, unless
-/// `autogenerate` writes the development one; `infrastructure.sources`, unless `autogenerate`
-/// names the development CA's; and a section that names Planes of its own org and partition,
-/// checked against that credential, or under `autogenerate` the one provisioning writes. Without its `platformPlane` section it is dormant, as every Plane given no address is:
-/// it has no listener and publishes nothing.
+/// What the Platform Plane requires before the process starts: a credential, unless `autogenerate`
+/// writes the development one; `infrastructure.sources`, unless `autogenerate` names the
+/// development CA's; and a section that names Planes of its own org and partition, checked against
+/// that credential, or under `autogenerate` the one provisioning writes. Without its
+/// `platformPlane` section it is dormant, as every Plane given no address is: it has no listener
+/// and publishes nothing.
 pub fn startup_check(config: &Config, section: Option<&PlatformPlaneConfig>) -> Result<(), String> {
     let Some(section) = section else {
         return Ok(());
@@ -92,7 +93,7 @@ pub fn startup_check(config: &Config, section: Option<&PlatformPlaneConfig>) -> 
         .map_err(|error| format!("{error:#}"))?;
     // Under `autogenerate` with no credential yet, the one provisioning is about to write: its
     // section is checked against it all the same, and refused at start when wrong.
-    let own = match credential::attested_identifier(config, &PLATFORM_PLANE)? {
+    let own = match credential::own_identifier_if_any(config, &PLATFORM_PLANE)? {
         Some(own) => own,
         None => PLATFORM_PLANE
             .development_identifier

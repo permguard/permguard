@@ -27,7 +27,7 @@
         { "label": 6, "name": "boot_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, this start's; never ordered" },
         { "label": 7, "name": "claim_generation", "type": "uint", "occurs": "optional", "note": "a Host on a volume: its claim generation; exactly one of 7 and 8" },
         { "label": 8, "name": "lease_generation", "type": "uint", "occurs": "optional", "note": "a shared Host: the generation of the lease it registers under; exactly one of 7 and 8" },
-        { "label": 9, "name": "credential", "type": "text", "occurs": "required", "note": "the RFC 7638 thumbprint of the credential key the call proves" },
+        { "label": 9, "name": "credential_key", "type": "text", "occurs": "required", "note": "the RFC 7638 thumbprint of the credential key the call proves" },
         { "label": 10, "name": "keys", "type": "array<map:registered_key>", "occurs": "required", "note": "zero to 16, each set's epoch once; none for a space that holds no key set of its own" },
         { "label": 11, "name": "previous", "type": "digest", "occurs": "optional", "note": "the SHA-256 of the registration it replaces; absent at the first" },
         { "label": 12, "name": "challenge", "type": "text", "occurs": "required", "note": "the coordinator's single-use challenge" },

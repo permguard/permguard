@@ -10,7 +10,7 @@
 
 use permguard_authority_contract::discovery::Discovery;
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
-use permguard_authority_contract::permissions::{Catalog, catalog};
+use permguard_authority_contract::permissions::{Catalog, CatalogError, catalog};
 use permguard_conformance::schema::Document;
 use serde_json::{Value, json};
 
@@ -31,11 +31,19 @@ fn the_permission_catalogue_matches_its_schema() {
     let mut widened = file.clone();
     widened["permissions"][0]["plane"] = json!("control");
     assert!(!doc.accepts_json("PermissionCatalog", &widened));
-    assert!(Catalog::read(&widened.to_string()).is_err());
+    let refused = Catalog::read(&widened.to_string()).expect_err("a Plane named");
+    assert!(
+        matches!(&refused, CatalogError::Form(detail) if detail.contains("unknown field `plane`")),
+        "{refused}"
+    );
     let mut classless = file;
     classless["permissions"][0]["class"] = json!("tenant");
     assert!(!doc.accepts_json("PermissionCatalog", &classless));
-    assert!(Catalog::read(&classless.to_string()).is_err());
+    let refused = Catalog::read(&classless.to_string()).expect_err("no class");
+    assert!(
+        matches!(&refused, CatalogError::Form(detail) if detail.contains("unknown variant `tenant`")),
+        "{refused}"
+    );
 }
 
 /// The discovery document of Permguard's Authority Plane is `AuthorityPlaneConfiguration`, one

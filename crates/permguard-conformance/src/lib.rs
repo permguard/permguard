@@ -14,7 +14,7 @@
 //! | [`boundaries`]             | every untrusted decoder is registered, bounded and fuzzed, and nothing registered is dangling                            |
 //! | [`dal`]                    | a source reaches durable state through a store contract, a listed backend, or a listed package                           |
 //! | [`catalog_writers`]        | only the catalog facade, inside the WP-3.6 transaction, calls the catalog's writing methods                              |
-//! | [`vocabulary`]             | no tracked file names what iteration 2 replaced, outside the CHANGELOG, but a word that keeps another meaning (D25)      |
+//! | [`vocabulary`]             | no tracked file names a replaced name, outside the CHANGELOG, but a word that keeps another meaning (D25)                |
 //! | `tests/crash.rs`           | a spool and a journal killed with `SIGKILL` at random points reopen to a valid chain and `STATE`                         |
 //! | `tests/log_fields.rs`      | no log field carries a payload, credential, principal or tenant name (P10 classification)                                |
 //! | `tests/release_scripts.rs` | the release's provenance verification, archive extraction and rebuild comparison behave as the release builder relies on |

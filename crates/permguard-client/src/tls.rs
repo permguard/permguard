@@ -32,13 +32,13 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 /// A secret the client carries: a bearer token, or a private key read through a reference
-/// (TC-1). It never prints itself: `Debug` and `Display` render [`Credential::MASK`], the same
+/// (TC-1). It never prints itself: `Debug` and `Display` render [`Secret::MASK`], the same
 /// width whatever the secret's length, so neither a report nor `-v` nor an error says how long it
 /// is.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Credential(Arc<[u8]>);
+pub struct Secret(Arc<[u8]>);
 
-impl Credential {
+impl Secret {
     /// What a masked secret prints as: fixed width.
     pub const MASK: &'static str = "********";
 
@@ -53,13 +53,13 @@ impl Credential {
     }
 }
 
-impl fmt::Debug for Credential {
+impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(Self::MASK)
     }
 }
 
-impl fmt::Display for Credential {
+impl fmt::Display for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(Self::MASK)
     }
@@ -81,9 +81,9 @@ pub struct TlsOptions {
     /// Whether to accept any certificate at all.
     pub skip_verify: bool,
     /// The key, read through a `SecretRef` instead of `key_file` (TC-1).
-    pub key_pem: Option<Credential>,
+    pub key_pem: Option<Secret>,
     /// The operator's bearer token, sent on every request over either transport (TC-1).
-    pub token: Option<Credential>,
+    pub token: Option<Secret>,
     /// The client's credential, when the client gets its own tokens: what each connection shows
     /// and each request carries (`credentials.rs`). Never beside `token`.
     pub authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
@@ -130,8 +130,8 @@ impl TlsOptions {
 
     /// These options sending no credential, what a request to a server not proved yet is sent
     /// with (`req1-iam-community.md` CL CLI, Workspace remotes): the client certificate, or the
-    /// credential of the client's own credential, still shown to a listener that asks for one,
-    /// and no token, so no `Authorization` header and no DPoP proof.
+    /// client's own credential, still shown to a listener that asks for one, and no token, so
+    /// no `Authorization` header and no DPoP proof.
     pub fn showing_only(&self) -> Self {
         Self {
             token: None,
@@ -624,16 +624,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_credential_never_prints_itself() {
-        let short = Credential::new(b"ab".to_vec());
-        let long = Credential::new(vec![b'x'; 300]);
-        for credential in [&short, &long] {
-            assert_eq!(format!("{credential}"), Credential::MASK);
-            assert_eq!(format!("{credential:?}"), Credential::MASK);
+    fn a_secret_never_prints_itself() {
+        let short = Secret::new(b"ab".to_vec());
+        let long = Secret::new(vec![b'x'; 300]);
+        for secret in [&short, &long] {
+            assert_eq!(format!("{secret}"), Secret::MASK);
+            assert_eq!(format!("{secret:?}"), Secret::MASK);
         }
         let options = TlsOptions {
-            token: Some(Credential::new(b"op-token-value".to_vec())),
-            key_pem: Some(Credential::new(b"-----BEGIN PRIVATE KEY-----".to_vec())),
+            token: Some(Secret::new(b"op-token-value".to_vec())),
+            key_pem: Some(Secret::new(b"-----BEGIN PRIVATE KEY-----".to_vec())),
             ..TlsOptions::default()
         };
         let printed = format!("{options:?}");
@@ -649,7 +649,7 @@ mod tests {
             Vec::new(),
         ] {
             let options = TlsOptions {
-                token: Some(Credential::new(broken)),
+                token: Some(Secret::new(broken)),
                 ..TlsOptions::default()
             };
             assert!(options.bearer().is_err());
@@ -794,7 +794,7 @@ mod tests {
         uri: &str,
         dns: &str,
     ) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
-        let (der, key) = ca.attest_server(uri, &[dns]);
+        let (der, key) = ca.issue_server(uri, &[dns]);
         (
             vec![CertificateDer::from(der)],
             PrivateKeyDer::Pkcs8(key.serialize_der().into()),

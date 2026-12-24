@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The old vocabulary, checked (`req1-iam-community.md` The old vocabulary, checked, What
-//! iteration 2 renamed; D25): no tracked file names what iteration 2 replaced, outside the
-//! CHANGELOG, but where a word keeps another meaning.
+//! The old vocabulary, checked (`req1-iam-community.md` The old vocabulary, checked; D25): no
+//! tracked file names a name the CHANGELOG lists as replaced, outside the CHANGELOG, but where a
+//! word keeps another meaning.
 //!
 //! `vocabulary.json` holds three lists:
 //!
@@ -42,7 +42,7 @@ pub struct Skipped {
     pub reason: String,
 }
 
-/// A name iteration 2 replaced.
+/// A replaced name.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Name {

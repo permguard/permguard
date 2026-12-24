@@ -71,7 +71,7 @@ fn spire(roots: &[&Ca], sequence: u64, age: u64) -> IdentitySource {
 
 /// A token request with an X.509-SVID `ca` signed for `spiffe_id`, toward `resource`.
 fn svid(ca: &Ca, spiffe_id: &str, resource: &str) -> TokenRequest {
-    let (certificate, _) = ca.attest(spiffe_id);
+    let (certificate, _) = ca.issue(spiffe_id);
     TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
         client_id: spiffe_id.to_owned(),

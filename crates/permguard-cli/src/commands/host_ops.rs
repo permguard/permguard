@@ -478,16 +478,16 @@ impl crate::output::Report for CredentialsReport {
             .iter()
             .map(|held| {
                 let or_dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".into());
-                let credential = match (&held.key, &held.spiffe_id) {
-                    (Some(key), _) if key != "file" => format!("{} ({key})", held.credential),
-                    (_, Some(id)) => format!("{} ({id})", held.credential),
-                    _ => held.credential.clone(),
+                let kind = match (&held.key, &held.spiffe_id) {
+                    (Some(key), _) if key != "file" => format!("{} ({key})", held.kind),
+                    (_, Some(id)) => format!("{} ({id})", held.kind),
+                    _ => held.kind.clone(),
                 };
                 [
                     held.space.clone(),
                     held.identifier.clone(),
-                    credential,
-                    or_dash(&held.source),
+                    kind,
+                    or_dash(&held.issuer),
                     or_dash(&held.expires),
                     or_dash(&held.x5t_s256),
                 ]
@@ -496,8 +496,8 @@ impl crate::output::Report for CredentialsReport {
         let header = [
             "SPACE",
             "IDENTIFIER",
-            "CREDENTIAL",
-            "SOURCE",
+            "KIND",
+            "ISSUER",
             "EXPIRES",
             "X5T#S256",
         ];

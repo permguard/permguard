@@ -527,9 +527,10 @@ fn run_line(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode 
     }
 }
 
-/// The Authority Plane's address the target removed, `--authority-endpoint` on the command line
-/// or `PERMGUARD_AUTHORITY_ENDPOINT` in the environment (`is_set`): the message that names what
-/// replaces it, the Platform Plane's address, since the Platform Plane names the Authority Plane.
+/// An Authority Plane's address the CLI does not take and an operator may still give,
+/// `--authority-endpoint` on the command line or `PERMGUARD_AUTHORITY_ENDPOINT` in the environment
+/// (`is_set`), answered with what is given instead: the Platform Plane's address, since the
+/// Platform Plane names the Authority Plane.
 fn removed_setting(args: &[std::ffi::OsString], is_set: impl Fn(&str) -> bool) -> Option<String> {
     let named = args
         .iter()
@@ -547,11 +548,11 @@ fn removed_setting(args: &[std::ffi::OsString], is_set: impl Fn(&str) -> bool) -
         .then(|| format!("`PERMGUARD_AUTHORITY_ENDPOINT` is removed: {replaced}"))
 }
 
-/// A form the target removed with the pins between Hosts and the invitations
-/// (`req1-iam-community.md` What goes away, Memberships, CL CLI): `host identity pin`,
-/// `--pin-fingerprint`, `--coordinator-address`, `host members invite` and `host members join`;
-/// and with the task `audit.checkpoints`, `host audit checkpoints --membership`: the message that
-/// names what replaces it.
+/// A form the CLI does not have and an operator may still type, answered with the command that
+/// does it (`req1-iam-community.md` What goes away, Memberships, CL CLI): the pins between Hosts
+/// and the invitations, `host identity pin`, `--pin-fingerprint`, `--coordinator-address`,
+/// `host members invite` and `host members join`; and `host audit checkpoints --membership`, a
+/// task Hosts do not run.
 fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
     let words: Vec<&str> = args
         .iter()
@@ -578,7 +579,7 @@ fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
         );
     }
     let proved = "the Control Plane a space follows is the one `dataPlane.control` names, proved by \
-                  its credential under the authorities the Authority Plane publishes, and each \
+                  its credential under the published Identity Sources, and each \
                   session carries the space's token";
     if follows(&["host", "identity", "pin"]).is_some() {
         return Some(format!(
@@ -612,9 +613,8 @@ fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
     removed_command(&words)
 }
 
-/// A command or a flag of today the target replaced (`req1-iam-community.md` CL CLI: "Every form
-/// of today the table changes is refused with the target form in the message"), and the message
-/// that names what replaces it.
+/// A command or a flag the CLI does not have and an operator may still type, answered with the
+/// command that does it (`req1-iam-community.md` CL CLI): no such form stays as an alias.
 fn removed_command(words: &[&str]) -> Option<String> {
     let follows = |command: &[&str]| {
         words

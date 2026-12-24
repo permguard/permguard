@@ -134,7 +134,7 @@ impl Registration {
             identifier: body.identifier.clone(),
             host_id: body.host_id,
             host_key: body.host_key.clone(),
-            credential: body.credential.clone(),
+            credential_key: body.credential_key.clone(),
             plane_id,
             boot_id: body.boot_id,
             generation: body.generation.value(),

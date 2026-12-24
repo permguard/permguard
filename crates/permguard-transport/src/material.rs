@@ -8,7 +8,7 @@
 //! Nothing but itself, on a `credential` listener (`req1-iam-community.md` Configure a
 //! listener): the client proves its key in the handshake and the certificate is within its dates.
 //! The Authority Plane checked the chain at `/token`, and its own listener, which asks for a
-//! certificate without requiring one, verifies it against the authorities it holds now. No listener
+//! certificate without requiring one, verifies it against the anchors it holds now. No listener
 //! reads a client authority, an allow list or a revocation list off the disk.
 //!
 //! # Every connection proves the key

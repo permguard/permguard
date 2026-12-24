@@ -532,8 +532,8 @@ pub fn credential_files(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-) -> Result<Option<crate::client_token::CertificateFiles>, Failure> {
-    use crate::client_token::KeyOf;
+) -> Result<Option<permguard_client::credentials::CertificateFiles>, Failure> {
+    use permguard_client::credentials::KeyAt;
     let certificate = match &globals.credential_cert {
         Some(flag) => Some(rooted_at(&globals.workdir, flag)),
         None => configured("credential.cert", store, globals),
@@ -545,7 +545,7 @@ pub fn credential_files(
     let key_file = setting_value("credential.key", store);
     let key_ref = setting_value("credential.key_ref", store);
     let key = if let Some(flag) = &globals.credential_key {
-        Some(KeyOf::File(rooted_at(&globals.workdir, flag)))
+        Some(KeyAt::File(rooted_at(&globals.workdir, flag)))
     } else {
         match (key_ref, key_file) {
             (
@@ -560,16 +560,18 @@ pub fn credential_files(
             (Some((reference, origin)), _) => {
                 Some(key_by_reference(&reference, origin, store, globals, trace)?)
             }
-            (None, Some(_)) => configured("credential.key", store, globals).map(KeyOf::File),
+            (None, Some(_)) => configured("credential.key", store, globals).map(KeyAt::File),
             (None, None) => None,
         }
     };
     match (certificate, key) {
-        (Some(certificate), Some(key)) => Ok(Some(crate::client_token::CertificateFiles {
-            certificate,
-            chain,
-            key,
-        })),
+        (Some(certificate), Some(key)) => {
+            Ok(Some(permguard_client::credentials::CertificateFiles {
+                certificate,
+                chain,
+                key,
+            }))
+        }
         (None, None) if chain.is_some() => Err(Failure::usage(
             "the credential's chain is configured without its certificate: credential.cert \
              (--credential-cert)",
@@ -593,8 +595,8 @@ fn key_by_reference(
     store: &Store,
     globals: &Globals,
     trace: &Trace,
-) -> Result<crate::client_token::KeyOf, Failure> {
-    use crate::client_token::KeyOf;
+) -> Result<permguard_client::credentials::KeyAt, Failure> {
+    use permguard_client::credentials::KeyAt;
     match reference.split_once(':') {
         Some(("env", name)) if !name.is_empty() => {
             trace.say(format!(
@@ -615,12 +617,12 @@ fn key_by_reference(
                     "`credential.key_ref` names the variable {name}, which is empty"
                 )));
             }
-            Ok(KeyOf::Pem(zeroize::Zeroizing::new(pem.into_bytes())))
+            Ok(KeyAt::Pem(zeroize::Zeroizing::new(pem.into_bytes())))
         }
         Some(("file", named)) if !named.is_empty() => {
             trace.say(format!("client key: {named} [credential.key_ref]"));
             let named = std::path::Path::new(named);
-            Ok(KeyOf::File(match origin {
+            Ok(KeyAt::File(match origin {
                 crate::settings::Origin::File => rooted_at(&config_dir(store), named),
                 _ => rooted_at(&globals.workdir, named),
             }))
@@ -674,7 +676,7 @@ pub(crate) fn rooted_at(base: &std::path::Path, path: &std::path::Path) -> std::
 }
 
 /// Reads the bearer token from `path`, by the library's rule (TC-1): a refusal is a usage error.
-pub fn read_token(path: &std::path::Path) -> Result<permguard_client::tls::Credential, Failure> {
+pub fn read_token(path: &std::path::Path) -> Result<permguard_client::tls::Secret, Failure> {
     crate::token::read(path).map_err(Failure::usage)
 }
 

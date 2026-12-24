@@ -151,7 +151,7 @@ pub fn authority_tokens_keys_for(
 }
 
 /// The `trust` set of the Authority Plane's space `space`, `spaces/<plane_id>/keys/trust`: it signs
-/// the authorities the Authority Plane publishes, and nothing else, so every Plane trusts a server
+/// the published Identity Sources, and nothing else, so every Plane trusts a server
 /// by it (`req1-iam-community.md` Who the server is). It is kept under the custody of
 /// `authority.tokens`, by the same rules: no setting of its own. Opened only by the Host of a
 /// Server running the Authority Plane.

@@ -493,7 +493,7 @@ impl Kube {
             (endpoint.is_tls() && ca.exists()).then_some(ca)
         });
         let token = match token_file {
-            Some(path) => Some(permguard_client::tls::Credential::new(
+            Some(path) => Some(permguard_client::tls::Secret::new(
                 std::fs::read_to_string(&path)
                     .map_err(|error| format!("reading {}: {error}", path.display()))?
                     .trim()

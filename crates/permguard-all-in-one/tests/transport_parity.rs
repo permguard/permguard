@@ -19,7 +19,7 @@ mod support;
 use std::io::Read as _;
 use std::process::{Child, Command};
 
-use permguard_client::credentials::CredentialFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::documents::{self, Interface, Plane};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
@@ -455,7 +455,7 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     let source = std::sync::Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&endpoints["authority-plane"]),
-            Credential::Certificate(CredentialFiles::new(
+            Credential::Certificate(CertificateCredential::new(
                 tls_dir.join("developer.pem"),
                 tls_dir.join("developer.key"),
             )),

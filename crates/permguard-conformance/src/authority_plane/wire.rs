@@ -4,6 +4,13 @@
 //! The profile's side of the wire: one HTTP/1.1 exchange a connection, over TLS, its server
 //! verified under the CA the profile was given or the platform's, its client certificate the
 //! credential's when it shows one.
+//!
+//! It is not `permguard_client`'s transport on purpose: that client sends only what a conforming
+//! client sends, a token it obtained, a proof after the nonce, never a secret, while the profile
+//! must send what an Authority Plane is to refuse (a proof without a nonce, a client secret, an
+//! `Authorization` header at `/token`, a connection with no certificate) and read every answer as
+//! it came, status and headers included. A blocking exchange is enough for a command that asks one
+//! thing at a time.
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};

@@ -36,10 +36,10 @@ use std::sync::{Arc, Mutex};
 
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::authority::{Attach, NewIdentity, TokenAsk};
-use permguard_client::credentials::{Authorizer, Certificate, CredentialFiles, Listener};
+use permguard_client::credentials::{Authorizer, Certificate, CertificateCredential, Listener};
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::tls::{Secret, TlsOptions};
 use permguard_client::token_source::{self, AuthorityPlane, Jwt, Profile, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as its credential names it.
@@ -361,7 +361,7 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     let client = permguard_client::authority::management(
         &endpoint,
         &TlsOptions {
-            token: Some(Credential::new(token.into_bytes())),
+            token: Some(Secret::new(token.into_bytes())),
             // Bound to the certificate, the token travels beside it.
             ..administrator(dir, pki)
         },
@@ -485,7 +485,7 @@ impl Authorizer for Fixed {
 }
 
 /// A token's claims.
-fn claims_of(token: &Credential) -> serde_json::Value {
+fn claims_of(token: &Secret) -> serde_json::Value {
     permguard_host::authz::access_tokens::claims_of(
         std::str::from_utf8(token.expose()).expect("text"),
     )
@@ -515,7 +515,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                token_source::Credential::Certificate(CredentialFiles::new(
+                token_source::Credential::Certificate(CertificateCredential::new(
                     pki.workload.0.clone(),
                     pki.workload.1.clone(),
                 )),
@@ -670,7 +670,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         // On the Data Plane's `credential` listener, with the workload's certificate: its
         // certificate-bound token is admitted, its `jkt` token refused.
         let data = format!("{scheme}://localhost:{}", ports.data);
-        let with_certificate = |token: Credential| {
+        let with_certificate = |token: Secret| {
             permguard_client::pdp::client(
                 &data,
                 &TlsOptions {

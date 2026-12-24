@@ -114,7 +114,7 @@ pub struct Registration {
     /// The thumbprint of the Host's identity key.
     pub host_key: String,
     /// The RFC 7638 thumbprint of the credential key the registration's call proves.
-    pub credential: String,
+    pub credential_key: String,
     /// The space's id; `None` for the Host's own registration.
     pub plane_id: Option<[u8; 16]>,
     pub boot_id: [u8; 16],

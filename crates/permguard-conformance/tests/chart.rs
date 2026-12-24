@@ -570,7 +570,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
     - name: serving
       selector: plane/data/tenant/application/profile/native/zone/serving/*
@@ -770,7 +770,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
 ",
     );
@@ -801,7 +801,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: required }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
 ",
         "without persistent storage",
@@ -950,7 +950,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
       autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 9 }
     - name: back
@@ -1967,7 +1967,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
       autoscaling: { minReplicas: 2, maxReplicas: 10 }
 ",
@@ -1986,7 +1986,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
       autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 10 }
 ",
@@ -2333,7 +2333,7 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
 ",
     ));
@@ -2908,7 +2908,7 @@ fn a_group_renders_no_join_from_an_invitation() {
 /// `req1-iam-community.md` Run a Plane with its credential: a group names the Control Plane it
 /// follows by its Peer API and its identifier, this release's unless it states another, and joins
 /// there at start with no invitation and no pin; each replica of a group that keeps a volume is a
-/// Host of its own, attested by its own certificate, taken by its ordinal, and a custody key names
+/// Host of its own, proved by its own certificate, taken by its ordinal, and a custody key names
 /// each replica's by `{ordinal}`; a group follows none when the release runs no Control Plane.
 #[test]
 fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential() {

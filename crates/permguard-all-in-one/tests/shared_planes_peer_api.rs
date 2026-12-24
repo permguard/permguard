@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_client::credentials::CredentialFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::host_v1 as proto;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
@@ -198,7 +198,7 @@ fn source(dir: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credential::Certificate(CredentialFiles::new(
+            Credential::Certificate(CertificateCredential::new(
                 dir.join(format!("tls/{stem}.pem")),
                 dir.join(format!("tls/{stem}.key")),
             )),

@@ -28,7 +28,7 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
-use permguard_client::credentials::CredentialFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::grpc::GrpcChannel;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
@@ -165,7 +165,7 @@ fn source(first: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credential::Certificate(CredentialFiles::new(
+            Credential::Certificate(CertificateCredential::new(
                 first.join(format!("tls/{stem}.pem")),
                 first.join(format!("tls/{stem}.key")),
             )),
@@ -279,9 +279,9 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     // the development identity of `application`, under it.
     std::fs::write(first.join("config.yml"), first_config(ports, false)).expect("written");
     hosts::start(&first).stop();
-    hosts::attest(&first, &first, "billing", BILLING);
-    hosts::attest(&first, &first, "billing-dp-01", DATA_PLANE);
-    hosts::attest(&first, &first, "developer", DEVELOPER);
+    hosts::issue_credential(&first, &first, "billing", BILLING);
+    hosts::issue_credential(&first, &first, "billing-dp-01", DATA_PLANE);
+    hosts::issue_credential(&first, &first, "developer", DEVELOPER);
     std::fs::write(first.join("config.yml"), first_config(ports, true)).expect("written");
     let running = hosts::start(&first);
     let cli = Cli {
@@ -316,7 +316,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     );
 
     hosts::share_authority(&first, &second);
-    hosts::attest(&first, &second, "payments", PAYMENTS);
+    hosts::issue_credential(&first, &second, "payments", PAYMENTS);
     std::fs::write(second.join("config.yml"), second_config(ports.platform)).expect("written");
     let leaving = hosts::start(&second);
     let (first_host, first_id) = hosts::host_of(&first);

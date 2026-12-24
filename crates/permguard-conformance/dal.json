@@ -323,7 +323,7 @@
     },
     {
       "source": "crates/permguard-host/src/authz/server.rs",
-      "reason": "reads the certificate of the authority `platform.anchor` names, which attests the Platform Plane and the Authority Plane every Host reaches"
+      "reason": "reads the certificate of the authority `platform.anchor` names, under which the Platform Plane and the Authority Plane every Host reaches prove themselves"
     },
     {
       "source": "crates/permguard-offline/src/custody/transit.rs",

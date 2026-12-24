@@ -7,20 +7,20 @@
 //! An external PKI). It is what a token's `aud` must name for a listener to admit it, and, for the
 //! Authority Plane, everything it governs.
 //!
-//! | Space           | Credential               | In development, with none configured                      |
-//! | --------------- | ------------------------- | --------------------------------------------------------- |
-//! | Host            | `credential`             | `tls/host.pem`, `permguard://localhost/global/local/host/<host_id>` |
-//! | Authority Plane | `authorityPlane.credential` | `tls/authority-plane.pem`, `…/local/authority-plane`   |
-//! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/local/control-plane/local` |
-//! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/local/data-plane/local`       |
-//! | Platform Plane  | `platformPlane.credential`  | `tls/platform-plane.pem`, `…/local/platform-plane`     |
+//! | Space           | Credential                  | In development, with none configured                                |
+//! | --------------- | --------------------------- | ------------------------------------------------------------------- |
+//! | Host            | `credential`                | `tls/host.pem`, `permguard://localhost/global/local/host/<host_id>` |
+//! | Authority Plane | `authorityPlane.credential` | `tls/authority-plane.pem`, `…/local/authority-plane`                |
+//! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/local/control-plane/local`              |
+//! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/local/data-plane/local`                    |
+//! | Platform Plane  | `platformPlane.credential`  | `tls/platform-plane.pem`, `…/local/platform-plane`                  |
 //!
 //! The development credential is written by provisioning (`permguard-std` `provision.rs`), signed
 //! by the volume's local authority, only under `autogenerate` and only when none is configured.
 //!
-//! Beside the development Authority Plane, the same authority attests two people
-//! (`req1-iam-community.md` What goes away), [`DEVELOPMENT_PEOPLE`]: identities, never spaces, so
-//! their certificates authenticate a client only.
+//! Beside the development Authority Plane, the same authority issues the credentials of two
+//! people (`req1-iam-community.md` What goes away), [`DEVELOPMENT_PEOPLE`]: identities, never
+//! spaces, so their certificates authenticate a client only.
 //!
 //! | Person        | In development                                                                                  |
 //! | ------------- | ----------------------------------------------------------------------------------------------- |
@@ -136,7 +136,7 @@ pub const INVENTORY_PLANE: Space = Space {
     development_identifier: Some("permguard://localhost/global/local/inventory-plane"),
 };
 
-/// A person the local authority attests beside the development Authority Plane.
+/// A person the local authority issues a credential to beside the development Authority Plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Person {
     /// Where provisioning writes its credential, below the working directory: the certificate and
@@ -233,7 +233,7 @@ pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, Stri
 
 /// [`own_identifier`] of a space that has a credential, configured or, under `autogenerate`,
 /// written by provisioning; `None` for one that has none, which answers as no identifier.
-pub fn attested_identifier(config: &Config, space: &Space) -> Result<Option<Identifier>, String> {
+pub fn own_identifier_if_any(config: &Config, space: &Space) -> Result<Option<Identifier>, String> {
     let configured = stated(config, space)?.is_some();
     let provisioned = config.autogenerate()
         && development_files(config.working_dir(), space.development)
@@ -584,7 +584,7 @@ pub enum KeyAt {
 }
 
 impl SpaceCredential {
-    /// `space`'s credential, attested as `identifier`, in the space `plane_id`: its certificate
+    /// `space`'s credential, proving `identifier`, in the space `plane_id`: its certificate
     /// and key, configured or provisioned in development, a held key opened in `custodian` and
     /// matched to the certificate, so a key the custody does not hold stops the start.
     pub fn read(
@@ -690,7 +690,7 @@ impl PeerApiSpaces {
 pub struct SpaceCredentials(pub Vec<SpaceCredential>);
 
 impl SpaceCredentials {
-    /// The credential of the space attested as `identifier`.
+    /// The credential of the space that proves `identifier`.
     pub fn of(&self, identifier: &Identifier) -> Option<&SpaceCredential> {
         self.0.iter().find(|held| &held.identifier == identifier)
     }
@@ -1089,7 +1089,7 @@ mod tests {
         }
     }
 
-    /// The certificate of `pkcs8`'s key, attesting `identifier`, written below `dir`.
+    /// The certificate of `pkcs8`'s key, naming `identifier`, written below `dir`.
     fn certificate_of_key(dir: &Path, stem: &str, pkcs8: &[u8], identifier: &str) -> PathBuf {
         let key = rcgen::KeyPair::try_from(pkcs8).expect("the key reads");
         let mut params = rcgen::CertificateParams::new(vec!["cp.billing.acme.internal".to_owned()])
@@ -1200,7 +1200,7 @@ mod tests {
             )
             .expect("the custody holds the certificate's key"),
         );
-        let attested = |certificate: PathBuf| SpaceCredential {
+        let billing = |certificate: PathBuf| SpaceCredential {
             space: None,
             identifier: Identifier::parse(BILLING).expect("an identifier"),
             source: Source::Files {
@@ -1216,8 +1216,8 @@ mod tests {
             key_ring: first_contact::ring_digest(b"statement"),
         };
 
-        let credential = SigningCredential::of(&attested(certificate), None)
-            .expect("a certificate's credential");
+        let credential =
+            SigningCredential::of(&billing(certificate), None).expect("a certificate's credential");
         let proof = credential.sign(&claims).expect("signed in the custody");
         let (verified, chain) = first_contact::verify(&proof).expect("the proof verifies");
         assert_eq!(verified, claims);
@@ -1226,7 +1226,7 @@ mod tests {
         let other = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
             .expect("another key");
         let stranger = certificate_of_key(&dir, "stranger", &other, BILLING);
-        let refused = SigningCredential::of(&attested(stranger), None)
+        let refused = SigningCredential::of(&billing(stranger), None)
             .expect("a certificate's credential")
             .sign(&claims)
             .expect_err("a certificate of another key");

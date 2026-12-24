@@ -13,7 +13,7 @@ use permguard_client::authority::{
     ApplyTerms, Attach, Detached, EVERY_TENANT, IdentitiesDocument, IdentityFilter, IdentitySource,
     IdentitySourcesDocument, IdentityUpdate, Management, NewIdentity, Removal, SourceTerms,
 };
-use permguard_client::tls::Credential;
+use permguard_client::tls::Secret;
 
 use super::host::{Reserved, idempotency_key, rooted_file, volume_of};
 use crate::args::{
@@ -160,7 +160,7 @@ fn no_client() -> Failure {
 
 /// What a token says of itself, read from its payload, unverified: the Authority Plane and every
 /// Plane verify it, this only names it.
-fn claims_of(token: &Credential) -> Result<serde_json::Value, Failure> {
+fn claims_of(token: &Secret) -> Result<serde_json::Value, Failure> {
     let unreadable = || Failure::usage("the token in use is not a JWT this command can read");
     let token = std::str::from_utf8(token.expose()).map_err(|_| unreadable())?;
     permguard_host::authz::access_tokens::claims_of(token)
@@ -1407,7 +1407,7 @@ fn bootstrap(
 ) -> Result<ExitCode, Failure> {
     use permguard_authority_plane::bootstrap::{self, Bundle, Stores};
     use permguard_authority_plane::identities::local::LocalDirectory;
-    use permguard_authority_plane::identity_sources::{self, local::LocalSources};
+    use permguard_authority_plane::identity_sources::local::LocalSources;
 
     let path = rooted_file(globals, file);
     let bytes = crate::confirm::read_named(&path, "--file", "bootstrap bundle", MOST_READ)?;
@@ -1490,7 +1490,6 @@ fn bootstrap(
             permguard_authority_plane::plane::platform_anchor(&config).map_err(Failure::usage)?,
         )
     } else {
-        use permguard_authority_plane::state::files::FileTable;
         use permguard_host::storage::Dir;
 
         let volume = volume_of(globals)?;
@@ -1505,7 +1504,7 @@ fn bootstrap(
         };
         // The Authority Plane's namespace is read from its own credential, never from the
         // identifier given: its configuration's, or the one provisioning left on the volume.
-        let attested = match server_config {
+        let own = match server_config {
             Some(_) => permguard_authority_plane::plane::own_identifier(&super::shared::config_of(
                 server_config,
             )?),
@@ -1524,40 +1523,8 @@ fn bootstrap(
         let dir = Dir::open(&plane_dir)
             .map_err(|error| Failure::unavailable(format!("{}: {error}", plane_dir.display())))?;
         let options = held.journal_options(permguard_host::storage::journal::Options::default());
-        let opened = |what: &str, error: &dyn std::fmt::Display| {
-            Failure::unavailable(format!("opening the {what}: {error}"))
-        };
-        let tokens = permguard_authority_plane::tokens::files::FileTokens::open(&dir, options)
-            .map_err(|error| opened("tokens", &error))?
-            .0;
-        let identities =
-            FileTable::of_tenants(&dir, permguard_authority_plane::identities::STORE, options)
-                .map_err(|error| opened("identities", &error))?
-                .0;
-        let moves = FileTable::open(
-            &dir,
-            permguard_authority_plane::identities::MOVES_DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("moves", &error))?
-        .0;
-        let sources = FileTable::of_tenants(&dir, identity_sources::STORE, options)
-            .map_err(|error| opened("Identity Sources", &error))?
-            .0;
-        let plans = FileTable::open(
-            &dir,
-            permguard_authority_plane::authority::PLANS_DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("plans", &error))?
-        .0;
-        let revocations = FileTable::open(
-            &dir,
-            permguard_authority_plane::revocations::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("revocations", &error))?
-        .0;
+        let stores = permguard_authority_plane::plane::open_on_volume(&dir, options)
+            .map_err(|error| Failure::unavailable(format!("the Authority Plane: {error}")))?;
         // The records it writes are the Host's, stamped with its `host_id`, so the Audit Plane
         // takes them in the trails the Host ships.
         let host = super::host::open_identity(&held, server_config)?;
@@ -1582,17 +1549,17 @@ fn bootstrap(
         );
         let result = bootstrap::run(
             Stores {
-                tokens,
-                identities: std::sync::Arc::new(LocalDirectory::new(identities)),
-                identity_sources: std::sync::Arc::new(LocalSources::new(sources)),
-                moves,
+                tokens: stores.tokens,
+                identities: std::sync::Arc::new(LocalDirectory::new(stores.identities)),
+                identity_sources: std::sync::Arc::new(LocalSources::new(stores.identity_sources)),
+                moves: stores.moves,
                 security,
-                plans,
-                revocations,
+                plans: stores.plans,
+                revocations: stores.revocations,
                 issuing: permguard_authority_plane::issuing::Issuing::volume(),
             },
             mutations,
-            attested,
+            own,
             bundle,
             platform_anchor,
         );

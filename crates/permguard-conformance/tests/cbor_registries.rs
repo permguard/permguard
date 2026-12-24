@@ -665,21 +665,21 @@ fn authority_samples() -> Vec<Sample> {
     issued.expires_at = Some(1_800_003_600);
     issued.audience =
         Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
-    let mut certified = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
-    certified.list_id = Some(ZONE_ID);
-    certified.index = Some(7);
-    certified.jti = Some(HOST_ID);
-    certified.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
-    certified.details = Some(vec![detail]);
-    certified.expires_at = Some(1_800_000_600);
-    certified.audience =
+    let mut listed = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
+    listed.list_id = Some(ZONE_ID);
+    listed.index = Some(7);
+    listed.jti = Some(HOST_ID);
+    listed.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
+    listed.details = Some(vec![detail]);
+    listed.expires_at = Some(1_800_000_600);
+    listed.audience =
         Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
-    certified.identity_source = Some("administration/acme-ca".to_owned());
-    certified.anchor = Some("4f1c".repeat(16));
-    certified.certificate = Some(THUMBPRINT_A.to_owned());
-    certified.key = Some(THUMBPRINT_B.to_owned());
-    certified.serial = Some("0a1b2c3d".to_owned());
-    certified.source_subject = Some(Subject {
+    listed.identity_source = Some("administration/acme-ca".to_owned());
+    listed.anchor = Some("4f1c".repeat(16));
+    listed.certificate = Some(THUMBPRINT_A.to_owned());
+    listed.key = Some(THUMBPRINT_B.to_owned());
+    listed.serial = Some("0a1b2c3d".to_owned());
+    listed.source_subject = Some(Subject {
         form: RuleForm::Spiffe,
         value: "spiffe://acme.com/ns/orders/sa/orders".to_owned(),
     });
@@ -725,7 +725,7 @@ fn authority_samples() -> Vec<Sample> {
         ),
         sample(
             "token_transition",
-            encoded(&certified),
+            encoded(&listed),
             &[
                 "token_transition.list_id",
                 "token_transition.index",
@@ -940,7 +940,7 @@ fn registration_samples() -> Vec<Sample> {
         plane_id: ZONE_ID,
         boot_id: SCOPE_ID,
         generation,
-        credential: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
+        credential_key: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
         keys: vec![key.clone()],
         previous,
         challenge: CHALLENGE.to_owned(),

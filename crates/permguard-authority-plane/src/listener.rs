@@ -227,7 +227,7 @@ mod tests {
         let (root, held) = sources("x509");
         let trust = ListenerTrust::default();
         let ca = Ca::new("acme CA", None);
-        let (leaf, _) = ca.attest_for(
+        let (leaf, _) = ca.issue_for(
             "https://id.acme.internal/eu-west-1/app/orders",
             &["orders.acme.internal"],
             &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
@@ -320,7 +320,7 @@ mod tests {
         let trust = ListenerTrust::default();
         trust.follow(&held).expect("read");
 
-        let svid = |ca: &Ca, id: &str| ca.attest(id).0;
+        let svid = |ca: &Ca, id: &str| ca.issue(id).0;
         trust
             .verify(
                 &[svid(

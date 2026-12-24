@@ -20,7 +20,7 @@ runtime: { planes: [inventory] }
 host: { addr: 0.0.0.0:5443 }
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/credential/admin.crt, key: /var/lib/permguard/credential/admin.key, client_auth: credential }
+  tls: { cert: /var/lib/permguard/credentials/admin.crt, key: /var/lib/permguard/credentials/admin.key, client_auth: credential }
 # The Peer API, where Hosts reach this Plane: each connection shows its credential, picked by the
 # DNS name the caller asks.
 peer: { addr: 0.0.0.0:5445, public_url: "https://inventory-plane:5445" }
@@ -30,23 +30,23 @@ platform:
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
 credential:
-  cert: /var/lib/permguard/credential/host.crt
-  key: /var/lib/permguard/credential/host.key
+  cert: /var/lib/permguard/credentials/host.crt
+  key: /var/lib/permguard/credentials/host.key
   chain: /lab/pki/ca.crt
 
 inventoryPlane:
   credential:
-    cert: /var/lib/permguard/credential/inventory-plane.crt
-    key: /var/lib/permguard/credential/inventory-plane.key
+    cert: /var/lib/permguard/credentials/inventory-plane.crt
+    key: /var/lib/permguard/credentials/inventory-plane.key
     chain: /lab/pki/ca.crt
   public:
     http:
       addr: 0.0.0.0:10443
       public_url: "https://inventory-plane:10443"
-      tls: { cert: /var/lib/permguard/credential/inventory-plane.crt, key: /var/lib/permguard/credential/inventory-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/inventory-plane.crt, key: /var/lib/permguard/credentials/inventory-plane.key }
     grpc:
       addr: 0.0.0.0:10443
-      tls: { cert: /var/lib/permguard/credential/inventory-plane.crt, key: /var/lib/permguard/credential/inventory-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/inventory-plane.crt, key: /var/lib/permguard/credentials/inventory-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }

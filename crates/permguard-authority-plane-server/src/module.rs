@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use tonic::service::RoutesBuilder;
 
 use permguard_authority_contract::discovery::{Discovery, IdentitySourceKind};
+use permguard_authority_contract::paths;
 use permguard_authority_plane::authority::Authority;
 use permguard_authority_plane::discovery;
 use permguard_authority_plane::plane::{self as domain, Composition};
@@ -160,7 +161,7 @@ impl PlaneModule for AuthorityPlaneModule {
     /// callers elsewhere, still lets it ask.
     fn client_authentication_paths(&self) -> Vec<String> {
         vec![
-            crate::http::TOKEN_PATH.to_owned(),
+            paths::TOKEN.to_owned(),
             crate::grpc::ISSUE_TOKEN_PATH.to_owned(),
         ]
     }
@@ -172,10 +173,10 @@ impl PlaneModule for AuthorityPlaneModule {
     /// one, and refuses a caller with neither a certificate nor a token everywhere else.
     fn open_paths(&self) -> Vec<String> {
         vec![
-            crate::http::KEYS_PATH.to_owned(),
-            crate::http::IDENTITY_SOURCES_PATH.to_owned(),
-            crate::http::STATUS_LISTS_PATH.to_owned(),
-            format!("{}/", crate::http::STATUS_LISTS_PATH),
+            paths::KEYS.to_owned(),
+            paths::IDENTITY_SOURCES.to_owned(),
+            paths::STATUS_LISTS.to_owned(),
+            format!("{}/", paths::STATUS_LISTS),
             crate::grpc::GET_KEYS_PATH.to_owned(),
             crate::grpc::GET_PUBLISHED_PATH.to_owned(),
             crate::grpc::LIST_STATUS_LISTS_PATH.to_owned(),

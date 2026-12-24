@@ -5,8 +5,8 @@
 //! RFC 8705).
 //!
 //! The Authority Plane's own listener asks for a client certificate without requiring one, verified
-//! against the authorities it registered; the Control Plane's listener is `client_auth:
-//! credential`. A workload attested by its certificate obtains a token for the Control Plane that
+//! against the anchors of its `x509` Identity Sources; the Control Plane's listener is
+//! `client_auth: credential`. A workload proved by its certificate obtains a token for the Control Plane that
 //! carries the certificate's `x5t#S256`, and the Control Plane admits it only on a connection
 //! presenting the same certificate: another certificate is refused `401`, and a connection with
 //! none never completes its handshake, over REST and over gRPC alike. The workload's identity,
@@ -33,7 +33,7 @@ use std::process::{Child, Command};
 use base64::Engine as _;
 use permguard_client::authority::{Attach, NewIdentity};
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -280,7 +280,7 @@ fn token(endpoint: &str, tls: &TlsOptions, client_id: &str) -> String {
 /// What the Control Plane at `endpoint` answers to `token` over `tls`: the zones, or the refusal.
 fn zones(endpoint: &str, tls: &TlsOptions, token: &str) -> Result<usize, String> {
     let tls = TlsOptions {
-        token: Some(Credential::new(token.as_bytes().to_vec())),
+        token: Some(Secret::new(token.as_bytes().to_vec())),
         ..tls.clone()
     };
     permguard_client::catalog::client(endpoint, &tls, Box::new(Silent), None)
@@ -362,7 +362,7 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     let admin = permguard_client::authority::management(
         &endpoint,
         &TlsOptions {
-            token: Some(Credential::new(
+            token: Some(Secret::new(
                 permguard_client::authority::client(&endpoint, &administrator, Box::new(Silent))
                     .expect("the Authority Plane's client")
                     .issue_token(&permguard_client::authority::TokenAsk {

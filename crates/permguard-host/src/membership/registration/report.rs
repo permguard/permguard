@@ -94,7 +94,7 @@ pub fn verify(report: &KeyReport) -> Result<(Identifier, BTreeSet<String>), Stri
             return Err("a reported registration names another Host".to_owned());
         }
         let key = CredentialKey::of_jwk(&reported.credential)?;
-        if key.thumbprint() != body.credential {
+        if key.thumbprint() != body.credential_key {
             return Err(
                 "a reported registration names another credential key than the one reported"
                     .to_owned(),
@@ -113,7 +113,7 @@ pub fn verify(report: &KeyReport) -> Result<(Identifier, BTreeSet<String>), Stri
                     .to_owned(),
             );
         }
-        denied.insert(body.credential.clone());
+        denied.insert(body.credential_key.clone());
     }
     Ok((host, denied))
 }

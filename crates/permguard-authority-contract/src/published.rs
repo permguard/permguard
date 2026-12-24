@@ -5,14 +5,12 @@
 //! signed with its `trust` key set (`req1-iam-community.md` Who the server is, Register the CA as
 //! an Identity Source): every Host reads it to verify its peers' credentials and, proved by an
 //! SVID, to map its own SPIFFE ID; the CLI reads it to verify a Plane other than the trust root.
+//! It is served at [`crate::paths::IDENTITY_SOURCES`].
 //!
 //! These are its claims as written; verifying the signature, the digest, the times and the order
 //! against the document held is the reader's.
 
 use serde::{Deserialize, Serialize};
-
-/// The path the document is served at, `GET /authority/v1/identity-sources`.
-pub const PATH: &str = "/authority/v1/identity-sources";
 
 /// One Identity Source as the Authority Plane publishes it: a source of `administration` that an
 /// identity of a Host or a Plane admits, by its name, with its state, the CA certificates in

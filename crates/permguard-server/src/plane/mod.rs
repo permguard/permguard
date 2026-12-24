@@ -24,6 +24,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use tracing::{info, warn};
 
+use permguard_authority_contract::paths;
 use permguard_core::{
     BoxFuture, BuildSettings, Config, Metrics, PlaneContext, PlaneTask, ProductIdentity,
     ServerContext, Service, TlsSettings, ready,
@@ -1176,10 +1177,6 @@ fn always_open(path: &str, grpc: bool) -> bool {
     // The exact templates, `*` one segment: a suffix would let a ledger or an event named `keys`
     // or `signers` past the gate (WP-13.1).
     const OPEN: &[&str] = &[
-        "/authority/v1/keys",
-        "/authority/v1/identity-sources",
-        "/authority/v1/status-lists",
-        "/authority/v1/status-lists/*",
         "/control-plane/v1/keys",
         "/control-plane/v1/ring-statement",
         "/data-plane/v1/keys",
@@ -1199,8 +1196,16 @@ fn always_open(path: &str, grpc: bool) -> bool {
             }
         }
     };
+    // The Authority Plane's runtime documents, by the contract's routes: each status list is one
+    // segment under their index.
+    let authority = [paths::KEYS, paths::IDENTITY_SOURCES, paths::STATUS_LISTS].contains(&path)
+        || path
+            .strip_prefix(paths::STATUS_LISTS)
+            .and_then(|list| list.strip_prefix('/'))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'));
     matches!(path, "/" | "/health" | "/version" | "/streams/v1")
         || path.starts_with("/.well-known/")
+        || authority
         || OPEN.iter().any(|template| matches(template))
 }
 

@@ -217,7 +217,7 @@ async fn a_start_whose_host_has_no_credential_stops_naming_the_setting() {
     let runs = Arc::new(AtomicUsize::new(0));
     let composition = reading_nothing(composition(&runs))
         .with_shutdown_signal(|| Box::pin(std::future::ready(())));
-    let (file, _) = fixture("unattested");
+    let (file, _) = fixture("without-credential");
     // The fixture's configuration with its `credential` section left out.
     let text = std::fs::read_to_string(&file).expect("the configuration");
     let (before, after) = text.split_once("credential:\n").expect("its credential");

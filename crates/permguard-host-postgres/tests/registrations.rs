@@ -633,7 +633,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
     assert_eq!(previous(), Some(first), "the chain continued");
 
     // A rotation under the same holding, a renewed certificate, is the next in the chain.
-    let (renewed, key) = host.attest("data-plane", DATA_PLANE);
+    let (renewed, key) = host.issue("data-plane", DATA_PLANE);
     let renewed_space = TestSpace {
         identifier: space.identifier.clone(),
         plane_id: space.plane_id,

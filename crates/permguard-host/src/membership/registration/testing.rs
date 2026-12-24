@@ -155,8 +155,8 @@ impl TestHost {
     }
 
     /// A credential of `uri`, its files on the volume, and the key its certificate holds.
-    pub fn attest(&self, name: &str, uri: &str) -> (SigningCredential, CredentialKey) {
-        let (der, key) = self.ca.attest(uri);
+    pub fn issue(&self, name: &str, uri: &str) -> (SigningCredential, CredentialKey) {
+        let (der, key) = self.ca.issue(uri);
         let certificate = self.root.join(format!("{name}.pem"));
         let private = self.root.join(format!("{name}.key"));
         std::fs::write(&certificate, pem(&der)).expect("written");
@@ -228,7 +228,7 @@ pub fn body<'k>(
             plane_id: *space.plane_id.as_bytes(),
             boot_id: host.identity.boot_id(),
             generation,
-            credential: space.key.thumbprint().to_owned(),
+            credential_key: space.key.thumbprint().to_owned(),
             keys,
             previous,
             challenge,
@@ -308,7 +308,7 @@ pub fn register(
 }
 
 pub fn data_space(host: &TestHost) -> TestSpace {
-    let (credential, key) = host.attest("data-plane", DATA_PLANE);
+    let (credential, key) = host.issue("data-plane", DATA_PLANE);
     TestSpace {
         identifier: identifier(DATA_PLANE),
         plane_id: PlaneId::from_bytes([2; 16]),

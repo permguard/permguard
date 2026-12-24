@@ -27,7 +27,7 @@ host: { addr: 0.0.0.0:5443 }
 # the service's.
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/credential/admin.crt, key: /var/lib/permguard/credential/admin.key, client_auth: credential }
+  tls: { cert: /var/lib/permguard/credentials/admin.crt, key: /var/lib/permguard/credentials/admin.key, client_auth: credential }
 
 # The Platform Plane's own Host reads its record from the Platform Plane too: its own.
 platform:
@@ -35,14 +35,14 @@ platform:
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
 credential:
-  cert: /var/lib/permguard/credential/host.crt
-  key: /var/lib/permguard/credential/host.key
+  cert: /var/lib/permguard/credentials/host.crt
+  key: /var/lib/permguard/credentials/host.key
   chain: /lab/pki/ca.crt
 
 platformPlane:
   credential:
-    cert: /var/lib/permguard/credential/platform-plane.crt
-    key: /var/lib/permguard/credential/platform-plane.key
+    cert: /var/lib/permguard/credentials/platform-plane.crt
+    key: /var/lib/permguard/credentials/platform-plane.key
     chain: /lab/pki/ca.crt
   public:
     http: { addr: 0.0.0.0:11443, public_url: "https://platform-plane:11443" }

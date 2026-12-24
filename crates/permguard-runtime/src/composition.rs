@@ -1702,7 +1702,7 @@ impl Composition {
         mapped: &MappedIdentifiers<'_>,
     ) -> Result<Vec<ServedSpace>> {
         use permguard_host::credential::{
-            HOST, attested_identifier, check_key, svid_of, unnamed_chain,
+            HOST, check_key, own_identifier_if_any, svid_of, unnamed_chain,
         };
 
         // An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated) holds no
@@ -1753,7 +1753,7 @@ impl Composition {
                         space.section
                     ),
                     Some(chain) => Some(mapped.certificate(&space, &chain)?),
-                    None => attested_identifier(&config, &space).map_err(anyhow::Error::msg)?,
+                    None => own_identifier_if_any(&config, &space).map_err(anyhow::Error::msg)?,
                 },
             };
             let Some(identifier) = identifier else {
@@ -4892,8 +4892,9 @@ fn is_trust_root(kind: permguard_core::identifier::Kind) -> bool {
 /// Identity Sources the Host holds in force, else from the Authority Plane its platform record
 /// names: on such a Host that read reaches this very process before it listens, so the Host would
 /// start only while the Identity Sources it holds are in force, and never again once it stayed
-/// stopped past their expiry, an hour after they were signed. The two Planes' own spaces are refused an SVID by
-/// their own rule, as the start reads their identifiers ([`MappedIdentifiers::svid`]).
+/// stopped past their expiry, an hour after they were signed. The two Planes' own spaces are
+/// refused an SVID by their own rule, as the start reads their identifiers
+/// ([`MappedIdentifiers::svid`]).
 fn refuse_svid_on_trust_root(
     spaces: &[(&'static str, permguard_host::credential::Space, Arc<Config>)],
 ) -> Result<()> {
@@ -6232,7 +6233,7 @@ mod tests {
             ..identity_source(name, planes)
         };
         let id = "spiffe://acme.com/eu-west-1/control-plane/billing";
-        let (svid, _) = spire.attest_server(id, &[]);
+        let (svid, _) = spire.issue_server(id, &[]);
         let (_, space, config) = space_of("control", Some(id));
         let identifier = |sources: Vec<PublishedIdentitySource>, revision: u64| {
             trust

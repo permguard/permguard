@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use permguard_client::tls::Credential;
+use permguard_client::tls::Secret;
 
 /// The most a token file may hold: a token is a line, not a document.
 const TOKEN_FILE_MAX: u64 = 64 * 1024;
@@ -20,7 +20,7 @@ const TOKEN_FILE_MAX: u64 = 64 * 1024;
 /// dropped, and UTF-16, what Windows PowerShell 5 writes with `>`, is refused with how to save it.
 /// On Windows a file whose access list grants anybody else is refused, as a mode open to the group
 /// or to others is on Unix (BUG-0325).
-pub fn read(path: &Path) -> Result<Credential, String> {
+pub fn read(path: &Path) -> Result<Secret, String> {
     use std::io::Read as _;
 
     let refused = |why: &str| format!("the token file {}: {why}", path.display());
@@ -73,7 +73,7 @@ pub fn read(path: &Path) -> Result<Credential, String> {
     if !token.bytes().all(|byte| (0x21..0x7f).contains(&byte)) {
         return Err(refused("does not hold one printable word"));
     }
-    Ok(Credential::new(token.as_bytes().to_vec()))
+    Ok(Secret::new(token.as_bytes().to_vec()))
 }
 
 /// The file's text: UTF-8, its byte order mark dropped. UTF-16 is named, never read as garbage.

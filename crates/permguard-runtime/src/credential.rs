@@ -33,7 +33,7 @@ use permguard_host::time::TimeGuard;
 /// How often the certificates are read.
 const EVERY: Duration = Duration::from_secs(60);
 
-/// When each credential stops being valid, by the kind of the space it attests: what an alert
+/// When each credential stops being valid, by the kind of the space it proves: what an alert
 /// reads, ahead of the warning the Host writes in its trail.
 ///
 /// ```promql
@@ -85,7 +85,7 @@ impl Watched {
     }
 }
 
-/// The credentials of a Host and its spaces, each named by the kind of the space it attests, and
+/// The credentials of a Host and its spaces, each named by the kind of the space it proves, and
 /// the standing last recorded of each.
 pub struct Credentials {
     watched: Vec<(&'static str, Watched)>,
@@ -357,7 +357,7 @@ mod tests {
         }
     }
 
-    /// Run a Plane with its credential (Certificate near expiry), for a space attested by an
+    /// Run a Plane with its credential (Certificate near expiry), for a space proved by an
     /// X.509-SVID: the SVID the Workload API gives is watched as a certificate is, warned of with a
     /// third of its validity left, once, then recorded once expired, named by its SPIFFE ID.
     #[test]

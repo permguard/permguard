@@ -763,9 +763,7 @@ fn a_push_over_grpcs_carries_the_operators_token() {
         &format!("grpcs://localhost:{}", address.port()),
         &TlsOptions {
             ca_file: Some(ca),
-            token: Some(permguard_client::tls::Credential::new(
-                b"op-token-123".to_vec(),
-            )),
+            token: Some(permguard_client::tls::Secret::new(b"op-token-123".to_vec())),
             ..TlsOptions::default()
         },
         Box::new(Silent),

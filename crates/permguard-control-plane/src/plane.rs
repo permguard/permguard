@@ -840,7 +840,7 @@ fn notp_facade(
         });
     if credential.is_none() {
         tracing::warn!(
-            event.name = "notp.unattested",
+            event.name = "notp.without_credential",
             component = COMPONENT,
             "the Control Plane has no credential it can sign with: it proves no identifier at \
              first contact"

@@ -929,7 +929,7 @@ credential, The key is the identity): a start without one stops, naming the sett
 stated, from a Secret or in `extraConfig`, but under `autogenerate`, where the Host writes a
 development one. A key from a Secret is a file the Pod's group reads: from `production` a key others
 can read is refused, so there it is named in the Host's custody. A group's replicas are Hosts of
-their own, each attested by its host_id: in a group that keeps a volume each takes its own by its
+their own, each named by its host_id: in a group that keeps a volume each takes its own by its
 ordinal; a group without one has no ordinal to take it by.
 */ -}}
 {{- $units := list }}
@@ -957,7 +957,7 @@ ordinal; a group without one has no ordinal to take it by.
 {{- fail (printf "%s names a Secret and %s.extraConfig states the same credential: state it once." $named $unit.label) }}
 {{- end }}
 {{- if and $root (kindIs "map" $inConfig) (hasKey (default dict $inConfig) "spiffe") }}
-{{- fail (printf "%s.extraConfig states an SVID for the %s, and %s runs the %s: an SVID's identifier is what the Authority Plane's published mapping gives it, which this Host would read from itself before it listens, and could not once the authorities it holds expire. Every space of a workload that runs the Platform Plane or the Authority Plane proves itself by a certificate under platform.anchor: name its Secret (%s.secretName), or let autogenerate write the development one." $unit.label $what $unit.label $root $named) }}
+{{- fail (printf "%s.extraConfig states an SVID for the %s, and %s runs the %s: an SVID's identifier is what the Authority Plane's published mapping gives it, which this Host would read from itself before it listens, and could not once the published Identity Sources it holds expire. Every space of a workload that runs the Platform Plane or the Authority Plane proves itself by a certificate under platform.anchor: name its Secret (%s.secretName), or let autogenerate write the development one." $unit.label $what $unit.label $root $named) }}
 {{- end }}
 {{- /* SEC-054: outside the trust root, a credential of a kind the infrastructure's sources name, an SVID of a spiffe source, a certificate of an x509 one. */ -}}
 {{- $svid := and (kindIs "map" $inConfig) (hasKey (default dict $inConfig) "spiffe") }}
@@ -977,7 +977,7 @@ ordinal; a group without one has no ordinal to take it by.
 {{- fail (printf "%s.key names {ordinal}, and %s has none: only the replicas of a data plane group that keeps a volume are told apart by an ordinal." $named $unit.label) }}
 {{- end }}
 {{- if and $a.secretName (eq $space "host") (not $unit.stateful) (hasPrefix "dataPlane" $unit.label) }}
-{{- fail (printf "%s: a group without a volume makes a new Host, with a new host_id, at every start, and a certificate issued before names none of them. Keep a volume (persistence.enabled), let the Host write its development credential (autogenerate), or attest it by its SVID in extraConfig." $named) }}
+{{- fail (printf "%s: a group without a volume makes a new Host, with a new host_id, at every start, and a certificate issued before names none of them. Keep a volume (persistence.enabled), let the Host write its development credential (autogenerate), or prove it by its SVID in extraConfig." $named) }}
 {{- end }}
 {{- end }}
 {{- end }}

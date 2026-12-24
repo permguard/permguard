@@ -165,7 +165,7 @@ impl Issuer {
     fn credential(&self, root: &Path, volume: &Path, stem: &str, identifier: &str) -> String {
         match self {
             Self::Local => {
-                hosts::attest(root, volume, stem, identifier);
+                hosts::issue_credential(root, volume, stem, identifier);
                 format!("{{ cert: tls/{stem}.pem, key: tls/{stem}.key }}")
             }
             Self::Spire(ca) => {
@@ -174,7 +174,7 @@ impl Issuer {
                 format!("{{ spiffe: {{ socket: \"{socket}\", id: \"{id}\" }} }}")
             }
             Self::Pki(issuing) => {
-                let (der, key) = issuing.attest_named(&[], &[&pki_name(identifier), "localhost"]);
+                let (der, key) = issuing.issue_named(&[], &[&pki_name(identifier), "localhost"]);
                 write_credential(&volume.join("tls"), stem, &der, &key, Some(issuing));
                 format!(
                     "{{ cert: tls/{stem}.pem, key: tls/{stem}.key, chain: tls/{stem}-chain.pem }}"
@@ -478,8 +478,7 @@ impl Cluster {
             cert_file: Some(credential.certificate.clone()),
             key_file: Some(credential.key.clone()),
             chain_file: credential.chain.clone(),
-            token: token
-                .map(|token| permguard_client::tls::Credential::new(token.as_bytes().to_vec())),
+            token: token.map(|token| permguard_client::tls::Secret::new(token.as_bytes().to_vec())),
             ..permguard_client::tls::TlsOptions::default()
         }
     }
@@ -577,7 +576,7 @@ impl Cluster {
         // which proves it to the administrator's workspace.
         hosts::share_authority(&self.root, &control_volume);
         let host = control.host(&self.root, &control_volume);
-        hosts::attest(&self.root, &control_volume, "billing-listener", CONTROL);
+        hosts::issue_credential(&self.root, &control_volume, "billing-listener", CONTROL);
         let section = format!(
             "controlPlane:\n  - credential: {}\n    public:\n      {}\n",
             control.credential(&self.root, &control_volume, "billing", CONTROL),
@@ -767,7 +766,7 @@ impl Cluster {
         // Plane's.
         hosts::share_authority(&self.root, &data_volume);
         let host = data.host(&self.root, &data_volume);
-        hosts::attest(&self.root, &data_volume, "billing-dp-01-listener", DATA);
+        hosts::issue_credential(&self.root, &data_volume, "billing-dp-01-listener", DATA);
         let section = format!(
             "dataPlane:\n  - credential: {}\n    public:\n      {}\n    \
              control: {{ url: \"https://localhost:{peer}\", identifier: \"{CONTROL}\" }}\n    \
@@ -824,7 +823,7 @@ impl Cluster {
         ledger: &str,
     ) -> serde_json::Value {
         use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
-        let mut files = permguard_client::credentials::CredentialFiles::new(
+        let mut files = permguard_client::credentials::CertificateCredential::new(
             credential.certificate.clone(),
             credential.key.clone(),
         );
@@ -996,7 +995,7 @@ fn d29_a_spiffe_only_cluster_proves_its_hosts_by_svids_and_refuses_any_other() {
     // An application proved by its SVID.
     let svid = spiffe_of(ORDERS);
     cluster.application("orders", ORDERS, "spire", &svid);
-    let (der, key) = spire.attest(&svid);
+    let (der, key) = spire.issue(&svid);
     let orders = write_credential(&cluster.root.join("tls"), "orders", &der, &key, None);
 
     let spiffe = Issuer::Spire(Arc::new(spire));
@@ -1013,7 +1012,7 @@ fn d29_a_spiffe_only_cluster_proves_its_hosts_by_svids_and_refuses_any_other() {
     // SEC-053: a Host certificate of the CA `local`, active but no infrastructure source, gets no
     // token, whatever the listener let through.
     let host = stranger_host();
-    hosts::attest(&cluster.root, &cluster.root, "stranger", &host);
+    hosts::issue_credential(&cluster.root, &cluster.root, "stranger", &host);
     let tls = cluster.root.join("tls");
     let certificate = Credential {
         certificate: tls.join("stranger.pem"),
@@ -1033,7 +1032,7 @@ fn d29_a_private_ca_only_cluster_proves_its_hosts_by_certificates_and_refuses_an
 
     // An application proved by a certificate of the CA.
     cluster.application("orders", ORDERS, "local", ORDERS);
-    hosts::attest(&cluster.root, &cluster.root, "orders", ORDERS);
+    hosts::issue_credential(&cluster.root, &cluster.root, "orders", ORDERS);
     let tls = cluster.root.join("tls");
     let orders = Credential {
         certificate: tls.join("orders.pem"),
@@ -1094,7 +1093,7 @@ fn refused_from_another_ca(cluster: &Cluster, host: &str) {
         host,
     ]);
     assert_eq!(refused.code, "infrastructure_mismatch", "{}", refused.said);
-    let (der, key) = other.attest_server(host, &["localhost"]);
+    let (der, key) = other.issue_server(host, &["localhost"]);
     let certificate = write_credential(&cluster.root.join("tls"), "other-host", &der, &key, None);
     assert_eq!(
         cluster.token(&certificate, host, CONTROL),
@@ -1110,7 +1109,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
     let root = Arc::new(Ca::root("corp root"));
     let issuing = Arc::new(root.intermediate("corp issuing 1"));
     let host = stranger_host();
-    let (revoked, revoked_key) = issuing.attest_server(&host, &["localhost"]);
+    let (revoked, revoked_key) = issuing.issue_server(&host, &["localhost"]);
     let published = Published::default();
     let base = published.serve();
     let numbers = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1188,7 +1187,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
     // An application the PKI names by its own URI, proved by its certificate and its chain.
     let named = "https://id.localhost.internal/app/orders";
     cluster.application("orders", ORDERS, "corp-pki", named);
-    let (der, key) = issuing.attest(named);
+    let (der, key) = issuing.issue(named);
     let orders = write_credential(
         &cluster.root.join("tls"),
         "orders",
@@ -1234,7 +1233,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
     let tls = cluster.root.join("tls");
     let listed = write_credential(&tls, "revoked-host", &revoked, &revoked_key, Some(&issuing));
     refused_by_chain(cluster.token(&listed, &host, CONTROL));
-    let (der, key) = issuing.attest_server(&host, &["localhost"]);
+    let (der, key) = issuing.issue_server(&host, &["localhost"]);
     let renewed = write_credential(&tls, "renewed-host", &der, &key, Some(&issuing));
     cluster
         .token(&renewed, &host, CONTROL)
@@ -1247,7 +1246,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
     refused_by_chain(cluster.token(&unchained, &host, CONTROL));
     // A Host certificate of the development CA, `local`, which the infrastructure no longer
     // names, gets none.
-    hosts::attest(&cluster.root, &cluster.root, "local-host", &host);
+    hosts::issue_credential(&cluster.root, &cluster.root, "local-host", &host);
     let local = Credential {
         certificate: tls.join("local-host.pem"),
         key: tls.join("local-host.key"),
@@ -1284,7 +1283,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
         "--subject",
         &person,
     ]);
-    let (der, key) = issuing.attest(&person);
+    let (der, key) = issuing.issue(&person);
     let operator = write_credential(&tls, "pki-operator", &der, &key, Some(&issuing));
     let whoami = cluster.cli.with(&operator, true, &["authority", "whoami"]);
     assert_eq!(whoami.status, 0, "{}", whoami.said);
@@ -1333,11 +1332,11 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
     // Two applications: one proved by its SVID, one by a certificate of the CA.
     let svid = spiffe_of(ORDERS);
     cluster.application("orders", ORDERS, "spire", &svid);
-    let (der, key) = spire.attest(&svid);
+    let (der, key) = spire.issue(&svid);
     let tls = cluster.root.join("tls");
     let orders = write_credential(&tls, "orders", &der, &key, None);
     cluster.application("invoices", INVOICES, "local", INVOICES);
-    hosts::attest(&cluster.root, &cluster.root, "invoices", INVOICES);
+    hosts::issue_credential(&cluster.root, &cluster.root, "invoices", INVOICES);
     let invoices = Credential {
         certificate: tls.join("invoices.pem"),
         key: tls.join("invoices.key"),

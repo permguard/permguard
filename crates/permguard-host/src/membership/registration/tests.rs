@@ -208,7 +208,7 @@ fn two_hosts_register_their_own_spaces_at_one_coordinator() {
     for name in ["one", "two"] {
         let host = TestHost::new(root.join(name));
         enroll(&coordinator, &host);
-        let (credential, key) = host.attest("host", &host.host_identifier().to_string());
+        let (credential, key) = host.issue("host", &host.host_identifier().to_string());
         let space = TestSpace {
             identifier: host.host_identifier(),
             plane_id: PlaneId::HOST,
@@ -406,7 +406,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
         challenge,
     );
     let registration = signed(&host, &space, body_ok, &signers);
-    let (_, other_key) = host.attest("other", DATA_PLANE);
+    let (_, other_key) = host.issue("other", DATA_PLANE);
     let refused = coordinator
         .registrar
         .register(
@@ -738,10 +738,10 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
     let other_space = TestSpace {
         identifier: identifier(DATA_PLANE),
         plane_id: space.plane_id,
-        credential: other.attest("data-plane", DATA_PLANE).0,
-        key: other.attest("data-plane-2", DATA_PLANE).1,
+        credential: other.issue("data-plane", DATA_PLANE).0,
+        key: other.issue("data-plane-2", DATA_PLANE).1,
     };
-    let (other_credential, other_key) = other.attest("data-plane-3", DATA_PLANE);
+    let (other_credential, other_key) = other.issue("data-plane-3", DATA_PLANE);
     let other_space = TestSpace {
         credential: other_credential,
         key: other_key,
@@ -1035,7 +1035,7 @@ fn a_report_naming_another_workloads_key_is_refused() {
         .expect("the Host's own key");
     assert_eq!(denied, BTreeSet::from([space.key.thumbprint().to_owned()]));
     // Another workload's key named in place of the one that signed.
-    let (_, someone) = stranger.attest(
+    let (_, someone) = stranger.issue(
         "someone",
         "permguard://acme.com/global/eu-west-1/application/orders",
     );
@@ -1298,7 +1298,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         1
     );
     // A renewed certificate is the next in the chain, under the same generation.
-    let (renewed, _) = host.attest("data-plane", DATA_PLANE);
+    let (renewed, _) = host.issue("data-plane", DATA_PLANE);
     let rotated = Space {
         credential: &renewed,
         ..registered
@@ -1343,7 +1343,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     );
     // The Host's own space at the Audit Plane, its operations key with its own credential, and
     // the Host enrolled at the Inventory Plane: both the Planes its record names.
-    let (host_credential, host_key) = host.attest("host", &host.host_identifier().to_string());
+    let (host_credential, host_key) = host.issue("host", &host.host_identifier().to_string());
     let host_space = TestSpace {
         identifier: host.host_identifier(),
         plane_id: PlaneId::HOST,
@@ -1513,7 +1513,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
 
     // A rotation after the restart, a renewed certificate, is the next in the chain, under the
     // same boot and claim.
-    let (renewed, key) = host.attest("data-plane", DATA_PLANE);
+    let (renewed, key) = host.issue("data-plane", DATA_PLANE);
     let renewed_space = TestSpace {
         identifier: space.identifier.clone(),
         plane_id: space.plane_id,
@@ -1957,7 +1957,7 @@ fn a_key_revoked_revokes_the_registration_that_proved_it() {
     )
     .expect_err("no registration under a revoked key");
     assert_eq!(refused.code, codes::common::FORBIDDEN);
-    let (credential, key) = host.attest("data-plane-renewed", DATA_PLANE);
+    let (credential, key) = host.issue("data-plane-renewed", DATA_PLANE);
     let renewed = TestSpace {
         identifier: space.identifier.clone(),
         plane_id: space.plane_id,
@@ -2060,7 +2060,7 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
     let root = scratch("svid");
     let host = TestHost::new(root.join("host"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
-    let (der, key) = host.ca.attest(DATA_PLANE);
+    let (der, key) = host.ca.issue(DATA_PLANE);
     let (chain, private) = (testing::pem(&der).into_bytes(), key.serialize_pem());
     /// The Workload API as the client library reads it, counting its reads.
     struct Workload {

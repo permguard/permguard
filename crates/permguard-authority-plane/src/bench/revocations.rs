@@ -183,7 +183,7 @@ fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves() {
         DP,
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
-    let (certificate, key) = bench.ca.attest(DP);
+    let (certificate, key) = bench.ca.issue(DP);
     let prover = Prover::of(&key);
     let asked = with_certificate(&certificate, DP, CP);
 
@@ -262,7 +262,7 @@ fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves() {
 
     // A tenant's workload the same: bound to its certificate, or to its key by a proof.
     bench.seed(billing_entry());
-    let (certificate, key) = bench.ca.attest(BILLING);
+    let (certificate, key) = bench.ca.issue(BILLING);
     let workload = with_certificate(&certificate, BILLING, DP);
     let by_certificate = bench
         .authority
@@ -297,7 +297,7 @@ fn sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key() {
         Authorization::permissive(),
     );
     bench.seed(billing_entry());
-    let (certificate, key) = bench.ca.attest(BILLING);
+    let (certificate, key) = bench.ca.issue(BILLING);
     let asked = with_certificate(&certificate, BILLING, DP);
     let issued = bench
         .authority
@@ -337,12 +337,12 @@ fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
         "permguard://acme.com/global/eu-west-1/host/",
         &[(CP, &["hosts.enroll@plane/control/*"])],
     ));
-    let (certificate, _) = bench.ca.attest(HOST);
+    let (certificate, _) = bench.ca.issue(HOST);
     let held = bench
         .authority
         .issue_token(&with_certificate(&certificate, HOST, CP), "192.0.2.1")
         .expect("issued");
-    let (other, _) = bench.ca.attest(OTHER_HOST);
+    let (other, _) = bench.ca.issue(OTHER_HOST);
 
     // Only a caller with `tokens.revoke` on `plane/authority`, only a Host.
     let reader = bearer(MARIO, &[(&["tokens.read"], "plane/authority")]);
@@ -387,7 +387,7 @@ fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
         bench.issue(&with_certificate(&certificate, HOST, CP)),
         Err(TokenRefusal::InvalidClient)
     ));
-    let (renewed, _) = bench.ca.attest(HOST);
+    let (renewed, _) = bench.ca.issue(HOST);
     assert!(matches!(
         bench.issue(&with_certificate(&renewed, HOST, CP)),
         Err(TokenRefusal::InvalidClient)
@@ -441,7 +441,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         DP,
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
-    let (certificate, key) = bench.ca.attest(DP);
+    let (certificate, key) = bench.ca.issue(DP);
     let prover = Prover::of(&key);
     let asked = with_certificate(&certificate, DP, CP);
     let x5t = bench
@@ -452,7 +452,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         .authority
         .issue_token(&prover.proving(&bench, &asked), "192.0.2.1")
         .expect("issued");
-    let (replica, replica_key) = bench.ca.attest(DP);
+    let (replica, replica_key) = bench.ca.issue(DP);
     let other = bench
         .authority
         .issue_token(&with_certificate(&replica, DP, CP), "192.0.2.1")
@@ -502,7 +502,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
     );
     // A new certificate for the denied key, which the CRL does not name: no token, with a proof
     // of the key or without.
-    let renewed = bench.ca.attest_key(DP, &key);
+    let renewed = bench.ca.issue_key(DP, &key);
     let renewed_asked = with_certificate(&renewed, DP, CP);
     assert!(matches!(
         bench.issue(&renewed_asked),
@@ -514,7 +514,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
     ));
     // The denied key in a tenant's workload's certificate: no token either.
     bench.seed(billing_entry());
-    let by_key = with_certificate(&bench.ca.attest_key(BILLING, &key), BILLING, DP);
+    let by_key = with_certificate(&bench.ca.issue_key(BILLING, &key), BILLING, DP);
     assert!(matches!(
         bench.issue(&prover.proving(&bench, &by_key)),
         Err(TokenRefusal::InvalidClient)
@@ -524,7 +524,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
     bench
         .issue(&with_certificate(&replica, DP, CP))
         .expect("another replica");
-    let (fresh, _) = bench.ca.attest(DP);
+    let (fresh, _) = bench.ca.issue(DP);
     bench
         .issue(&with_certificate(&fresh, DP, CP))
         .expect("a new key");
@@ -595,7 +595,7 @@ fn sec_008_a_source_taken_away_ends_every_token_it_proved() {
         name: "acme-pki".to_owned(),
     });
     bench.seed(workloads);
-    let (certificate, key) = bench.ca.attest(BILLING);
+    let (certificate, key) = bench.ca.issue(BILLING);
     let asked = with_certificate(&certificate, BILLING, DP);
     let by_certificate = bench
         .authority
@@ -606,7 +606,7 @@ fn sec_008_a_source_taken_away_ends_every_token_it_proved() {
         .issue_token(&Prover::of(&key).proving(&bench, &asked), "192.0.2.1")
         .expect("issued");
     assert_eq!(bound.answer.token_type, "DPoP");
-    let (other_certificate, _) = spire.attest(BILLING);
+    let (other_certificate, _) = spire.issue(BILLING);
     let by_other = with_certificate(&other_certificate, BILLING, DP);
     let other = bench
         .authority
@@ -911,7 +911,7 @@ fn a_start_completes_the_tokens_a_revocation_left() {
         "permguard://acme.com/global/eu-west-1/host/",
         &[(CP, &["hosts.enroll@plane/control/*"])],
     ));
-    let (certificate, _) = bench.ca.attest(HOST);
+    let (certificate, _) = bench.ca.issue(HOST);
     let held = bench
         .authority
         .issue_token(&with_certificate(&certificate, HOST, CP), "192.0.2.1")
@@ -1033,7 +1033,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
         plane_id: [2; 16],
         boot_id: identity.boot_id(),
         generation: Generation::Claim(identity.generation()),
-        credential: thumbprint,
+        credential_key: thumbprint,
         keys: vec![registered_key],
         previous: None,
         challenge: challenge.clone(),
@@ -1090,7 +1090,7 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let certificate = bench.ca.attest_key(DP, &key);
+    let certificate = bench.ca.issue_key(DP, &key);
     let held = bench
         .authority
         .issue_token(&with_certificate(&certificate, DP, CP), "192.0.2.1")
@@ -1118,7 +1118,7 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
         .revoke_host(&revoker(), revoke(&registered.host))
         .expect("revoked");
     // Another workload's key named in place of the one that signed: denied nothing.
-    let stranger = x509::key_jwk(&bench.ca.attest(OTHER_HOST).0).expect("its key");
+    let stranger = x509::key_jwk(&bench.ca.issue(OTHER_HOST).0).expect("its key");
     let refused = bench
         .authority
         .report_keys(&reporter(), report(&registered, stranger))
@@ -1142,7 +1142,7 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
     assert_eq!(status_of(&bench, &held.jti), status::INVALID);
     // No token for the key again, whatever certificate carries it.
     assert!(matches!(
-        bench.issue(&with_certificate(&bench.ca.attest_key(DP, &key), DP, CP)),
+        bench.issue(&with_certificate(&bench.ca.issue_key(DP, &key), DP, CP)),
         Err(TokenRefusal::InvalidClient)
     ));
     // Repeated: acknowledged, nothing more denied.
@@ -1206,7 +1206,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let certificate = bench.ca.attest_key(DP, &key);
+    let certificate = bench.ca.issue_key(DP, &key);
     let registered = registered("list-under-keys-report", &certificate, &key);
     let jwk = x509::key_jwk(&certificate).expect("its key");
     bench

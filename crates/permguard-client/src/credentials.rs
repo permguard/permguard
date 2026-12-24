@@ -258,11 +258,11 @@ pub fn held_signing_key(
     )
 }
 
-/// A credential kept in files, its key a file or held by the Host's custody, or read from the
-/// SPIFFE Workload API: read again whenever a connection needs it, a new [`Certificate`] only when
-/// what it reads changed.
+/// A certificate credential, read again whenever a connection needs it, a new [`Certificate`]
+/// only when what it reads changed: a certificate in files, its key a file, PEM or held by the
+/// Host's custody, or the X.509-SVID the SPIFFE Workload API gives.
 #[derive(Debug)]
-pub struct CredentialFiles {
+pub struct CertificateCredential {
     source: Source,
     /// The Permguard ID its certificate is asked a token as, when its holder knows it: a Host's
     /// space, whose identifier is fixed at start, whatever names its certificate carries.
@@ -270,15 +270,10 @@ pub struct CredentialFiles {
     held: std::sync::Mutex<Option<Arc<Certificate>>>,
 }
 
-/// Where a credential is read from.
+/// Where a certificate credential is read from.
+#[derive(Debug)]
 enum Source {
-    /// A certificate file, its intermediates' file when there is one, and its key in a file or
-    /// held as PEM (a key given by reference).
-    Files {
-        certificate: PathBuf,
-        chain: Option<PathBuf>,
-        key: KeyAt,
-    },
+    Files(CertificateFiles),
     /// A certificate file, its intermediates' file when there is one, and the key the Host's
     /// custody holds, matched to the certificate it opened with.
     Held {
@@ -291,68 +286,66 @@ enum Source {
     Workload(crate::workload_api::WorkloadApi),
 }
 
-/// Where a credential's key, read as PEM, is.
-enum KeyAt {
+/// A certificate, its intermediates' file when there is one, and its key: what `credential.cert`,
+/// `credential.chain` and `credential.key` or `credential.key_ref` name.
+#[derive(Clone)]
+pub struct CertificateFiles {
+    pub certificate: PathBuf,
+    pub chain: Option<PathBuf>,
+    pub key: KeyAt,
+}
+
+/// Where a certificate's key, read as PEM, is: a file, or the PEM a reference resolved to.
+#[derive(Clone)]
+pub enum KeyAt {
     File(PathBuf),
     Pem(Zeroizing<Vec<u8>>),
 }
 
-impl std::fmt::Debug for Source {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Files {
-                certificate,
-                chain,
-                key,
-            } => f
-                .debug_struct("Files")
-                .field("certificate", certificate)
-                .field("chain", chain)
-                .field(
-                    "key",
-                    &match key {
-                        KeyAt::File(path) => path.display().to_string(),
-                        KeyAt::Pem(_) => crate::tls::Credential::MASK.to_owned(),
-                    },
-                )
-                .finish(),
-            Self::Held {
-                certificate,
-                chain,
-                key,
-            } => f
-                .debug_struct("Held")
-                .field("certificate", certificate)
-                .field("chain", chain)
-                .field("key", key)
-                .finish(),
-            #[cfg(feature = "grpc")]
-            Self::Workload(api) => f.debug_tuple("Workload").field(api).finish(),
+impl CertificateFiles {
+    /// Shows this certificate on every TLS handshake `tls` makes.
+    pub fn shown_on(&self, tls: &mut crate::tls::TlsOptions) {
+        tls.cert_file = Some(self.certificate.clone());
+        tls.chain_file.clone_from(&self.chain);
+        match &self.key {
+            KeyAt::File(key) => tls.key_file = Some(key.clone()),
+            KeyAt::Pem(pem) => tls.key_pem = Some(crate::tls::Secret::new(pem.to_vec())),
         }
     }
 }
 
-impl CredentialFiles {
-    /// The credential at `certificate` and `key`.
+impl std::fmt::Debug for CertificateFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CertificateFiles")
+            .field("certificate", &self.certificate)
+            .field("chain", &self.chain)
+            .field(
+                "key",
+                &match &self.key {
+                    KeyAt::File(path) => path.display().to_string(),
+                    KeyAt::Pem(_) => crate::tls::Secret::MASK.to_owned(),
+                },
+            )
+            .finish()
+    }
+}
+
+impl CertificateCredential {
+    /// The certificate at `certificate`, its key at `key`.
     pub fn new(certificate: PathBuf, key: PathBuf) -> Self {
-        Self::of(Source::Files {
+        Self::files(CertificateFiles {
             certificate,
             chain: None,
             key: KeyAt::File(key),
         })
     }
 
-    /// The credential at `certificate`, its key the PEM `key_pem` holds: a key given by
-    /// reference rather than in a file.
-    pub fn with_key_pem(certificate: PathBuf, key_pem: Zeroizing<Vec<u8>>) -> Self {
-        Self::of(Source::Files {
-            certificate,
-            chain: None,
-            key: KeyAt::Pem(key_pem),
-        })
+    /// The certificate, intermediates and key `files` name.
+    pub fn files(files: CertificateFiles) -> Self {
+        Self::of(Source::Files(files))
     }
 
-    /// The credential at `certificate`, whose key the Host's custody holds: `key`, matched to
+    /// The certificate at `certificate`, whose key the Host's custody holds: `key`, matched to
     /// the certificate it opened with. A certificate replaced on disk must be of the same key.
     pub fn held(certificate: PathBuf, key: Arc<permguard_host::credential::HeldKey>) -> Self {
         Self::of(Source::Held {
@@ -366,7 +359,8 @@ impl CredentialFiles {
     /// Refused for an SVID, whose chain is the one the Workload API gives.
     pub fn with_chain(mut self, chain: PathBuf) -> Result<Self, String> {
         match &mut self.source {
-            Source::Files { chain: kept, .. } | Source::Held { chain: kept, .. } => {
+            Source::Files(CertificateFiles { chain: kept, .. })
+            | Source::Held { chain: kept, .. } => {
                 *kept = Some(chain);
                 Ok(self)
             }
@@ -408,11 +402,11 @@ impl CredentialFiles {
         // The chain, the key's PEM when it is read (none for a key the custody holds), the digest
         // that tells a change, and what the source is named in an error.
         let (chain_pem, key_pem, digest, named) = match &self.source {
-            Source::Files {
+            Source::Files(CertificateFiles {
                 certificate,
                 chain,
                 key,
-            } => {
+            }) => {
                 let (chain_pem, key_pem) = read_files(certificate, chain.as_deref(), key)?;
                 let digest = digest_of(&chain_pem, &key_pem);
                 (
@@ -764,18 +758,18 @@ mod tests {
         };
         let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
         let (pem, key) = write("pki", &[], &["billing-dp-01.dp.eu-west-1.acme.internal"]);
-        let read = CredentialFiles::new(pem.clone(), key.clone())
+        let read = CertificateCredential::new(pem.clone(), key.clone())
             .current()
             .expect("read");
         assert_eq!(read.client_id, None);
         assert!(read.named().starts_with("the certificate x5t#S256 "));
-        let named = CredentialFiles::new(pem, key)
+        let named = CertificateCredential::new(pem, key)
             .naming(dp.to_owned())
             .current()
             .expect("read");
         assert_eq!(named.client_id.as_deref(), Some(dp));
         let (pem, key) = write("other", &[ORDERS], &[]);
-        let refused = CredentialFiles::new(pem, key)
+        let refused = CertificateCredential::new(pem, key)
             .naming(dp.to_owned())
             .current()
             .expect_err("another Permguard ID");

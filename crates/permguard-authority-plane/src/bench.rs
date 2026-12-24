@@ -945,7 +945,7 @@ impl Bench {
 
     /// A token request with a credential `ca` signed for `uri`, toward `resource`.
     fn certified(ca: &Ca, uri: &str, resource: Option<&str>) -> TokenRequest {
-        let (certificate, _) = ca.attest(uri);
+        let (certificate, _) = ca.issue(uri);
         TokenRequest {
             grant_type: CLIENT_CREDENTIALS.to_owned(),
             client_id: uri.to_owned(),
@@ -2715,7 +2715,7 @@ fn corporate() -> WriteIdentitySource {
 /// A request of the provider's client `client` with the certificate the provider's CA signed it,
 /// toward `resource`, and the key of that certificate.
 fn federated(provider: &Ca, client: &str, resource: &str) -> (TokenRequest, rcgen::KeyPair) {
-    let (certificate, key) = provider.attest(&client.replacen("idp:", "idp://", 1));
+    let (certificate, key) = provider.issue(&client.replacen("idp:", "idp://", 1));
     (
         TokenRequest {
             grant_type: CLIENT_CREDENTIALS.to_owned(),

@@ -2494,7 +2494,7 @@ pub enum HostSpacesAction {
 pub enum HostCredentialAction {
     /// Each space's credential: its identifier, credential, source, expiry and `x5t#S256`.
     #[command(
-        after_help = "The Host's first, then each space by its plane id; the credential is `files`, with the custody that holds the key when it is no file, or `svid`; the source is its certificate's issuer. Under `identity.read` on the Host, through its Operations API.\n\nExamples:\n  permguard host credential show\n  permguard --host-endpoint https://localhost:5444 host credential show -o json"
+        after_help = "The Host's first, then each space by its plane id; its kind is `files`, with the custody that holds the key when it is no file, or `svid`, with its SPIFFE ID; the issuer is its certificate's. Under `identity.read` on the Host, through its Operations API.\n\nExamples:\n  permguard host credential show\n  permguard --host-endpoint https://localhost:5444 host credential show -o json"
     )]
     Show,
 }
@@ -2928,7 +2928,7 @@ Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://h
     Show,
     /// Prove the Control Plane at a Peer API and print the Host identity its proof binds.
     #[command(
-        after_help = "This Host opens a `prove` session to the address with its own token: the server's credential and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes. Nothing is pinned.\n\nExamples:\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "This Host opens a `prove` session to the address with its own token: the server's credential and its first-contact proof must name the identifier, under the published Identity Sources. Nothing is pinned.\n\nExamples:\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
     )]
     Verify {
         /// The Control Plane's Peer API, `https://<host>:<port>`.
@@ -3676,7 +3676,7 @@ Examples:\n  permguard host backup prepare --token-out backup.token\n  permguard
 /// its tokens and plans.
 #[derive(Debug, Subcommand)]
 pub enum AuthorityAction {
-    /// The Identity Sources of a tenant: list, show, create, update, disable, enable, retire,
+    /// The Identity Sources of a tenant: list, get, create, update, disable, enable, retire,
     /// export, apply.
     IdentitySources {
         #[command(subcommand)]
@@ -3688,7 +3688,7 @@ pub enum AuthorityAction {
         #[command(subcommand)]
         action: IdentitiesAction,
     },
-    /// The permission catalogue, read-only: list, show, and who holds a permission.
+    /// The permission catalogue, read-only: list, get, and who holds a permission.
     Permissions {
         #[command(subcommand)]
         action: PermissionsAction,

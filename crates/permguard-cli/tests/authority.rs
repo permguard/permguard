@@ -44,7 +44,7 @@ const OPERATORS: &str = "operators";
 const ADMIN: &str =
     "permguard://localhost/global/local/authority-plane/tenants/administration/identity/admin";
 
-/// An operator attested by a certificate `acme-ca` issued (`req1-iam-community.md` Example 3).
+/// An operator proved by a certificate `acme-ca` issued (`req1-iam-community.md` Example 3).
 const MARIO: &str =
     "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario";
 
@@ -292,7 +292,7 @@ fn scratch(tag: &str) -> PathBuf {
 /// check trusts.
 fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
-    let (certificate, key) = attested(dir, &ca, AUTHORITY_PLANE, "server");
+    let (certificate, key) = server_credential(dir, &ca, AUTHORITY_PLANE, "server");
     let path = dir.join("ca.pem");
     std::fs::write(&path, ca.pem()).expect("written");
     (path, certificate, key)
@@ -300,14 +300,14 @@ fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
 
 /// A server credential of `identifier` for `localhost`, signed by `ca`, written as `<name>.pem`
 /// and `<name>.key` under `dir`.
-fn attested(
+fn server_credential(
     dir: &Path,
     ca: &permguard_host::x509::testing::Ca,
     identifier: &str,
     name: &str,
 ) -> (PathBuf, PathBuf) {
     use base64::Engine as _;
-    let (der, key) = ca.attest_server(identifier, &["localhost"]);
+    let (der, key) = ca.issue_server(identifier, &["localhost"]);
     let body = base64::engine::general_purpose::STANDARD.encode(der);
     let lines: Vec<&str> = body
         .as_bytes()
@@ -400,8 +400,8 @@ fn platform_document(port: u16) -> Vec<u8> {
 /// own: the address it bound, the trust the Host verifies its tokens with, and the authenticator
 /// its listener runs.
 /// Serves the Authority Plane over TLS on a loopback port; when `asking`, its listener asks for a
-/// client certificate without requiring one, verified against the authorities the Authority Plane
-/// holds, as a server composes it (`req1-iam-community.md` Who can use mTLS).
+/// client certificate without requiring one, verified against the anchors of the Authority Plane's
+/// `x509` Identity Sources, as a server composes it (`req1-iam-community.md` Who can use mTLS).
 fn serve(dir: &Path, certificate: &Path, key: &Path, asking: bool) -> Served {
     serve_with(dir, certificate, key, asking, false)
 }
@@ -430,7 +430,7 @@ fn serve_with(
     let operators = Ca::new("operators");
     let administrator = operators.issue(dir, ADMIN, "administrator");
     seed(&volume, &root, &operators);
-    let (attested, attested_key) = credential(dir);
+    let (own, own_key) = credential(dir);
     let keys = permguard_core::planes::settings::AUTHORITY_CREDENTIAL;
     let identity = Arc::new(
         permguard_host::identity::Identity::provision(
@@ -526,14 +526,8 @@ fn serve_with(
                         permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR.to_owned(),
                         "127.0.0.1:8443".to_owned(),
                     ),
-                    (
-                        keys.cert.to_owned(),
-                        attested.to_string_lossy().into_owned(),
-                    ),
-                    (
-                        keys.key.to_owned(),
-                        attested_key.to_string_lossy().into_owned(),
-                    ),
+                    (keys.cert.to_owned(), own.to_string_lossy().into_owned()),
+                    (keys.key.to_owned(), own_key.to_string_lossy().into_owned()),
                 ]
                 .into_iter()
                 .chain(dual_control.then(|| {
@@ -943,7 +937,7 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
 /// SEC-021, the Authority Plane proved before any credential is sent (`req1-iam-community.md` Who
 /// the server is; audit G-3): under `auth.client.platform_anchor` the CLI reads the Platform Plane
 /// only from a server proved to be `auth.client.platform`, and asks its tokens only of a server
-/// proved to be the Authority Plane the document names. One attested as another identifier, under
+/// proved to be the Authority Plane the document names. One proved as another identifier, under
 /// the same anchor and with the same DNS name, is refused at the handshake, its discovery never
 /// read and no token asked of it; a Platform Plane that proves another identifier is refused the
 /// same way.
@@ -955,7 +949,7 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
     std::fs::write(&anchor, ca.pem()).expect("written");
     let anchor = anchor.to_str().expect("a UTF-8 path").to_owned();
     let platform = format!("{AUTHORITY_PLANE_ROOT}/platform-plane");
-    let (platform_cert, platform_key) = attested(&dir, &ca, &platform, "platform-plane");
+    let (platform_cert, platform_key) = server_credential(&dir, &ca, &platform, "platform-plane");
 
     for (identifier, proved) in [
         (AUTHORITY_PLANE.to_owned(), true),
@@ -966,7 +960,7 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
     ] {
         let at = dir.join(if proved { "proved" } else { "impostor" });
         std::fs::create_dir_all(&at).expect("a directory");
-        let (certificate, key) = attested(&at, &ca, &identifier, "server");
+        let (certificate, key) = server_credential(&at, &ca, &identifier, "server");
         let served = serve(&at, &certificate, &key, true);
         let platform_at = serve_platform(&platform_cert, &platform_key, served.address.port());
         let output = cli(
@@ -1004,7 +998,7 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
     }
 
     // The Platform Plane at the address proves another identifier: refused before anything.
-    let (elsewhere, elsewhere_key) = attested(&dir, &ca, AUTHORITY_PLANE, "elsewhere");
+    let (elsewhere, elsewhere_key) = server_credential(&dir, &ca, AUTHORITY_PLANE, "elsewhere");
     let impostor = serve_platform(&elsewhere, &elsewhere_key, 8443);
     let output = cli(
         &dir,
@@ -1037,7 +1031,7 @@ fn platform_show_prints_the_document_the_platform_plane_publishes() {
     let anchor = dir.join("ca.pem");
     std::fs::write(&anchor, ca.pem()).expect("written");
     let platform = format!("{AUTHORITY_PLANE_ROOT}/platform-plane");
-    let (certificate, key) = attested(&dir, &ca, &platform, "platform-plane");
+    let (certificate, key) = server_credential(&dir, &ca, &platform, "platform-plane");
     let at = serve_platform(&certificate, &key, 8443);
     let output = cli(
         &dir,
@@ -2033,10 +2027,10 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
         (identity.host_id(), volume.id())
     };
     // The credential provisioning left on the volume names the Authority Plane.
-    let (attested, _) = credential(&dir);
+    let (certificate, _) = credential(&dir);
     let development = root.join(permguard_host::credential::AUTHORITY_PLANE.development.0);
     std::fs::create_dir_all(development.parent().expect("a directory")).expect("created");
-    std::fs::copy(&attested, &development).expect("copied");
+    std::fs::copy(&certificate, &development).expect("copied");
     let (ca, _, _) = pki(&dir);
     let bootstrap = |file: &Path| {
         cli(
@@ -3283,7 +3277,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
             ca_file: Some(PathBuf::from(&ca)),
             cert_file: Some(served.administrator.certificate.clone()),
             key_file: Some(served.administrator.key.clone()),
-            token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
+            token: Some(permguard_client::tls::Secret::new(token.into_bytes())),
             ..permguard_client::tls::TlsOptions::default()
         },
         Box::new(permguard_client::narrate::Silent),
@@ -3728,7 +3722,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
 fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_its_own_identity() {
     use permguard_client::authority::TokenAsk;
     use permguard_client::narrate::Silent;
-    use permguard_client::tls::{Credential, TlsOptions};
+    use permguard_client::tls::{Secret, TlsOptions};
 
     let dir = scratch("whoami-own-identity");
     let (ca, certificate, key) = pki(&dir);
@@ -3846,7 +3840,7 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
         let authority = permguard_client::authority::management(
             &url,
             &TlsOptions {
-                token: Some(Credential::new(token.clone().into_bytes())),
+                token: Some(Secret::new(token.clone().into_bytes())),
                 ..shown.clone()
             },
             Box::new(Silent),

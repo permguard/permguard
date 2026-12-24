@@ -21,7 +21,7 @@
 //!   a full handshake, its dates checked and no authority: a client that presents none never
 //!   reaches the application at all, and no session is resumed;
 //! * the Authority Plane's own listener asks for a certificate without requiring one, verified
-//!   against the authorities it holds now ([`Listener::client_trust`]);
+//!   against the anchors of its `x509` Identity Sources now ([`Listener::client_trust`]);
 //! * the protocol floor defaults to 1.3, and 1.2 has to be asked for by name;
 //! * the suites and key-exchange groups are the ones [`provider`] names, never a provider's default.
 //!

@@ -81,7 +81,7 @@ jobs:
         run: ./scripts/check-build-systems.sh
       - name: every source file carries the licence header
         run: ./scripts/check-license-headers.sh
-      - name: no file names what iteration 2 replaced, outside the CHANGELOG
+      - name: no file names a replaced name, outside the CHANGELOG
         run: cargo test -p permguard-conformance --test vocabulary --locked
       - name: every untrusted decoder is registered, bounded and fuzzed
         run: cargo test -p permguard-conformance --test boundaries --locked
@@ -434,7 +434,7 @@ jobs:
         run: |
           set -euo pipefail
           # From `production` every Host declares its storage, backups and objectives (TS-5), and every
-          # render names the Platform Plane, the Control Plane's identifier and each attestation.
+          # render names the Platform Plane, the Control Plane's identifier and each credential.
           ids="--values charts/permguard/ci/identities.yaml"
           tls="--values charts/permguard/ci/production-controls.yaml ${ids} --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls"
           for values in \

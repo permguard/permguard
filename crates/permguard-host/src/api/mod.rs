@@ -1605,7 +1605,7 @@ mod tests {
         let listed = api.credentials(&admin()).expect("served").credentials;
         assert_eq!(listed.len(), 2);
         assert_eq!(
-            (listed[0].space.as_str(), listed[0].credential.as_str()),
+            (listed[0].space.as_str(), listed[0].kind.as_str()),
             ("host", "svid")
         );
         assert_eq!(
@@ -1617,10 +1617,10 @@ mod tests {
         assert_eq!(data.space, plane_id.to_string());
         assert_eq!(data.identifier, identifier);
         assert_eq!(
-            (data.credential.as_str(), data.key.as_deref()),
+            (data.kind.as_str(), data.key.as_deref()),
             ("files", Some("file"))
         );
-        assert_eq!(data.source.as_deref(), Some("dp-01"), "self-signed: itself");
+        assert_eq!(data.issuer.as_deref(), Some("dp-01"), "self-signed: itself");
         let der = certificate.der().to_vec();
         assert_eq!(
             data.x5t_s256.as_deref(),

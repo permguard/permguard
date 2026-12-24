@@ -880,9 +880,9 @@ impl Host for GrpcHost {
                 .map(|held| CredentialView {
                     space: held.space,
                     identifier: held.identifier,
-                    credential: held.credential,
+                    kind: held.kind,
                     key: held.key,
-                    source: held.source,
+                    issuer: held.issuer,
                     expires: held.expires,
                     x5t_s256: held.x5t_s256,
                     spiffe_id: held.spiffe_id,

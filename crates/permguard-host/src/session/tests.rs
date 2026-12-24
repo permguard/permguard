@@ -536,7 +536,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     )
     .expect("a space");
     let ca = crate::x509::testing::Ca::new("second-ca", None);
-    let (der, private) = ca.attest(&second.identifier().to_string());
+    let (der, private) = ca.issue(&second.identifier().to_string());
     let root = std::env::temp_dir().join(format!(
         "permguard-host-session-second-{}-{:?}",
         std::process::id(),

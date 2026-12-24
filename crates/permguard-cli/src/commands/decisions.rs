@@ -1605,8 +1605,8 @@ mod host_verify {
             1,
             &[b"{}".to_vec(), b"{}".to_vec()],
         )];
-        let unattested = verify(&stream, &records, &other, &inclusion, Some(&[key.jwk()]));
-        assert_eq!(unattested.chain, Some(false));
+        let by_another = verify(&stream, &records, &other, &inclusion, Some(&[key.jwk()]));
+        assert_eq!(by_another.chain, Some(false));
     }
 }
 

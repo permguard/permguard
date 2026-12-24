@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! Host  ── TLS 1.3, its credential shown ── the server proved `control.identifier`
-//!          under the authorities the Authority Plane publishes, before any byte is sent
+//!          under the published Identity Sources, before any byte is sent
 //!       ── POST /host/v1/registrations/challenge, enroll ── the Host's own token
 //! space ── POST /host/v1/registrations/challenge, register ── the space's own token
 //! ```
@@ -39,7 +39,7 @@ use permguard_host::session::Refusal;
 use permguard_host::spaces::PlaneId;
 use serde::Deserialize;
 
-use crate::credentials::CredentialFiles;
+use crate::credentials::CertificateCredential;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
 use crate::http::Client;
@@ -142,8 +142,12 @@ impl SpaceSources {
                 key,
             } => {
                 let files = match key {
-                    KeyAt::File(key) => CredentialFiles::new(certificate.clone(), key.clone()),
-                    KeyAt::Held(key) => CredentialFiles::held(certificate.clone(), Arc::clone(key)),
+                    KeyAt::File(key) => {
+                        CertificateCredential::new(certificate.clone(), key.clone())
+                    }
+                    KeyAt::Held(key) => {
+                        CertificateCredential::held(certificate.clone(), Arc::clone(key))
+                    }
                 };
                 // The intermediates up to the source's CA, sent after the certificate on every
                 // handshake and at `/token` (`req1-iam-community.md` An external PKI, The chain).
@@ -156,7 +160,7 @@ impl SpaceSources {
                 files.naming(credential.identifier.to_string())
             }
             #[cfg(feature = "grpc")]
-            Source::Svid { socket, id } => CredentialFiles::svid(socket, Some(id))?,
+            Source::Svid { socket, id } => CertificateCredential::svid(socket, Some(id))?,
             // The Workload API answers over gRPC: a build without that transport refuses the
             // source by name rather than show no credential.
             #[cfg(not(feature = "grpc"))]

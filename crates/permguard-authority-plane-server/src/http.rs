@@ -15,6 +15,9 @@ use axum::{Json, Router};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use permguard_authority_contract::paths::{
+    IDENTITY_SOURCES, KEYS, REVOCATIONS, REVOKED_HOSTS, REVOKED_KEYS, STATUS_LISTS, TOKEN,
+};
 use permguard_authority_contract::status::StatusListIds;
 use permguard_authority_contract::token::TokenAnswer;
 use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
@@ -30,15 +33,6 @@ use crate::authority::{
 use crate::wire;
 use permguard_authority_plane::identities::IdentityState;
 
-/// The token endpoint's path: a client proves itself by a certificate, an SVID or a client
-/// assertion, never by a header.
-pub const TOKEN_PATH: &str = "/authority/v1/token";
-/// The key sets every verifier fetches.
-pub const KEYS_PATH: &str = "/authority/v1/keys";
-/// The published Identity Sources every Host fetches.
-pub const IDENTITY_SOURCES_PATH: &str = permguard_authority_contract::published::PATH;
-/// The index of the status lists; each list is under it.
-pub const STATUS_LISTS_PATH: &str = "/authority/v1/status-lists";
 /// Every token issued, `TokenService`'s list; each token under it by its `jti`.
 pub const TOKENS_PATH: &str = "/authority/v1/tokens";
 /// The tenants, under which every resource of the management level is: `{tenant}/identities`
@@ -48,8 +42,6 @@ pub const TENANTS_PATH: &str = "/authority/v1/tenants";
 pub const PERMISSIONS_PATH: &str = "/authority/v1/permissions";
 /// The plans of the changes under `operations.dual_control`, `PlanService`'s REST side.
 pub const PLANS_PATH: &str = "/authority/v1/plans";
-/// The Hosts revoked and the keys denied, `RevocationService`'s REST side.
-pub const REVOCATIONS_PATH: &str = "/authority/v1/revocations";
 /// The request header of a DPoP proof (RFC 9449, section 4.1).
 const DPOP: &str = "dpop";
 /// The most bytes a token request's form takes.
@@ -92,11 +84,11 @@ pub(crate) fn routes(served: Served) -> Router {
     let tenant = format!("{TENANTS_PATH}/{{tenant}}");
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
-        .route(TOKEN_PATH, post(token))
-        .route(KEYS_PATH, get(keys))
-        .route(IDENTITY_SOURCES_PATH, get(identity_sources))
-        .route(STATUS_LISTS_PATH, get(status_lists))
-        .route(&format!("{STATUS_LISTS_PATH}/{{id}}"), get(status_list))
+        .route(TOKEN, post(token))
+        .route(KEYS, get(keys))
+        .route(IDENTITY_SOURCES, get(identity_sources))
+        .route(STATUS_LISTS, get(status_lists))
+        .route(&format!("{STATUS_LISTS}/{{id}}"), get(status_list))
         .route(TOKENS_PATH, get(list_tokens))
         .route(&format!("{TOKENS_PATH}/{{jti}}"), post(token_action))
         .route(
@@ -162,9 +154,9 @@ pub(crate) fn routes(served: Served) -> Router {
             &format!("{PLANS_PATH}/{{id}}"),
             get(get_plan).post(plan_action),
         )
-        .route(REVOCATIONS_PATH, get(list_revocations))
-        .route(&format!("{REVOCATIONS_PATH}/hosts"), post(revoke_host))
-        .route(&format!("{REVOCATIONS_PATH}/keys"), post(report_keys))
+        .route(REVOCATIONS, get(list_revocations))
+        .route(REVOKED_HOSTS, post(revoke_host))
+        .route(REVOKED_KEYS, post(report_keys))
         .with_state(served)
 }
 
@@ -401,7 +393,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         request
             .extensions()
             .get::<permguard_transport::ListenerUrl>(),
-        TOKEN_PATH,
+        TOKEN,
     ) {
         Ok(dpop) => dpop,
         Err(refusal) => {
@@ -1484,30 +1476,22 @@ mod tests {
         let listener = permguard_transport::ListenerUrl(Arc::from("https://ap.acme.com:8443/"));
         let none: [Result<&str, ()>; 0] = [];
         assert!(matches!(
-            dpop_proof(none.into_iter(), Some(&listener), TOKEN_PATH),
+            dpop_proof(none.into_iter(), Some(&listener), TOKEN),
             Ok(None)
         ));
-        let one = dpop_proof(
-            [Ok::<_, ()>(" a.b.c ")].into_iter(),
-            Some(&listener),
-            TOKEN_PATH,
-        )
-        .unwrap_or_else(|_| unreachable!("read"))
-        .unwrap_or_else(|| unreachable!("a proof"));
+        let one = dpop_proof([Ok::<_, ()>(" a.b.c ")].into_iter(), Some(&listener), TOKEN)
+            .unwrap_or_else(|_| unreachable!("read"))
+            .unwrap_or_else(|| unreachable!("a proof"));
         assert_eq!(one.proof, "a.b.c");
         assert_eq!(one.url, "https://ap.acme.com:8443/authority/v1/token");
         for refused in [
             dpop_proof(
                 [Ok::<_, ()>("a.b.c"), Ok("d.e.f")].into_iter(),
                 Some(&listener),
-                TOKEN_PATH,
+                TOKEN,
             ),
-            dpop_proof(
-                [Err::<&str, ()>(())].into_iter(),
-                Some(&listener),
-                TOKEN_PATH,
-            ),
-            dpop_proof([Ok::<_, ()>("a.b.c")].into_iter(), None, TOKEN_PATH),
+            dpop_proof([Err::<&str, ()>(())].into_iter(), Some(&listener), TOKEN),
+            dpop_proof([Ok::<_, ()>("a.b.c")].into_iter(), None, TOKEN),
         ] {
             assert!(
                 matches!(refused, Err(TokenRefusal::Dpop(Proof::Invalid(_)))),

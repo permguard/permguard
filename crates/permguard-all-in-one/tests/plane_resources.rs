@@ -26,7 +26,7 @@ use std::process::{Child, Command};
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::catalog::Catalog;
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -202,7 +202,7 @@ fn presenting(dir: &Path, stem: &str) -> TlsOptions {
 /// `tls`, sending `token`.
 fn sending(tls: &TlsOptions, token: &str) -> TlsOptions {
     TlsOptions {
-        token: Some(Credential::new(token.as_bytes().to_vec())),
+        token: Some(Secret::new(token.as_bytes().to_vec())),
         ..tls.clone()
     }
 }

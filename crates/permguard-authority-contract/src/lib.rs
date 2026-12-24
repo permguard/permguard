@@ -17,6 +17,7 @@
 //! | [`status`]      | the token's status list reference and the status list token's claims               |
 //! | [`published`]   | the published document of the sources, the one Hosts read                          |
 //! | [`revocations`] | the Hosts revoked and the keys denied, as the coordinating Planes read them        |
+//! | [`paths`]       | the runtime level's routes under the Authority Plane's URL                         |
 //! | [`permissions`] | the permission catalogue, `contracts/permissions.json`, embedded                   |
 //!
 //! The crate depends on no crate of the Authority Plane, so a Plane, a client and an Authority
@@ -28,6 +29,7 @@ pub mod discovery;
 pub mod dpop;
 pub mod keys;
 pub mod metadata;
+pub mod paths;
 pub mod permissions;
 pub mod published;
 pub mod revocations;

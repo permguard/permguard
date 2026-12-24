@@ -139,16 +139,16 @@ pub fn prove(
         .and_then(|(record, anchor)| anchor.map(|anchor| (record, anchor)))
         .ok_or_else(|| {
             Failure::usage(format!(
-                "the remote {expected} is refused: its proof is checked under the authorities the \
-                 Authority Plane publishes, which the Platform Plane names: reach it at \
-                 --platform-endpoint or auth.client.platform_endpoint, or name it with \
-                 --platform or auth.client.platform"
+                "the remote {expected} is refused: its proof is checked under the published \
+                 Identity Sources of the Authority Plane the Platform Plane names: reach the \
+                 Platform Plane at --platform-endpoint or auth.client.platform_endpoint, or name \
+                 it with --platform or auth.client.platform"
             ))
         })?;
     let authority = record.authority();
     crate::target::proved_transport(globals, store, &authority.identifier, &authority.url)?;
     trace.say(format!(
-        "the published authorities of the Authority Plane {} at {}, proved under {}",
+        "the published Identity Sources of the Authority Plane {} at {}, proved under {}",
         authority.identifier, authority.url, anchor.file
     ));
     let document = permguard_client::authority_refresh::published(

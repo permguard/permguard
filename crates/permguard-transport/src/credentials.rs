@@ -4,10 +4,10 @@
 //! The credentials one listener serves, each picked by the server name its caller asks: the Peer
 //! API, one listener for every space of its Host (`req1-iam-community.md` APIs).
 //!
-//! | Step          | Picks                   | By                                                    |
-//! | ------------- | ----------------------- | ----------------------------------------------------- |
+//! | Step          | Picks                  | By                                                          |
+//! | ------------- | ---------------------- | ----------------------------------------------------------- |
 //! | TLS handshake | The credential shown   | The server name the caller asks (SNI), one DNS name a space |
-//! | Request       | The space that answers  | The token's `aud`: the identifier of the space shown, alone |
+//! | Request       | The space that answers | The token's `aud`: the identifier of the space shown, alone |
 //!
 //! Each space serves its credential with `serverAuth` and its DNS name beside the URI SAN (Who the
 //! server is): the DNS names of a certificate are what the handshake is picked by, so a space
@@ -15,7 +15,7 @@
 //! refused when the listener is described. A server name no space holds, or none at all, finds no
 //! certificate and ends the handshake. A certificate is read again when its file changes, so the
 //! next connection shows the new one (Run a Plane with its credential, Certificate replaced). A
-//! space attested by an X.509-SVID shows the one its Workload API gives, whose one URI SAN is its
+//! space proved by an X.509-SVID shows the one its Workload API gives, whose one URI SAN is its
 //! SPIFFE ID, read again once the Workload API rotated it (Authority Plane and SPIFFE, One SVID per
 //! space).
 

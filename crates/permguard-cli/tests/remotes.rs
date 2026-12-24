@@ -62,7 +62,7 @@ fn pem_of(der: &[u8]) -> String {
 /// A credential of `identifier` the CA issued, served under `localhost`: its certificate and
 /// key files under `dir`, named `name`.
 fn credential(ca: &Ca, dir: &Path, name: &str, identifier: &str) -> (PathBuf, PathBuf) {
-    let (der, key) = ca.attest_server(identifier, &["localhost"]);
+    let (der, key) = ca.issue_server(identifier, &["localhost"]);
     let (certificate, key_file) = (
         dir.join(format!("{name}.pem")),
         dir.join(format!("{name}.key")),
@@ -183,7 +183,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
 
 /// What a Control Plane answers a first contact: its Host's presentation and `control.attest` ring
 /// statement, and the proof of `proves` for the caller's challenge, signed by a credential
-/// `attesting` issued.
+/// the CA `issuing` issued.
 #[derive(Clone)]
 struct Prover {
     presentation: Vec<u8>,
@@ -195,7 +195,7 @@ struct Prover {
 }
 
 impl Prover {
-    fn new(attesting: &Ca, dir: &Path, proves: &str) -> Self {
+    fn new(issuing: &Ca, dir: &Path, proves: &str) -> Self {
         let identity = TestIdentity::new(9);
         let ring_key =
             ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32]).expect("a key");
@@ -213,12 +213,12 @@ impl Prover {
         )
         .expect("the Host's ring verifies")
         .first_fingerprint;
-        let (attested, attested_key) = credential(attesting, dir, "control-plane-proof", proves);
+        let (certificate, key) = credential(issuing, dir, "control-plane-proof", proves);
         Self {
             presentation,
             statement,
-            chain_pem: std::fs::read(&attested).expect("read"),
-            key_pem: std::fs::read(&attested_key).expect("read"),
+            chain_pem: std::fs::read(&certificate).expect("read"),
+            key_pem: std::fs::read(&key).expect("read"),
             proves: proves.to_owned(),
             fingerprint,
         }
@@ -267,7 +267,7 @@ impl Prover {
     }
 }
 
-/// The Platform Plane, attested as [`PLATFORM_PLANE`] by `ca`, its document naming the Authority
+/// The Platform Plane, proved as [`PLATFORM_PLANE`] under `ca`, its document naming the Authority
 /// Plane at `authority`: where the CLI reads which Authority Plane a proof is checked under.
 fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
@@ -307,10 +307,10 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
 }
 
 /// A Control Plane served under a certificate `ca` issued, whose first-contact proof is signed by
-/// the credential of `proves` `attesting` issued: its address, and the fingerprint of the Host
+/// the credential of `proves` the CA `issuing` issued: its address, and the fingerprint of the Host
 /// identity it presents.
-fn control_plane(ca: &Ca, attesting: &Ca, dir: &Path, proves: &str) -> (String, String) {
-    let prover = Prover::new(attesting, dir, proves);
+fn control_plane(ca: &Ca, issuing: &Ca, dir: &Path, proves: &str) -> (String, String) {
+    let prover = Prover::new(issuing, dir, proves);
     let fingerprint = prover.fingerprint.clone();
     let (certificate, key) = credential(ca, dir, "control-plane", proves);
     // The catalog answers no ledger: a checkout, once the remote is proved, asks it by tenant.
@@ -516,7 +516,7 @@ fn sec_021_a_remote_whose_proof_names_another_identifier_is_refused() {
 /// SEC-021: a credential a CA the Authority Plane does not publish signed proves nothing, and
 /// without `auth.client.platform_anchor` no proof can be checked: every remote is refused.
 #[test]
-fn sec_021_a_proof_outside_the_published_authorities_or_without_the_anchor_is_refused() {
+fn sec_021_a_proof_outside_the_published_identity_sources_or_without_the_anchor_is_refused() {
     let lab = Lab::new("unpublished");
     let elsewhere = Ca::new("elsewhere", None);
     let (url, fingerprint) = control_plane(&lab.ca, &elsewhere, &lab.dir, BILLING);
@@ -823,7 +823,8 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
                 || received.authorization.is_none() && received.dpop.is_none()),
             "{scheme}: no credential reached the Control Plane: {log:?}"
         );
-        // The checkout's proof was checked whole, its authorities read, before the token.
+        // The checkout's proof was checked whole, the published Identity Sources read, before the
+        // token.
         let last_contact = log
             .iter()
             .rposition(|received| received.by == "control-plane")

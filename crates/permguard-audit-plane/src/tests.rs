@@ -447,14 +447,14 @@ fn world_of(
         .recovering_for(options.recovery),
     );
     let host_identifier = host.host_identifier();
-    let (credential, key) = host.attest("host", &host_identifier.to_string());
+    let (credential, key) = host.issue("host", &host_identifier.to_string());
     let own_space = TestSpace {
         identifier: host_identifier,
         plane_id: permguard_host::spaces::PlaneId::HOST,
         credential,
         key,
     };
-    let (credential, key) = host.attest("billing", &space_subject());
+    let (credential, key) = host.issue("billing", &space_subject());
     let billing = TestSpace {
         identifier: billing_identifier,
         plane_id: permguard_host::spaces::PlaneId::from_bytes(space),
@@ -1757,7 +1757,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         "plane/audit/*",
         expires,
     );
-    let (credential, key) = host.attest("host", &host_identifier.to_string());
+    let (credential, key) = host.issue("host", &host_identifier.to_string());
     let host_space = TestSpace {
         identifier: host_identifier.clone(),
         plane_id: PlaneId::HOST,
@@ -1765,7 +1765,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         key,
     };
     let data_uri = "permguard://localhost/global/local/data-plane/billing-dp-01";
-    let (credential, key) = host.attest("data-plane", data_uri);
+    let (credential, key) = host.issue("data-plane", data_uri);
     let data = TestSpace {
         identifier: Identifier::parse(data_uri).unwrap(),
         plane_id: PlaneId::from_bytes([2; 16]),
@@ -1939,7 +1939,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         "plane/audit/*",
         expires,
     );
-    let (credential, key) = host.attest("host", &host_identifier.to_string());
+    let (credential, key) = host.issue("host", &host_identifier.to_string());
     let host_space = TestSpace {
         identifier: host_identifier.clone(),
         plane_id: PlaneId::HOST,
@@ -1947,7 +1947,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         key,
     };
     let inventory_uri = "permguard://localhost/global/local/inventory-plane";
-    let (credential, key) = host.attest("inventory-plane", inventory_uri);
+    let (credential, key) = host.issue("inventory-plane", inventory_uri);
     let inventory = TestSpace {
         identifier: Identifier::parse(inventory_uri).unwrap(),
         plane_id: PlaneId::from_bytes([4; 16]),
@@ -2533,7 +2533,7 @@ fn sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed
     let w = world("bound-key", AUDIT, record);
     w.register();
     let call = w.call(&w.host_subject(), &["audit.ship"]);
-    let (_, elsewhere) = w.host.attest("host-elsewhere", &w.host_subject());
+    let (_, elsewhere) = w.host.issue("host-elsewhere", &w.host_subject());
     assert_eq!(
         code_of(shipped_on(
             &w,
@@ -2632,7 +2632,7 @@ fn a_replicas_key_revoked_revokes_its_registration_and_quarantines_its_batches()
         codes::common::FORBIDDEN,
         "no registration under a revoked key"
     );
-    let (credential, key) = w.host.attest("billing-renewed", &space_subject());
+    let (credential, key) = w.host.issue("billing-renewed", &space_subject());
     let renewed = TestSpace {
         identifier: w.billing.identifier.clone(),
         plane_id: w.billing.plane_id,

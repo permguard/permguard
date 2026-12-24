@@ -1220,7 +1220,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pg-first-contact-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
         let ca = permguard_host::x509::testing::Ca::new("acme", None);
-        let (der, key) = ca.attest_server(BILLING, &["localhost"]);
+        let (der, key) = ca.issue_server(BILLING, &["localhost"]);
         let pem = {
             let body = base64::engine::general_purpose::STANDARD.encode(&der);
             let lines: Vec<&str> = body
@@ -1239,8 +1239,8 @@ mod tests {
 
         let (presentation, _) = golden_presentation();
         let (facade, _, _) = testing_facade_with(None, None);
-        let unattested = facade.clone().with_presentation(Some(presentation.clone()));
-        let facade = unattested.clone().with_credential(Some(
+        let without_credential = facade.clone().with_presentation(Some(presentation.clone()));
+        let facade = without_credential.clone().with_credential(Some(
             permguard_host::first_contact::SigningCredential::at(certificate, key_file),
         ));
         let challenge = first_contact::challenge().expect("a challenge");
@@ -1308,7 +1308,7 @@ mod tests {
             .expect("the route answers");
         assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
         let refused = GitLikeStore::get_ring_statement(
-            &crate::served::Served(unattested),
+            &crate::served::Served(without_credential),
             tonic::Request::new(crate::v1::GetRingStatementRequest { challenge }),
         )
         .await

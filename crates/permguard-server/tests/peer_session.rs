@@ -2475,12 +2475,12 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
 }
 
 /// `req1-iam-community.md` Who the server is: a member proves the Control Plane it follows under
-/// the authorities the Authority Plane publishes as the Host holds them at each connection: once
-/// they no longer attest it, the next connection of the same client is refused at the handshake,
+/// the published Identity Sources as the Host holds them at each connection: once they no longer
+/// admit it, the next connection of the same client is refused at the handshake,
 /// with no restart, and said as the endpoint's.
 #[tokio::test]
-async fn a_member_refuses_a_coordinator_its_published_authorities_no_longer_attest() {
-    let root = scratch("unattested-coordinator");
+async fn a_member_refuses_a_coordinator_its_published_identity_sources_no_longer_admit() {
+    let root = scratch("unadmitted-coordinator");
     let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),

@@ -271,7 +271,7 @@ impl ControlRegistrations {
             }
             let registration = Registration::decode(&registration.bytes().map_err(unreadable)?)
                 .map_err(|error| unreadable(error.0))?;
-            if registration.body().credential == credential.thumbprint() {
+            if registration.body().credential_key == credential.thumbprint() {
                 held = Some(registration.body().clone());
                 break;
             }
@@ -613,7 +613,7 @@ mod tests {
             .register(&space_token(), None, held.bytes())
             .expect_err("no credential key proved");
         assert_eq!(code(&refused), codes::common::FORBIDDEN);
-        let (_, another) = host.attest("another", DATA_PLANE);
+        let (_, another) = host.issue("another", DATA_PLANE);
         let refused = coordinating
             .control
             .register(&space_token(), Some(&another), held.bytes())
@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(code(&refused), codes::common::FORBIDDEN);
         // A Host with an identity of its own, not enrolled, cannot register this one's space.
         let thief = TestHost::new(root.join("thief"));
-        let (credential, key) = thief.attest("stolen", DATA_PLANE);
+        let (credential, key) = thief.issue("stolen", DATA_PLANE);
         let stolen = registration(
             &coordinating.control,
             &thief,

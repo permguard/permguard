@@ -153,7 +153,7 @@ pub struct KeyHolder {
     pub public: String,
     /// The RFC 7638 thumbprint of the credential key that registration proved: revoking it
     /// revokes the key with it.
-    pub credential: String,
+    pub credential_key: String,
 }
 
 /// What a coordinator keeps of its registrations: one document, its revision raised by every
@@ -219,7 +219,7 @@ impl Registry {
             Registration::decode(&held.bytes()?).map_err(|error| error.to_string())?;
         Ok(self
             .revoked_keys
-            .contains_key(&registration.body().credential))
+            .contains_key(&registration.body().credential_key))
     }
 }
 
@@ -370,12 +370,12 @@ impl Change {
                             plane_id: plane_id.clone(),
                             purpose: key.purpose.clone(),
                             public: URL_SAFE_NO_PAD.encode(&key.public),
-                            credential: registration.body().credential.clone(),
+                            credential_key: registration.body().credential_key.clone(),
                         },
                     );
                 }
                 registry.credentials.insert(
-                    registration.body().credential.clone(),
+                    registration.body().credential_key.clone(),
                     ProvedCredential {
                         host_id: held.host_id.clone(),
                         registration: held.registration.clone(),
@@ -772,7 +772,7 @@ impl Registrar {
                 "the registration is for another workload than the token's `sub`",
             ));
         }
-        if body.credential != credential.thumbprint() {
+        if body.credential_key != credential.thumbprint() {
             return Err(forbidden(
                 "the registration names another credential key than the one the call proves",
             ));
@@ -785,7 +785,7 @@ impl Registrar {
                 .hosts
                 .get(&host_id)
                 .is_none_or(|host| host.revoked_at.is_some())
-                || registry.revoked_keys.contains_key(&body.credential);
+                || registry.revoked_keys.contains_key(&body.credential_key);
             if let Some(held) = registry.spaces.get(&key)
                 && held.digest == digest
                 && !revoked
@@ -824,7 +824,7 @@ impl Registrar {
             if host.revoked_at.is_some() {
                 return Err(forbidden("the space's Host is revoked"));
             }
-            if registry.revoked_keys.contains_key(&body.credential) {
+            if registry.revoked_keys.contains_key(&body.credential_key) {
                 return Err(forbidden(
                     "the credential key the call proves is revoked: a registration is made only \
                      under a key not revoked",
@@ -1073,7 +1073,7 @@ impl Registrar {
                      purpose",
                 )
             })?;
-        if registry.revoked_keys.contains_key(&holder.credential) {
+        if registry.revoked_keys.contains_key(&holder.credential_key) {
             return Err(forbidden(
                 "the key was registered under a credential key since revoked",
             ));
@@ -1123,7 +1123,7 @@ impl Registrar {
                 holder.plane_id == space
                     && holder.host_id == held.host_id
                     && holder.purpose == purpose
-                    && !registry.revoked_keys.contains_key(&holder.credential)
+                    && !registry.revoked_keys.contains_key(&holder.credential_key)
             })
             .map(|holder| {
                 URL_SAFE_NO_PAD

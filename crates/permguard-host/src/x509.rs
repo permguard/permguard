@@ -1101,7 +1101,7 @@ pub mod testing {
 
         /// A client certificate that names the workload by `dns` names alone, as an external PKI
         /// does.
-        pub fn attest_dns(&self, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+        pub fn issue_dns(&self, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
             let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
             let certificate = self.certify_names(
                 &[],
@@ -1213,20 +1213,20 @@ pub mod testing {
         }
 
         /// A credential for `uri`, signed by this CA, for client authentication.
-        pub fn attest(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
-            self.attest_for(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth])
+        pub fn issue(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
+            self.issue_for(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth])
         }
 
         /// A credential for `uri` of `key`, signed by this CA, for client authentication: a new
         /// certificate for a key.
-        pub fn attest_key(&self, uri: &str, key: &rcgen::KeyPair) -> Vec<u8> {
+        pub fn issue_key(&self, uri: &str, key: &rcgen::KeyPair) -> Vec<u8> {
             self.certify(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth], key)
         }
 
         /// A credential a server shows: `uri` and the DNS names `dns`, for client and server
         /// authentication, as a space that serves with it holds.
         /// A server's certificate holding only DNS names, as an external PKI issues it.
-        pub fn attest_server_dns(&self, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+        pub fn issue_server_dns(&self, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
             let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
             let certificate = self.certify_names(
                 &[],
@@ -1239,7 +1239,7 @@ pub mod testing {
         /// A credential an external PKI issues a workload, named by its own names alone, the URIs
         /// `uris` and the DNS names `dns`, for client and server authentication, as a space that
         /// serves with it holds.
-        pub fn attest_named(&self, uris: &[&str], dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+        pub fn issue_named(&self, uris: &[&str], dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
             let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
             let certificate = self.certify_names(
                 uris,
@@ -1253,8 +1253,8 @@ pub mod testing {
             (certificate, key)
         }
 
-        pub fn attest_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
-            self.attest_for(
+        pub fn issue_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            self.issue_for(
                 uri,
                 dns,
                 &[
@@ -1266,7 +1266,7 @@ pub mod testing {
 
         /// A credential for `uri` and `dns` of a new key, signed by this CA, its extended key
         /// usage `usage`.
-        pub fn attest_for(
+        pub fn issue_for(
             &self,
             uri: &str,
             dns: &[&str],
@@ -1335,7 +1335,7 @@ mod tests {
     #[test]
     fn a_chain_to_an_anchor_proves_its_one_uri_san() {
         let ca = Ca::new("acme CA", None);
-        let (leaf, _) = ca.attest(DP);
+        let (leaf, _) = ca.issue(DP);
         let proved = verify(std::slice::from_ref(&leaf), &[ca.der()], None, now()).expect("proved");
         assert_eq!(proved.identifier.to_string(), DP);
         assert_eq!(
@@ -1352,11 +1352,11 @@ mod tests {
     #[test]
     fn a_server_s_chain_allows_server_authentication() {
         let ca = Ca::new("acme CA", None);
-        let (server, _) = ca.attest_server(DP, &["dp-01.billing.acme.internal"]);
+        let (server, _) = ca.issue_server(DP, &["dp-01.billing.acme.internal"]);
         let proved =
             verify_server(std::slice::from_ref(&server), &[ca.der()], None, now()).expect("proved");
         assert_eq!(proved.identifier.to_string(), DP);
-        let (client_only, _) = ca.attest(DP);
+        let (client_only, _) = ca.issue(DP);
         assert_eq!(
             verify_server(&[client_only], &[ca.der()], None, now()),
             Err(Refused(
@@ -1374,7 +1374,7 @@ mod tests {
     fn an_external_pkis_chain_is_checked_against_the_crl_of_each_of_its_cas() {
         let root = Ca::root("corp root");
         let issuing = root.intermediate("corp issuing 1");
-        let (leaf, _) = issuing.attest_dns(&["billing-dp-01.dp.eu-west-1.acme.internal"]);
+        let (leaf, _) = issuing.issue_dns(&["billing-dp-01.dp.eu-west-1.acme.internal"]);
         let chain = [leaf.clone(), issuing.der()];
         let named = verify_named(&chain, &[root.der()], None, now()).expect("chained");
         assert_eq!(named.dns, ["billing-dp-01.dp.eu-west-1.acme.internal"]);
@@ -1423,14 +1423,14 @@ mod tests {
     fn a_chain_to_another_ca_is_refused() {
         let ca = Ca::new("acme CA", None);
         let other = Ca::new("other CA", None);
-        let (leaf, _) = other.attest(DP);
+        let (leaf, _) = other.issue(DP);
         assert!(verify(&[leaf], &[ca.der()], None, now()).is_err());
     }
 
     #[test]
     fn a_name_constraint_holds_for_the_uri_san_host() {
         let ca = Ca::new("acme CA", Some("acme.com"));
-        let (inside, _) = ca.attest(DP);
+        let (inside, _) = ca.issue(DP);
         // rcgen writes a DNS constraint: it constrains DNS names, never the URI.
         verify(&[inside], &[ca.der()], None, now()).expect("a DNS constraint leaves URIs alone");
         assert!(host_within("acme.com", "acme.com", true));
@@ -1446,10 +1446,10 @@ mod tests {
     #[test]
     fn a_uri_name_constraint_holds_for_the_uri_san_host_in_permguard_s_verifier() {
         let ca = Ca::uri_constrained("acme CA", "acme.com");
-        let (inside, _) = ca.attest(DP);
+        let (inside, _) = ca.issue(DP);
         let proved = verify(&[inside], &[ca.der()], None, now()).expect("inside the subtree");
         assert_eq!(proved.identifier.to_string(), DP);
-        let (outside, _) = ca.attest("permguard://pluto.com/global/eu-west-1/data-plane/dp-01");
+        let (outside, _) = ca.issue("permguard://pluto.com/global/eu-west-1/data-plane/dp-01");
         assert_eq!(
             verify(&[outside], &[ca.der()], None, now()),
             Err(Refused(
@@ -1484,7 +1484,7 @@ mod tests {
     #[test]
     fn the_end_entity_proves_exactly_one_identifier() {
         let ca = Ca::new("acme CA", None);
-        let (leaf, _) = ca.attest("spiffe://acme.com/ns/x/sa/y");
+        let (leaf, _) = ca.issue("spiffe://acme.com/ns/x/sa/y");
         assert!(
             verify(&[leaf], &[ca.der()], None, now()).is_err(),
             "a URI SAN that is no identifier"
@@ -1499,7 +1499,7 @@ mod tests {
     #[test]
     fn a_certificate_outside_its_dates_is_refused() {
         let ca = Ca::new("acme CA", None);
-        let (leaf, _) = ca.attest(DP);
+        let (leaf, _) = ca.issue(DP);
         let after = verify(std::slice::from_ref(&leaf), &[ca.der()], None, now())
             .expect("proved")
             .not_after;
@@ -1512,7 +1512,7 @@ mod tests {
         let anchors = pem_certificates(&ca.pem()).expect("read");
         assert_eq!(anchors, vec![ca.der()]);
         check_anchor(&anchors[0]).expect("a CA");
-        let (leaf, _) = ca.attest(DP);
+        let (leaf, _) = ca.issue(DP);
         assert!(check_anchor(&leaf).is_err(), "a credential is no anchor");
         assert!(pem_certificates("nothing").is_err());
         assert_eq!(uri_of(&leaf).expect("one URI"), DP);

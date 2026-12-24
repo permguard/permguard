@@ -105,7 +105,7 @@ printf '%s' "${GH_TOKEN}" >"${token_file}"
 
 # One release per case, in its own namespace: a stateless development group, so the verifier is
 # its only init container, running `image` (a digest reference) under `policy`. Every Host names
-# the Platform Plane it reads and the anchor its attestation chains to, a Secret the Pod mounts
+# the Platform Plane it reads and the anchor its credential chains to, a Secret the Pod mounts
 # before any of its containers starts, the verifier included: no case reaches the Platform Plane,
 # so the anchor holds a placeholder.
 install() { # namespace, image, extra helm arguments...

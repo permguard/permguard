@@ -1399,7 +1399,6 @@ fn authority_state(
     held: &Volume,
     space: &Space,
 ) -> Result<permguard_authority_plane::replay::State, Failure> {
-    use permguard_authority_plane::state::files::FileTable;
     use permguard_host::storage::Dir;
 
     // A store of another layout is never read, offline as at a start (SEC-055).
@@ -1418,49 +1417,20 @@ fn authority_state(
     let dir = Dir::open(&dir)
         .map_err(|error| Failure::unavailable(format!("{}: {error}", dir.display())))?;
     let options = held.journal_options(permguard_host::storage::journal::Options::default());
-    let opened = |what: &str, error: &dyn std::fmt::Display| {
-        Failure::unavailable(format!("opening the {what}: {error}"))
-    };
+    let stores = permguard_authority_plane::plane::open_on_volume(&dir, options)
+        .map_err(|error| Failure::unavailable(format!("the Authority Plane: {error}")))?;
     Ok(permguard_authority_plane::replay::State {
         identities: Arc::new(
-            permguard_authority_plane::identities::local::LocalDirectory::new(
-                FileTable::of_tenants(&dir, permguard_authority_plane::identities::STORE, options)
-                    .map_err(|error| opened("identities", &error))?
-                    .0,
-            ),
+            permguard_authority_plane::identities::local::LocalDirectory::new(stores.identities),
         ),
-        moves: FileTable::open(
-            &dir,
-            permguard_authority_plane::identities::MOVES_DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("moves", &error))?
-        .0,
-        identity_sources: std::sync::Arc::new(
+        moves: stores.moves,
+        identity_sources: Arc::new(
             permguard_authority_plane::identity_sources::local::LocalSources::new(
-                FileTable::of_tenants(
-                    &dir,
-                    permguard_authority_plane::identity_sources::STORE,
-                    options,
-                )
-                .map_err(|error| opened("Identity Sources", &error))?
-                .0,
+                stores.identity_sources,
             ),
         ),
-        revocations: FileTable::open(
-            &dir,
-            permguard_authority_plane::revocations::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("revocations", &error))?
-        .0,
-        successions: FileTable::open(
-            &dir,
-            permguard_authority_plane::successions::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("successions", &error))?
-        .0,
+        revocations: stores.revocations,
+        successions: stores.successions,
     })
 }
 

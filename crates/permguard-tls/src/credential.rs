@@ -150,7 +150,7 @@ impl std::fmt::Debug for TrustedClients {
 }
 
 impl TrustedClients {
-    /// The verifier of the certificates `trust` holds the authorities of.
+    /// The verifier of client certificates against the anchors `trust` holds.
     pub fn new(trust: Arc<dyn ClientTrust>) -> Arc<Self> {
         Arc::new(Self {
             trust,
@@ -169,7 +169,7 @@ impl ClientCertVerifier for TrustedClients {
     }
 
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
-        // The authorities change at runtime: no list of their names is sent, and a client offers
+        // The anchors change at runtime: no list of their names is sent, and a client offers
         // the one certificate it holds.
         &[]
     }
@@ -311,9 +311,9 @@ impl ServerCertVerifier for TrustedServer {
             .map(|certificate| certificate.as_ref().to_vec())
             .collect();
         self.trust.verify(&chain, now.as_secs()).map_err(|why| {
-            Error::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(Unattested(
-                why,
-            )))))
+            Error::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(
+                CredentialRefused(why),
+            ))))
         })?;
         Ok(ServerCertVerified::assertion())
     }
@@ -343,21 +343,21 @@ impl ServerCertVerifier for TrustedServer {
 
 /// Why a server's credential was refused, carried by the handshake's error to the caller's log,
 /// which rustls writes with `Debug`: both read as the reason.
-struct Unattested(String);
+struct CredentialRefused(String);
 
-impl std::fmt::Debug for Unattested {
+impl std::fmt::Debug for CredentialRefused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(self, formatter)
     }
 }
 
-impl std::fmt::Display for Unattested {
+impl std::fmt::Display for CredentialRefused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "the server's credential: {}", self.0)
     }
 }
 
-impl std::error::Error for Unattested {}
+impl std::error::Error for CredentialRefused {}
 
 #[cfg(test)]
 mod tests {
@@ -446,10 +446,10 @@ mod tests {
         ));
     }
 
-    /// An attested server is checked by its trust at each handshake, whatever name was dialled:
+    /// A server proved by its credential is checked by its trust at each handshake, whatever name was dialled:
     /// a refusal is the trust's, with its reason, and a client-only certificate serves nobody.
     #[test]
-    fn an_attested_server_is_the_one_its_trust_proves() {
+    fn a_server_is_the_one_its_trust_proves() {
         struct Expected(Vec<u8>);
         impl ServerTrust for Expected {
             fn verify(&self, chain: &[Vec<u8>], _now: u64) -> Result<(), String> {

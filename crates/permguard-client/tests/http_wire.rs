@@ -533,9 +533,7 @@ fn a_token_never_travels_over_rest_in_the_clear() {
     let refused = HttpRemote::connect(
         &format!("http://{}", stub.address),
         &TlsOptions {
-            token: Some(permguard_client::tls::Credential::new(
-                b"op-token-456".to_vec(),
-            )),
+            token: Some(permguard_client::tls::Secret::new(b"op-token-456".to_vec())),
             ..TlsOptions::default()
         },
         Box::new(Silent),

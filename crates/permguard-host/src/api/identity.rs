@@ -50,11 +50,11 @@ pub struct CredentialView {
     /// The identifier its one URI SAN names.
     pub identifier: String,
     /// `files`, a certificate and its key, or `svid`, from the SPIFFE Workload API.
-    pub credential: String,
+    pub kind: String,
     /// Where its key is, for `files`: `file`, or the custody that holds it, `pkcs11` or `kms`.
     pub key: Option<String>,
-    /// The source that issued its certificate, its issuer's common name.
-    pub source: Option<String>,
+    /// Its certificate's issuer: the issuer's common name, else its name whole.
+    pub issuer: Option<String>,
     /// When its certificate stops being valid, RFC 3339.
     pub expires: Option<String>,
     /// The SHA-256 of its certificate, base64url: what a token bound to it names, `x5t#S256`.
@@ -115,10 +115,9 @@ pub struct IdentityRotated {
 }
 
 impl HostApi {
-    /// `GET /host/v1/identity`.
     /// `GET /host/v1/credentials`, under `identity.read` on the Host (`req1-iam-community.md` Run a
     /// Plane with its credential): each space's credential, the Host's first, its identifier,
-    /// files or SVID, and what its certificate says now, its source among it.
+    /// files or SVID, and what its certificate says now, its issuer among it.
     pub fn credentials(&self, actor: &Actor) -> Result<CredentialsView, Refusal> {
         use crate::credential::{KeyAt, Source};
 
@@ -142,7 +141,7 @@ impl HostApi {
                     .with_internal(error),
                 )
             })?;
-            let (credential, key, spiffe_id) = match &held.source {
+            let (kind, key, spiffe_id) = match &held.source {
                 Source::Files { key, .. } => (
                     "files",
                     Some(match key {
@@ -158,9 +157,9 @@ impl HostApi {
                     .space
                     .map_or_else(|| "host".to_owned(), |plane_id| plane_id.to_string()),
                 identifier: held.identifier.to_string(),
-                credential: credential.to_owned(),
+                kind: kind.to_owned(),
                 key,
-                source: certificate.as_ref().map(|read| read.issuer.clone()),
+                issuer: certificate.as_ref().map(|read| read.issuer.clone()),
                 expires: certificate
                     .as_ref()
                     .map(|read| super::rfc3339(read.not_after)),
@@ -171,6 +170,7 @@ impl HostApi {
         Ok(CredentialsView { credentials })
     }
 
+    /// `GET /host/v1/identity`.
     pub fn identity(&self, actor: &Actor) -> Result<IdentityView, Refusal> {
         let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
         let identity = self.host_identity()?;

@@ -9,7 +9,7 @@
     },
     {
       "source": "crates/permguard-host/src/membership/registration/testing.rs",
-      "item": "TestHost::attest",
+      "item": "TestHost::issue",
       "primitive": "write",
       "reason": "a test's credential signed by its CA, `test-support` only, written where the test reads it before the Host does; never a file of a volume"
     },

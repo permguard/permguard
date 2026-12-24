@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use permguard_client::credentials::{Certificate, CredentialFiles};
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::credentials::{Certificate, CertificateCredential};
+use permguard_client::tls::{Secret, TlsOptions};
 use permguard_client::token_source::{self, AuthorityPlane, Issued, Profile, Renewal, TokenSource};
 use permguard_core::Disclosure;
 use permguard_core::assurance::AssuranceProfile;
@@ -130,7 +130,7 @@ impl Trusted {
         Arc::new(trusted)
     }
 
-    /// The authorities and keys a Host verifies tokens and peer servers with.
+    /// The published Identity Sources and keys a Host verifies tokens and peer servers with.
     pub fn trust(&self) -> Arc<AuthorityTrust> {
         self.authority.trust()
     }
@@ -155,9 +155,9 @@ impl Trusted {
         std::fs::create_dir_all(dir).expect("the directory");
         let (der, key) = if serves {
             self.ca
-                .attest_server(&identifier.to_string(), &["localhost"])
+                .issue_server(&identifier.to_string(), &["localhost"])
         } else {
-            self.ca.attest(&identifier.to_string())
+            self.ca.issue(&identifier.to_string())
         };
         let certificate = dir.join(format!("{stem}.pem"));
         let key_path = dir.join(format!("{stem}.key"));
@@ -222,7 +222,7 @@ impl Trusted {
     pub fn source(&self, credential: &WorkloadCredential) -> Arc<TokenSource> {
         let source = TokenSource::new(
             AuthorityPlane::at(permguard_host::authz::testing::ISSUER),
-            token_source::Credential::Certificate(CredentialFiles::new(
+            token_source::Credential::Certificate(CertificateCredential::new(
                 credential.certificate.clone(),
                 credential.key.clone(),
             )),
@@ -250,7 +250,7 @@ impl Trusted {
                 .hold(
                     Some(&coordinator.to_string()),
                     Issued {
-                        token: Credential::new(
+                        token: Secret::new(
                             self.token(credential, &coordinator, TOKEN_LIFETIME)
                                 .into_bytes(),
                         ),

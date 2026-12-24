@@ -5,23 +5,24 @@
 //! and status lists it names, fetched by a Host (`req1-iam-community.md` Platform Plane, Who the
 //! server is; `2-security/8` Keys and lists on a Plane): tasks, never a request.
 //!
-//! | Rule        | Here                                                                                       |
-//! | ----------- | ------------------------------------------------------------------------------------------ |
-//! | platform    | `<platform.url>/.well-known/permguard-platform` at once, then every `platform.refresh` and when an Audit or Inventory Plane refused the Host; retried from 1 s while no record is held; offered to the platform record, which follows or refuses it (`permguard_host::platform`) |
-//! | key sets    | `<url>/authority/v1/keys` every `revocation.refresh`, and when a token or a list names an unknown `kid`, at most once a minute; held only bound to the Host identity held, never below the epoch held nor another set at it; a change of its keys logged |
+//! | Rule             | Here                                                                                       |
+//! | ---------------- | ------------------------------------------------------------------------------------------ |
+//! | platform         | `<platform.url>/.well-known/permguard-platform` at once, then every `platform.refresh` and when an Audit or Inventory Plane refused the Host; retried from 1 s while no record is held; offered to the platform record, which follows or refuses it (`permguard_host::platform`) |
+//! | key sets         | `<url>/authority/v1/keys` every `revocation.refresh`, and when a token or a list names an unknown `kid`, at most once a minute; held only bound to the Host identity held, never below the epoch held nor another set at it; a change of its keys logged |
 //! | Identity Sources | `<url>/authority/v1/identity-sources` every `revocation.refresh`, under the held `trust` set, ordered by (`revision`, `issued_at`): an earlier one, or another digest at the revision held, refused and counted |
-//! | lists       | `<url>/authority/v1/status-lists`, then each list, every `revocation.refresh` (`req1-iam-community.md` Revocation) |
-//! | verified    | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
-//! | source      | the Authority Plane the platform record names, at the address it publishes now, so a new address applies at the next round |
-//! | transport   | https, the server proving the identifier expected under `platform.anchor` (`req1-iam-community.md` Who the server is), whatever name it is reached by: the Platform Plane `platform.identifier`, the Authority Plane the identifier the record names; no redirect; 5 s to connect, 15 s in all |
-//! | identity    | the first Host identity the key sets are bound to trusted and recorded in the Host's trail, `attested` over a connection proved under `platform.anchor`; any other refused until an operator confirms it |
-//! | size        | a key set over 256 KiB, a list over 1 MiB, a platform document over 64 KiB, refused       |
-//! | failure     | counted, retried from 5 s, doubling up to `revocation.refresh`; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
-//! | reported    | every 15 s: `degraded: token-status` on the Host while a held list has expired, `degraded: revocation.stale` while one is older than `revocation.max_staleness`, the platform record's standing (`platform.unreachable`, `platform_changed`), and the metrics below |
+//! | lists            | `<url>/authority/v1/status-lists`, then each list, every `revocation.refresh` (`req1-iam-community.md` Revocation) |
+//! | verified         | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
+//! | source           | the Authority Plane the platform record names, at the address it publishes now, so a new address applies at the next round |
+//! | transport        | https, the server proving the identifier expected under `platform.anchor` (`req1-iam-community.md` Who the server is), whatever name it is reached by: the Platform Plane `platform.identifier`, the Authority Plane the identifier the record names; no redirect; 5 s to connect, 15 s in all |
+//! | identity         | the first Host identity the key sets are bound to trusted and recorded in the Host's trail, `attested` over a connection proved under `platform.anchor`; any other refused until an operator confirms it |
+//! | size             | a key set over 256 KiB, a list over 1 MiB, a platform document over 64 KiB, refused       |
+//! | failure          | counted, retried from 5 s, doubling up to `revocation.refresh`; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
+//! | reported         | every 15 s: `degraded: token-status` on the Host while a held list has expired, `degraded: revocation.stale` while one is older than `revocation.max_staleness`, the platform record's standing (`platform.unreachable`, `platform_changed`), and the metrics below |
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use permguard_authority_contract::paths;
 use permguard_core::identifier::Identifier;
 use permguard_core::metrics::labels;
 use permguard_host::authz::AuthorityTrust;
@@ -44,11 +45,6 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 pub const WATCH: Duration = Duration::from_secs(15);
 /// The most bytes a key set or an index takes.
 pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
-
-/// Where the Authority Plane's documents are under its URL.
-pub const KEYS_PATH: &str = "/authority/v1/keys";
-pub const AUTHORITIES_PATH: &str = permguard_authority_contract::published::PATH;
-pub const LISTS_PATH: &str = "/authority/v1/status-lists";
 
 /// The age of the oldest list held.
 pub const LIST_AGE: permguard_core::Metric = permguard_core::Metric::gauge(
@@ -121,7 +117,7 @@ pub struct Source {
     pub platform: Arc<HeldPlatform>,
     /// `platform.url`, without a trailing slash.
     pub url: String,
-    /// `platform.anchor`: what attests the Platform Plane and the Authority Plane.
+    /// `platform.anchor`: what proves the Platform Plane and the Authority Plane.
     pub anchor: Arc<PlatformAnchor>,
     /// `platform.refresh`: how often the document is read again.
     pub platform_refresh: Duration,
@@ -149,7 +145,7 @@ impl Reach {
         let authority = record.authority();
         Ok(Self {
             url: authority.url.trim_end_matches('/').to_owned(),
-            tls: attested(UnderAnchor::new(
+            tls: under_anchor(UnderAnchor::new(
                 Arc::clone(&source.anchor),
                 authority.identifier.clone(),
             ))?,
@@ -222,7 +218,7 @@ pub async fn fetch_platform(
     platform: &Identifier,
     anchor: Arc<PlatformAnchor>,
 ) -> Result<permguard_core::platform::PlatformRecord, String> {
-    let tls = attested(UnderAnchor::new(anchor, platform.clone()))?;
+    let tls = under_anchor(UnderAnchor::new(anchor, platform.clone()))?;
     let at = format!("{}{WELL_KNOWN_PATH}", url.trim_end_matches('/'));
     let bytes = get(&at, &tls, document::MAX_DOCUMENT_BYTES).await?;
     document::decode(&bytes).map_err(|why| format!("{at}: {why}"))
@@ -439,7 +435,7 @@ async fn run(
 
 /// Fetches the key sets and holds them, verified at `now`.
 async fn fetch_keys(trust: &AuthorityTrust, reach: &Reach, now: u64) -> Result<(), String> {
-    let url = format!("{}{KEYS_PATH}", reach.url);
+    let url = format!("{}{}", reach.url, paths::KEYS);
     let document = get(&url, &reach.tls, MAX_DOCUMENT_BYTES).await?;
     let jwks: serde_json::Value = serde_json::from_slice(&document)
         .map_err(|error| format!("the key set at {url} is not JSON: {error}"))?;
@@ -485,7 +481,7 @@ async fn fetch_identity_sources(
     reach: &Reach,
     now: u64,
 ) -> Result<(), String> {
-    let url = format!("{}{AUTHORITIES_PATH}", reach.url);
+    let url = format!("{}{}", reach.url, paths::IDENTITY_SOURCES);
     let max = permguard_host::authz::published::MAX_DOCUMENT_BYTES;
     let document = get(&url, &reach.tls, max).await?;
     let document = String::from_utf8(document)
@@ -506,7 +502,7 @@ async fn fetch_identity_sources(
 
 /// Fetches the index, then every list it names, and holds each one that verifies.
 async fn fetch_lists(trust: &AuthorityTrust, reach: &Reach, now: u64) -> Result<(), String> {
-    let url = format!("{}{LISTS_PATH}", reach.url);
+    let url = format!("{}{}", reach.url, paths::STATUS_LISTS);
     let document = get(&url, &reach.tls, MAX_DOCUMENT_BYTES).await?;
     let index: serde_json::Value = serde_json::from_slice(&document)
         .map_err(|error| format!("the list index at {url} is not JSON: {error}"))?;
@@ -595,7 +591,7 @@ fn is_list_id(id: &str) -> bool {
 
 /// The TLS client of a server proved to be `expected`'s identifier under `platform.anchor`, whatever
 /// name it is reached by (`req1-iam-community.md` Who the server is).
-fn attested(expected: UnderAnchor) -> Result<tokio_rustls::TlsConnector, String> {
+fn under_anchor(expected: UnderAnchor) -> Result<tokio_rustls::TlsConnector, String> {
     connector(Arc::new(expected))
 }
 
@@ -655,13 +651,13 @@ async fn fetch_published(
         url: url.trim_end_matches('/').to_owned(),
         tls: connector(trust)?,
     };
-    let at = format!("{}{KEYS_PATH}", reach.url);
+    let at = format!("{}{}", reach.url, paths::KEYS);
     let keys: serde_json::Value =
         serde_json::from_slice(&get(&at, &reach.tls, MAX_DOCUMENT_BYTES).await?)
             .map_err(|error| format!("the key set at {at} is not JSON: {error}"))?;
     let keys =
         verify_key_sets(&keys, now).map_err(|reason| format!("the key set at {at}: {reason}"))?;
-    let at = format!("{}{AUTHORITIES_PATH}", reach.url);
+    let at = format!("{}{}", reach.url, paths::IDENTITY_SOURCES);
     let document = String::from_utf8(
         get(
             &at,
@@ -785,6 +781,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_authority_contract::paths;
     use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
     use permguard_core::identifier::Identifier;
     use permguard_core::platform::{AuthorityPlane, PlatformRecord, SharedPlane};
@@ -808,7 +805,7 @@ mod tests {
 
     /// The TLS configuration of a server showing the credential `der`, its key `key`.
     #[allow(deprecated)]
-    fn attested_config(der: Vec<u8>, key: &rcgen::KeyPair) -> Arc<rustls::ServerConfig> {
+    fn serving_config(der: Vec<u8>, key: &rcgen::KeyPair) -> Arc<rustls::ServerConfig> {
         Arc::new(
             rustls::ServerConfig::builder_with_provider(Arc::new(
                 rustls::crypto::ring::default_provider(),
@@ -824,10 +821,10 @@ mod tests {
         )
     }
 
-    /// A server attested as `identifier` by `ca`, for `localhost`.
+    /// A server proved as `identifier` under `ca`, for `localhost`.
     fn server(ca: &Ca, identifier: &str) -> Arc<rustls::ServerConfig> {
-        let (der, key) = ca.attest_server(identifier, &["localhost"]);
-        attested_config(der, &key)
+        let (der, key) = ca.issue_server(identifier, &["localhost"]);
+        serving_config(der, &key)
     }
 
     /// The platform record a Platform Plane publishes naming the Authority Plane `authority` at
@@ -900,21 +897,21 @@ mod tests {
                         .push((path.clone(), std::time::Instant::now()));
                     let authority = &answers.authority;
                     let platform = answers.platform.lock().expect("the document").clone();
-                    let (status, body) = if path == KEYS_PATH {
+                    let (status, body) = if path == paths::KEYS {
                         ("200 OK", authority.key_set().to_string().into_bytes())
-                    } else if path == AUTHORITIES_PATH {
+                    } else if path == paths::IDENTITY_SOURCES {
                         (
                             "200 OK",
                             authority.published_identity_sources().into_bytes(),
                         )
-                    } else if path == LISTS_PATH {
+                    } else if path == paths::STATUS_LISTS {
                         (
                             "200 OK",
                             serde_json::json!({"lists": [LIST_ID]})
                                 .to_string()
                                 .into_bytes(),
                         )
-                    } else if path == format!("{LISTS_PATH}/{LIST_ID}") {
+                    } else if path == format!("{}/{LIST_ID}", paths::STATUS_LISTS) {
                         ("200 OK", authority.list_token().into_bytes())
                     } else if path == WELL_KNOWN_PATH
                         && let Some(document) = platform
@@ -926,9 +923,10 @@ mod tests {
                         ("404 Not Found", Vec::new())
                     };
                     let answer = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nLocation: {KEYS_PATH}\r\n\
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nLocation: {}\r\n\
                          Connection: close\r\n\r\n",
-                        body.len()
+                        body.len(),
+                        paths::KEYS
                     );
                     let _ = stream.write_all(answer.as_bytes()).await;
                     let _ = stream.write_all(&body).await;
@@ -939,7 +937,7 @@ mod tests {
         port
     }
 
-    /// An Authority Plane attested as [`AUTHORITY_PLANE`] under a test CA, serving `authority`'s
+    /// An Authority Plane proved as [`AUTHORITY_PLANE`] under a test CA, serving `authority`'s
     /// documents, and a Host's platform record naming it at its address.
     struct Fixture {
         port: u16,
@@ -1078,12 +1076,12 @@ mod tests {
                 .collect()
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while asked(KEYS_PATH).len() < 4 && std::time::Instant::now() < deadline {
+        while asked(paths::KEYS).len() < 4 && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         running.abort();
-        let keys = asked(KEYS_PATH);
-        let lists = asked(LISTS_PATH);
+        let keys = asked(paths::KEYS);
+        let lists = asked(paths::STATUS_LISTS);
         assert!(
             keys.len() >= 4,
             "four rounds within the deadline: {}",
@@ -1296,8 +1294,8 @@ mod tests {
     /// Who the server is, Reach; Platform Plane): the Host reaches the Authority Plane the
     /// platform record names at the address it publishes, and takes its key sets only when its
     /// server proves that identifier under the anchor, whatever name it answers to; its Host
-    /// identity is then trusted at an attested first contact. A server attested as another
-    /// identifier, one attested by another authority than the anchor, and a record naming another
+    /// identity is then trusted at an attested first contact. A server proved as another
+    /// identifier, one proved under another authority than the anchor, and a record naming another
     /// Authority Plane than the one answering are refused at the handshake, and nothing is held. A
     /// new address of the same Authority Plane applies at the next round.
     #[tokio::test]
@@ -1332,7 +1330,7 @@ mod tests {
             }
         };
 
-        // The Authority Plane the record names, attested as named under the anchor: held.
+        // The Authority Plane the record names, proved as named under the anchor: held.
         let port = serve(answers(), server(&ca, AUTHORITY_PLANE)).await;
         let named = record(AUTHORITY_PLANE, &format!("https://127.0.0.1:{port}"));
         let source = held_with(named.clone());
@@ -1367,8 +1365,8 @@ mod tests {
             .await
             .expect("the same key sets at the new address");
 
-        // Refused at the handshake, nothing held: a server attested as another identifier, one
-        // attested by another CA, and a record naming another Authority Plane.
+        // Refused at the handshake, nothing held: a server proved as another identifier, one
+        // proved under another CA, and a record naming another Authority Plane.
         let other_ca = Ca::new("another CA", None);
         let impostor = serve(
             answers(),
@@ -1386,7 +1384,7 @@ mod tests {
             ),
             (
                 record(AUTHORITY_PLANE, &format!("https://127.0.0.1:{foreign}")),
-                "another CA attests it",
+                "another CA issued it",
             ),
             (
                 record(

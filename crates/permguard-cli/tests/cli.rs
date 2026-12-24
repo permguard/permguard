@@ -2592,7 +2592,7 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
 fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
     // The certificate: a credential, read before its key.
-    let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).attest(
+    let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).issue(
         "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator",
     );
     std::fs::write(dir.join("cert.pem"), pem_of(&certificate)).expect("the certificate");

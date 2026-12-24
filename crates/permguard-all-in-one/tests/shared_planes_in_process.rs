@@ -32,7 +32,7 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use permguard_client::credentials::{CredentialFiles, Listener};
+use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::{Identifier, Kind};
@@ -212,8 +212,8 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
 }
 
 /// The credential files of the development certificate `stem`, under `tls/`.
-fn credential(dir: &Path, stem: &str) -> CredentialFiles {
-    CredentialFiles::new(
+fn credential(dir: &Path, stem: &str) -> CertificateCredential {
+    CertificateCredential::new(
         dir.join(format!("tls/{stem}.pem")),
         dir.join(format!("tls/{stem}.key")),
     )

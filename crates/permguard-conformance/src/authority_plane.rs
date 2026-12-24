@@ -34,11 +34,12 @@
 //! token endpoint's, and is not sent. The URL the vector's `htu` named is the endpoint's, changed
 //! as the vector changes it; `iat` is now, off by the vector's offset; the nonce is the Authority
 //! Plane's where the vector used its replica's; `jti` is new. A refused vector is signed with its
-//! own test key: no credential is ever needed to refuse a proof. An accepted one is signed with
-//! the credential's key, the key a certificate's proof must be signed with, and its token must be
-//! bound to it. The Authority Plane's signed documents are judged by the Planes' own verifiers,
-//! `permguard_host::authz`: what every Plane of a partition does with them. An offset at the edge of the `iat` window is moved [`MARGIN`] seconds toward its
-//! side, so a clock off the Authority Plane's by less judges the vector the same.
+//! own test key: no credential is ever needed to refuse a proof. An accepted one is signed with the
+//! credential's key, the key a certificate's proof must be signed with, and its token must be bound
+//! to it. The Authority Plane's signed documents are judged by the Planes' own verifiers,
+//! `permguard_host::authz`: what every Plane of a partition does with them. An offset at the edge
+//! of the `iat` window is moved [`MARGIN`] seconds toward its side, so a clock off the Authority
+//! Plane's by less judges the vector the same.
 
 mod jose;
 mod wire;
@@ -49,7 +50,9 @@ use permguard_authority_contract::claims::{AuthorizationDetail, IdentitySourceCl
 use permguard_authority_contract::discovery::{Discovery, JSON_SCHEMA_DIALECT};
 use permguard_authority_contract::dpop::{BEARER, DPOP, PROOF_TYPE};
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
-use permguard_authority_contract::published;
+use permguard_authority_contract::paths::{
+    IDENTITY_SOURCES, KEYS, METADATA, REVOCATIONS, REVOKED_HOSTS, REVOKED_KEYS, STATUS_LISTS, TOKEN,
+};
 use permguard_authority_contract::status::{BITS, StatusListIds};
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, PRIVATE_KEY_JWT, TokenAnswer};
 use permguard_core::codes;
@@ -68,11 +71,6 @@ pub const DPOP_VECTORS: &str = include_str!("../../../contracts/vectors/dpop.jso
 pub const MARGIN: i64 = 15;
 
 const DISCOVERY: &str = "/.well-known/server-configuration";
-const METADATA: &str = "/.well-known/oauth-authorization-server";
-const TOKEN: &str = "/authority/v1/token";
-const KEYS: &str = "/authority/v1/keys";
-const STATUS_LISTS: &str = "/authority/v1/status-lists";
-const REVOCATIONS: &str = "/authority/v1/revocations";
 
 /// What the profile is run with.
 #[derive(Debug, Clone)]
@@ -728,7 +726,7 @@ impl Profile {
     }
 
     fn published_sources(&mut self) -> Result<String, String> {
-        let answer = self.get(published::PATH)?;
+        let answer = self.get(IDENTITY_SOURCES)?;
         status(&answer, 200)?;
         let compact = String::from_utf8(answer.body).map_err(|_| "the document is not text")?;
         let document = verify_document(compact.trim(), &self.sets()?.trust.keys, now_unsigned())
@@ -744,12 +742,10 @@ impl Profile {
     }
 
     fn revocations(&mut self) -> Result<String, String> {
-        let hosts = format!("{REVOCATIONS}/hosts");
-        let keys = format!("{REVOCATIONS}/keys");
         for (method, path) in [
             ("GET", REVOCATIONS),
-            ("POST", hosts.as_str()),
-            ("POST", keys.as_str()),
+            ("POST", REVOKED_HOSTS),
+            ("POST", REVOKED_KEYS),
         ] {
             let answer = self.wire.send(&Request {
                 method,

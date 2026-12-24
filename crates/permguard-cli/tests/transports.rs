@@ -1840,7 +1840,7 @@ fn the_token_given_travels_with_its_key_on_both_transports_and_never_in_a_report
 fn the_host_facade_reads_the_same_over_https_and_grpcs() {
     use permguard_client::host;
     use permguard_client::narrate::Silent;
-    use permguard_client::tls::{Credential, TlsOptions};
+    use permguard_client::tls::{Secret, TlsOptions};
 
     let dir = scratch("host");
     let pki = pki(&dir);
@@ -1856,7 +1856,7 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
     write_token_key(&admin_token);
     let tls = |token: Option<&str>| TlsOptions {
         ca_file: Some(pki.authority.clone()),
-        token: token.map(|token| Credential::new(token.as_bytes().to_vec())),
+        token: token.map(|token| Secret::new(token.as_bytes().to_vec())),
         ..TlsOptions::default()
     };
     let mut statuses = Vec::new();
@@ -2269,7 +2269,7 @@ fn a_push_over_https_carries_the_operators_token() {
         &format!("https://localhost:{}", address.port()),
         &permguard_client::tls::TlsOptions {
             ca_file: Some(pki.authority.clone()),
-            token: Some(permguard_client::tls::Credential::new(
+            token: Some(permguard_client::tls::Secret::new(
                 TOKEN.as_bytes().to_vec(),
             )),
             ..Default::default()

@@ -548,7 +548,7 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
         assert!(!refused.contains("corp-pki"), "naming no source: {refused}");
     }
     // A DNS name alone, a Data Plane's.
-    let (certificate, _) = pki.attest_dns(&["billing-dp-01.dp.eu-west-1.acme.internal"]);
+    let (certificate, _) = pki.issue_dns(&["billing-dp-01.dp.eu-west-1.acme.internal"]);
     let by_dns = TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
         resource: Some(CP.to_owned()),

@@ -243,7 +243,7 @@ fuzz: ## Run every fuzz target for SECONDS each (nightly toolchain and cargo-fuz
 check-headers: ## Check that every source file carries the licence header.
 	./scripts/check-license-headers.sh
 
-check-vocabulary: ## Check that no file names what iteration 2 replaced, outside the CHANGELOG; vocabulary.json allows the words that keep another meaning.
+check-vocabulary: ## Check that no file names a name the CHANGELOG lists as replaced, outside the CHANGELOG; vocabulary.json allows the words that keep another meaning.
 	cargo test -p permguard-conformance --test vocabulary --locked
 
 check-traceability: ## Check that every section and finding of the blueprint is traced to code and tests (WP-7.13).

@@ -26,7 +26,7 @@ host: { addr: 0.0.0.0:5443 }
 # lab's authority, its DNS name the service's.
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/credential/admin.crt, key: /var/lib/permguard/credential/admin.key, client_auth: credential }
+  tls: { cert: /var/lib/permguard/credentials/admin.crt, key: /var/lib/permguard/credentials/admin.key, client_auth: credential }
 
 # The partition's Platform Plane: where this Host reads which Authority, Audit and Inventory Plane
 # the partition uses, proving its credential under the lab's authority.
@@ -64,10 +64,10 @@ dataPlane:
   public:
     http:
       addr: 0.0.0.0:7443
-      tls: { cert: /var/lib/permguard/credential/public.crt, key: /var/lib/permguard/credential/public.key, client_auth: credential }
+      tls: { cert: /var/lib/permguard/credentials/public.crt, key: /var/lib/permguard/credentials/public.key, client_auth: credential }
     grpc:
       addr: 0.0.0.0:7443
-      tls: { cert: /var/lib/permguard/credential/public.crt, key: /var/lib/permguard/credential/public.key, client_auth: credential }
+      tls: { cert: /var/lib/permguard/credentials/public.crt, key: /var/lib/permguard/credentials/public.key, client_auth: credential }
   # The ledgers the membership's `policy.mirror` task names, and nothing else.
   mirrors: { enabled: "true", interval: 5s }
   # Every answered decision has a durable record, shipped over the `decisions.ship` task.

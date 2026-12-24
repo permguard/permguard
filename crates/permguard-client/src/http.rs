@@ -236,7 +236,7 @@ pub struct Client {
     /// Built once, because reading the material and parsing it is per-process work, not per-request.
     config: Option<Arc<ClientConfig>>,
     /// The `Authorization` header line the operator's token makes, when there is one (TC-1).
-    /// The one copy outside a `Credential`: `Client` is not `Debug`, and must not become so
+    /// The one copy outside a `Secret`: `Client` is not `Debug`, and must not become so
     /// without masking this.
     authorization: String,
     /// Told once per JSON exchange. Silent unless a caller asks — the CLI's

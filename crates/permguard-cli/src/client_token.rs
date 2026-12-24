@@ -27,10 +27,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use permguard_client::credentials::{Authorizer, Certificate, CredentialFiles, Listener};
+use permguard_client::credentials::{
+    Authorizer, Certificate, CertificateCredential, CertificateFiles, Listener,
+};
 use permguard_client::dpop::ProofKey;
 use permguard_client::failure::Failure as ClientFailure;
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::tls::{Secret, TlsOptions};
 use permguard_client::token_source::{
     self, AuthorityPlane, Issued, Jwt, Profile, REFRESH_AHEAD, Renewal, TokenSource,
 };
@@ -48,7 +50,7 @@ pub const JWT_KEY: &str = "jwt-key.pem";
 
 /// The one credential a run is configured with.
 pub enum Configured {
-    /// A credential: a certificate, its intermediates and its key.
+    /// A certificate, its intermediates and its key.
     Certificate(CertificateFiles),
     /// The X.509-SVID of a Workload API.
     Svid { socket: String, id: Option<String> },
@@ -78,7 +80,7 @@ pub enum BoundBy {
 impl GivenToken {
     /// Puts the token on `tls`, bound as it is: with a proof of its key on each request, or beside
     /// its certificate on the handshake. Answers the token, read once.
-    pub fn sent_on(&self, tls: &mut TlsOptions, trace: &Trace) -> Result<Credential, Failure> {
+    pub fn sent_on(&self, tls: &mut TlsOptions, trace: &Trace) -> Result<Secret, Failure> {
         trace.say(format!("a token given: {}", self.token.display()));
         let token = crate::target::read_token(&self.token)?;
         match &self.bound {
@@ -107,34 +109,6 @@ impl GivenToken {
         }
         Ok(token)
     }
-}
-
-/// A credential kept in files: `credential.cert`, `credential.chain` when the intermediates are
-/// in a file of their own, and the key `credential.key` or `credential.key_ref` names.
-pub struct CertificateFiles {
-    pub certificate: PathBuf,
-    pub chain: Option<PathBuf>,
-    pub key: KeyOf,
-}
-
-impl CertificateFiles {
-    /// Shows this credential on every TLS handshake `tls` makes.
-    pub fn shown_on(&self, tls: &mut permguard_client::tls::TlsOptions) {
-        tls.cert_file = Some(self.certificate.clone());
-        tls.chain_file.clone_from(&self.chain);
-        match &self.key {
-            KeyOf::File(key) => tls.key_file = Some(key.clone()),
-            KeyOf::Pem(pem) => {
-                tls.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
-            }
-        }
-    }
-}
-
-/// Where a credential's key is: a file, or the PEM a `credential.key_ref` variable holds.
-pub enum KeyOf {
-    File(PathBuf),
-    Pem(Zeroizing<Vec<u8>>),
 }
 
 impl Configured {
@@ -331,26 +305,15 @@ impl std::fmt::Debug for Client {
 pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<Client>, Failure> {
     let credential = match configured(globals, store, trace)? {
         None | Some(Configured::TokenFile(_)) => return Ok(None),
-        Some(Configured::Certificate(CertificateFiles {
-            certificate,
-            chain,
-            key,
-        })) => {
+        Some(Configured::Certificate(files)) => {
             trace.say(format!(
                 "credential: the certificate {}",
-                certificate.display()
+                files.certificate.display()
             ));
-            let files = match key {
-                KeyOf::File(key) => CredentialFiles::new(certificate, key),
-                KeyOf::Pem(pem) => CredentialFiles::with_key_pem(certificate, pem),
-            };
-            let files = match chain {
-                Some(chain) => files.with_chain(chain).map_err(Failure::usage)?,
-                None => files,
-            };
+            let credential = CertificateCredential::files(files);
             // The certificate and its key are read before anything is asked of the Platform
             // Plane or the Authority Plane: a key that does not read is the operator's to fix.
-            let certificate = files.current().map_err(Failure::usage)?;
+            let certificate = credential.current().map_err(Failure::usage)?;
             if certificate.not_after <= permguard_core::time::unix_now() {
                 return Err(Failure::usage(format!(
                     "the credential of {} expired at {}: no new token is asked with it; renew \
@@ -361,14 +324,14 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                     )
                 )));
             }
-            token_source::Credential::Certificate(files)
+            token_source::Credential::Certificate(credential)
         }
         Some(Configured::Svid { socket, id }) => {
             trace.say(format!(
                 "credential: the SVID of the Workload API at {socket}"
             ));
             token_source::Credential::Certificate(
-                CredentialFiles::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
+                CertificateCredential::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
             )
         }
         Some(Configured::JwtFile(path)) => {
@@ -776,7 +739,7 @@ fn secret_file_refusal(owner: u32, mode: u32, reader: u32, linked: bool) -> Opti
 /// A regular file of at most [`FILE_MAX`] bytes, read as `allowed` decides by its owner, mode,
 /// the reader and whether `path` is a link; the file read is the file checked, and `what` names
 /// it in a refusal.
-fn read_checked(path: &Path, what: &str, allowed: Refusal) -> Result<Credential, Failure> {
+fn read_checked(path: &Path, what: &str, allowed: Refusal) -> Result<Secret, Failure> {
     use std::io::Read as _;
 
     let refused = |why: String| Failure::usage(format!("{what} {}: {why}", path.display()));
@@ -819,11 +782,11 @@ fn read_checked(path: &Path, what: &str, allowed: Refusal) -> Result<Credential,
     file.take(FILE_MAX + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| refused(error.to_string()))?;
-    Ok(Credential::new(bytes))
+    Ok(Secret::new(bytes))
 }
 
 /// A file only its owner reads, named, never linked to: the token cache's.
-fn private_file(path: &Path, what: &str) -> Result<Credential, Failure> {
+fn private_file(path: &Path, what: &str) -> Result<Secret, Failure> {
     read_checked(path, what, own_file_refusal)
 }
 
@@ -881,7 +844,7 @@ fn read_kept(path: &Path, ahead: Option<u64>) -> Option<Issued> {
         _ => return None,
     };
     (expires_at > now + ahead).then(|| Issued {
-        token: Credential::new(token.as_bytes().to_vec()),
+        token: Secret::new(token.as_bytes().to_vec()),
         profile,
         expires_at,
         ahead,
@@ -974,7 +937,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_short_lived_kept_token_is_reused_until_half_its_lifetime() {
-        use permguard_client::tls::Credential;
+        use permguard_client::tls::Secret;
         use permguard_client::token_source::{Issued, Profile, Renewal};
 
         let dir = std::env::temp_dir().join(format!(
@@ -986,7 +949,7 @@ mod tests {
         let path = dir.join("tokens").join("kept.json");
         let now = permguard_core::time::unix_now();
         let issued = Issued {
-            token: Credential::new(b"header.payload.signature".to_vec()),
+            token: Secret::new(b"header.payload.signature".to_vec()),
             profile: Profile::Certificate,
             expires_at: now + 30,
             ahead: Renewal::Cli.ahead(40),

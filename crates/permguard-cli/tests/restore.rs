@@ -1065,7 +1065,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
                 ),
                 host_id: HOST,
                 host_key: "sha256:host".to_owned(),
-                credential: "attested".to_owned(),
+                credential_key: "thumbprint".to_owned(),
                 plane_id: None,
                 boot_id: [9; 16],
                 generation: 1,

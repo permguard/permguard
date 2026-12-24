@@ -173,7 +173,7 @@ fn deleting(tag: &str, dual_control: bool) -> Deletion {
     .expect("written");
     hosts::start(&first).stop();
     hosts::bootstrap(OFFLINE, &first, &first.join("tls/administrator.pem"));
-    hosts::attest(&first, &first, "billing", BILLING);
+    hosts::issue_credential(&first, &first, "billing", BILLING);
     std::fs::write(
         first.join("config.yml"),
         control_config("[platform, authority, control]", true),
@@ -260,7 +260,7 @@ fn deleting(tag: &str, dual_control: bool) -> Deletion {
     // Two replicas of the Data Plane, each a Host of its own under the same authority.
     let replica = |dir: &Path, operations: u16| {
         hosts::share_authority(&first, dir);
-        hosts::attest(&first, dir, "billing-dp-01", DATA_PLANE);
+        hosts::issue_credential(&first, dir, "billing-dp-01", DATA_PLANE);
         std::fs::write(
             dir.join("config.yml"),
             format!(
@@ -537,7 +537,7 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
 fn sec_038_sec_039_a_stopped_exclusion_under_dual_control_takes_a_second_principal_end_to_end() {
     let world = deleting("tenant-deletion-dual-control", true);
     let lucia = format!("{PREFIX}/authority-plane/tenants/administration/identity/lucia");
-    hosts::attest(&world.first, &world.first, "lucia", &lucia);
+    hosts::issue_credential(&world.first, &world.first, "lucia", &lucia);
     world
         .cli
         .attach(&lucia, BILLING, &["zone-manager@plane/control/*"]);

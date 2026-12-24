@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -244,7 +244,7 @@ fn the_development_people_are_proved_by_the_local_identity_source() {
         permguard_client::catalog::client(
             &control,
             &TlsOptions {
-                token: Some(Credential::new(bound.as_bytes().to_vec())),
+                token: Some(Secret::new(bound.as_bytes().to_vec())),
                 ..presenting(&scratch.0, Some("developer"))
             },
             Box::new(Silent),

@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn an_x509_svid_is_verified_under_the_roots_of_its_bundle() {
         let spire = Ca::new("acme SPIRE", None);
-        let (svid, _) = spire.attest("spiffe://acme.com/ns/payments/sa/payments-dp-01");
+        let (svid, _) = spire.issue("spiffe://acme.com/ns/payments/sa/payments-dp-01");
         let now = permguard_core::time::unix_now();
         let proved =
             x509::verify_svid(std::slice::from_ref(&svid), &[spire.der()], now).expect("an SVID");
@@ -237,7 +237,7 @@ mod tests {
             .is_err()
         );
         let (named, _) =
-            spire.attest("permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01");
+            spire.issue("permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01");
         assert!(x509::verify_svid(std::slice::from_ref(&named), &[spire.der()], now).is_err());
         assert!(
             x509::verify(&[svid], &[spire.der()], None, now).is_err(),

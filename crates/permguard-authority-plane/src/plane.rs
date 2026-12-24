@@ -194,6 +194,65 @@ pub struct SpaceStores {
     pub successions: Arc<dyn Table<crate::successions::Held>>,
 }
 
+/// The stores of an Authority Plane's space on a volume, below its `data/` directory `dir`: what
+/// a start opens, and what `authority bootstrap` and `restore reconcile` open offline, the layout
+/// manifest judged first by each (SEC-055).
+pub fn open_on_volume(
+    dir: &permguard_host::storage::Dir,
+    options: permguard_host::storage::journal::Options,
+) -> Result<SpaceStores, String> {
+    use state::files::FileTable;
+    let registry = tokens::files::FileTokens::open(dir, options)
+        .map_err(|error| format!("its tokens do not open: {error}"))?
+        .0;
+    // Beside the lists they mark.
+    let marks = dir
+        .subdir(tokens::files::LISTS, true)
+        .map_err(|error| format!("its marks do not open: {error}"))?;
+    let identities = FileTable::<Identity>::of_tenants(dir, identities::STORE, options)
+        .map_err(|error| format!("its identities do not open: {error}"))?
+        .0;
+    let sources = FileTable::<IdentitySource>::of_tenants(dir, identity_sources::STORE, options)
+        .map_err(|error| format!("its Identity Sources do not open: {error}"))?
+        .0;
+    let moves = FileTable::<identities::Move>::open(dir, identities::MOVES_DIRECTORY, options)
+        .map_err(|error| format!("its moves do not open: {error}"))?
+        .0;
+    let published = FileTable::<crate::authority::Published>::open(
+        dir,
+        crate::authority::PUBLISHED_DIRECTORY,
+        options,
+    )
+    .map_err(|error| format!("its published Identity Sources do not open: {error}"))?
+    .0;
+    let plans = FileTable::<crate::authority::HeldPlan>::open(
+        dir,
+        crate::authority::PLANS_DIRECTORY,
+        options,
+    )
+    .map_err(|error| format!("its plans do not open: {error}"))?
+    .0;
+    let revocations =
+        FileTable::<crate::revocations::Revoked>::open(dir, crate::revocations::DIRECTORY, options)
+            .map_err(|error| format!("its revocations do not open: {error}"))?
+            .0;
+    let successions =
+        FileTable::<crate::successions::Held>::open(dir, crate::successions::DIRECTORY, options)
+            .map_err(|error| format!("its successions do not open: {error}"))?
+            .0;
+    Ok(SpaceStores {
+        tokens: registry,
+        marks: Arc::new(crate::marks::files::FileMarks::new(marks)),
+        identities,
+        identity_sources: sources,
+        moves,
+        published,
+        plans,
+        revocations,
+        successions,
+    })
+}
+
 /// The facade under `context`: over `backends` when a build gives them, else over the Authority
 /// Plane's own store, the identities and the Identity Sources each a table of it.
 fn compose(
@@ -343,17 +402,6 @@ fn compose(
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
-    type Stores = (
-        Arc<dyn tokens::TokenStore>,
-        Arc<dyn Table<Identity>>,
-        Arc<dyn Table<IdentitySource>>,
-        Arc<dyn Table<identities::Move>>,
-        crate::security::Counter,
-        Arc<dyn Table<crate::authority::Published>>,
-        Arc<dyn Table<crate::authority::HeldPlan>>,
-        Arc<dyn Table<crate::revocations::Revoked>>,
-        Arc<dyn Table<crate::successions::Held>>,
-    );
     // The space's `security_seq` is the Host's row of the space, on either backend.
     let Some(security) = registration.security_seq().map(crate::security::Counter) else {
         fail(
@@ -362,102 +410,25 @@ fn compose(
         );
         return None;
     };
-    let (
-        registry,
-        identities_table,
-        sources,
+    let SpaceStores {
+        tokens: registry,
+        marks,
+        identities: identities_table,
+        identity_sources: sources,
         moves,
-        security,
         published,
         plans,
         revocations,
         successions,
-    ): Stores = match &shared {
-        Some(stores) => (
-            Arc::clone(&stores.tokens),
-            Arc::clone(&stores.identities),
-            Arc::clone(&stores.identity_sources),
-            Arc::clone(&stores.moves),
-            security.clone(),
-            Arc::clone(&stores.published),
-            Arc::clone(&stores.plans),
-            Arc::clone(&stores.revocations),
-            Arc::clone(&stores.successions),
-        ),
-        None => {
-            let opened = (|| {
-                let registry = tokens::files::FileTokens::open(&dir, options)
-                    .map_err(|error| format!("its tokens do not open: {error}"))?
-                    .0;
-                let identities = state::files::FileTable::<Identity>::of_tenants(
-                    &dir,
-                    identities::STORE,
-                    options,
-                )
-                .map_err(|error| format!("its identities do not open: {error}"))?
-                .0;
-                let sources = state::files::FileTable::<IdentitySource>::of_tenants(
-                    &dir,
-                    identity_sources::STORE,
-                    options,
-                )
-                .map_err(|error| format!("its Identity Sources do not open: {error}"))?
-                .0;
-                let moves = state::files::FileTable::<identities::Move>::open(
-                    &dir,
-                    identities::MOVES_DIRECTORY,
-                    options,
-                )
-                .map_err(|error| format!("its moves do not open: {error}"))?
-                .0;
-                let published = state::files::FileTable::<crate::authority::Published>::open(
-                    &dir,
-                    crate::authority::PUBLISHED_DIRECTORY,
-                    options,
-                )
-                .map_err(|error| format!("its published Identity Sources do not open: {error}"))?
-                .0;
-                let plans = state::files::FileTable::<crate::authority::HeldPlan>::open(
-                    &dir,
-                    crate::authority::PLANS_DIRECTORY,
-                    options,
-                )
-                .map_err(|error| format!("its plans do not open: {error}"))?
-                .0;
-                let revocations = state::files::FileTable::<crate::revocations::Revoked>::open(
-                    &dir,
-                    crate::revocations::DIRECTORY,
-                    options,
-                )
-                .map_err(|error| format!("its revocations do not open: {error}"))?
-                .0;
-                let successions = state::files::FileTable::<crate::successions::Held>::open(
-                    &dir,
-                    crate::successions::DIRECTORY,
-                    options,
-                )
-                .map_err(|error| format!("its successions do not open: {error}"))?
-                .0;
-                Ok::<Stores, String>((
-                    registry as _,
-                    identities as _,
-                    sources as _,
-                    moves as _,
-                    security.clone(),
-                    published as _,
-                    plans as _,
-                    revocations as _,
-                    successions as _,
-                ))
-            })();
-            match opened {
-                Ok(opened) => opened,
-                Err(error) => {
-                    fail("its state does not open", &error);
-                    return None;
-                }
+    } = match shared {
+        Some(stores) => stores,
+        None => match open_on_volume(&dir, options) {
+            Ok(stores) => stores,
+            Err(error) => {
+                fail("its state does not open", &error);
+                return None;
             }
-        }
+        },
     };
     // The three ports: a build's own backends, or the local store's.
     let backends = match backends {
@@ -676,17 +647,7 @@ fn compose(
         audit: audit.clone(),
         trust: registration.authority_trust(),
         time,
-        marks: match &shared {
-            Some(stores) => Some(Arc::clone(&stores.marks)),
-            // Beside the lists they mark, at the space's root (Files on the volume).
-            None => permguard_host::storage::Dir::open(dir.path())
-                .and_then(|dir| dir.subdir(crate::tokens::files::LISTS, true))
-                .ok()
-                .map(|dir| {
-                    Arc::new(crate::marks::files::FileMarks::new(dir))
-                        as Arc<dyn crate::marks::MarkStore>
-                }),
-        },
+        marks: Some(marks),
         plane_operations,
         directory: Arc::new(permguard_core::extension::FixedTenants),
         policy: Arc::new(permguard_core::extension::TenantBound),
@@ -1170,7 +1131,7 @@ mod verifier_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
         let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
-        let (der, key) = ca.attest(uri);
+        let (der, key) = ca.issue(uri);
         let pem = format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             {

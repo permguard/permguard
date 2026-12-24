@@ -460,7 +460,7 @@ Lists each space's credential, the credential the Host and each Plane it runs pr
 permguard host --host <IDENTIFIER> credential show [OPTIONS]
 ```
 
-For each it prints the identifier, the credential, the source, the expiry and the certificate's `x5t#S256`; the credential is `files`, with the custody that holds the key when it is no file, or `svid`, and the source is its certificate's issuer.
+For each it prints the identifier, the kind, the issuer, the expiry and the certificate's `x5t#S256`: the kind is `files`, with the custody that holds the key when it is no file, or `svid`, with its SPIFFE ID, and the issuer is its certificate's issuer.
 It asks `identity.read` on the Host.
 
 ```sh

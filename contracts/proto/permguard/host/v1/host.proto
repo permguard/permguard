@@ -458,11 +458,11 @@ message SpaceCredential {
   // The identifier its one URI SAN names.
   string identifier = 2;
   // `files` or `svid`.
-  string credential = 3;
+  string kind = 3;
   // For `files`: `file`, `pkcs11` or `kms`, where its key is.
   optional string key = 4;
-  // The source that issued its certificate, its issuer's common name.
-  optional string source = 5;
+  // Its certificate's issuer: the issuer's common name, else its name whole.
+  optional string issuer = 5;
   // When its certificate stops being valid, RFC 3339.
   optional string expires = 6;
   // The SHA-256 of its certificate, base64url: `cnf.x5t#S256`.

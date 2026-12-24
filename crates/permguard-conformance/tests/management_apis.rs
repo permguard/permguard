@@ -1078,7 +1078,7 @@ fn an_inventory_report_carries_the_endpoints_of_the_host_and_of_each_space() {
     assert!(!doc.accepts_json("HostView", &operations));
 }
 
-/// D10 (`req1-iam-community.md` What iteration 2 renamed): the Authority Plane serves its token,
+/// D10 (`req1-iam-community.md` The old vocabulary, checked): the Authority Plane serves its token,
 /// its Identity Sources, its identities, its catalogue, its plans and its revocations, each one
 /// service, beside the plane's own; no service of before is declared, and the published Identity
 /// Sources are `IdentitySourceService/GetPublished`, never a method of `TokenService`.

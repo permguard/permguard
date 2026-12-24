@@ -74,7 +74,7 @@ pub struct Registers {
 }
 
 impl Registers {
-    /// The space of `kind` attested as `identifier`, registering `rings`, signing with `credential`,
+    /// The space of `kind` proved as `identifier`, registering `rings`, signing with `credential`,
     /// its files or its X.509-SVID: `None` when it registers nowhere ([`key_sets`]), or when a key
     /// set it registers is not held or its credential cannot be read, said in the log.
     pub fn of(
@@ -89,7 +89,7 @@ impl Registers {
         let sets = key_sets(identifier.kind())?;
         let Some(credential) = credential else {
             tracing::warn!(
-                event.name = "host.registration_unattested",
+                event.name = "host.registration_without_credential",
                 component = "host",
                 identifier = %identifier,
                 "the space's credential is an SVID and this binary reads no Workload API: it \

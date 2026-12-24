@@ -78,13 +78,14 @@ cli:
 #     /etc/permguard-platform.
 #
 # Every Host, and every Plane it runs, proves who it is by its own credential (`req1-iam-community.md`
-# Run a Plane with its credential): a certificate whose one URI SAN is its identifier, signed by an
-# authority the Authority Plane trusts. Each workload states them under `credentials`, one Secret
-# each, `kubernetes.io/tls` as cert-manager writes it: `tls.crt` and `ca.crt`, the chain sent with
-# it, mounted read-only and re-read when it changes, and the private key, `tls.key` beside them under
-# `development` only: a Secret's file is readable by the Pod's group, and from `production` a key
-# others can read is refused (`req1-iam-community.md` The key is the identity). From there `key`
-# names it in the Host's custody, `pkcs11:<label>` or `kms:<name>`, never a file.
+# Run a Plane with its credential): a certificate whose one URI SAN is its identifier, issued by the
+# CA of one of the Authority Plane's Identity Sources. Each workload states them under
+# `credentials`, one Secret each, `kubernetes.io/tls` as cert-manager writes it: `tls.crt` and
+# `ca.crt`, the chain sent with it, mounted read-only and re-read when it changes, and the private
+# key, `tls.key` beside them under `development` only: a Secret's file is readable by the Pod's
+# group, and from `production` a key others can read is refused (`req1-iam-community.md` The key is
+# the identity). From there `key` names it in the Host's custody, `pkcs11:<label>` or `kms:<name>`,
+# never a file.
 #   host: the Host's own, URI SAN `…/host/<host_id>`, issued once its identity is made (the
 #     `identity` container prints it from `production`; `host identity show` below it).
 #   control, authority, data, platform, audit, inventory: each Plane the workload runs, URI SAN its

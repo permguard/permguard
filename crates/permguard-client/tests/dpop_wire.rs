@@ -4,7 +4,7 @@
 //! The client's DPoP against the Planes' verifier (`req1-iam-community.md` Token profiles, What a
 //! Plane checks; WP-09), over REST and over gRPC.
 //!
-//! A workload attested by its certificate calls a TLS listener through the client: its token
+//! A workload proved by its certificate calls a TLS listener through the client: its token
 //! source asks the token endpoint for a token bound to its key, with a proof, and is given one of
 //! `token_type` `DPoP` and `cnf.jkt`; each request carries the token under the `DPoP` scheme with
 //! a proof of its key. A connection's first proof carries no nonce, is refused `use_dpop_nonce`,
@@ -27,7 +27,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use permguard_client::authority_v1 as proto;
-use permguard_client::credentials::{CredentialFiles, Listener};
+use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
 use permguard_client::token_source::{AuthorityPlane, Credential, Jwt, Renewal, TokenSource};
@@ -39,7 +39,7 @@ use permguard_transport::Surface;
 
 /// The Plane the tokens are for.
 const PLANE: &str = "permguard://localhost/global/local/control-plane/local";
-/// The workload the test's authority attests.
+/// The workload the test's authority issues a credential to.
 const WORKLOAD: &str = "permguard://localhost/global/local/application/orders";
 
 /// A scratch directory, removed at the end.
@@ -480,7 +480,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                         url: format!("{scheme}://{token_address}"),
                         issuer: Some(ISSUER.to_owned()),
                     },
-                    Credential::Certificate(CredentialFiles::new(
+                    Credential::Certificate(CertificateCredential::new(
                         workload_cert.clone(),
                         workload_key.clone(),
                     )),
@@ -804,7 +804,7 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_another() {
     use permguard_client::dpop::ProofKey;
-    use permguard_client::tls::Credential;
+    use permguard_client::tls::Secret;
     use permguard_client::token_source::Given;
 
     let scratch =
@@ -879,7 +879,7 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
         );
         let given = |key: &rcgen::KeyPair| {
             Arc::new(Given::new(
-                Credential::new(token.clone().into_bytes()),
+                Secret::new(token.clone().into_bytes()),
                 ProofKey::of_pem(pem(key).as_bytes()).expect("the key"),
             ))
         };
@@ -1057,7 +1057,7 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
                         url: format!("{scheme}://{token_address}"),
                         issuer: Some(ISSUER.to_owned()),
                     },
-                    Credential::Certificate(CredentialFiles::new(
+                    Credential::Certificate(CertificateCredential::new(
                         workload_cert.clone(),
                         workload_key.clone(),
                     )),

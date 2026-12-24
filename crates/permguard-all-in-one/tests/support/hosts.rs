@@ -160,7 +160,7 @@ pub fn share_authority(from: &Path, to: &Path) {
 
 /// Issues the credential of `identifier` under the local authority of the volume `authority`,
 /// to `<into>/tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API.
-pub fn attest(authority: &Path, into: &Path, stem: &str, identifier: &str) {
+pub fn issue_credential(authority: &Path, into: &Path, stem: &str, identifier: &str) {
     let tls = authority.join("tls");
     let authority_key = rcgen::KeyPair::from_pem(
         &std::fs::read_to_string(tls.join("ca.key")).expect("the local authority's key"),

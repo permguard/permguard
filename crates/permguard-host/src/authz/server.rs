@@ -518,7 +518,7 @@ mod tests {
     fn a_server_under_the_platform_anchor_proves_the_identifier_expected() {
         let ca = Ca::new("acme credential CA", None);
         let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("an anchor"));
-        let (server, _) = ca.attest_server(AUTHORITY_PLANE, &["ap.acme.com"]);
+        let (server, _) = ca.issue_server(AUTHORITY_PLANE, &["ap.acme.com"]);
         UnderAnchor::new(Arc::clone(&anchor), id(AUTHORITY_PLANE))
             .verify(std::slice::from_ref(&server), now())
             .expect("the Authority Plane named");
@@ -527,18 +527,18 @@ mod tests {
             .expect_err("another identifier");
         assert!(elsewhere.contains("not `"), "{elsewhere}");
         let other = Ca::new("another CA", None);
-        let (foreign, _) = other.attest_server(AUTHORITY_PLANE, &["ap.acme.com"]);
+        let (foreign, _) = other.issue_server(AUTHORITY_PLANE, &["ap.acme.com"]);
         let refused = UnderAnchor::new(Arc::clone(&anchor), id(AUTHORITY_PLANE))
             .verify(&[foreign], now())
             .expect_err("another CA");
         assert!(refused.contains("platform.anchor"), "{refused}");
-        let (client_only, _) = ca.attest(AUTHORITY_PLANE);
+        let (client_only, _) = ca.issue(AUTHORITY_PLANE);
         assert!(
             UnderAnchor::new(anchor, id(AUTHORITY_PLANE))
                 .verify(&[client_only], now())
                 .is_err()
         );
-        let (leaf, _) = ca.attest(CONTROL_PLANE);
+        let (leaf, _) = ca.issue(CONTROL_PLANE);
         let pem = format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, leaf)
@@ -556,7 +556,7 @@ mod tests {
     fn a_peer_is_proved_by_the_sources_of_the_longest_identity_only() {
         let region = Ca::new("acme region CA", None);
         let carve = Ca::new("billing CA", None);
-        let (billing, _) = region.attest_server(CONTROL_PLANE, &["cp.billing.acme.internal"]);
+        let (billing, _) = region.issue_server(CONTROL_PLANE, &["cp.billing.acme.internal"]);
         let held = document(
             vec![source(
                 "acme-ca",
@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn no_peer_is_accepted_past_the_document_s_expiry_or_once_revoked() {
         let region = Ca::new("acme region CA", None);
-        let (billing, _) = region.attest_server(CONTROL_PLANE, &[]);
+        let (billing, _) = region.issue_server(CONTROL_PLANE, &[]);
         let prefixes = ["permguard://acme.com/global/eu-west-1/"];
         let stale = document(
             vec![source("acme-ca", "active", &region, &prefixes)],
@@ -670,7 +670,7 @@ mod tests {
     fn a_peer_with_an_svid_is_proved_by_the_mapping_of_its_spiffe_id() {
         let spire = Ca::new("acme SPIRE", None);
         let (svid, _) =
-            spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
+            spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
         let spiffe = |fresh_until: u64| PublishedIdentitySource {
             kind: SourceKind::Spiffe,
             trust_domain: Some("acme.com".to_owned()),
@@ -698,7 +698,7 @@ mod tests {
         )
         .expect("its SPIFFE ID maps to the identifier expected");
         assert_eq!(proved.identifier, id(CONTROL_PLANE));
-        let (elsewhere, _) = spire.attest_server(
+        let (elsewhere, _) = spire.issue_server(
             "spiffe://acme.com/eu-west-1/control-plane/payments",
             &["cp"],
         );
@@ -708,7 +708,7 @@ mod tests {
                 .contains("maps to"),
         );
         let (evil, _) =
-            spire.attest_server("spiffe://evil.com/eu-west-1/control-plane/billing", &["cp"]);
+            spire.issue_server("spiffe://evil.com/eu-west-1/control-plane/billing", &["cp"]);
         assert!(
             verify_peer(Some(&held), &[evil], &id(CONTROL_PLANE), now())
                 .expect_err("another trust domain")
@@ -731,7 +731,7 @@ mod tests {
         use permguard_core::identifier::Kind;
         let spire = Ca::new("acme SPIRE", None);
         let (svid, _) =
-            spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
+            spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
         let spiffe = |name: &str, identities: &[&str], fresh_until: u64| PublishedIdentitySource {
             kind: SourceKind::Spiffe,
             trust_domain: Some("acme.com".to_owned()),
@@ -887,15 +887,15 @@ mod tests {
             ],
             now(),
         );
-        let (certificate, _) = ca.attest_server(CONTROL_PLANE, &[]);
+        let (certificate, _) = ca.issue_server(CONTROL_PLANE, &[]);
         let (svid, _) =
-            spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &[]);
+            spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &[]);
         for (shown, chain) in [("a certificate", certificate), ("an SVID", svid)] {
             let proved = verify_peer(Some(&held), &[chain], &id(CONTROL_PLANE), now())
                 .unwrap_or_else(|why| panic!("{shown}: {why}"));
             assert_eq!(proved.identifier, id(CONTROL_PLANE), "{shown}");
         }
-        let (foreign, _) = stranger.attest_server(CONTROL_PLANE, &[]);
+        let (foreign, _) = stranger.issue_server(CONTROL_PLANE, &[]);
         let refused = verify_peer(Some(&held), &[foreign], &id(CONTROL_PLANE), now())
             .expect_err("a source the identity does not admit");
         assert!(refused.contains("acme-ca"), "{refused}");
@@ -924,7 +924,7 @@ mod tests {
             )
         };
         let held = document(vec![corp], now());
-        let (billing, _) = pki.attest_server_dns(&["billing.cp.acme.internal"]);
+        let (billing, _) = pki.issue_server_dns(&["billing.cp.acme.internal"]);
         let proved = verify_peer(
             Some(&held),
             std::slice::from_ref(&billing),
@@ -933,13 +933,13 @@ mod tests {
         )
         .expect("its DNS name maps to the identifier expected");
         assert_eq!(proved.identifier, id(CONTROL_PLANE));
-        let (payments, _) = pki.attest_server_dns(&["payments.cp.acme.internal"]);
+        let (payments, _) = pki.issue_server_dns(&["payments.cp.acme.internal"]);
         assert!(
             verify_peer(Some(&held), &[payments], &id(CONTROL_PLANE), now())
                 .expect_err("mapped to another identifier")
                 .contains("control-plane/payments"),
         );
-        let (unmapped, _) = pki.attest_server_dns(&["billing.elsewhere.example"]);
+        let (unmapped, _) = pki.issue_server_dns(&["billing.elsewhere.example"]);
         assert!(
             verify_peer(Some(&held), &[unmapped], &id(CONTROL_PLANE), now())
                 .expect_err("no rule maps it")
@@ -956,7 +956,7 @@ mod tests {
     fn a_space_of_an_external_pki_takes_the_identifier_its_names_map_to() {
         use permguard_core::identifier::Kind;
         let pki = Ca::new("corp PKI", None);
-        let (revoked, _) = pki.attest_named(&[], &["revoked.dp.acme.internal"]);
+        let (revoked, _) = pki.issue_named(&[], &["revoked.dp.acme.internal"]);
         let corp = |crls: Vec<permguard_authority_contract::published::PublishedCrl>| {
             PublishedIdentitySource {
                 map: vec![MapRule {
@@ -976,7 +976,7 @@ mod tests {
             }
         };
         let held = document(vec![corp(Vec::new())], now());
-        let (dp, _) = pki.attest_named(&[], &["billing-dp-01.dp.acme.internal", "localhost"]);
+        let (dp, _) = pki.issue_named(&[], &["billing-dp-01.dp.acme.internal", "localhost"]);
         assert_eq!(
             mapped_space(
                 &held,
@@ -999,7 +999,7 @@ mod tests {
             .expect_err("a Data Plane's identifier")
             .contains("not an identifier of a control-plane space"),
         );
-        let (unmapped, _) = pki.attest_named(&[], &["billing.elsewhere.example"]);
+        let (unmapped, _) = pki.issue_named(&[], &["billing.elsewhere.example"]);
         assert!(
             mapped_space(
                 &held,
@@ -1012,7 +1012,7 @@ mod tests {
             .contains("no rule maps"),
         );
         let (stranger, _) =
-            Ca::new("another CA", None).attest_named(&[], &["billing-dp-01.dp.acme.internal"]);
+            Ca::new("another CA", None).issue_named(&[], &["billing-dp-01.dp.acme.internal"]);
         assert!(
             mapped_space(
                 &held,
@@ -1109,8 +1109,8 @@ mod tests {
             ..source("acme-spire", "active", &spire, &[])
         };
         let held = document(vec![spiffe(svid_admitting(CONTROL_PLANE))], now());
-        let (named, _) = spire.attest_server(BILLING_SVID, &["cp"]);
-        let (aliased, _) = spire.attest_server("spiffe://acme.com/ns/billing/sa/billing", &["cp"]);
+        let (named, _) = spire.issue_server(BILLING_SVID, &["cp"]);
+        let (aliased, _) = spire.issue_server("spiffe://acme.com/ns/billing/sa/billing", &["cp"]);
         verify_peer(
             Some(&held),
             std::slice::from_ref(&named),

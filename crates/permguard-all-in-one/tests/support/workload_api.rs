@@ -91,7 +91,7 @@ pub fn workload_api(
     ca: &permguard_host::x509::testing::Ca,
     id: &str,
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
-    let (der, key) = ca.attest(id);
+    let (der, key) = ca.issue(id);
     serve(ca, vec![(id.to_owned(), der, key)])
 }
 
@@ -108,7 +108,7 @@ pub fn workload_api_of(
         svids
             .iter()
             .map(|(id, dns)| {
-                let (der, key) = ca.attest_server(id, dns);
+                let (der, key) = ca.issue_server(id, dns);
                 ((*id).to_owned(), der, key)
             })
             .collect(),

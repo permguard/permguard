@@ -941,7 +941,7 @@ fn presenting(dir: &Path, stem: &str, token: Option<&str>) -> permguard_client::
         ca_file: Some(tls.join("ca.pem")),
         cert_file: Some(tls.join(format!("{stem}.pem"))),
         key_file: Some(tls.join(format!("{stem}.key"))),
-        token: token.map(|token| permguard_client::tls::Credential::new(token.as_bytes().to_vec())),
+        token: token.map(|token| permguard_client::tls::Secret::new(token.as_bytes().to_vec())),
         ..permguard_client::tls::TlsOptions::default()
     }
 }

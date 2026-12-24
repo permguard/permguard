@@ -47,7 +47,7 @@ pki="${lab}/pki"
 state="${lab}/state"
 requests="${LAB_REQUESTS:-/lab-requests}"
 volume=/var/lib/permguard/volume
-credentials=/var/lib/permguard/credential
+credentials=/var/lib/permguard/credentials
 examples="${LAB_EXAMPLES:-/opt/permguard/examples}"
 templates="${LAB_TEMPLATES:-/opt/permguard/lab}"
 
@@ -204,7 +204,7 @@ backend() { # the authority's directory
 # A key and a certificate of the lab's authority for `name` in `dir`: the key made here, mode
 # 0600, never leaving it; the request signed by the lab's authority with the subjectAltName `san`
 # and the extended key usage `eku`. Kept while it is valid for a week more.
-attest_own() { # dir, name, san, eku
+issue_own() { # dir, name, san, eku
     local dir="$1" name="$2" san="$3" eku="$4" id deadline
     if [ -s "${dir}/${name}.crt" ] &&
         openssl x509 -in "${dir}/${name}.crt" -noout -checkend 604800 >/dev/null 2>&1 &&
@@ -403,14 +403,14 @@ cmd_serve() {
     # so it is there before the configuration is read to make the identity.
     local names="DNS:${host}"
     [ "${host}" != control-plane ] || names="${names},DNS:control-plane-1,DNS:control-plane-2"
-    attest_own "${credentials}" admin "${names}" serverAuth
+    issue_own "${credentials}" admin "${names}" serverAuth
     id="$(host_id "${binary}" "${config}")"
     if [ "${LAB_SPIFFE:-0}" = 1 ]; then
         serve_spiffe "${id}"
     else
-        attest_own "${credentials}" host "URI:${partition}/host/${id}" clientAuth
+        issue_own "${credentials}" host "URI:${partition}/host/${id}" clientAuth
         while read -r name identifier dns; do
-            attest_own "${credentials}" "${name}" "URI:${identifier},${dns}" serverAuth,clientAuth
+            issue_own "${credentials}" "${name}" "URI:${identifier},${dns}" serverAuth,clientAuth
         done < <(spaces_of "${host}")
     fi
     log "${host}: the Host ${partition}/host/${id}, its Planes: $(spaces_of "${host}" | cut -d' ' -f2 | tr '\n' ' ')"
@@ -458,7 +458,7 @@ serve_spiffe() { # host id
     printf '%s' "${id}" >"${requests}/spiffe/host_id.tmp"
     mv "${requests}/spiffe/host_id.tmp" "${requests}/spiffe/host_id"
     export "PERMGUARD_CREDENTIAL_SPIFFE_ID=spiffe://${org}/local/host/${id}"
-    attest_own "${credentials}" public "URI:$(data_plane_of "${LAB_HOST}"),DNS:${LAB_HOST}" serverAuth
+    issue_own "${credentials}" public "URI:$(data_plane_of "${LAB_HOST}"),DNS:${LAB_HOST}" serverAuth
     until [ -f "${requests}/spiffe/mapped" ]; do
         [ "${SECONDS}" -lt "${deadline}" ] || fail "${LAB_HOST}: its SVIDs were never registered and mapped"
         sleep 2
@@ -583,7 +583,7 @@ pg() {
 
 # The administrator's certificate, once.
 administrator_certificate() {
-    attest_own "${state}/people" administrator "URI:${administrator}" clientAuth
+    issue_own "${state}/people" administrator "URI:${administrator}" clientAuth
 }
 
 # The Control Plane, as the administrator, at `control-plane` or the instance LAB_CP names.
@@ -731,11 +731,11 @@ member_permissions() {
 # never holds the key of: `lab-client`, a workload of the tenant `application`; and `lab-app`, an
 # application of the platform. Their tokens are bound to their certificates.
 applications() {
-    attest_own "${state}/people" lab-client "URI:${lab_client}" clientAuth
+    issue_own "${state}/people" lab-client "URI:${lab_client}" clientAuth
     give "${lab_client}" "${partition}/data-plane/" \
         "evaluator@plane/data/tenant/application/profile/native/*" \
         "event-producer@plane/data/tenant/application/profile/native/*"
-    attest_own "${state}/people" lab-app "URI:${lab_app}" clientAuth
+    issue_own "${state}/people" lab-app "URI:${lab_app}" clientAuth
     give "${lab_app}" "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
     log "lab-client and lab-app, each by its certificate: decisions on every Data Plane"
 }
@@ -1315,7 +1315,7 @@ assert_authority() { # the Data Plane's service
     local service="$1" reader answer jti
     reader="${partition}/authority-plane/tenants/application/workload/reader"
     step "authority: a workload of application, its certificate and its permissions"
-    attest_own "${state}/people" reader "URI:${reader}" clientAuth
+    issue_own "${state}/people" reader "URI:${reader}" clientAuth
     give "${reader}" "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
     as_reader() {
         pg_base --credential-cert "${state}/people/reader.crt" --credential-key "${state}/people/reader.key" "$@"
@@ -1473,9 +1473,9 @@ assert_spiffe() {
     local shown
     step "spiffe: the Host and its Data Plane proved by their SVIDs"
     shown="$(on_host data-plane host credential show)"
-    jq -e '[.credentials[] | select(.credential == "svid")] | length == 2' >/dev/null <<<"${shown}" ||
+    jq -e '[.credentials[] | select(.kind == "svid")] | length == 2' >/dev/null <<<"${shown}" ||
         fail "the SPIFFE Host's two spaces are not attested by SVIDs: ${shown}"
-    jq -e --arg dp "$(dp_identifier data-plane)" '[.credentials[] | select(.identifier == $dp and .credential == "svid")] | length == 1' \
+    jq -e --arg dp "$(dp_identifier data-plane)" '[.credentials[] | select(.identifier == $dp and .kind == "svid")] | length == 1' \
         >/dev/null <<<"${shown}" || fail "the Data Plane is not $(dp_identifier data-plane) by its SVID: ${shown}"
     pg authority identity-sources list --tenant administration |
         jq -e '[.[] | select(.name == "local-spire" and .kind == "spiffe")] | length == 1' \
@@ -1817,7 +1817,7 @@ drill_load() {
     local workers=6 each=20 started elapsed failed worker
     step "drill: load"
     for worker in $(seq 1 "${workers}"); do
-        attest_own "${drill_dir}" "load-${worker}" \
+        issue_own "${drill_dir}" "load-${worker}" \
             "URI:${partition}/authority-plane/tenants/application/workload/drill-load-${worker}" clientAuth
         give "${partition}/authority-plane/tenants/application/workload/drill-load-${worker}" \
             "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"

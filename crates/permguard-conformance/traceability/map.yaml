@@ -6056,7 +6056,7 @@ gate:
   "SEC-021":
     tests:
       - crates/permguard-cli/tests/authority.rs::sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential
-      - crates/permguard-cli/tests/remotes.rs::sec_021_a_proof_outside_the_published_authorities_or_without_the_anchor_is_refused
+      - crates/permguard-cli/tests/remotes.rs::sec_021_a_proof_outside_the_published_identity_sources_or_without_the_anchor_is_refused
       - crates/permguard-cli/tests/remotes.rs::sec_021_a_remote_is_remembered_once_it_proves_the_identifier_named
       - crates/permguard-cli/tests/remotes.rs::sec_021_a_remote_whose_proof_names_another_identifier_is_refused
       - crates/permguard-cli/tests/remotes.rs::sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_before_its_proof

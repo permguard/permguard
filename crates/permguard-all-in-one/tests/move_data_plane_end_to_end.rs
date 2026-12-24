@@ -132,7 +132,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
     .expect("written");
     hosts::start(&first).stop();
     hosts::bootstrap(OFFLINE, &first, &first.join("tls/administrator.pem"));
-    hosts::attest(&first, &first, "billing", BILLING);
+    hosts::issue_credential(&first, &first, "billing", BILLING);
     std::fs::write(
         first.join("config.yml"),
         billing_config("[platform, authority, control]", true),
@@ -141,7 +141,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
     let _billing = hosts::start(&first);
     // The cluster `payments`, on a Host of its own under the same authority.
     hosts::share_authority(&first, &second);
-    hosts::attest(&first, &second, "payments", PAYMENTS);
+    hosts::issue_credential(&first, &second, "payments", PAYMENTS);
     std::fs::write(
         second.join("config.yml"),
         format!(
@@ -236,7 +236,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
 
     // The Data Plane, on a Host of its own, follows `billing`.
     hosts::share_authority(&first, &member);
-    hosts::attest(&first, &member, "billing-dp-01", DATA_PLANE);
+    hosts::issue_credential(&first, &member, "billing-dp-01", DATA_PLANE);
     let follow = |peer: u16, control: &str| {
         std::fs::write(
             member.join("config.yml"),

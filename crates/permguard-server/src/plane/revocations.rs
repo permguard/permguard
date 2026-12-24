@@ -24,6 +24,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use permguard_authority_contract::paths::{REVOCATIONS, REVOKED_KEYS};
 use permguard_authority_contract::revocations::{HOST, KEY, RevocationList};
 use permguard_core::authz::Principal;
 use permguard_core::identifier::Identifier;
@@ -46,12 +47,8 @@ pub const DEGRADED: permguard_core::Metric = permguard_core::Metric::gauge(
 /// The capability a coordinating Plane reports degraded meanwhile.
 pub const CAPABILITY: &str = "revocations";
 
-/// The revocations' path at the Authority Plane.
-const REVOCATIONS: &str = "/authority/v1/revocations";
 /// The most revocations one page asks for.
 const PAGE: usize = 1000;
-/// Where a revoked Host's keys are reported.
-const REPORT: &str = "/authority/v1/revocations/keys";
 
 /// The Authority Plane, as a coordinator reports a revoked Host's keys to it, with its own token
 /// (`key-reporter@plane/authority`): `POST /authority/v1/revocations/keys`, until acknowledged.
@@ -74,7 +71,7 @@ impl KeyReports for Reporting<'_> {
             let answer = self
                 .0
                 .client
-                .request_keyed(&self.0.endpoint, "POST", REPORT, Some(&body), &key)
+                .request_keyed(&self.0.endpoint, "POST", REVOKED_KEYS, Some(&body), &key)
                 .map_err(|error| unavailable(error.to_string()))?;
             if answer.status == 200 {
                 Ok(())

@@ -1329,7 +1329,7 @@
       "get": {
         "operationId": "listCredentials",
         "summary": "Each space's credential",
-        "description": "Under `identity.read` on the Host (`permguard host credential show`): each space's credential, the Host's first, its identifier, its source, files or SVID, and what its certificate says now.",
+        "description": "Under `identity.read` on the Host (`permguard host credential show`): each space's credential, the Host's first, its identifier, files or SVID, and what its certificate says now, its issuer among it.",
         "responses": {
           "200": {
             "description": "Every space's credential, the Host's first.",
@@ -8951,14 +8951,14 @@
             "description": "The identifier its one URI SAN names.",
             "x-grpc-field": "identifier"
           },
-          "credential": {
+          "kind": {
             "type": "string",
             "enum": [
               "files",
               "svid"
             ],
             "description": "`files`, a certificate and its key, or `svid`, from the SPIFFE Workload API.",
-            "x-grpc-field": "credential"
+            "x-grpc-field": "kind"
           },
           "key": {
             "type": [
@@ -8968,13 +8968,13 @@
             "description": "For `files`, where its key is: `file`, or the custody that holds it, `pkcs11` or `kms`; `null` for `svid`.",
             "x-grpc-field": "key"
           },
-          "source": {
+          "issuer": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The source that issued its certificate, its issuer's common name; `null` for `svid`.",
-            "x-grpc-field": "source"
+            "description": "Its certificate's issuer: the issuer's common name, else its name whole; `null` for `svid`.",
+            "x-grpc-field": "issuer"
           },
           "expires": {
             "type": [
@@ -9005,9 +9005,9 @@
         "required": [
           "space",
           "identifier",
-          "credential",
+          "kind",
           "key",
-          "source",
+          "issuer",
           "expires",
           "x5t_s256",
           "spiffe_id"

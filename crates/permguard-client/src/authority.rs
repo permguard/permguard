@@ -23,6 +23,8 @@
 
 use permguard_authority_contract::claims::AuthorizationDetail;
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
+#[cfg(feature = "http")]
+use permguard_authority_contract::paths;
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, JWT_BEARER, TokenAnswer};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -36,9 +38,6 @@ use crate::grpc::GrpcChannel;
 #[cfg(feature = "http")]
 use crate::http::Client;
 use crate::tls::TlsOptions;
-
-/// The token endpoint's path.
-pub const TOKEN_PATH: &str = "/authority/v1/token";
 
 /// The tenant a list names to list every tenant the caller manages: never a tenant's name.
 pub const EVERY_TENANT: &str = "-";
@@ -1058,11 +1057,11 @@ fn refused_token(error: &str, description: &str, ask: &TokenAsk) -> String {
 #[cfg(feature = "http")]
 impl Authority for RestAuthority {
     fn metadata(&self) -> Result<AuthorizationServerMetadata, Failure> {
-        self.call("GET", "/.well-known/oauth-authorization-server", None)
+        self.call("GET", paths::METADATA, None)
     }
 
     fn keys(&self) -> Result<serde_json::Value, Failure> {
-        self.call("GET", "/authority/v1/keys", None)
+        self.call("GET", paths::KEYS, None)
     }
 
     fn issue_token(&self, ask: &TokenAsk) -> Result<TokenAnswer, Failure> {
@@ -1078,7 +1077,7 @@ impl Authority for RestAuthority {
             .request_raw(
                 &self.endpoint,
                 "POST",
-                TOKEN_PATH,
+                paths::TOKEN,
                 "application/x-www-form-urlencoded",
                 Some(body.as_bytes()),
             )
@@ -2679,14 +2678,14 @@ mod tests {
         );
         assert!(segment("a/b").is_err());
         assert_eq!(segment("billing").ok().as_deref(), Some("billing"));
-        let attested = TokenAsk {
+        let workload = TokenAsk {
             client_id: "permguard://acme.com/global/eu-west-1/data-plane/dp".to_owned(),
             ..TokenAsk::default()
         };
         let failure = token_failure(
             401,
             br#"{"error":"invalid_client","error_description":"x"}"#,
-            &attested,
+            &workload,
         );
         assert_eq!(failure.reason, "invalid_client");
         assert_eq!(failure.class, "unauthenticated");
@@ -2698,7 +2697,7 @@ mod tests {
         let failure = token_failure(
             400,
             br#"{"error":"invalid_target","error_description":"not a destination"}"#,
-            &attested,
+            &workload,
         );
         assert_eq!(failure.reason, "invalid_target");
         assert_eq!(
@@ -2709,7 +2708,7 @@ mod tests {
         let failure = token_failure(
             503,
             br#"{"class":"unavailable","code":"restore_not_reconciled","message":"restored"}"#,
-            &attested,
+            &workload,
         );
         assert_eq!(failure.reason, "restore_not_reconciled");
         assert_eq!(failure.class, "unavailable");

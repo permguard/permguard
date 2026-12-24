@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_client::Endpoint;
-use permguard_client::credentials::CredentialFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::grpc::GrpcChannel;
 use permguard_client::http::Client as RestClient;
 use permguard_client::narrate::Silent;
@@ -160,7 +160,7 @@ impl Api {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&url),
-                Credential::Certificate(CredentialFiles::new(
+                Credential::Certificate(CertificateCredential::new(
                     tls_dir.join(format!("{name}.pem")),
                     tls_dir.join(format!("{name}.key")),
                 )),
