@@ -26,7 +26,7 @@
 //! | 9     | `subject`      | text          | `token.issue`: its `sub`                    |
 //! | 10    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
 //! | 11    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`: when it is forgotten |
-//! | 12    | `status`       | uint          | `token.status`: 0 valid, 1 invalid, 2 suspended |
+//! | 12    | `status`       | uint          | `token.status`: 0 valid, 1 invalid |
 //! | 13    | `audience`     | text          | `token.issue`: its `aud`                    |
 //! | 14    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it |
 //! | 15    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT |

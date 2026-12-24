@@ -4649,11 +4649,10 @@
           },
           "status": {
             "type": "string",
-            "description": "`valid`, `invalid` or `suspended`.",
+            "description": "`valid` or `invalid`.",
             "enum": [
               "valid",
-              "invalid",
-              "suspended"
+              "invalid"
             ],
             "x-grpc-field": "status"
           },

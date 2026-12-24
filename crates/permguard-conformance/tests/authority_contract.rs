@@ -114,3 +114,33 @@ fn the_authorization_server_metadata_matches_its_schema() {
     written["grant_types_supported"] = json!(["authorization_code"]);
     assert!(!doc.accepts_json("AuthorizationServerMetadata", &written));
 }
+
+/// A token's `status` in the contract is the set of names the Authority Plane writes, and each
+/// reads back as the value it names: a token is valid until it is revoked (D14).
+#[test]
+fn the_token_status_the_contract_allows_is_what_the_authority_plane_writes() {
+    use permguard_authority_plane::tokens::status;
+
+    let text = std::fs::read_to_string(
+        permguard_conformance::contracts::root().join("openapi/authority.json"),
+    )
+    .expect("the contract");
+    let contract: Value = serde_json::from_str(&text).expect("JSON");
+    let allowed: Vec<&str> =
+        contract["components"]["schemas"]["Token"]["properties"]["status"]["enum"]
+            .as_array()
+            .expect("the status enum")
+            .iter()
+            .map(|name| name.as_str().expect("a name"))
+            .collect();
+    let written: Vec<&str> = (0..=u8::MAX)
+        .map(status::name)
+        .filter(|name| *name != "unknown")
+        .collect();
+    assert_eq!(allowed, written);
+    for name in allowed {
+        let value = status::parse(name).expect("a status the plane reads");
+        assert_eq!(status::name(value), name);
+    }
+    assert_eq!(status::parse("suspended"), None);
+}

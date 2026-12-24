@@ -239,6 +239,7 @@ Nothing yet.
 - A Data Plane's Host started fresh registers at the Control Plane it follows, and joins it, as soon as it can prove it, within seconds of its start.
   Its first registering pass ran before it held the Identity Sources the Control Plane's credential is proved under, was refused `tls_handshake_failed`, and was made again an `audit.ship_interval` later: the join at start had waited its minute by then, and was refused `forbidden` and asked again a minute after, so the Compose lab's `split-plane` Data Plane joined two minutes after its start.
   The Authority Plane's keys and Identity Sources are now fetched as soon as the first platform record is held, not five seconds after, and the pass runs again at once when the Identity Sources are held or change, as it does when a key set rotates.
+- The Authority Plane's contract gives a token's `status` as `valid` or `invalid`, the values it writes: `contracts/openapi/authority.json` still allowed `suspended`, which nothing sets since a suspended identity's tokens are revoked.
 
 ## [0.1.40] - 2026-12-20
 
