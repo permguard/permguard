@@ -71,8 +71,8 @@ fn answered(tag: &str, profile: AssuranceProfile, acknowledging: bool, own: bool
         plan: None,
     };
     bench.seed(root());
-    bench.seed(entry(MARIO, &[]));
-    bench.seed(entry(LUCIA, &[]));
+    bench.seed(identity(MARIO, &[]));
+    bench.seed(identity(LUCIA, &[]));
     let mario = name_of(&crate::key::Key::parse(MARIO).expect("a key"));
     let lucia = name_of(&crate::key::Key::parse(LUCIA).expect("a key"));
     // The first administrator, as `bootstrap` gives it.

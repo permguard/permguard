@@ -21,7 +21,7 @@ use permguard_host::operations::mutation::Applying;
 use super::{Identity, IdentityRef};
 use crate::key;
 use crate::ports::{BackendError, IdentitiesChange, IdentityDirectory};
-use crate::state::{StateError, Table, Written};
+use crate::state::{Table, Written};
 
 /// The identities in the Authority Plane's own table.
 #[derive(Debug, Clone)]
@@ -33,46 +33,37 @@ impl LocalDirectory {
     pub fn new(table: Arc<dyn Table<Identity>>) -> Self {
         Self { table }
     }
-
-    /// The table the identities are held in.
-    pub fn table(&self) -> &Arc<dyn Table<Identity>> {
-        &self.table
-    }
-}
-
-fn backend(error: StateError) -> BackendError {
-    match error {
-        StateError::Invalid(detail) => BackendError::Invalid(detail),
-        StateError::Unavailable(detail) => BackendError::Unavailable(detail),
-    }
 }
 
 impl IdentityDirectory for LocalDirectory {
     fn revision(&self) -> Result<u64, BackendError> {
-        self.table.revision().map_err(backend)
+        self.table.revision().map_err(BackendError::from)
     }
 
     fn tenant_revision(&self, tenant: Tenant) -> Result<u64, BackendError> {
-        self.table.tenant_revision(tenant).map_err(backend)
+        self.table
+            .tenant_revision(tenant)
+            .map_err(BackendError::from)
     }
 
     fn all(&self) -> Result<Vec<Identity>, BackendError> {
-        self.table.all().map_err(backend)
+        self.table.all().map_err(BackendError::from)
     }
 
     fn of_tenant(&self, tenant: Tenant) -> Result<Vec<Identity>, BackendError> {
-        self.table.of_tenant(tenant).map_err(backend)
+        self.table.of_tenant(tenant).map_err(BackendError::from)
     }
 
     fn get(&self, identity: &IdentityRef) -> Result<Option<Identity>, BackendError> {
-        self.table.get(&identity.to_string()).map_err(backend)
+        self.table
+            .get(&identity.to_string())
+            .map_err(BackendError::from)
     }
 
     fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError> {
         Ok(self
             .table
-            .matching(&key::candidates(identifier))
-            .map_err(backend)?
+            .matching(&key::candidates(identifier))?
             .into_iter()
             .filter(|identity| identity.identifier.covers(identifier))
             .collect())
@@ -96,22 +87,20 @@ impl IdentityDirectory for LocalDirectory {
         if items.is_empty() {
             return self.revision();
         }
-        Ok(self
-            .table
-            .change(applying, items, by, now)
-            .map_err(backend)?
-            .revision)
+        Ok(self.table.change(applying, items, by, now)?.revision)
     }
 
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError> {
-        self.table.operation(operation_id).map_err(backend)
+        self.table
+            .operation(operation_id)
+            .map_err(BackendError::from)
     }
 
     fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError> {
         self.table
             .remove_tenant(tenant)
             .map(|_| ())
-            .map_err(backend)
+            .map_err(BackendError::from)
     }
 }
 
@@ -136,9 +125,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
         let dir = Dir::open(&root).expect("a directory");
-        let (table, _) =
-            FileTable::of_tenants(&dir, crate::identities::DIRECTORY, Options::default())
-                .expect("opens");
+        let (table, _) = FileTable::of_tenants(&dir, crate::identities::STORE, Options::default())
+            .expect("opens");
         LocalDirectory::new(table)
     }
 

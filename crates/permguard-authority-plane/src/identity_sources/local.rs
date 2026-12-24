@@ -20,8 +20,8 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
 use super::{IdentitySource, SourceRef};
-use crate::ports::{BackendError, IdentitySourceRegistry, SourcesChange};
-use crate::state::{StateError, Table, Written};
+use crate::ports::{BackendError, IdentitySourceRegistry, IdentitySourcesChange};
+use crate::state::{Table, Written};
 
 /// The sources in a table of the Authority Plane's state.
 #[derive(Debug, Clone)]
@@ -35,38 +35,33 @@ impl LocalSources {
     }
 }
 
-fn backend(error: StateError) -> BackendError {
-    match error {
-        StateError::Invalid(detail) => BackendError::Invalid(detail),
-        StateError::Unavailable(detail) => BackendError::Unavailable(detail),
-    }
-}
-
 impl IdentitySourceRegistry for LocalSources {
     fn revision(&self) -> Result<u64, BackendError> {
-        self.table.revision().map_err(backend)
+        self.table.revision().map_err(BackendError::from)
     }
 
     fn tenant_revision(&self, tenant: Tenant) -> Result<u64, BackendError> {
-        self.table.tenant_revision(tenant).map_err(backend)
+        self.table
+            .tenant_revision(tenant)
+            .map_err(BackendError::from)
     }
 
     fn all(&self) -> Result<Vec<IdentitySource>, BackendError> {
-        self.table.all().map_err(backend)
+        self.table.all().map_err(BackendError::from)
     }
 
     fn of_tenant(&self, tenant: Tenant) -> Result<Vec<IdentitySource>, BackendError> {
-        self.table.of_tenant(tenant).map_err(backend)
+        self.table.of_tenant(tenant).map_err(BackendError::from)
     }
 
     fn get(&self, source: &SourceRef) -> Result<Option<IdentitySource>, BackendError> {
-        self.table.get(&source.key()).map_err(backend)
+        self.table.get(&source.key()).map_err(BackendError::from)
     }
 
     fn change(
         &self,
         applying: Option<&Applying<'_>>,
-        change: SourcesChange,
+        change: IdentitySourcesChange,
         by: &str,
         now: u64,
     ) -> Result<u64, BackendError> {
@@ -81,18 +76,20 @@ impl IdentitySourceRegistry for LocalSources {
         self.table
             .change(applying, items, by, now)
             .map(|revised| revised.revision)
-            .map_err(backend)
+            .map_err(BackendError::from)
     }
 
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError> {
-        self.table.operation(operation_id).map_err(backend)
+        self.table
+            .operation(operation_id)
+            .map_err(BackendError::from)
     }
 
     fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError> {
         self.table
             .remove_tenant(tenant)
             .map(|_| ())
-            .map_err(backend)
+            .map_err(BackendError::from)
     }
 }
 
@@ -138,7 +135,7 @@ mod tests {
         let revision = sources
             .change(
                 None,
-                SourcesChange {
+                IdentitySourcesChange {
                     written: vec![
                         source(Tenant::Administration, "acme-spire", SPIFFE),
                         disabled.clone(),
@@ -168,7 +165,7 @@ mod tests {
         sources
             .change(
                 None,
-                SourcesChange {
+                IdentitySourcesChange {
                     written: Vec::new(),
                     removed: vec![disabled.reference()],
                 },

@@ -1274,7 +1274,7 @@ impl fmt::Display for Principal {
 
 /// How an actor was authenticated, for the audit trail and the log, never for authorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Credential {
+pub enum Authentication {
     /// An mTLS certificate whose fingerprint the bootstrap commitment names.
     Certificate,
     /// An access token the Authority Plane signed (`2-security/8`): what the actor may do is the
@@ -1645,8 +1645,8 @@ impl TokenGrant {
     }
 }
 
-impl Credential {
-    /// The credential kind as the trail spells it.
+impl Authentication {
+    /// How the actor was authenticated, as the trail spells it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Certificate => "certificate",
@@ -1663,18 +1663,22 @@ impl Credential {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorContext {
     principal: Principal,
-    credential: Credential,
+    authentication: Authentication,
     display: Option<String>,
     /// The token's grant, when the actor is an access token's bearer (WP-12.2).
     token: Option<std::sync::Arc<TokenGrant>>,
 }
 
 impl ActorContext {
-    /// An actor the mapper produced from `credential`, with `display` for the log.
-    pub fn new(principal: Principal, credential: Credential, display: Option<String>) -> Self {
+    /// An actor the mapper produced, authenticated by `authentication`, with `display` for the log.
+    pub fn new(
+        principal: Principal,
+        authentication: Authentication,
+        display: Option<String>,
+    ) -> Self {
         Self {
             principal,
-            credential,
+            authentication,
             display,
             token: None,
         }
@@ -1684,7 +1688,7 @@ impl ActorContext {
     pub fn of_token(principal: Principal, grant: TokenGrant) -> Self {
         Self {
             principal,
-            credential: Credential::AccessToken,
+            authentication: Authentication::AccessToken,
             display: None,
             token: Some(std::sync::Arc::new(grant)),
         }
@@ -1716,8 +1720,8 @@ impl ActorContext {
     }
 
     /// How the actor was authenticated.
-    pub fn credential(&self) -> Credential {
-        self.credential
+    pub fn authentication(&self) -> Authentication {
+        self.authentication
     }
 
     /// A label for a person; never an identifier.
@@ -2222,7 +2226,11 @@ mod tests {
         assert!(!operations::is_registered(WHOAMI));
         assert_eq!(operations::plane_of(WHOAMI), None, "the Authority's name");
         assert!(
-            Assignment::parse(&format!("{WHOAMI}@plane/authority")).is_err(),
+            Assignment::parse(
+                &format!("{WHOAMI}@plane/authority"),
+                &permguard_authority_contract::permissions::catalog().permissions
+            )
+            .is_err(),
             "no assignment gives it"
         );
         let tenant = Tenant::parse("application").expect("a tenant");
@@ -2938,7 +2946,7 @@ mod tests {
     fn an_actor_answers_401_for_nobody_and_403_for_somebody() {
         let somebody = Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(&"ab".repeat(32)).expect("a fingerprint"),
-            Credential::Certificate,
+            Authentication::Certificate,
             Some("CN=billing".to_owned()),
         ));
         assert_eq!(somebody.without_grant().http_status(), 403);
@@ -2981,7 +2989,7 @@ mod tests {
         .expect("an identifier");
         let actor = Actor::Authenticated(ActorContext::new(
             lucia.clone(),
-            Credential::AccessToken,
+            Authentication::AccessToken,
             None,
         ));
         assert_eq!(
@@ -3000,9 +3008,12 @@ mod tests {
         );
         let bootstrap = Principal::bootstrap(&"ab".repeat(32)).expect("a fingerprint");
         assert_eq!(bootstrap.issuer(), None, "no token named it");
-        let label =
-            Actor::Authenticated(ActorContext::new(bootstrap, Credential::Certificate, None))
-                .label();
+        let label = Actor::Authenticated(ActorContext::new(
+            bootstrap,
+            Authentication::Certificate,
+            None,
+        ))
+        .label();
         assert_eq!(label, format!("cert:sha256:{}", "ab".repeat(32)));
     }
 

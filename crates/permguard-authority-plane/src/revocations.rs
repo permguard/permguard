@@ -361,24 +361,12 @@ impl Standing {
 /// exactly one of its rules giving that identifier, or, without rules, the subject the `sub`
 /// itself. A token that names no subject stands under none.
 fn still_mapped(source: &IdentitySource, token: &IssuedToken) -> bool {
-    let Some(subject) = token.spiffe_id.as_deref() else {
+    let Some(subject) = &token.source_subject else {
         return false;
-    };
-    let form = if source.kind == OIDC {
-        crate::identity_sources::SubjectForm::Claim
-    } else if subject.starts_with(permguard_host::spiffe::SCHEME) {
-        crate::identity_sources::SubjectForm::Spiffe
-    } else if subject.contains("://") {
-        crate::identity_sources::SubjectForm::Uri
-    } else {
-        crate::identity_sources::SubjectForm::Dns
     };
     let verified = crate::identity_sources::Verified {
         method: "",
-        subjects: vec![crate::identity_sources::Subject {
-            form,
-            value: subject.to_owned(),
-        }],
+        subjects: vec![subject.clone()],
         certificate: None,
         not_after: None,
         asserted: None,

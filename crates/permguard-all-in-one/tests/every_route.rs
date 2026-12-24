@@ -274,7 +274,7 @@ struct Route {
 /// Whether `platform-admin`, which the test attaches to the development administrator toward
 /// every Plane, holds what a route requires.
 fn held_by_admin(requires: &str) -> bool {
-    let role = permguard_authority_contract::permissions::catalogue()
+    let role = permguard_authority_contract::permissions::catalog()
         .find("platform-admin")
         .expect("a built-in role");
     let held = |operation: &str| role.operations.iter().any(|held| held == operation.trim());

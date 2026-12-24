@@ -62,11 +62,12 @@ impl Authority {
     /// own right, `gc.manage`; or an Identity Source of it is not retired. `None` when they can.
     pub fn tenant_deletion_blocked(&self, tenant: Tenant) -> Result<Option<String>, Refusal> {
         let held = self.identities.all().map_err(unavailable)?;
+        let permissions = self.permissions.permissions().map_err(unavailable)?;
         let naming: Vec<String> = held
             .iter()
             .filter(|identity| {
                 identity.assignments.iter().any(|assignment| {
-                    let Ok(read) = assignment.read() else {
+                    let Ok(read) = assignment.read(&permissions) else {
                         return true;
                     };
                     (identity.tenant == tenant || named(read.selector()) == Some(tenant))

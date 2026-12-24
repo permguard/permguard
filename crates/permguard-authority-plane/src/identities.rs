@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 
+use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{self, AuthorizationDetail, Selector};
 use permguard_core::identifier::{Identifier, Kind, Principal, Tenant};
@@ -41,11 +42,9 @@ use crate::state::Item;
 pub mod check;
 pub mod local;
 
-/// The identities' table among the Authority Plane's state.
+/// The identities' table among the Authority Plane's state, and its directory on a volume, below
+/// each tenant's `spaces/<plane_id>/data/tenants/<tenant>/`, its commits below `data/trust/`.
 pub const STORE: &str = crate::layout::IDENTITIES;
-/// The directory of the identities' table on a volume, below each tenant's
-/// `spaces/<plane_id>/data/tenants/<tenant>/`, its commits below `data/trust/`.
-pub const DIRECTORY: &str = crate::layout::IDENTITIES;
 /// The moves' table among the Authority Plane's state.
 pub const MOVES: &str = "moves";
 /// The directory of the moves on a volume, below `spaces/<plane_id>/data/`: the space's own state,
@@ -170,26 +169,33 @@ impl Assignment {
         format!("{}@{}", self.permission, self.selector)
     }
 
-    /// It read as the catalogue's: what it gives, on what.
-    pub fn read(&self) -> Result<authz::Assignment, authz::AssignmentError> {
-        authz::Assignment::parse(&self.written())
+    /// It read against `permissions`, the catalogue's: what it gives, on what.
+    pub fn read(
+        &self,
+        permissions: &[Permission],
+    ) -> Result<authz::Assignment, authz::AssignmentError> {
+        authz::Assignment::parse(&self.written(), permissions)
     }
 }
 
-/// The assignments among `assignments` that read: one that does not, which no change writes, gives
-/// nothing.
-fn read_all<'a>(assignments: impl IntoIterator<Item = &'a Assignment>) -> Vec<authz::Assignment> {
+/// The assignments among `assignments` that read against `permissions`: one that does not, which
+/// no change writes, or whose permission the catalogue no longer holds, gives nothing.
+fn read_all<'a>(
+    assignments: impl IntoIterator<Item = &'a Assignment>,
+    permissions: &[Permission],
+) -> Vec<authz::Assignment> {
     assignments
         .into_iter()
-        .filter_map(|assignment| assignment.read().ok())
+        .filter_map(|assignment| assignment.read(permissions).ok())
         .collect()
 }
 
-/// What `assignments` give, every permission resolved, nothing narrowed.
+/// What `assignments` give, every permission of `permissions` resolved, nothing narrowed.
 pub fn resolved<'a>(
     assignments: impl IntoIterator<Item = &'a Assignment>,
+    permissions: &[Permission],
 ) -> Vec<AuthorizationDetail> {
-    authz::resolve(&read_all(assignments), |_, _| true)
+    authz::resolve(&read_all(assignments, permissions), |_, _| true)
 }
 
 /// One identity, as the state holds it: of one tenant, read from its identifier, never given.
@@ -369,16 +375,19 @@ pub fn fits(destination: Kind, selector: &Selector, operation: &str) -> bool {
 }
 
 /// What a token for `destination` carries of `assignments` (Identities and permissions, Effective
-/// details): each permission resolved into its operations, kept when it fits the destination and
-/// `asked` asks it, one element per selector. A subset of the assignments, never more.
+/// details): each permission resolved into its operations by `permissions`, kept when it fits the
+/// destination and `asked` asks it, one element per selector. A subset of the assignments, never
+/// more.
 pub fn effective<'a>(
     assignments: impl IntoIterator<Item = &'a Assignment>,
+    permissions: &[Permission],
     destination: Kind,
     asked: impl Fn(&Selector, &str) -> bool,
 ) -> Vec<AuthorizationDetail> {
-    authz::resolve(&read_all(assignments), |selector, operation| {
-        fits(destination, selector, operation) && asked(selector, operation)
-    })
+    authz::resolve(
+        &read_all(assignments, permissions),
+        |selector, operation| fits(destination, selector, operation) && asked(selector, operation),
+    )
 }
 
 /// A Data Plane's move to another cluster, recorded when its exact identity loses its Control

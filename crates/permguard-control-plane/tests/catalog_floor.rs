@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use permguard_control_plane::catalog::{self, CatalogFacade, ledgers, zones};
 use permguard_control_plane::refusal::Refusal;
-use permguard_core::authz::{Actor, ActorContext, Credential, Principal};
+use permguard_core::authz::{Actor, ActorContext, Authentication, Principal};
 use permguard_core::catalog::{Catalog, Selector};
 use permguard_core::fault::{self, Fault};
 use permguard_core::volume::{Floors, Limit};
@@ -32,7 +32,7 @@ fn actor() -> Actor {
             "permguard://localhost/global/local/authority-plane/tenants/administration/workload/operator",
         )
         .expect("a principal"),
-        Credential::Certificate,
+        Authentication::Certificate,
         None,
     ))
 }

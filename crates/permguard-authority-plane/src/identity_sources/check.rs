@@ -22,8 +22,8 @@ use permguard_host::x509;
 
 use super::settings::{self, OidcSettings, SpiffeSettings, X509Settings};
 use super::{
-    ANCHOR, IdentitySource, IdentitySourceKind, MAP, OIDC, SPIFFE, SourceState, SubjectForm,
-    Verified, X509,
+    ANCHOR, IdentitySource, IdentitySourceKind, MAP, OIDC, SPIFFE, SourceState, Subject, Verified,
+    X509,
 };
 use crate::key::Key;
 
@@ -68,18 +68,6 @@ pub fn rules(source: &IdentitySource) -> Result<Vec<MapRule>, String> {
         .map(Option::unwrap_or_default)
 }
 
-/// The forms of rule a source of `kind` maps by: an `x509` source a SAN URI or DNS name, a
-/// `spiffe` source a SPIFFE ID, an `oidc` source its claim's value, and a kind composed in a
-/// SPIFFE ID, a SAN URI or a DNS name.
-fn forms_of(kind: &str) -> &'static [RuleForm] {
-    match kind {
-        X509 => &[RuleForm::Uri, RuleForm::Dns],
-        SPIFFE => &[RuleForm::Spiffe],
-        OIDC => &[RuleForm::Subject],
-        _ => &[RuleForm::Spiffe, RuleForm::Uri, RuleForm::Dns],
-    }
-}
-
 /// Checks `source` as the Authority Plane `own` would hold it, of a kind among `kinds`: its name,
 /// its kind's settings, and its rules, each of a form its kind maps, every Permguard ID they write
 /// in `own`'s namespace and, for a source of a tenant other than `administration`, inside that
@@ -120,7 +108,7 @@ pub fn check(
         .map_err(argument)?
         .map(|settings| settings.trust_domain);
     for rule in &rules {
-        permguard_host::rules::check(rule, forms_of(&source.kind), trust_domain.as_deref(), own)
+        permguard_host::rules::check(rule, kind.rule_forms(), trust_domain.as_deref(), own)
             .map_err(argument)?;
         if source.tenant != Tenant::Administration && !maps_inside(rule, own, source.tenant) {
             return Err(Invalid::Forbidden(format!(
@@ -222,44 +210,35 @@ pub fn one_per_tenant(written: &[IdentitySource], after: &[IdentitySource]) -> R
 pub fn mapped(
     source: &IdentitySource,
     verified: &Verified,
-) -> Result<(String, Identifier), String> {
+) -> Result<(Subject, Identifier), String> {
     let subjects: Vec<(RuleForm, &str)> = verified
         .subjects
         .iter()
-        .map(|subject| {
-            let form = match subject.form {
-                SubjectForm::Uri => RuleForm::Uri,
-                SubjectForm::Dns => RuleForm::Dns,
-                SubjectForm::Spiffe => RuleForm::Spiffe,
-                SubjectForm::Claim => RuleForm::Subject,
-            };
-            (form, subject.value.as_str())
-        })
+        .map(|subject| (subject.form, subject.value.as_str()))
         .collect();
     mapped_subjects(source, &subjects)
 }
 
-/// What the one `subject` an exact identity names maps to by `source`, as a credential of it
-/// carrying that subject alone would (`req1-iam-community.md` Identities and permissions,
-/// Subject): a SPIFFE ID of a `spiffe` source's trust domain, a SAN URI or DNS name of an `x509`
-/// source, a value of an `oidc` source's claim, mapped by exactly one rule; without rules, a SAN
-/// URI that is the Permguard ID itself.
-pub fn subject_mapped(source: &IdentitySource, subject: &str) -> Result<Identifier, String> {
-    let form = if source.kind == OIDC {
-        RuleForm::Subject
-    } else if subject.starts_with("spiffe://") {
-        RuleForm::Spiffe
-    } else if subject.contains(':') {
-        RuleForm::Uri
-    } else {
-        RuleForm::Dns
-    };
-    if !forms_of(&source.kind).contains(&form) {
-        return Err(format!(
+/// What the one `subject` an exact identity names maps to by `source`, of a kind among `kinds`,
+/// as a credential of it carrying that subject alone would (`req1-iam-community.md` Identities and
+/// permissions, Subject): a subject of a form its kind proves, a SPIFFE ID of a `spiffe` source's
+/// trust domain, mapped by exactly one rule; without rules, a SAN URI that is the Permguard ID
+/// itself.
+pub fn subject_mapped(
+    source: &IdentitySource,
+    kinds: &[Arc<dyn IdentitySourceKind>],
+    subject: &str,
+) -> Result<Identifier, String> {
+    let kind = kinds
+        .iter()
+        .find(|kind| kind.kind() == source.kind)
+        .ok_or_else(|| format!("`{}` is not a kind of source served", source.kind))?;
+    let form = form_of(kind.rule_forms(), subject).ok_or_else(|| {
+        format!(
             "a source of the kind `{}` proves no subject of this form",
             source.kind
-        ));
-    }
+        )
+    })?;
     if source.kind == SPIFFE {
         let trust_domain = settings::read::<SpiffeSettings>(&source.settings)?.trust_domain;
         let id = permguard_host::spiffe::SpiffeId::parse(subject)
@@ -271,11 +250,28 @@ pub fn subject_mapped(source: &IdentitySource, subject: &str) -> Result<Identifi
     mapped_subjects(source, &[(form, subject)]).map(|(_, identifier)| identifier)
 }
 
-/// What `rules` of `source` map of `subjects`; without rules, the one SAN URI among them.
+/// The form `subject` takes among `forms`, the forms a kind proves: a claim's value when that is
+/// its one form, which any text may be; else a SPIFFE ID by its scheme, a SAN URI by its `:`,
+/// which no DNS name holds, and a DNS name otherwise.
+fn form_of(forms: &[RuleForm], subject: &str) -> Option<RuleForm> {
+    let form = if forms == [RuleForm::Subject] {
+        RuleForm::Subject
+    } else if subject.starts_with(permguard_host::spiffe::SCHEME) {
+        RuleForm::Spiffe
+    } else if subject.contains(':') {
+        RuleForm::Uri
+    } else {
+        RuleForm::Dns
+    };
+    forms.contains(&form).then_some(form)
+}
+
+/// What `rules` of `source` map of `subjects`, and the subject mapped; without rules, the one SAN
+/// URI among them.
 fn mapped_subjects(
     source: &IdentitySource,
     subjects: &[(RuleForm, &str)],
-) -> Result<(String, Identifier), String> {
+) -> Result<(Subject, Identifier), String> {
     let rules = rules(source)?;
     if rules.is_empty() {
         let uris: Vec<&str> = subjects
@@ -292,10 +288,19 @@ fn mapped_subjects(
         };
         let identifier = Identifier::parse(uri)
             .map_err(|error| format!("its SAN URI is not a Permguard ID: {error}"))?;
-        return Ok(((*uri).to_owned(), identifier));
+        let subject = Subject {
+            form: RuleForm::Uri,
+            value: (*uri).to_owned(),
+        };
+        return Ok((subject, identifier));
     }
     let (at, identifier) = permguard_host::rules::map(&rules, subjects)?;
-    Ok((subjects[at].1.to_owned(), identifier))
+    let (form, value) = subjects[at];
+    let subject = Subject {
+        form,
+        value: value.to_owned(),
+    };
+    Ok((subject, identifier))
 }
 
 #[cfg(test)]
@@ -303,8 +308,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::identity_sources::Settings;
     use crate::identity_sources::kinds::{SpiffeKind, X509Kind};
-    use crate::identity_sources::{Settings, Subject};
     use permguard_host::x509::testing::Ca;
 
     const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
@@ -413,7 +418,7 @@ mod tests {
     /// one SAN URI as the Permguard ID.
     #[test]
     fn exactly_one_subject_is_mapped() {
-        let verified = |subjects: &[(SubjectForm, &str)]| Verified {
+        let verified = |subjects: &[(RuleForm, &str)]| Verified {
             method: crate::identity_sources::kinds::TLS_CLIENT_AUTH,
             subjects: subjects
                 .iter()
@@ -433,12 +438,18 @@ mod tests {
         let (subject, identifier) = mapped(
             &pki,
             &verified(&[
-                (SubjectForm::Uri, "https://elsewhere.example/x"),
-                (SubjectForm::Dns, "billing-dp-01.dp.eu-west-1.acme.internal"),
+                (RuleForm::Uri, "https://elsewhere.example/x"),
+                (RuleForm::Dns, "billing-dp-01.dp.eu-west-1.acme.internal"),
             ]),
         )
         .expect("one name mapped");
-        assert_eq!(subject, "billing-dp-01.dp.eu-west-1.acme.internal");
+        assert_eq!(
+            subject,
+            Subject {
+                form: RuleForm::Dns,
+                value: "billing-dp-01.dp.eu-west-1.acme.internal".to_owned(),
+            }
+        );
         assert_eq!(
             identifier.to_string(),
             "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
@@ -447,8 +458,8 @@ mod tests {
             mapped(
                 &pki,
                 &verified(&[
-                    (SubjectForm::Dns, "a.dp.eu-west-1.acme.internal"),
-                    (SubjectForm::Dns, "b.dp.eu-west-1.acme.internal"),
+                    (RuleForm::Dns, "a.dp.eu-west-1.acme.internal"),
+                    (RuleForm::Dns, "b.dp.eu-west-1.acme.internal"),
                 ])
             )
             .is_err(),
@@ -461,18 +472,21 @@ mod tests {
             serde_json::json!({ "anchor": { "pem": Ca::new("acme CA", None).pem() } }),
         );
         let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+        let (subject, identifier) = mapped(
+            &plain,
+            &verified(&[(RuleForm::Uri, dp), (RuleForm::Dns, "dp.acme.com")]),
+        )
+        .expect("its one SAN URI");
         assert_eq!(
-            mapped(
-                &plain,
-                &verified(&[(SubjectForm::Uri, dp), (SubjectForm::Dns, "dp.acme.com")])
-            )
-            .expect("its one SAN URI")
-            .1
-            .to_string(),
-            dp
+            subject,
+            Subject {
+                form: RuleForm::Uri,
+                value: dp.to_owned(),
+            }
         );
+        assert_eq!(identifier.to_string(), dp);
         assert!(
-            mapped(&plain, &verified(&[(SubjectForm::Dns, "dp.acme.com")])).is_err(),
+            mapped(&plain, &verified(&[(RuleForm::Dns, "dp.acme.com")])).is_err(),
             "no SAN URI and no rule"
         );
     }

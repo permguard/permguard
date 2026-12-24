@@ -9,7 +9,7 @@
 //! | Here               | What it is                                                              |
 //! | ------------------ | ----------------------------------------------------------------------- |
 //! | [`Memory`]         | the identities and the sources, in memory, at one revision each         |
-//! | [`Catalogue`]      | Permguard's permission catalogue, as the contract's document holds it   |
+//! | [`Catalog`]        | Permguard's permission catalogue, and one permission of its own         |
 //! | [`Example`]        | a kind of source of this crate: `example`, its settings an `issuer`, its |
 //! |                    | certificates the issuer's CA signs                                      |
 //!
@@ -23,16 +23,17 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use permguard_authority_contract::permissions::{Permission, catalogue};
-use permguard_authority_plane::identities::{Identity, IdentityRef, IdentityState};
+use permguard_authority_contract::permissions::{Class, Permission, catalog};
+use permguard_authority_contract::published::RuleForm;
+use permguard_authority_plane::identities::{Assignment, Identity, IdentityRef, IdentityState};
 use permguard_authority_plane::identity_sources::{
-    IdentitySource, IdentitySourceKind, Settings, SourceRef, SourceState, Subject, SubjectForm,
+    ClientId, IdentitySource, IdentitySourceKind, Settings, SourceRef, SourceState, Subject,
     Verified,
 };
 use permguard_authority_plane::key::Key;
 use permguard_authority_plane::ports::{
     BackendError, Backends, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
-    PermissionCatalog, SourcesChange,
+    IdentitySourcesChange, PermissionCatalog,
 };
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{Identifier, Tenant};
@@ -230,7 +231,7 @@ impl IdentitySourceRegistry for Memory {
     fn change(
         &self,
         applying: Option<&Applying<'_>>,
-        change: SourcesChange,
+        change: IdentitySourcesChange,
         _by: &str,
         _now: u64,
     ) -> Result<u64, BackendError> {
@@ -259,24 +260,37 @@ impl IdentitySourceRegistry for Memory {
     }
 }
 
-/// Permguard's permission catalogue, read-only, as the contract's document holds it.
-struct Catalogue;
+/// The permission this crate's catalogue adds to Permguard's: what an assignment naming it gives
+/// is read from the catalogue the composition serves.
+const LEDGER_BROWSER: &str = "ledger-browser";
+/// The Control Plane lucia's assignment of [`LEDGER_BROWSER`] is toward.
+const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/billing";
 
-impl PermissionCatalog for Catalogue {
+/// Permguard's permission catalogue, read-only, as the contract's document holds it, and
+/// [`LEDGER_BROWSER`], a set of registered operations of its own.
+struct Catalog;
+
+impl PermissionCatalog for Catalog {
     fn version(&self) -> Result<String, BackendError> {
-        Ok(catalogue().version.clone())
+        Ok(catalog().version.clone())
     }
 
     fn permissions(&self) -> Result<Vec<Permission>, BackendError> {
-        Ok(catalogue().permissions.clone())
+        let mut permissions = catalog().permissions.clone();
+        permissions.push(Permission {
+            name: LEDGER_BROWSER.to_owned(),
+            class: Class::Zone,
+            operations: vec!["catalog.read".to_owned()],
+            description: "Browses the ledgers of a tenant's zones.".to_owned(),
+        });
+        Ok(permissions)
     }
 
     fn permission(&self, name: &str) -> Result<Option<Permission>, BackendError> {
-        Ok(catalogue()
-            .permissions
-            .iter()
-            .find(|permission| permission.name == name)
-            .cloned())
+        Ok(self
+            .permissions()?
+            .into_iter()
+            .find(|permission| permission.name == name))
     }
 }
 
@@ -323,6 +337,17 @@ impl IdentitySourceKind for Example {
         &["tls_client_auth"]
     }
 
+    /// The URI its provider names a client by, `example://idp/<name>`.
+    fn rule_forms(&self) -> &'static [RuleForm] {
+        &[RuleForm::Uri]
+    }
+
+    /// `example:<name>`, the provider's own name of the client, which `verify` holds the
+    /// certificate to.
+    fn client_id(&self) -> ClientId {
+        ClientId::Verified
+    }
+
     fn check(&self, settings: &Settings) -> Result<(), String> {
         match settings.get("issuer") {
             Some(serde_json::Value::String(issuer)) if issuer.starts_with("https://") => Ok(()),
@@ -366,7 +391,7 @@ impl IdentitySourceKind for Example {
         Ok(Verified {
             method: "tls_client_auth",
             subjects: vec![Subject {
-                form: SubjectForm::Uri,
+                form: RuleForm::Uri,
                 value: subject,
             }],
             certificate: Some(CertificateProof {
@@ -459,7 +484,7 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
         ["lucia", "mario"]
             .into_iter()
             .map(|name| {
-                let identity = person(
+                let mut identity = person(
                     name,
                     if name == "lucia" {
                         "example-idp"
@@ -467,6 +492,12 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
                         "other-idp"
                     },
                 );
+                identity.assignments = vec![Assignment {
+                    id: "0198f2aa-0000-7000-8000-0000000000a1".to_owned(),
+                    resource: Key::parse(CONTROL_PLANE).expect("a key"),
+                    permission: LEDGER_BROWSER.to_owned(),
+                    selector: "plane/control/tenant/application/profile/native/*".to_owned(),
+                }];
                 ((identity.tenant, identity.name.clone()), identity)
             })
             .collect(),
@@ -475,7 +506,7 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
     Backends {
         identities: memory.clone(),
         identity_sources: memory,
-        permissions: Arc::new(Catalogue),
+        permissions: Arc::new(Catalog),
         kinds,
     }
 }
@@ -603,15 +634,17 @@ fn issued(issuer: &permguard_host::x509::testing::Ca, dir: &std::path::Path, nam
 }
 
 /// What `/token` on `port` answers the client `example:<name>` presenting the certificate `shown`
-/// wrote in `dir`: its status and body.
+/// wrote in `dir`, toward `resource` when it names one: its status and body.
 async fn token(
     dir: &std::path::Path,
     port: u16,
     name: &str,
     shown: &str,
+    resource: Option<&str>,
 ) -> (u16, serde_json::Value) {
     let ca = dir.join("tls").join("ca.pem");
     let client = format!("client_id=example:{name}");
+    let toward = resource.map(|resource| format!("resource={resource}"));
     let (certificate, key) = (
         dir.join(format!("{shown}.pem")),
         dir.join(format!("{shown}.key")),
@@ -638,6 +671,7 @@ async fn token(
                 "-d",
             ])
             .arg(client)
+            .args(toward.iter().flat_map(|toward| ["-d", toward.as_str()]))
             .arg(format!("https://localhost:{port}/authority/v1/token"))
             .output()
             .expect("curl runs")
@@ -668,7 +702,8 @@ fn claims(jwt: &str) -> serde_json::Value {
 /// the three ports and a kind of source of this crate, serves; its discovery document declares
 /// Community's kinds and this crate's, with the schema of its settings; `/token` issues a token to
 /// lucia, an identity of this crate's directory proved by a source of this crate's kind, bound to
-/// the certificate she showed, and refuses mario, whose identity does not admit that source
+/// the certificate she showed, carrying what the permission this crate's catalogue adds gives
+/// her, and refuses mario, whose identity does not admit that source
 /// (SEC-053), and lucia's name on mario's certificate, both `invalid_client`.
 #[tokio::test(flavor = "multi_thread")]
 async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
@@ -683,7 +718,7 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
         issued(&issuer, &dir, name);
     }
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let (ended, (document, lucia, mario, wrong)) = tokio::join!(
+    let (ended, (document, lucia, browsing, mario, wrong)) = tokio::join!(
         serve(
             &path,
             backends(
@@ -694,11 +729,12 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
         ),
         async {
             let document = discovery(&dir, port).await;
-            let lucia = token(&dir, port, "lucia", "lucia").await;
-            let mario = token(&dir, port, "mario", "mario").await;
-            let wrong = token(&dir, port, "lucia", "mario").await;
+            let lucia = token(&dir, port, "lucia", "lucia", None).await;
+            let browsing = token(&dir, port, "lucia", "lucia", Some(CONTROL_PLANE)).await;
+            let mario = token(&dir, port, "mario", "mario", None).await;
+            let wrong = token(&dir, port, "lucia", "mario", None).await;
             let _ = stop.send(());
-            (document, lucia, mario, wrong)
+            (document, lucia, browsing, mario, wrong)
         }
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -728,6 +764,19 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
     assert_eq!(
         issued["permguard_tenant"],
         serde_json::json!({"id": "application", "type": "application"})
+    );
+    let (status, answer) = browsing;
+    assert_eq!(status, 200, "{answer}");
+    let browsing = claims(answer["access_token"].as_str().expect("a token"));
+    assert_eq!(browsing["aud"], CONTROL_PLANE);
+    assert_eq!(
+        browsing["authorization_details"],
+        serde_json::json!([{
+            "type": "https://permguard.com/authorization-details/scope",
+            "selector": "plane/control/tenant/application/profile/native/*",
+            "actions": ["catalog.read"],
+        }]),
+        "the permission this crate's catalogue adds resolves into its operations"
     );
     for (status, answer) in [mario, wrong] {
         assert_eq!(status, 401, "{answer}");
@@ -877,7 +926,7 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
         .identity_sources
         .change(
             None,
-            SourcesChange {
+            IdentitySourcesChange {
                 written: vec![corp_idp],
                 removed: Vec::new(),
             },

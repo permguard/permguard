@@ -13,6 +13,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::token::JWT_BEARER;
 use zeroize::Zeroizing;
 
@@ -20,6 +21,7 @@ use super::revocations::Prover;
 use super::*;
 use crate::authority::Kept;
 use crate::fetcher::Read;
+use crate::identity_sources::Subject;
 use crate::identity_sources::oidc::counted_keys;
 use crate::identity_sources::oidc::tests::{ISSUER, IssuerKey, claims, held, jwks, source};
 
@@ -62,7 +64,7 @@ const OPERATORS: &str =
 fn billing() -> Identity {
     Identity {
         subject: Some("pipeline/billing".to_owned()),
-        ..entry_admitting(
+        ..identity_admitting(
             BILLING,
             CORP_IDP,
             &[(
@@ -90,7 +92,7 @@ fn corp_idp(keys: &[&IssuerKey], age: u64) -> IdentitySource {
 fn lucia() -> Identity {
     Identity {
         subject: Some("user/lucia".to_owned()),
-        ..entry_admitting(
+        ..identity_admitting(
             LUCIA,
             CORP_IDP,
             &[(
@@ -198,7 +200,14 @@ fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key() {
         .find(|held| held.subject == LUCIA)
         .expect("recorded");
     assert_eq!(stored.anchor, Some(key.thumbprint()));
-    assert_eq!(stored.spiffe_id.as_deref(), Some("user/lucia"));
+    assert_eq!(
+        stored.source_subject,
+        Some(Subject {
+            form: RuleForm::Subject,
+            value: "user/lucia".to_owned(),
+        }),
+        "the claim's value is kept as the subject its source vouched for, with its form"
+    );
     assert_eq!(stored.key, Some(prover.jkt()));
 
     // SEC-064: the JWT is spent at `/token`.
@@ -258,7 +267,7 @@ fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
         held(&[&key], now() - 60),
     );
     bench.trust(&theirs);
-    let mut capturing = entry_admitting(
+    let mut capturing = identity_admitting(
         &format!("permguard://acme.com/global/eu-west-1/authority-plane/tenants/{other}/identity/"),
         "unused",
         &[(DP, &["evaluator@plane/data/*"])],
@@ -548,7 +557,7 @@ fn sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens()
     theirs["iss"] = serde_json::json!(other_issuer);
     let mario = Identity {
         subject: Some("user/mario".to_owned()),
-        ..entry_admitting(
+        ..identity_admitting(
             "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario",
             "partner-idp",
             &[(
@@ -624,7 +633,7 @@ fn sec_062_in_production_a_jwt_holds_no_privileged_operation() {
                 },
             ],
             subject: None,
-            ..entry(
+            ..identity(
                 ADMINISTRATORS,
                 &[(AP, &["authority-admin@plane/authority"])],
             )
@@ -657,7 +666,7 @@ fn sec_062_in_production_a_jwt_holds_no_privileged_operation() {
             "{profile:?}"
         );
         let by_certificate = bench
-            .issue(&Bench::attested(&bench.ca, MARIO, None))
+            .issue(&Bench::certified(&bench.ca, MARIO, None))
             .expect("a certificate's token");
         assert!(
             by_certificate.to_string().contains("identities.write"),
@@ -865,7 +874,7 @@ fn sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresq
             // Mario, whom the other source proves: seeding Lucia again would keep her sources.
             bench.seed(Identity {
                 subject: Some("user/mario".to_owned()),
-                ..entry_admitting(
+                ..identity_admitting(
                     "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario",
                     "partner-idp",
                     &[(
@@ -1129,7 +1138,7 @@ fn get_shows_the_jwks_in_force_fresh_or_stale() {
 /// reads nothing; a source of another kind answers none.
 #[test]
 fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
-    use crate::authority::{FirstJwks, JwksView, SourceAnswer};
+    use crate::authority::{FirstJwks, IdentitySourceAnswer, JwksView};
     use crate::fetcher::read_once;
     use crate::fetcher::tests::Answers;
     use crate::identity_sources::OIDC;
@@ -1161,7 +1170,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
     };
     // What the route does after the commit: the step the source asks, its one fetch through
     // `answers`, and what is kept.
-    let after = |answer: &SourceAnswer, answers: &Answers| -> (bool, Option<JwksView>) {
+    let after = |answer: &IdentitySourceAnswer, answers: &Answers| -> (bool, Option<JwksView>) {
         match bench.authority.first_jwks("administration", answer) {
             FirstJwks::Answered(jwks) => (false, jwks),
             FirstJwks::Read(due) => {
@@ -1269,7 +1278,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
             "administration",
             "other-idp",
             false,
-            crate::authority::SourceAction::default(),
+            crate::authority::IdentitySourceAction::default(),
         )
         .expect("disabled");
     let updated = bench

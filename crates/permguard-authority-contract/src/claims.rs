@@ -229,11 +229,11 @@ mod tests {
             "type": SCOPE_TYPE,
             "selector": "plane/data/*",
             "actions": ["decision.evaluate"],
-            "role": "evaluator",
+            "permission": "evaluator",
         });
         let error = serde_json::from_value::<AuthorizationDetail>(refused).expect_err("refused");
         assert!(
-            error.to_string().contains("unknown field `role`"),
+            error.to_string().contains("unknown field `permission`"),
             "{error}"
         );
     }

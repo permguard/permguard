@@ -24,11 +24,12 @@
 //! The pass reads the identities, then writes the tokens: it is right while nothing else changes
 //! either, which is so at a start, before the plane serves.
 
+use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::{AuthorizationDetail, reads_only_its_own_identity};
 use permguard_core::identifier::Identifier;
 
 use crate::identities::{self, Identity, IdentityState};
-use crate::ports::{IdentityDirectory, IdentitySourceRegistry};
+use crate::ports::{IdentityDirectory, IdentitySourceRegistry, PermissionCatalog};
 use crate::revocations::{Revoked, Standing};
 use crate::state::Table;
 use crate::tokens::{IssuedToken, TokenStore, status};
@@ -51,9 +52,9 @@ impl Completed {
 }
 
 /// Whether `token` stands on `identities`: the identity of the longest match for its `sub` is
-/// `active`, admits the source that proved it, and gives toward its `aud` every element it
-/// carries, but the one that reads the caller's own identity.
-fn stands(identities: &[Identity], token: &IssuedToken) -> bool {
+/// `active`, admits the source that proved it, and gives toward its `aud`, by the catalogue's
+/// `permissions`, every element it carries, but the one that reads the caller's own identity.
+fn stands(identities: &[Identity], permissions: &[Permission], token: &IssuedToken) -> bool {
     let Ok(subject) = Identifier::parse(&token.subject) else {
         return false;
     };
@@ -79,7 +80,7 @@ fn stands(identities: &[Identity], token: &IssuedToken) -> bool {
     let Some((_, assignments)) = identity.destination(&audience) else {
         return false;
     };
-    let given = identities::effective(assignments, audience.kind(), |_, _| true);
+    let given = identities::effective(assignments, permissions, audience.kind(), |_, _| true);
     let covered = |detail: &AuthorizationDetail| {
         detail.actions.iter().all(|operation| {
             given.iter().any(|held| {
@@ -94,14 +95,18 @@ fn stands(identities: &[Identity], token: &IssuedToken) -> bool {
 /// nothing, and the caller does not serve.
 pub fn complete_tokens(
     identities: &dyn IdentityDirectory,
+    catalog: &dyn PermissionCatalog,
     tokens: &dyn TokenStore,
     now: u64,
 ) -> Result<Completed, String> {
     let held = identities.all().map_err(|error| error.to_string())?;
+    let permissions = catalog.permissions().map_err(|error| error.to_string())?;
     let invalidated = tokens
         .set_status(
             None,
-            &|token: &IssuedToken| token.status != status::INVALID && !stands(&held, token),
+            &|token: &IssuedToken| {
+                token.status != status::INVALID && !stands(&held, &permissions, token)
+            },
             status::INVALID,
             BY,
             now,
@@ -149,6 +154,7 @@ mod tests {
     use crate::identities::local::LocalDirectory;
     use crate::identity_sources::SourceRef;
     use crate::key::Key;
+    use crate::permissions::LocalCatalog;
     use crate::ports::IdentitiesChange;
     use crate::tokens::TokenDraft;
     use crate::tokens::files::FileTokens;
@@ -173,7 +179,7 @@ mod tests {
         let dir = Dir::open(&root).expect("a directory");
         let (table, _) = crate::state::files::FileTable::of_tenants(
             &dir,
-            crate::identities::DIRECTORY,
+            crate::identities::STORE,
             Options::default(),
         )
         .expect("opens");
@@ -256,7 +262,8 @@ mod tests {
         let (directory, tokens) = stores("clean");
         write(&directory, billing());
         let (first, second) = (issue(&tokens, FIRST), issue(&tokens, SECOND));
-        let completed = complete_tokens(&directory, &*tokens, NOW + 2).expect("completed");
+        let completed =
+            complete_tokens(&directory, &LocalCatalog, &*tokens, NOW + 2).expect("completed");
         assert!(completed.is_empty());
         assert_eq!(status_of(&tokens, &first), status::VALID);
         assert_eq!(status_of(&tokens, &second), status::VALID);
@@ -274,13 +281,13 @@ mod tests {
         changed.sources.retain(|held| held.name != FIRST);
         write(&directory, changed.clone());
         assert_eq!(
-            complete_tokens(&directory, &*tokens, NOW + 2).expect("completed"),
+            complete_tokens(&directory, &LocalCatalog, &*tokens, NOW + 2).expect("completed"),
             Completed { invalidated: 1 }
         );
         assert_eq!(status_of(&tokens, &first), status::INVALID);
         assert_eq!(status_of(&tokens, &second), status::VALID);
         assert!(
-            complete_tokens(&directory, &*tokens, NOW + 3)
+            complete_tokens(&directory, &LocalCatalog, &*tokens, NOW + 3)
                 .expect("completed")
                 .is_empty(),
             "running it twice is running it once"
@@ -301,7 +308,7 @@ mod tests {
             let mut after = changed.clone();
             change(&mut after);
             write(&directory, after);
-            complete_tokens(&directory, &*tokens, NOW + 4).expect("completed");
+            complete_tokens(&directory, &LocalCatalog, &*tokens, NOW + 4).expect("completed");
             assert_eq!(status_of(&tokens, &token), status::INVALID);
         }
         write(&directory, changed.clone());
@@ -317,7 +324,7 @@ mod tests {
                 NOW + 5,
             )
             .expect("removed");
-        complete_tokens(&directory, &*tokens, NOW + 6).expect("completed");
+        complete_tokens(&directory, &LocalCatalog, &*tokens, NOW + 6).expect("completed");
         assert_eq!(status_of(&tokens, &token), status::INVALID);
     }
 }

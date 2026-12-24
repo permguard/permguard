@@ -57,10 +57,12 @@ CREATE TABLE permguard_authority_tokens (
     certificate text,
     key text,
     serial text,
+    source_subject_form text CHECK (source_subject_form IN ('spiffe', 'uri', 'dns', 'subject')),
+    source_subject text,
     issued_at bigint NOT NULL,
     expires_at bigint NOT NULL,
     status smallint NOT NULL CHECK (status IN (0, 1, 2)),
-    spiffe_id text,
+    CHECK ((source_subject_form IS NULL) = (source_subject IS NULL)),
     PRIMARY KEY (plane_id, tenant, jti),
     UNIQUE (plane_id, jti),
     FOREIGN KEY (plane_id, list_id)

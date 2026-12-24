@@ -467,10 +467,16 @@ impl Authority {
                     && self
                         .profile
                         .at_least(permguard_core::assurance::AssuranceProfile::Production);
-                let granted =
-                    identities::effective(assignments, resource.kind(), |_, operation| {
-                        !(unproved_key && privileged(operation))
-                    });
+                let permissions = self
+                    .permissions
+                    .permissions()
+                    .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+                let granted = identities::effective(
+                    assignments,
+                    &permissions,
+                    resource.kind(),
+                    |_, operation| !(unproved_key && privileged(operation)),
+                );
                 asked(
                     granted,
                     request.scope.as_deref(),
@@ -582,7 +588,7 @@ impl Authority {
                         .map(str::to_owned)
                         .or_else(|| certificate.and_then(|certificate| certificate.key.clone())),
                     serial: certificate.map(|certificate| certificate.serial.clone()),
-                    spiffe_id: proved.subject.clone(),
+                    source_subject: Some(proved.subject.clone()),
                     expires_at,
                     spent: proved.asserted.as_ref().map(|asserted| Spent {
                         issuer: asserted.issuer.clone(),
@@ -601,10 +607,8 @@ impl Authority {
                 other => TokenRefusal::Unavailable(other.to_string()),
             })?;
         // The subject the source's rules mapped, when it is not `sub`.
-        let subject = proved
-            .subject
-            .clone()
-            .filter(|subject| *subject != token.subject);
+        let subject =
+            Some(proved.subject.value.clone()).filter(|subject| *subject != token.subject);
         Ok((
             token,
             tenant,
@@ -735,7 +739,7 @@ impl Authority {
         }
         if !identity.is_prefix()
             && let Some(subject) = &identity.subject
-            && proved.subject.as_ref() != Some(subject)
+            && proved.subject.value != *subject
         {
             return Err(refused("the exact identity names another subject"));
         }
@@ -857,7 +861,7 @@ mod tests {
             serde_json::json!([{ "type": "payment_initiation", "selector": ZONE, "actions": ["catalog.read"] }]),
             serde_json::json!([{ "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "plane/data/*", "actions": ["catalog.read"] }]),
             serde_json::json!([{ "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["policy.push"] }]),
-            serde_json::json!([{ "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["catalog.read"], "role": "x" }]),
+            serde_json::json!([{ "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["catalog.read"], "permission": "ledger-reader" }]),
             serde_json::json!({}),
             serde_json::json!([]),
         ] {

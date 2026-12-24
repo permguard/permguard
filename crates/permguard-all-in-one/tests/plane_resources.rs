@@ -549,7 +549,7 @@ fn seed_identity(
     use permguard_authority_plane::key::Key;
     use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
 
-    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::DIRECTORY, options)
+    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::STORE, options)
         .expect("the identities open");
     let directory = identities::local::LocalDirectory::new(table);
     let key = Key::parse(identifier).expect("a key");

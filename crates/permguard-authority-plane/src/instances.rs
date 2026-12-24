@@ -74,7 +74,7 @@ fn trust(authority: &Authority, ca: &permguard_host::x509::testing::Ca) {
         .identity_sources()
         .change(
             None,
-            crate::ports::SourcesChange {
+            crate::ports::IdentitySourcesChange {
                 written: vec![crate::bench::x509_source(
                     permguard_core::identifier::Tenant::Administration,
                     "acme-ca",
@@ -89,7 +89,7 @@ fn trust(authority: &Authority, ca: &permguard_host::x509::testing::Ca) {
 }
 
 /// A token request with a certificate `ca` signed for `uri`, toward `resource`.
-fn attested(
+fn certified(
     ca: &permguard_host::x509::testing::Ca,
     uri: &str,
     resource: &str,
@@ -247,7 +247,7 @@ fn parts(
             )
             .expect("a table of the tenants' data"),
         ))),
-        permissions: Arc::new(crate::permissions::Catalogue),
+        permissions: Arc::new(crate::permissions::LocalCatalog),
         moves: Arc::new(PostgresTable::new(
             database.clone(),
             space,
@@ -559,7 +559,7 @@ fn two_replicas_serve_one_identity_sources_document_on_postgresql() {
     crate::ports::IdentitySourceRegistry::change(
         &sources,
         None,
-        crate::ports::SourcesChange {
+        crate::ports::IdentitySourcesChange {
             removed: Vec::new(),
             written: vec![crate::identity_sources::IdentitySource {
                 tenant: permguard_core::identifier::Tenant::Administration,
@@ -618,7 +618,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
     one.identity_sources()
         .change(
             None,
-            crate::ports::SourcesChange {
+            crate::ports::IdentitySourcesChange {
                 written: vec![crate::bench::x509_source(
                     Tenant::Administration,
                     "acme-ca",
@@ -630,7 +630,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
             1,
         )
         .expect("the source the Data Plane's identity admits");
-    seed(&one, crate::bench::entry(dp, &[]));
+    seed(&one, crate::bench::identity(dp, &[]));
     let name = crate::bench::name_of(&crate::key::Key::parse(dp).expect("a key"));
     let toward = |resource: &str| AttachPermission {
         idempotency: permguard_core::idempotency::Idempotency::none(),
@@ -733,7 +733,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
     one.identity_sources()
         .change(
             None,
-            crate::ports::SourcesChange {
+            crate::ports::IdentitySourcesChange {
                 removed: Vec::new(),
                 written: vec![crate::identity_sources::IdentitySource {
                     tenant: permguard_core::identifier::Tenant::Administration,
@@ -753,7 +753,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
         .expect("trusted");
     seed(
         &one,
-        crate::bench::entry(
+        crate::bench::identity(
             "permguard://acme.com/global/eu-west-1/host/",
             &[(
                 "permguard://acme.com/global/eu-west-1/control-plane/billing",
@@ -838,7 +838,7 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
     for workload in [BILLING, payroll.as_str()] {
         seed(
             &one,
-            crate::bench::entry(
+            crate::bench::identity(
                 workload,
                 &[(
                     "permguard://acme.com/global/eu-west-1/data-plane/",
@@ -850,13 +850,13 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
         );
     }
     let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
-    let asked = attested(&ca, BILLING, dp);
+    let asked = certified(&ca, BILLING, dp);
     let ended = [
         other.issue_token(&asked, "192.0.2.1").expect("issued"),
         one.issue_token(&asked, "192.0.2.1").expect("issued"),
     ];
     let untouched = other
-        .issue_token(&attested(&ca, &payroll, dp), "192.0.2.1")
+        .issue_token(&certified(&ca, &payroll, dp), "192.0.2.1")
         .expect("issued");
 
     let admin = crate::bench::bearer(
@@ -945,7 +945,7 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
             "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/workload/billing"
         );
         IdentitiesChange {
-            written: vec![crate::bench::entry(&identifier.to_string(), &[])],
+            written: vec![crate::bench::identity(&identifier.to_string(), &[])],
             removed: Vec::new(),
         }
     };
@@ -1198,7 +1198,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
         .identity_sources()
         .change(
             None,
-            crate::ports::SourcesChange {
+            crate::ports::IdentitySourcesChange {
                 removed: Vec::new(),
                 written: vec![crate::identity_sources::IdentitySource {
                     tenant: permguard_core::identifier::Tenant::Administration,
@@ -1218,7 +1218,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
         .expect("trusted");
     seed(
         &authority,
-        crate::bench::entry(
+        crate::bench::identity(
             "permguard://acme.com/global/eu-west-1/data-plane/",
             &[(CP, &["data-plane-member@plane/control/*"])],
         ),
@@ -1271,7 +1271,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
     let operator =
         permguard_core::authz::Actor::Authenticated(permguard_core::authz::ActorContext::new(
             permguard_core::authz::Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
-            permguard_core::authz::Credential::Certificate,
+            permguard_core::authz::Authentication::Certificate,
             None,
         ));
     let revoke = |jti: &str| {
@@ -1344,7 +1344,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
     seed_admin(&replicas[0]);
     seed(
         &replicas[0],
-        crate::bench::entry(
+        crate::bench::identity(
             BILLING,
             &[(
                 "permguard://acme.com/global/eu-west-1/data-plane/",
@@ -1352,7 +1352,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
             )],
         ),
     );
-    let request = attested(
+    let request = certified(
         &ca,
         BILLING,
         "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",

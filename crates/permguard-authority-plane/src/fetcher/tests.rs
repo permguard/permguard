@@ -263,6 +263,85 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_source_only() {
     assert_eq!(next_read(&fetches[1], None), 0, "the other still to read");
 }
 
+/// An update keeps what the fetcher read only from the same addresses: an `x509` source its CRLs
+/// while their `url`s stand, a `spiffe` source its bundle while its endpoint and how it is trusted
+/// stand, `https_web` being the profile left out; a changed address holds nothing until the fetcher
+/// reads it again, and a source with nothing before it keeps nothing.
+#[test]
+fn an_update_keeps_the_material_read_from_the_same_addresses_only() {
+    let ca = Ca::new("acme CA", None);
+    let x509 = |url: &str, material: Held| {
+        source(
+            "acme-ca",
+            X509,
+            serde_json::json!({ "anchor": { "pem": ca.pem() }, "crl": [{ "url": url }] }),
+            material,
+        )
+    };
+    let crl = "https://pki.acme.com/acme.crl";
+    let mut read = Held::default();
+    read.crls
+        .insert(crl.to_owned(), ca.crl_pem_between(&[], 2020, 2040));
+    let held = x509(crl, read);
+    assert!(held.material.is_some(), "the CRL is held");
+    assert_eq!(
+        carried(x509(crl, Held::default()), Some(&held)).material,
+        held.material,
+        "the same url"
+    );
+    assert_eq!(
+        carried(
+            x509("https://pki.acme.com/other.crl", Held::default()),
+            Some(&held)
+        )
+        .material,
+        None,
+        "another url"
+    );
+    assert_eq!(carried(x509(crl, Held::default()), None).material, None);
+
+    let spiffe = |bundle: serde_json::Value, material: Held| {
+        source(
+            "spire",
+            SPIFFE,
+            serde_json::json!({ "trust_domain": "acme.com", "bundle": bundle, "map": [] }),
+            material,
+        )
+    };
+    let bundle = Held {
+        bundle_at: Some(1_000),
+        roots: vec![ca.pem()],
+        sequence: Some(3),
+        ..Held::default()
+    };
+    let url = "https://spire.acme.com/bundle";
+    let held = spiffe(serde_json::json!({ "url": url }), bundle);
+    assert_eq!(
+        carried(
+            spiffe(
+                serde_json::json!({ "url": url, "profile": "https_web", "max_age": 600 }),
+                Held::default()
+            ),
+            Some(&held)
+        )
+        .material,
+        held.material,
+        "the same endpoint, trusted the same way, however long the bundle serves"
+    );
+    assert_eq!(
+        carried(
+            spiffe(
+                serde_json::json!({ "url": "https://spire.acme.com/other" }),
+                Held::default()
+            ),
+            Some(&held)
+        )
+        .material,
+        None,
+        "another endpoint"
+    );
+}
+
 /// SEC-034, the Refresh's concurrency: four fetches at a time a tenant and 32 at a time an
 /// Authority Plane; a fetch that ends gives its room back.
 #[test]

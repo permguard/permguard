@@ -10,7 +10,7 @@
 
 use permguard_authority_contract::discovery::Discovery;
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
-use permguard_authority_contract::permissions::{PermissionCatalogue, catalogue};
+use permguard_authority_contract::permissions::{Catalog, catalog};
 use permguard_conformance::schema::Document;
 use serde_json::{Value, json};
 
@@ -24,18 +24,18 @@ fn the_permission_catalogue_matches_its_schema() {
     let path = permguard_conformance::contracts::root().join("permissions.json");
     let text = std::fs::read_to_string(&path).expect("contracts/permissions.json");
     let file: Value = serde_json::from_str(&text).expect("JSON");
-    doc.check_json("PermissionCatalogue", &file);
-    doc.check("PermissionCatalogue", catalogue());
-    assert_eq!(serde_json::to_value(catalogue()).expect("written"), file);
+    doc.check_json("PermissionCatalog", &file);
+    doc.check("PermissionCatalog", catalog());
+    assert_eq!(serde_json::to_value(catalog()).expect("written"), file);
 
     let mut widened = file.clone();
     widened["permissions"][0]["plane"] = json!("control");
-    assert!(!doc.accepts_json("PermissionCatalogue", &widened));
-    assert!(PermissionCatalogue::read(&widened.to_string()).is_err());
+    assert!(!doc.accepts_json("PermissionCatalog", &widened));
+    assert!(Catalog::read(&widened.to_string()).is_err());
     let mut classless = file;
     classless["permissions"][0]["class"] = json!("tenant");
-    assert!(!doc.accepts_json("PermissionCatalogue", &classless));
-    assert!(PermissionCatalogue::read(&classless.to_string()).is_err());
+    assert!(!doc.accepts_json("PermissionCatalog", &classless));
+    assert!(Catalog::read(&classless.to_string()).is_err());
 }
 
 /// The discovery document of Permguard's Authority Plane is `AuthorityPlaneConfiguration`, one

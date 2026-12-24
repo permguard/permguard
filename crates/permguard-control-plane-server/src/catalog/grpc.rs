@@ -517,7 +517,7 @@ mod tests {
     use std::sync::Arc;
 
     use permguard_core::authz::{
-        Actor, ActorContext, AuthorizationDetail, Credential, Principal, Selector, TokenGrant,
+        Actor, ActorContext, Authentication, AuthorizationDetail, Principal, Selector, TokenGrant,
         operations,
     };
     use permguard_core::{Catalog as _, Disclosure};
@@ -547,7 +547,7 @@ mod tests {
                 ),
             )
             .expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         )))
     }

@@ -802,7 +802,7 @@ fn seed_oidc_source(
     issuer: &Issuer,
 ) {
     use permguard_authority_plane::identity_sources::{self, IdentitySource, SourceState};
-    use permguard_authority_plane::ports::{IdentitySourceRegistry as _, SourcesChange};
+    use permguard_authority_plane::ports::{IdentitySourceRegistry as _, IdentitySourcesChange};
 
     let (table, _) =
         FileTable::<IdentitySource>::of_tenants(plane, identity_sources::STORE, options)
@@ -823,7 +823,7 @@ fn seed_oidc_source(
     sources
         .change(
             None,
-            SourcesChange {
+            IdentitySourcesChange {
                 written: vec![IdentitySource {
                     tenant: permguard_core::identifier::Tenant::Administration,
                     name: IDP.to_owned(),
@@ -946,7 +946,7 @@ fn seed_identity(
     use permguard_authority_plane::key::Key;
     use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
 
-    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::DIRECTORY, options)
+    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::STORE, options)
         .expect("the identities open");
     let directory = identities::local::LocalDirectory::new(table);
     let key = Key::parse(identifier).expect("a key");

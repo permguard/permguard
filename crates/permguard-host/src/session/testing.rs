@@ -10,7 +10,7 @@
 
 use std::sync::LazyLock;
 
-use permguard_authority_contract::permissions::catalogue;
+use permguard_authority_contract::permissions::catalog;
 use permguard_core::authz::{
     Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
 };
@@ -115,7 +115,7 @@ pub fn grant_of(actor: &Actor) -> TokenGrant {
 /// The operations `data-plane-member` gives: `members.join` and every task's.
 pub fn member_operations() -> &'static [&'static str] {
     static OPERATIONS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-        catalogue()
+        catalog()
             .find("data-plane-member")
             .expect("a built-in role")
             .operations

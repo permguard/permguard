@@ -126,14 +126,35 @@ pub struct PublishedBundle {
     pub fresh_until: Option<u64>,
 }
 
-/// What a rule maps: a SPIFFE ID, a SAN URI, a SAN DNS name, or the value of an `oidc` source's
-/// claim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The form of a subject, and so of the rule that maps it, named as the rule's key: a SPIFFE ID
+/// (`spiffe`), a SAN URI (`uri`), a SAN DNS name (`dns`), or the value of an `oidc` source's claim
+/// (`subject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RuleForm {
     Spiffe,
     Uri,
     Dns,
     Subject,
+}
+
+impl RuleForm {
+    /// Its name, the rule's key.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Spiffe => "spiffe",
+            Self::Uri => "uri",
+            Self::Dns => "dns",
+            Self::Subject => "subject",
+        }
+    }
+
+    /// The form named `name`; `None` for a name no rule takes.
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Spiffe, Self::Uri, Self::Dns, Self::Subject]
+            .into_iter()
+            .find(|form| form.as_str() == name)
+    }
 }
 
 /// One rule of a source's `map`, as its file writes it: exactly one pattern, `spiffe`, `uri`,
@@ -195,6 +216,29 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// A rule's form is named as the rule's key, in the code, on the wire and in a store; no other
+    /// name reads as one.
+    #[test]
+    fn a_rule_form_is_named_as_its_key() {
+        for (form, name) in [
+            (RuleForm::Spiffe, "spiffe"),
+            (RuleForm::Uri, "uri"),
+            (RuleForm::Dns, "dns"),
+            (RuleForm::Subject, "subject"),
+        ] {
+            assert_eq!(form.as_str(), name);
+            assert_eq!(RuleForm::named(name), Some(form));
+            assert_eq!(serde_json::to_value(form).expect("written"), name);
+            assert_eq!(
+                serde_json::from_value::<RuleForm>(name.into()).expect("read"),
+                form
+            );
+        }
+        for other in ["claim", "cn", "Uri", ""] {
+            assert_eq!(RuleForm::named(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn a_document_round_trips_and_refuses_a_member_it_does_not_define() {

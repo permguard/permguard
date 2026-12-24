@@ -3,28 +3,28 @@
 
 //! The permission catalogue (`req1-iam-community.md` Permissions, The contract of an Authority
 //! Plane): Permguard's own, the contract's versioned document `contracts/permissions.json`,
-//! embedded in `permguard-authority-contract`, read-only. [`Catalogue`] is the local backend of
+//! embedded in `permguard-authority-contract`, read-only. [`LocalCatalog`] is the local backend of
 //! [`PermissionCatalog`]: what it serves is the embedded document, and nothing writes it.
 
-use permguard_authority_contract::permissions::{Permission, catalogue};
+use permguard_authority_contract::permissions::{Permission, catalog};
 
 use crate::ports::{BackendError, PermissionCatalog};
 
 /// The contract's embedded catalogue.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Catalogue;
+pub struct LocalCatalog;
 
-impl PermissionCatalog for Catalogue {
+impl PermissionCatalog for LocalCatalog {
     fn version(&self) -> Result<String, BackendError> {
-        Ok(catalogue().version.clone())
+        Ok(catalog().version.clone())
     }
 
     fn permissions(&self) -> Result<Vec<Permission>, BackendError> {
-        Ok(catalogue().permissions.clone())
+        Ok(catalog().permissions.clone())
     }
 
     fn permission(&self, name: &str) -> Result<Option<Permission>, BackendError> {
-        Ok(catalogue().find(name).cloned())
+        Ok(catalog().find(name).cloned())
     }
 }
 
@@ -38,15 +38,15 @@ mod tests {
     /// it does not hold.
     #[test]
     fn the_local_catalogue_is_the_contracts_document() {
-        let served = Catalogue;
-        assert_eq!(served.version().expect("read"), catalogue().version);
+        let served = LocalCatalog;
+        assert_eq!(served.version().expect("read"), catalog().version);
         let names: Vec<String> = served
             .permissions()
             .expect("read")
             .into_iter()
             .map(|permission| permission.name)
             .collect();
-        let document: Vec<String> = catalogue()
+        let document: Vec<String> = catalog()
             .permissions
             .iter()
             .map(|permission| permission.name.clone())

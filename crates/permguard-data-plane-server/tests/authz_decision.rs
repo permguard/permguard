@@ -4884,7 +4884,7 @@ async fn a_record_binds_its_interface_its_actor_apart_from_the_asserted_principa
 /// credential no rule maps; the body's `principal` never becomes it.
 #[test]
 fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_assertion() {
-    use permguard_core::authz::{Actor, ActorContext, Credential, Principal};
+    use permguard_core::authz::{Actor, ActorContext, Authentication, Principal};
     use permguard_data_plane::authz::signing::asker;
 
     let mut asked = json!({
@@ -4903,7 +4903,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
             "permguard://localhost/global/local/authority-plane/tenants/administration/workload/pep",
         )
         .expect("a principal"),
-        Credential::Certificate,
+        Authentication::Certificate,
         Some("the PEP".to_owned()),
     ));
 
@@ -5861,7 +5861,7 @@ mod signed_response {
             permguard_core::authz::ActorContext::new(
                 permguard_core::authz::Principal::of_subject("https://authority.test", AUDIENCE)
                     .expect("a principal"),
-                permguard_core::authz::Credential::AccessToken,
+                permguard_core::authz::Authentication::AccessToken,
                 None,
             ),
         ))

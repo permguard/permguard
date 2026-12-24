@@ -1037,7 +1037,7 @@ pub fn authority_layout(
         Some(_) => true,
         None => holds_anything()?,
     };
-    if !layout::judge(manifest, holds)? {
+    if layout::judge(manifest, holds)? == layout::Judged::Served {
         return Ok(());
     }
     let declared = LayoutManifest {

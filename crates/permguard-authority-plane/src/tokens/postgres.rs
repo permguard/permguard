@@ -28,6 +28,7 @@
 
 use std::collections::BTreeMap;
 
+use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::Tenant;
@@ -44,6 +45,7 @@ use super::{
     IssuedToken, ListView, MAX_SPENT_PER_ISSUER, OPEN_LISTS, Spending, Spent, TokenDraft,
     TokenError, TokenStore, status,
 };
+use crate::identity_sources::Subject;
 
 /// The tokens of the Authority Plane's space `plane` of one database.
 #[derive(Debug, Clone)]
@@ -103,7 +105,7 @@ fn tokens(
         &format!(
             "SELECT t.jti, t.list_id, t.entry, t.subject, t.audience, t.identity_source,
                     t.anchor, t.certificate, t.key, t.issued_at, t.expires_at, t.status,
-                    d.actions, d.selector, t.serial, t.spiffe_id
+                    d.actions, d.selector, t.serial, t.source_subject_form, t.source_subject
              FROM permguard_authority_tokens t
              LEFT JOIN permguard_authority_token_details d
                  ON d.plane_id = t.plane_id AND d.tenant = t.tenant AND d.jti = t.jti
@@ -125,7 +127,7 @@ fn tokens(
                 certificate: row.get(7),
                 key: row.get(8),
                 serial: row.get(14),
-                spiffe_id: row.get(15),
+                source_subject: source_subject(row.get(15), row.get(16))?,
                 expires_at: unsigned(row.get(10), "a time")?,
                 spent: None,
             };
@@ -154,6 +156,20 @@ fn tokens(
     Ok(found)
 }
 
+/// The subject a token's row holds, its form and its value: both or neither.
+fn source_subject(
+    form: Option<String>,
+    value: Option<String>,
+) -> Result<Option<Subject>, Failure<TokenError>> {
+    match (form, value) {
+        (None, None) => Ok(None),
+        (Some(form), Some(value)) => RuleForm::named(&form)
+            .map(|form| Some(Subject { form, value }))
+            .ok_or_else(|| held_wrong("a subject's form")),
+        _ => Err(held_wrong("a subject without its form")),
+    }
+}
+
 /// Writes `token`'s row and its elements, under the tenant its subject names.
 fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<TokenError>> {
     let entry = i32::try_from(token.index)
@@ -162,8 +178,9 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
     unit.execute(
         "INSERT INTO permguard_authority_tokens
              (jti, list_id, entry, subject, audience, identity_source, anchor, certificate, key,
-              issued_at, expires_at, status, serial, plane_id, tenant, spiffe_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+              issued_at, expires_at, status, serial, plane_id, tenant, source_subject_form,
+              source_subject)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         &[
             &token.jti.as_slice(),
             &token.list_id.as_slice(),
@@ -180,7 +197,14 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
             &token.serial,
             &plane,
             &tenant,
-            &token.spiffe_id,
+            &token
+                .source_subject
+                .as_ref()
+                .map(|subject| subject.form.as_str()),
+            &token
+                .source_subject
+                .as_ref()
+                .map(|subject| subject.value.as_str()),
         ],
     )?;
     for (position, detail) in token.details.iter().enumerate() {

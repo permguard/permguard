@@ -309,7 +309,7 @@ mod tests {
     use std::time::Duration;
 
     use permguard_core::Disclosure;
-    use permguard_core::authz::{Actor, ActorContext, Credential, Principal};
+    use permguard_core::authz::{Actor, ActorContext, Authentication, Principal};
 
     use permguard_host::composition::Authorization;
     use permguard_std::catalog::FileCatalog;
@@ -397,7 +397,7 @@ mod tests {
                     "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
                 )
                 .expect("p"),
-                Credential::Certificate,
+                Authentication::Certificate,
                 None,
             ))));
         let somebody =

@@ -578,7 +578,7 @@ mod tests {
     use axum::Router;
     use axum::routing::get;
     use permguard_core::AccessDenial;
-    use permguard_core::authz::{ActorContext, Credential, Principal};
+    use permguard_core::authz::{ActorContext, Authentication, Principal};
     use tower::ServiceExt as _;
 
     struct Rules;
@@ -594,7 +594,7 @@ mod tests {
                 (Some(peer), _) if peer.fingerprint() == "aa" => {
                     Ok(Actor::Authenticated(ActorContext::new(
                         Principal::bootstrap(&"aa".repeat(32)).expect("p"),
-                        Credential::Certificate,
+                        Authentication::Certificate,
                         None,
                     )))
                 }
@@ -604,7 +604,7 @@ mod tests {
                 // A caller that is not a token's: what a 403 without a challenge is answered to.
                 (None, Some("good")) => Ok(Actor::Authenticated(ActorContext::new(
                     Principal::bootstrap(&"bb".repeat(32)).expect("p"),
-                    Credential::Certificate,
+                    Authentication::Certificate,
                     None,
                 ))),
                 (None, Some("scoped")) => Ok(Actor::Authenticated(ActorContext::of_token(
@@ -885,7 +885,7 @@ mod tests {
                         "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
                     )
                     .expect("p"),
-                    Credential::Certificate,
+                    Authentication::Certificate,
                     None,
                 )))
             }
@@ -1109,7 +1109,7 @@ mod tests {
                     (TokenScheme::Dpop, Some("with-nonce")) => {
                         Ok(Actor::Authenticated(ActorContext::new(
                             Principal::bootstrap(&"cc".repeat(32)).expect("p"),
-                            Credential::AccessToken,
+                            Authentication::AccessToken,
                             None,
                         )))
                     }

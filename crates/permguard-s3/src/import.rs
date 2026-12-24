@@ -640,8 +640,8 @@ fn control_plane(
 
 /// The Authority Plane's identities, tokens, marks and Identity Sources, from its directory of
 /// the volume, which is read only at this build's layout: the backend is laid out first, its
-/// manifest written before any store (SEC-055). The administrator's first secret and an offline
-/// mark stay where they are: files of the instance, beside its configuration (decision X105).
+/// manifest written before any store (SEC-055). An offline mark stays where it is: a file of the
+/// instance, beside its configuration (decision X105).
 fn authority_plane(volume: &Volume, connected: &Connected, imported: &mut Imported) -> Result<()> {
     use permguard_authority_plane::marks::MarkStore as _;
 
@@ -710,11 +710,11 @@ fn authority_plane(volume: &Volume, connected: &Connected, imported: &mut Import
         options,
         database,
         space,
-        (
-            permguard_authority_plane::identities::DIRECTORY,
-            permguard_authority_plane::identities::STORE,
-            Some(permguard_authority_plane::layout::tables::IDENTITIES),
-        ),
+        Names {
+            directory: permguard_authority_plane::identities::STORE,
+            store: permguard_authority_plane::identities::STORE,
+            tenants_table: Some(permguard_authority_plane::layout::tables::IDENTITIES),
+        },
         ("identities", imported),
     )?;
     table::<permguard_authority_plane::identity_sources::IdentitySource>(
@@ -722,11 +722,11 @@ fn authority_plane(volume: &Volume, connected: &Connected, imported: &mut Import
         options,
         database,
         space,
-        (
-            permguard_authority_plane::identity_sources::STORE,
-            permguard_authority_plane::identity_sources::STORE,
-            Some(permguard_authority_plane::layout::tables::IDENTITY_SOURCES),
-        ),
+        Names {
+            directory: permguard_authority_plane::identity_sources::STORE,
+            store: permguard_authority_plane::identity_sources::STORE,
+            tenants_table: Some(permguard_authority_plane::layout::tables::IDENTITY_SOURCES),
+        },
         ("identity sources", imported),
     )?;
     table::<permguard_authority_plane::identities::Move>(
@@ -734,11 +734,11 @@ fn authority_plane(volume: &Volume, connected: &Connected, imported: &mut Import
         options,
         database,
         space,
-        (
-            permguard_authority_plane::identities::MOVES_DIRECTORY,
-            permguard_authority_plane::identities::MOVES,
-            None,
-        ),
+        Names {
+            directory: permguard_authority_plane::identities::MOVES_DIRECTORY,
+            store: permguard_authority_plane::identities::MOVES,
+            tenants_table: None,
+        },
         ("moves", imported),
     )?;
     table::<permguard_authority_plane::successions::Held>(
@@ -746,11 +746,11 @@ fn authority_plane(volume: &Volume, connected: &Connected, imported: &mut Import
         options,
         database,
         space,
-        (
-            permguard_authority_plane::successions::DIRECTORY,
-            permguard_authority_plane::successions::STORE,
-            None,
-        ),
+        Names {
+            directory: permguard_authority_plane::successions::DIRECTORY,
+            store: permguard_authority_plane::successions::STORE,
+            tenants_table: None,
+        },
         ("successions", imported),
     )?;
     table::<permguard_authority_plane::revocations::Revoked>(
@@ -758,43 +758,51 @@ fn authority_plane(volume: &Volume, connected: &Connected, imported: &mut Import
         options,
         database,
         space,
-        (
-            permguard_authority_plane::revocations::DIRECTORY,
-            permguard_authority_plane::revocations::STORE,
-            None,
-        ),
+        Names {
+            directory: permguard_authority_plane::revocations::DIRECTORY,
+            store: permguard_authority_plane::revocations::STORE,
+            tenants_table: None,
+        },
         ("revocations", imported),
     )?;
     Ok(())
 }
 
-/// One table of the Authority Plane's state, from its directory `names.0` of the volume into its
-/// store `names.1` of the space `space`, counted as `counted.0`: a table of the tenants' data when
-/// `names.2` names its table of `0001`, of the space's own state otherwise.
+/// Where one table of the Authority Plane's state is kept, on the volume and in the space.
+struct Names {
+    /// Its directory of the volume.
+    directory: &'static str,
+    /// Its store of the space.
+    store: &'static str,
+    /// Its table of `0001`, for a table of the tenants' data; none for the space's own state.
+    tenants_table: Option<&'static str>,
+}
+
+/// One table of the Authority Plane's state, from its directory of the volume into its store of
+/// the space `space`, counted as `counted.0`.
 fn table<T: permguard_authority_plane::state::Item>(
     dir: &Dir,
     options: permguard_host::storage::journal::Options,
     database: &pg::Database,
     space: permguard_host::spaces::PlaneId,
-    names: (&'static str, &'static str, Option<&'static str>),
+    names: Names,
     counted: (&'static str, &mut Imported),
 ) -> Result<()> {
     use permguard_authority_plane::state::files::FileTable;
     use permguard_authority_plane::state::postgres::PostgresTable;
 
-    let opened = match names.2 {
-        Some(_) => FileTable::<T>::of_tenants(dir, names.0, options),
-        None => FileTable::<T>::open(dir, names.0, options),
+    let opened = match names.tenants_table {
+        Some(_) => FileTable::<T>::of_tenants(dir, names.directory, options),
+        None => FileTable::<T>::open(dir, names.directory, options),
     };
     let (held, _) = opened
         .map_err(said)
         .with_context(|| format!("opening the {}", counted.0))?;
     let held = held.export();
-    let target = match names.2 {
-        Some(rows) => {
-            PostgresTable::<T>::of_tenants(database.clone(), space, names.1, rows).map_err(said)?
-        }
-        None => PostgresTable::<T>::new(database.clone(), space, names.1),
+    let target = match names.tenants_table {
+        Some(rows) => PostgresTable::<T>::of_tenants(database.clone(), space, names.store, rows)
+            .map_err(said)?,
+        None => PostgresTable::<T>::new(database.clone(), space, names.store),
     };
     target
         .import(&held)

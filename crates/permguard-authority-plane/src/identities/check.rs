@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use permguard_authority_contract::permissions::catalogue;
+use permguard_authority_contract::permissions::Permission;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{AuthorizationDetail, Resource, Selector, contained};
@@ -77,6 +77,8 @@ pub struct Rules<'a> {
     pub profile: AssuranceProfile,
     /// The Identity Sources as they stand: what an identity admits, and in which state.
     pub sources: &'a [IdentitySource],
+    /// The permissions of the catalogue the Authority Plane serves: what an assignment gives.
+    pub permissions: &'a [Permission],
 }
 
 /// One destination of one identity a change adds, removes or changes.
@@ -159,9 +161,9 @@ fn holds(details: &[AuthorizationDetail], operation: &str, selector: &Selector) 
 
 /// The operations the exact identity of `…/tenant-plane` may hold (Manage identities and
 /// permissions, Management identities): the zone permissions', `zone-manager`'s,
-/// `membership-manager`'s, `authority-admin`'s and `inventory-reader`'s, and `gc.manage` for
-/// `gc tenant`.
-fn management_allows(operation: &str) -> bool {
+/// `membership-manager`'s, `authority-admin`'s and `inventory-reader`'s of `permissions`, and
+/// `gc.manage` for `gc tenant`.
+fn management_allows(operation: &str, permissions: &[Permission]) -> bool {
     operations::reach(operation) == Some(Reach::Zone)
         || operation == operations::GC_MANAGE
         || [
@@ -171,7 +173,11 @@ fn management_allows(operation: &str) -> bool {
             "inventory-reader",
         ]
         .into_iter()
-        .filter_map(|name| catalogue().find(name))
+        .filter_map(|name| {
+            permissions
+                .iter()
+                .find(|permission| permission.name == name)
+        })
         .any(|permission| permission.operations.iter().any(|held| held == operation))
 }
 
@@ -473,7 +479,7 @@ impl Rules<'_> {
             }
             self.destination(&assignment.resource)?;
             let read = assignment
-                .read()
+                .read(self.permissions)
                 .map_err(|error| Refused::Invalid(error.code(), error.to_string()))?;
             let selector = read.selector();
             let given = read.operations();
@@ -531,11 +537,17 @@ impl Rules<'_> {
     ) -> Result<(), Refused> {
         if management {
             let audit_member = assignment.resource.kind() == Some(Kind::AuditPlane)
-                && catalogue().find("audit-member").is_some_and(|permission| {
-                    permission.operations.iter().any(|held| held == operation)
-                })
+                && self
+                    .permissions
+                    .iter()
+                    .find(|permission| permission.name == "audit-member")
+                    .is_some_and(|permission| {
+                        permission.operations.iter().any(|held| held == operation)
+                    })
                 && *selector == Selector::under(Resource::plane("audit"));
-            if !audit_member && !(management_allows(operation) && names_a_managed_tenant(selector))
+            if !audit_member
+                && !(management_allows(operation, self.permissions)
+                    && names_a_managed_tenant(selector))
             {
                 return Err(Refused::Forbidden(
                     codes::iam::PERMISSION_FORBIDDEN,
@@ -681,6 +693,7 @@ pub fn administrators(
     own: &Identifier,
     identities: &[Identity],
     sources: &[IdentitySource],
+    permissions: &[Permission],
 ) -> usize {
     let authority = Resource::plane(crate::PLANE);
     let active = |reference: &SourceRef| {
@@ -702,7 +715,7 @@ pub fn administrators(
                 && identity.state == IdentityState::Active
                 && identity.sources.iter().any(active)
                 && identity.destination(own).is_some_and(|(_, assignments)| {
-                    effective(assignments, Kind::AuthorityPlane, |_, _| true)
+                    effective(assignments, permissions, Kind::AuthorityPlane, |_, _| true)
                         .iter()
                         .any(|detail| detail.covers(operations::IDENTITIES_WRITE, &authority))
                 })
@@ -717,6 +730,8 @@ struct Standing<'a> {
     tenant: Option<(Tenant, TenantType)>,
     root: bool,
     identity: Option<&'a Identity>,
+    /// What its assignments give, the catalogue's permissions.
+    permissions: &'a [Permission],
 }
 
 impl Standing<'_> {
@@ -731,9 +746,14 @@ impl Standing<'_> {
             .filter(|identity| identity.state == IdentityState::Active)
             .and_then(|identity| identity.destination(own))
             .is_some_and(|(_, assignments)| {
-                effective(assignments, Kind::AuthorityPlane, |_, _| true)
-                    .iter()
-                    .any(|detail| detail.covers(operations::IDENTITIES_WRITE, &resource))
+                effective(
+                    assignments,
+                    self.permissions,
+                    Kind::AuthorityPlane,
+                    |_, _| true,
+                )
+                .iter()
+                .any(|detail| detail.covers(operations::IDENTITIES_WRITE, &resource))
             })
     }
 
@@ -756,7 +776,11 @@ impl Standing<'_> {
                 .into_iter()
                 .any(|(destination, assignments)| {
                     destination.covers_key(resource)
-                        && holds(&resolved(assignments), operation, selector)
+                        && holds(
+                            &resolved(assignments, self.permissions),
+                            operation,
+                            selector,
+                        )
                 })
         });
         held && self.tenant.is_none_or(|(tenant, tenant_type)| {
@@ -779,6 +803,7 @@ pub fn check(
             tenant: None,
             root: true,
             identity: None,
+            permissions: rules.permissions,
         },
         Giver::Principal(identifier) => {
             let tenant = match identifier.tenant() {
@@ -790,6 +815,7 @@ pub fn check(
                 tenant,
                 root: false,
                 identity: applying_among(before, identifier),
+                permissions: rules.permissions,
             };
             standing.root = matches!(tenant, Some((_, TenantType::Administration)))
                 && standing.manages(rules.own, Tenant::Administration);
@@ -848,10 +874,13 @@ pub fn check(
                 if texts(&held) == texts(&assignments) {
                     continue;
                 }
-                for detail in resolved(assignments.iter().copied()) {
+                for detail in resolved(assignments.iter().copied(), rules.permissions) {
                     for operation in &detail.actions {
-                        let given_before =
-                            holds(&resolved(held.iter().copied()), operation, &detail.selector);
+                        let given_before = holds(
+                            &resolved(held.iter().copied(), rules.permissions),
+                            operation,
+                            &detail.selector,
+                        );
                         if !given_before
                             && !standing.covers(rules.policy, resource, operation, &detail.selector)
                         {
@@ -883,6 +912,7 @@ pub fn check(
                 before,
                 after: after_identity,
                 applying,
+                permissions: rules.permissions,
             };
             if after_identity.is_none()
                 && let Some(shorter) = applying
@@ -913,8 +943,9 @@ pub fn check(
         }
     }
     if !standing.offline {
-        let before_administrators = administrators(rules.own, before, rules.sources);
-        if before_administrators > 0 && administrators(rules.own, after, rules.sources) == 0 {
+        let administrators =
+            |identities| administrators(rules.own, identities, rules.sources, rules.permissions);
+        if administrators(before) > 0 && administrators(after) == 0 {
             return Err(Refused::Conflict(
                 codes::iam::ADMIN_LOCKOUT,
                 "no identity would keep identities.write: the way back is `permguard authority \
@@ -936,14 +967,18 @@ fn shorter<'a>(identities: &'a [Identity], key: &Key) -> Option<&'a Identity> {
 }
 
 /// Every (operation, selector) `assignments` put in a token toward what `destination` covers:
-/// their permissions resolved, those that fit the destination's Plane when its kind is known,
-/// every one when it covers several kinds.
-fn carried(assignments: &[&Assignment], destination: &Key) -> Vec<(String, Selector)> {
+/// their permissions resolved by `permissions`, those that fit the destination's Plane when its
+/// kind is known, every one when it covers several kinds.
+fn carried(
+    assignments: &[&Assignment],
+    destination: &Key,
+    permissions: &[Permission],
+) -> Vec<(String, Selector)> {
     let details = match destination.kind() {
         Some(kind) if plane_of(kind).is_some() => {
-            effective(assignments.iter().copied(), kind, |_, _| true)
+            effective(assignments.iter().copied(), permissions, kind, |_, _| true)
         }
-        _ => resolved(assignments.iter().copied()),
+        _ => resolved(assignments.iter().copied(), permissions),
     };
     details
         .into_iter()
@@ -967,6 +1002,7 @@ struct Removal<'a> {
     before: &'a Identity,
     after: Option<&'a Identity>,
     applying: Option<&'a Identity>,
+    permissions: &'a [Permission],
 }
 
 /// What a token toward `destination` is given before and after a removal.
@@ -1022,11 +1058,11 @@ impl<'a> Removal<'a> {
                 }
                 let held = was
                     .as_ref()
-                    .map(|(_, assignments)| resolved(assignments.iter().copied()))
+                    .map(|(_, assignments)| resolved(assignments.iter().copied(), self.permissions))
                     .unwrap_or_default();
                 let widened = now
                     .as_ref()
-                    .map(|(_, assignments)| carried(assignments, destination))
+                    .map(|(_, assignments)| carried(assignments, destination, self.permissions))
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|(operation, selector)| !holds(&held, operation, selector))
@@ -1176,6 +1212,7 @@ mod tests {
             platform,
             profile: AssuranceProfile::Development,
             sources: &sources,
+            permissions: &permguard_authority_contract::permissions::catalog().permissions,
         };
         check(&rules, &Giver::Offline, &[], after, false)
     }

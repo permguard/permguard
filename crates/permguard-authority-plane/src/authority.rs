@@ -37,11 +37,13 @@ pub use identities::{
     ChangeView, CreateIdentity, DEFAULT_MAX_SESSION, DestinationDocument, DestinationView,
     DetachPermission, Explained, HolderList, HolderView, IdentitiesAnswer, IdentitiesDocument,
     IdentityAnswer, IdentityChange, IdentityDocument, IdentityList, IdentitySummary, IdentityView,
-    PermissionList, PermissionView, TenantIdentities, UpdateIdentity,
+    PermissionList, TenantIdentities, UpdateIdentity,
 };
 pub use identity_sources::{
-    ApplyAnswer, ApplySources, JwksKeyView, JwksView, SourceAction, SourceAnswer, SourceBody,
-    SourceChange, SourceDeleted, SourceGot, SourceList, SourcesDocument, TenantSource, WriteSource,
+    ApplyAnswer, ApplyIdentitySources, IdentitySourceAction, IdentitySourceAnswer,
+    IdentitySourceBody, IdentitySourceChange, IdentitySourceDeleted, IdentitySourceGot,
+    IdentitySourceList, IdentitySourcesDocument, JwksKeyView, JwksView, TenantIdentitySource,
+    WriteIdentitySource,
 };
 pub use plans::{
     ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,
@@ -1758,7 +1760,9 @@ mod tests {
     /// caller without a token, is left to `tokens.revoke`.
     #[test]
     fn a_bearer_may_revoke_its_own_token_only() {
-        use permguard_core::authz::{ActorContext, Credential, Principal, Selector, TokenGrant};
+        use permguard_core::authz::{
+            ActorContext, Authentication, Principal, Selector, TokenGrant,
+        };
 
         const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
         let jti = "0198f2aa-0000-7000-8000-000000000001";
@@ -1795,7 +1799,7 @@ mod tests {
         assert_eq!(own_token(&bearer, "not-a-jti"), None);
         let certificate = Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(&"ab".repeat(32)).unwrap_or_else(|_| unreachable!("a principal")),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ));
         assert_eq!(own_token(&certificate, jti), None);

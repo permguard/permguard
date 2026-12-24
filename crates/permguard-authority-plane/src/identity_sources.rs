@@ -35,6 +35,7 @@
 //! | [`local`]     | the local backend of [`crate::ports::IdentitySourceRegistry`], over the state layer           |
 //! | [`published`] | the `identity-sources` document every Host reads                                              |
 
+use permguard_authority_contract::published::RuleForm;
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{Identifier, Tenant};
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,8 @@ pub mod oidc;
 pub mod published;
 pub mod settings;
 
-/// The table the sources live in, among the Authority Plane's state.
+/// The table the sources live in, among the Authority Plane's state, and its directory on a
+/// volume, below each tenant's `spaces/<plane_id>/data/tenants/<tenant>/`.
 pub const STORE: &str = crate::layout::IDENTITY_SOURCES;
 
 /// The built-in `x509` source of `administration` made from `platform.anchor`: the trust root's,
@@ -181,50 +183,6 @@ impl IdentitySource {
             && self.state == other.state
             && self.settings == other.settings
     }
-
-    /// The source as its tenant states it now, keeping of `held`, the one it replaces, what the
-    /// fetcher read from the same addresses: a bundle from the same endpoint, each CRL from the
-    /// same `url`, a JWKS of the same issuer from the same URL under the same algorithms.
-    pub fn carried_from(mut self, held: Option<&IdentitySource>) -> Self {
-        let Some(held) = held else {
-            return self;
-        };
-        if self.material.is_some() || held.material.is_none() {
-            return self;
-        }
-        // Where the material was read from: a bundle's endpoint and how it is trusted, each CRL's
-        // `url`, a JWKS's issuer, URL and the algorithms its keys counted for; never how long a
-        // bundle or a JWKS serves.
-        let addresses = |source: &IdentitySource| {
-            let endpoint = source.settings.get("bundle").map(|bundle| {
-                (
-                    bundle.get("url").cloned(),
-                    bundle
-                        .get("profile")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("https_web")
-                        .to_owned(),
-                    bundle.get("endpoint_spiffe_id").cloned(),
-                )
-            });
-            let jwks = (source.kind == OIDC).then(|| {
-                (
-                    source.settings.get("issuer").cloned(),
-                    source
-                        .settings
-                        .get("jwks")
-                        .and_then(|jwks| jwks.get("url"))
-                        .cloned(),
-                    source.settings.get("algorithms").cloned(),
-                )
-            });
-            (endpoint, source.settings.get("crl").cloned(), jwks)
-        };
-        if addresses(&self) == addresses(held) {
-            self.material = held.material.clone();
-        }
-        self
-    }
 }
 
 /// `source` as its security record carries it, whole: every certificate and CRL, its own and what
@@ -317,27 +275,14 @@ impl crate::state::Item for IdentitySource {
     }
 }
 
-/// What a subject is, and so how a source's rules map it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubjectForm {
-    /// A SAN URI, mapped by a `uri:` rule segment by segment, or, by an `x509` source without
-    /// rules, the Permguard ID itself.
-    Uri,
-    /// A SAN DNS name, mapped by a `dns:` rule label by label, in lower case.
-    Dns,
-    /// An SVID's SPIFFE ID, mapped by a `spiffe:` rule segment by segment.
-    Spiffe,
-    /// The value of an `oidc` source's claim, mapped by a `subject:` rule as a whole.
-    Claim,
-}
-
 /// One name a credential proves: of a certificate's SAN URIs and DNS names, exactly one is mapped,
 /// by exactly one rule; the CN is never read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Subject {
-    pub form: SubjectForm,
+    /// What it is, and so which rules map it: a SAN URI or DNS name, an SVID's SPIFFE ID, or the
+    /// value of an `oidc` source's claim.
+    pub form: RuleForm,
     pub value: String,
 }
 
@@ -376,6 +321,13 @@ pub trait IdentitySourceKind: Send + Sync {
     /// metadata lists them (`token_endpoint_auth_methods_supported`).
     fn methods(&self) -> &'static [&'static str];
 
+    /// The forms of subject its credentials prove, and so the forms of rule a source of this kind
+    /// maps by: a rule of another form is refused when the source is written.
+    fn rule_forms(&self) -> &'static [RuleForm];
+
+    /// What a `client_id` sent beside a credential of this kind names.
+    fn client_id(&self) -> ClientId;
+
     /// Checks a source's settings before they are written, what its schema states and what it
     /// cannot, such as a certificate that does not read: the refusal, `invalid_argument`, names
     /// what is wrong and never a secret.
@@ -407,6 +359,16 @@ pub trait IdentitySourceKind: Send + Sync {
     ) -> Result<Verified, Unproved>;
 }
 
+/// What a `client_id` sent beside a credential names, at `/token`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientId {
+    /// The Permguard ID the credential's subject maps to: `/token` refuses another (step 4).
+    PermguardId,
+    /// A name the credential carries, an SVID's SPIFFE ID or a name a kind composed in reads, which
+    /// the kind's `verify` holds the credential to.
+    Verified,
+}
+
 /// What a credential proves at `/token`, its first step: the source that verified it and the
 /// Permguard ID its subject maps to, whose longest match must admit that source (SEC-053).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,8 +376,8 @@ pub struct Proved {
     pub source: SourceRef,
     /// The method that proved the caller, as `permguard_identity_source.method` names it.
     pub method: &'static str,
-    /// The subject the source's rules mapped.
-    pub subject: Option<String>,
+    /// The subject the source vouched for, which its rules mapped.
+    pub subject: Subject,
     /// The Permguard ID the subject maps to: the `sub` of the token, once its identity admits.
     pub identifier: Identifier,
     /// The certificate that proved the caller over mTLS, when one did: without one, the token holds

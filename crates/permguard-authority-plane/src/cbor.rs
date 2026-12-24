@@ -176,6 +176,15 @@ impl Labelled {
         Ok(self.optional_id(label)?.map(OperationId::from_bytes))
     }
 
+    /// The value at `label`, read by `read`; `None` when the label is absent.
+    pub fn optional<T>(
+        &mut self,
+        label: i64,
+        read: impl FnOnce(Value) -> Result<T, RecordError>,
+    ) -> Result<Option<T>, RecordError> {
+        self.pairs.remove(&label).map(read).transpose()
+    }
+
     /// An array at `label`, each item read by `item`; empty when the label is absent.
     pub fn array<T>(
         &mut self,

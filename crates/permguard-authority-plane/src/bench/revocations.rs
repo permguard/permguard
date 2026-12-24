@@ -179,7 +179,10 @@ fn status_of(bench: &Bench, jti: &str) -> u8 {
 #[test]
 fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves() {
     let bench = bench("dpop-binding");
-    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
     let (certificate, key) = bench.ca.attest(DP);
     let prover = Prover::of(&key);
     let asked = with_certificate(&certificate, DP, CP);
@@ -330,7 +333,7 @@ fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
         AssuranceProfile::Development,
         Authorization::closed(),
     );
-    bench.seed(entry(
+    bench.seed(identity(
         "permguard://acme.com/global/eu-west-1/host/",
         &[(CP, &["hosts.enroll@plane/control/*"])],
     ));
@@ -434,7 +437,10 @@ fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
 #[test]
 fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_key() {
     let bench = bench("revoke-crl");
-    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
     let (certificate, key) = bench.ca.attest(DP);
     let prover = Prover::of(&key);
     let asked = with_certificate(&certificate, DP, CP);
@@ -574,7 +580,7 @@ fn sec_008_a_source_taken_away_ends_every_token_it_proved() {
     let bench = bench("revoke-source");
     let spire = Ca::new("acme spire", None);
     bench.trust(&x509_source(Tenant::Administration, "acme-pki", &spire));
-    let mut workloads = entry(
+    let mut workloads = identity(
         &format!("{AP}/tenants/application/workload/"),
         &[(
             DP,
@@ -644,7 +650,7 @@ fn sec_008_a_source_taken_away_ends_every_token_it_proved() {
 fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
     let bench = bench("revoke-seq");
     bench.seed(billing_entry());
-    let asked = Bench::attested(&bench.ca, BILLING, Some(DP));
+    let asked = Bench::certified(&bench.ca, BILLING, Some(DP));
     let issued = bench
         .authority
         .issue_token(&asked, "192.0.2.1")
@@ -901,7 +907,7 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
 #[test]
 fn a_start_completes_the_tokens_a_revocation_left() {
     let bench = bench("revoke-completion");
-    bench.seed(entry(
+    bench.seed(identity(
         "permguard://acme.com/global/eu-west-1/host/",
         &[(CP, &["hosts.enroll@plane/control/*"])],
     ));
@@ -1079,7 +1085,10 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
         AssuranceProfile::Development,
         Authorization::closed(),
     );
-    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = bench.ca.attest_key(DP, &key);
     let held = bench
@@ -1192,7 +1201,10 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
         Authorization::closed(),
     );
     bench.authority.read_platform(platform);
-    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = bench.ca.attest_key(DP, &key);
     let registered = registered("list-under-keys-report", &certificate, &key);
@@ -1241,7 +1253,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     assert!(!first.next_page_token.is_empty());
 
     // The Inventory Plane the record names, on a token bound to its credential: the Hosts alone.
-    let attested = |subject: &str, confirmation: Confirmation| {
+    let certified = |subject: &str, confirmation: Confirmation| {
         let Actor::Authenticated(context) =
             bearer(subject, &[(&["members.join"], "plane/authority")])
         else {
@@ -1257,7 +1269,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     let hosts = bench
         .authority
         .list_revocations(
-            &attested(&inventory, Confirmation::Certificate("x5t".to_owned())),
+            &certified(&inventory, Confirmation::Certificate("x5t".to_owned())),
             None,
             None,
         )
@@ -1267,7 +1279,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     let refused = bench
         .authority
         .list_revocations(
-            &attested(&caller, Confirmation::Certificate("x5t".to_owned())),
+            &certified(&caller, Confirmation::Certificate("x5t".to_owned())),
             None,
             None,
         )

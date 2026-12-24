@@ -215,7 +215,7 @@ impl Authorization {
         // The offline certificate itself, as the mapper names it: never a principal another
         // credential could come to carry.
         (context.token().is_none()
-            && context.credential() == permguard_core::authz::Credential::Certificate
+            && context.authentication() == permguard_core::authz::Authentication::Certificate
             && self.bootstrap.as_ref() == Some(principal)
             && reach())
         .then(|| principal.clone())
@@ -420,13 +420,13 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_core::authz::{ActorContext, AuthorizationDetail, Credential, operations};
+    use permguard_core::authz::{ActorContext, Authentication, AuthorizationDetail, operations};
 
     /// A caller a certificate authenticated as the bootstrap principal of `fingerprint`.
     fn certified(fingerprint: &str) -> Actor {
         Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(fingerprint).expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ))
     }
@@ -735,7 +735,7 @@ mod tests {
         let host = Authorization::closed().with_bootstrap(Some(bootstrap.clone()));
         let actor = Actor::Authenticated(ActorContext::new(
             bootstrap.clone(),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ));
         let ledger = Resource::ledger(

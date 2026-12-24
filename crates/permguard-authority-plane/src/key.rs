@@ -205,7 +205,7 @@ impl Key {
 
     /// Whether it lies among the identifiers of `tenant` that the Authority Plane `own` vouches
     /// for: its principals, `<own>/tenants/<tenant>/…`, and the tenant's applications in any
-    /// region, `…/application/tenants/<tenant>/…`. What a tenant's authority may attest.
+    /// region, `…/application/tenants/<tenant>/…`. What a tenant's Identity Source may vouch for.
     pub fn within_tenant(&self, own: &Identifier, tenant: Tenant) -> bool {
         if self.org() != own.org() || self.partition() != own.partition() {
             return false;

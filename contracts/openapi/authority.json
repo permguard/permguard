@@ -5135,7 +5135,7 @@
         "x-grpc-message": null,
         "x-grpc-note": "Part of the discovery document, carried as JSON text."
       },
-      "PermissionCatalogue": {
+      "PermissionCatalog": {
         "type": "object",
         "properties": {
           "version": {

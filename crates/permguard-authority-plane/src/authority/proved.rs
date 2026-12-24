@@ -11,7 +11,7 @@
 //! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind it names, its anchors, CRLs, bundle or JWKS in force; a JWT that names none, `issuer_unknown` |
 //! | 3    | a JWT's `jti` unspent for its issuer, whichever source admits it, its issuer not full ([`crate::tokens::TokenStore::spending`]) |
 //! | 4    | the source's rules map exactly one subject to a Permguard ID, in the Authority Plane's namespace and, for a tenant's source, inside its tenant |
-//! | 5    | `client_id`, when it names a Permguard ID, that ID; in another form, an SVID's SPIFFE ID, its kind's to judge; named by none, the credential's sources map it to one Permguard ID alone |
+//! | 5    | `client_id`, when sent, is the Permguard ID the credential maps to, for a kind whose `client_id` is [`ClientId::PermguardId`] and whenever it names a Permguard ID; otherwise, for a kind whose `client_id` is [`ClientId::Verified`], the name its `verify` held the credential to, as an SVID's SPIFFE ID; unsent, the credential's sources map it to one Permguard ID alone |
 //!
 //! It answers every [`Proved`] the credential gives, one a source that verified and mapped it, its
 //! tenant's own first: the identity of the longest match for each Permguard ID decides which
@@ -23,7 +23,7 @@ use permguard_core::extension::{Presented, Unproved};
 use permguard_core::identifier::Tenant;
 
 use super::{Authority, TokenRefusal};
-use crate::identity_sources::{IdentitySource, Proved, SourceState, check};
+use crate::identity_sources::{ClientId, IdentitySource, Proved, SourceState, check};
 use crate::key::Key;
 use crate::tokens::Spending;
 
@@ -165,11 +165,14 @@ impl Authority {
                 first.get_or_insert(refused("it maps outside its source's namespace or tenant"));
                 continue;
             }
-            // `client_id`, when it names a Permguard ID, names the one the credential maps to; in
-            // any other form, an SVID's SPIFFE ID, its kind judged it (SEC-053).
-            if credential
-                .client_id
-                .starts_with(permguard_core::identifier::SCHEME)
+            // `client_id`, when sent to a kind that takes a Permguard ID, or when it names one,
+            // names the one the credential maps to; any other name a kind's `verify` judged
+            // (SEC-053).
+            if !credential.client_id.is_empty()
+                && (kind.client_id() == ClientId::PermguardId
+                    || credential
+                        .client_id
+                        .starts_with(permguard_core::identifier::SCHEME))
                 && identifier.to_string() != credential.client_id
             {
                 first.get_or_insert(refused(
@@ -180,7 +183,7 @@ impl Authority {
             proved.push(Proved {
                 source: reference,
                 method: verified.method,
-                subject: Some(subject),
+                subject,
                 identifier,
                 certificate: verified.certificate,
                 not_after: verified.not_after,

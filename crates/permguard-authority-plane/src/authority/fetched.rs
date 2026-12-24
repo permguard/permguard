@@ -22,13 +22,13 @@ use permguard_host::operations::mutation::{Applied, Failure};
 
 use super::Authority;
 use super::ChangeError;
-use super::identity_sources::{JwksView, SourceAnswer, backend_failure};
+use super::identity_sources::{IdentitySourceAnswer, JwksView, backend_failure};
 use crate::fetcher::{Due, Read};
 use crate::identity_sources::settings::{
     self, Material, OidcSettings, SpiffeSettings, X509Settings, crl_pem, pem_of,
 };
 use crate::identity_sources::{DOMAIN, IdentitySource, OIDC, SourceState, actions};
-use crate::ports::SourcesChange;
+use crate::ports::IdentitySourcesChange;
 use permguard_host::x509;
 
 /// What storing a fetch did.
@@ -165,7 +165,7 @@ impl Authority {
     /// JWKS: an `active` `oidc` source holding none, as a create leaves it and an update of its
     /// issuer, JWKS URL or algorithms, is read once now; one holding a JWKS answers it, and a
     /// disabled one why none is read until it is enabled.
-    pub fn first_jwks(&self, tenant: &str, answer: &SourceAnswer) -> FirstJwks {
+    pub fn first_jwks(&self, tenant: &str, answer: &IdentitySourceAnswer) -> FirstJwks {
         let body = &answer.identity_source;
         if body.kind != OIDC {
             return FirstJwks::Answered(None);
@@ -353,7 +353,7 @@ impl Authority {
                         .identity_sources
                         .change(
                             Some(applying),
-                            SourcesChange {
+                            IdentitySourcesChange {
                                 written: vec![after.clone()],
                                 removed: Vec::new(),
                             },

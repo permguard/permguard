@@ -257,7 +257,8 @@ message IssueTokenRequest {
   // when it is not sent; for an SVID, its SPIFFE ID (RFC 8705, `tls_client_auth`); beside
   // `client_assertion`, when sent, the Permguard ID the JWT maps to.
   string client_id = 2;
-  // Permguard keeps no secret of any identity: no client secret is read.
+  // A client proves itself by a certificate, an SVID or a client assertion, never by a secret:
+  // `/token` refuses one `invalid_client`, and field 3 is never read.
   reserved 3;
   reserved "client_secret";
   // The operations asked, space separated, narrowing what the identity's permissions give; all

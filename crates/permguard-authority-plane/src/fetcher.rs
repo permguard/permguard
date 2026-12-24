@@ -297,6 +297,53 @@ pub trait Fetch: Send + Sync {
     ) -> permguard_core::BoxFuture<'a, Result<Fetched, Refused>>;
 }
 
+/// `source` as its tenant states it now, keeping of `held`, the one it replaces, what the fetcher
+/// read from the same addresses ([`addresses`]): a source whose addresses changed holds nothing
+/// until the fetcher reads it again.
+pub fn carried(mut source: IdentitySource, held: Option<&IdentitySource>) -> IdentitySource {
+    let Some(held) = held else {
+        return source;
+    };
+    if source.material.is_none()
+        && held.material.is_some()
+        && held.kind == source.kind
+        && addresses(&source) == addresses(held)
+    {
+        source.material = held.material.clone();
+    }
+    source
+}
+
+/// Where the fetcher reads `source`'s material from, as its settings state it: a `spiffe` source's
+/// bundle endpoint and how it is trusted, an `x509` source's CRLs, an `oidc` source's issuer, JWKS
+/// URL and the algorithms its keys count for; never how long the material serves. A kind the
+/// fetcher reads nothing of has no address.
+fn addresses(source: &IdentitySource) -> Option<serde_json::Value> {
+    let setting = |name: &str| source.settings.get(name).cloned();
+    match source.kind.as_str() {
+        SPIFFE => {
+            let bundle = source.settings.get("bundle");
+            let member = |name: &str| bundle.and_then(|bundle| bundle.get(name)).cloned();
+            Some(serde_json::json!([
+                member("url"),
+                member("profile").unwrap_or_else(|| "https_web".into()),
+                member("endpoint_spiffe_id"),
+            ]))
+        }
+        X509 => Some(serde_json::json!([setting("crl")])),
+        OIDC => Some(serde_json::json!([
+            setting("issuer"),
+            source
+                .settings
+                .get("jwks")
+                .and_then(|jwks| jwks.get("url"))
+                .cloned(),
+            setting("algorithms"),
+        ])),
+        _ => None,
+    }
+}
+
 /// What one source's fetch reads, from where, and how its endpoint is trusted: taken from the
 /// source as it stood, so what is kept is refused when the source changed meanwhile.
 #[derive(Debug, Clone)]
@@ -470,8 +517,8 @@ pub async fn answer_jwks(
     authority: Arc<crate::authority::Authority>,
     fetcher: Option<Arc<dyn Fetch>>,
     tenant: String,
-    mut answer: crate::authority::SourceAnswer,
-) -> crate::authority::SourceAnswer {
+    mut answer: crate::authority::IdentitySourceAnswer,
+) -> crate::authority::IdentitySourceAnswer {
     use crate::authority::FirstJwks;
     let first = {
         let (authority, answer) = (Arc::clone(&authority), answer.clone());

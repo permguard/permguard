@@ -103,7 +103,7 @@ fn sequence(source: &IdentitySource) -> Option<u64> {
 fn payments_entry() -> Identity {
     Identity {
         subject: Some("spiffe://acme.com/ns/payments/sa/payments-dp-01".to_owned()),
-        ..entry_admitting(
+        ..identity_admitting(
             PAYMENTS,
             "acme-spire",
             &[(PAYMENTS_CP, &["data-plane-member@plane/control/*"])],
@@ -115,7 +115,7 @@ fn payments_entry() -> Identity {
 fn partner_entry(partner_app: &str) -> Identity {
     Identity {
         subject: Some("spiffe://partner.example/partner-app".to_owned()),
-        ..entry_admitting(
+        ..identity_admitting(
             partner_app,
             "partner-spire",
             &[(
@@ -224,7 +224,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     }));
     people.settings.insert("map".to_owned(), map);
     bench.trust(&people);
-    bench.seed(entry(
+    bench.seed(identity(
         LUCIA,
         &[(
             CP,
@@ -391,8 +391,11 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
         .settings
         .insert("crl".to_owned(), serde_json::json!([{ "url": url }]));
     bench.trust(&fetched);
-    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
-    let asked = Bench::attested(&bench.ca, DP, Some(CP));
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    let asked = Bench::certified(&bench.ca, DP, Some(CP));
     assert!(
         matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
         "a CRL not read yet: no token under it"
@@ -544,7 +547,12 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
             .live_tokens(0)
             .expect("the tokens read")
             .into_iter()
-            .filter(|token| token.spiffe_id.as_deref() == Some(id))
+            .filter(|token| {
+                token
+                    .source_subject
+                    .as_ref()
+                    .is_some_and(|subject| subject.value == id)
+            })
             .map(|token| token.status)
             .collect::<Vec<_>>()
     };
@@ -837,8 +845,11 @@ fn record_naming(
 fn a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names() {
     use permguard_core::platform::SourceKind::{Spiffe, X509};
     let mut bench = bench("sec-054-at-token");
-    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
-    let asked = Bench::attested(&bench.ca, DP, Some(CP));
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    let asked = Bench::certified(&bench.ca, DP, Some(CP));
     bench
         .issue(&asked)
         .expect("no record held: no source of the record is judged");
@@ -882,7 +893,7 @@ fn an_svid_never_proves_the_trust_root_at_token() {
     let svid_of = "spiffe://acme.com/eu-west-1/authority-plane";
     bench.seed(Identity {
         subject: Some(svid_of.to_owned()),
-        ..entry_admitting(
+        ..identity_admitting(
             AP,
             "acme-spire",
             &[(CP, &["membership.read@plane/control/*"])],
@@ -898,7 +909,7 @@ fn an_svid_never_proves_the_trust_root_at_token() {
     let control = "spiffe://acme.com/eu-west-1/control-plane/billing";
     bench.seed(Identity {
         subject: Some(control.to_owned()),
-        ..entry_admitting(CP, "acme-spire", &[(DP, &["membership.read@plane/data/*"])])
+        ..identity_admitting(CP, "acme-spire", &[(DP, &["membership.read@plane/data/*"])])
     });
     bench
         .issue(&svid(&roots, control, DP))

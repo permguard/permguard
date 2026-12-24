@@ -19,6 +19,7 @@
 
 use std::sync::{Arc, LazyLock};
 
+use permguard_authority_contract::published::RuleForm;
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_host::spiffe::SpiffeId;
 use permguard_host::x509;
@@ -27,7 +28,7 @@ use super::settings::{
     self, Anchor, Crl, MAX_ANCHORS, MAX_CRLS, Material, Profile, SpiffeSettings, X509Settings,
 };
 use super::{
-    IdentitySource, IdentitySourceKind, OIDC, SPIFFE, Settings, SourceState, Subject, SubjectForm,
+    ClientId, IdentitySource, IdentitySourceKind, OIDC, SPIFFE, Settings, SourceState, Subject,
     Verified, X509, oidc,
 };
 
@@ -184,6 +185,15 @@ impl IdentitySourceKind for X509Kind {
         &[TLS_CLIENT_AUTH]
     }
 
+    /// A SAN URI or a SAN DNS name.
+    fn rule_forms(&self) -> &'static [RuleForm] {
+        &[RuleForm::Uri, RuleForm::Dns]
+    }
+
+    fn client_id(&self) -> ClientId {
+        ClientId::PermguardId
+    }
+
     /// Its anchor, 1 to 16 CA certificates none of which constrains URI names; at most
     /// [`MAX_CRLS`] CRLs, each a `url` the fetcher reads, or one given that is signed by an anchor
     /// or by the intermediate its `issuer` names; its rules, 64 at most, checked by the Authority
@@ -237,11 +247,11 @@ impl IdentitySourceKind for X509Kind {
             .uris
             .into_iter()
             .map(|value| Subject {
-                form: SubjectForm::Uri,
+                form: RuleForm::Uri,
                 value,
             })
             .chain(named.dns.into_iter().map(|value| Subject {
-                form: SubjectForm::Dns,
+                form: RuleForm::Dns,
                 value,
             }))
             .collect();
@@ -311,6 +321,16 @@ impl IdentitySourceKind for SpiffeKind {
 
     fn methods(&self) -> &'static [&'static str] {
         &[TLS_CLIENT_AUTH]
+    }
+
+    /// An SVID's SPIFFE ID.
+    fn rule_forms(&self) -> &'static [RuleForm] {
+        &[RuleForm::Spiffe]
+    }
+
+    /// The SVID's SPIFFE ID, which [`Self::verify`] holds its URI SAN to.
+    fn client_id(&self) -> ClientId {
+        ClientId::Verified
     }
 
     /// Its trust domain; its bundle endpoint, `https`, trusted by a public certificate or by an
@@ -406,7 +426,7 @@ impl IdentitySourceKind for SpiffeKind {
         Ok(Verified {
             method: TLS_CLIENT_AUTH,
             subjects: vec![Subject {
-                form: SubjectForm::Spiffe,
+                form: RuleForm::Spiffe,
                 value: asked.to_string(),
             }],
             certificate: Some(certificate(&proof)),
@@ -449,6 +469,15 @@ impl IdentitySourceKind for OidcKind {
 
     fn methods(&self) -> &'static [&'static str] {
         &[PRIVATE_KEY_JWT]
+    }
+
+    /// The value of its claim.
+    fn rule_forms(&self) -> &'static [RuleForm] {
+        &[RuleForm::Subject]
+    }
+
+    fn client_id(&self) -> ClientId {
+        ClientId::PermguardId
     }
 
     /// Its issuer and JWKS URL `https`, its algorithms, durations and 1 to 64 rules, checked by
@@ -504,7 +533,7 @@ impl IdentitySourceKind for OidcKind {
         Ok(Verified {
             method: PRIVATE_KEY_JWT,
             subjects: vec![Subject {
-                form: SubjectForm::Claim,
+                form: RuleForm::Subject,
                 value: checked.subject,
             }],
             certificate: None,
@@ -538,6 +567,14 @@ mod tests {
 
         fn methods(&self) -> &'static [&'static str] {
             &[TLS_CLIENT_AUTH]
+        }
+
+        fn rule_forms(&self) -> &'static [RuleForm] {
+            &[RuleForm::Uri]
+        }
+
+        fn client_id(&self) -> ClientId {
+            ClientId::PermguardId
         }
 
         fn check(&self, _settings: &Settings) -> Result<(), String> {

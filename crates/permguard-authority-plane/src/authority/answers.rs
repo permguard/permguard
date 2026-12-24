@@ -50,9 +50,9 @@ macro_rules! answers_in_its_answer {
 }
 
 answers_in_its_answer!(
-    super::identity_sources::SourceAnswer,
+    super::identity_sources::IdentitySourceAnswer,
     super::identity_sources::ApplyAnswer,
-    super::identity_sources::SourceDeleted,
+    super::identity_sources::IdentitySourceDeleted,
     super::TokenRevoked,
     super::plans::PlanApproved,
     super::revocations::HostRevoked,

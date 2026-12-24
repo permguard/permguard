@@ -22,7 +22,9 @@ use std::sync::Arc;
 use permguard_host::operations::mutation::Applying;
 
 use crate::identities::Move;
-use crate::ports::{IdentitiesChange, IdentityDirectory, IdentitySourceRegistry, SourcesChange};
+use crate::ports::{
+    IdentitiesChange, IdentityDirectory, IdentitySourceRegistry, IdentitySourcesChange,
+};
 use crate::revocations::{Revocation, Revoked};
 use crate::security::Mutation;
 use crate::state::{Table, Written};
@@ -105,7 +107,7 @@ pub fn apply(
                 .identity_sources
                 .change(
                     applying,
-                    SourcesChange {
+                    IdentitySourcesChange {
                         written: vec![source],
                         removed: Vec::new(),
                     },

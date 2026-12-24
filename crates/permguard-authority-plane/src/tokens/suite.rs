@@ -26,6 +26,7 @@
 
 use std::sync::Arc;
 
+use permguard_authority_contract::published::RuleForm;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::uuid_text;
@@ -34,6 +35,7 @@ use permguard_host::operations::mutation::Applying;
 use permguard_objects::status_list::ENTRIES;
 
 use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status};
+use crate::identity_sources::Subject;
 
 const NOW: u64 = 1_800_000_000;
 
@@ -50,7 +52,10 @@ fn draft(subject: &str) -> TokenDraft {
         certificate: Some("x5t".to_owned()),
         key: Some("jkt".to_owned()),
         serial: Some("0a1b2c".to_owned()),
-        spiffe_id: Some("spiffe://acme.com/ns/billing/sa/billing".to_owned()),
+        source_subject: Some(Subject {
+            form: RuleForm::Spiffe,
+            value: "spiffe://acme.com/ns/billing/sa/billing".to_owned(),
+        }),
         expires_at: NOW + 3_600,
         spent: None,
     }
@@ -280,6 +285,14 @@ fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
         Some("administration/acme-ca")
     );
     assert_eq!(first.certificate.as_deref(), Some("x5t"));
+    assert_eq!(
+        first.source_subject,
+        Some(Subject {
+            form: RuleForm::Spiffe,
+            value: "spiffe://acme.com/ns/billing/sa/billing".to_owned(),
+        }),
+        "the subject is kept with its form"
+    );
     assert_eq!(
         store.list_ids().expect("the lists read").len(),
         super::OPEN_LISTS

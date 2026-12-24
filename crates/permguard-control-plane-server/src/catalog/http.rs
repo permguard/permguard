@@ -1674,7 +1674,7 @@ mod tests {
     #[tokio::test]
     async fn an_export_needs_catalog_read_on_every_ledger_it_carries() {
         use permguard_core::authz::{
-            Actor, ActorContext, Credential, Principal, Selector as Granted, operations,
+            Actor, ActorContext, Authentication, Principal, Selector as Granted, operations,
         };
         use permguard_host::authz::PublicGrant;
 
@@ -1689,7 +1689,7 @@ mod tests {
                 "permguard://localhost/global/local/authority-plane/tenants/administration/workload/operator",
             )
             .expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ));
         let facade = |operation: &'static str, selector: String| CatalogFacade {

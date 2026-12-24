@@ -1530,13 +1530,10 @@ fn bootstrap(
         let tokens = permguard_authority_plane::tokens::files::FileTokens::open(&dir, options)
             .map_err(|error| opened("tokens", &error))?
             .0;
-        let identities = FileTable::of_tenants(
-            &dir,
-            permguard_authority_plane::identities::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("identities", &error))?
-        .0;
+        let identities =
+            FileTable::of_tenants(&dir, permguard_authority_plane::identities::STORE, options)
+                .map_err(|error| opened("identities", &error))?
+                .0;
         let moves = FileTable::open(
             &dir,
             permguard_authority_plane::identities::MOVES_DIRECTORY,

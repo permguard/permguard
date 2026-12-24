@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use permguard_authority_contract::claims::{CritError, check_crit};
+use permguard_authority_contract::permissions::catalog;
 use permguard_core::authz::{
     ActorContext, Assignment, AuthorizationDetail, Confirmation, Principal, Resource, Selector,
     TokenGrant, contained, operations, resolve,
@@ -33,7 +34,7 @@ fn selector(text: &str) -> Selector {
 }
 
 fn assignment(text: &str) -> Assignment {
-    Assignment::parse(text).expect("an assignment")
+    Assignment::parse(text, &catalog().permissions).expect("an assignment")
 }
 
 fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
@@ -374,9 +375,11 @@ fn sec_048_another_profile_none_or_a_wildcard_is_refused_and_never_read_as_nativ
         !selector("plane/audit/tenant/application/*").is_administrative(),
         "no profile there"
     );
-    let refused =
-        Assignment::parse("ledger-reader@plane/control/tenant/application/profile/other/*")
-            .expect_err("another profile");
+    let refused = Assignment::parse(
+        "ledger-reader@plane/control/tenant/application/profile/other/*",
+        &catalog().permissions,
+    )
+    .expect_err("another profile");
     assert_eq!(refused.code(), codes::host::INVALID_SELECTOR);
 }
 

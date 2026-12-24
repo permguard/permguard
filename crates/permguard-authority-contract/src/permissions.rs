@@ -25,23 +25,22 @@ use serde::{Deserialize, Serialize};
 /// The catalogue as the contract writes it.
 const DOCUMENT: &str = include_str!("../../../contracts/permissions.json");
 
-static CATALOGUE: LazyLock<PermissionCatalogue> =
-    LazyLock::new(|| match PermissionCatalogue::read(DOCUMENT) {
-        Ok(catalogue) => catalogue,
-        // The bytes are fixed when the crate is built, and its tests read them: unreachable in a
-        // build that passed them, and never a catalogue read in part.
-        Err(error) => panic!("the embedded permission catalogue does not read: {error}"),
-    });
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| match Catalog::read(DOCUMENT) {
+    Ok(catalog) => catalog,
+    // The bytes are fixed when the crate is built, and its tests read them: unreachable in a
+    // build that passed them, and never a catalogue read in part.
+    Err(error) => panic!("the embedded permission catalogue does not read: {error}"),
+});
 
 /// The permission catalogue of this build.
-pub fn catalogue() -> &'static PermissionCatalogue {
-    &CATALOGUE
+pub fn catalog() -> &'static Catalog {
+    &CATALOG
 }
 
 /// The catalogue: its version and every permission, in its order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PermissionCatalogue {
+pub struct Catalog {
     /// `major.minor`.
     pub version: String,
     pub permissions: Vec<Permission>,
@@ -78,13 +77,13 @@ impl Class {
     }
 }
 
-impl PermissionCatalogue {
+impl Catalog {
     /// Reads a catalogue: its version `major.minor`, and each permission named once, without a
     /// `.`, with one operation or more, each holding a `.` and listed once.
-    pub fn read(text: &str) -> Result<Self, CatalogueError> {
-        let catalogue: Self =
-            serde_json::from_str(text).map_err(|error| CatalogueError::Form(error.to_string()))?;
-        let version_read = catalogue
+    pub fn read(text: &str) -> Result<Self, CatalogError> {
+        let catalog: Self =
+            serde_json::from_str(text).map_err(|error| CatalogError::Form(error.to_string()))?;
+        let version_read = catalog
             .version
             .split_once('.')
             .is_some_and(|(major, minor)| {
@@ -93,15 +92,15 @@ impl PermissionCatalogue {
                     .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
             });
         if !version_read {
-            return Err(CatalogueError::Version(catalogue.version));
+            return Err(CatalogError::Version(catalog.version));
         }
         let mut names = BTreeSet::new();
-        for permission in &catalogue.permissions {
+        for permission in &catalog.permissions {
             if permission.name.is_empty()
                 || permission.name.contains('.')
                 || !names.insert(permission.name.as_str())
             {
-                return Err(CatalogueError::Name(permission.name.clone()));
+                return Err(CatalogError::Name(permission.name.clone()));
             }
             let mut operations = BTreeSet::new();
             if permission.operations.is_empty()
@@ -109,10 +108,10 @@ impl PermissionCatalogue {
                     operation.contains('.') && operations.insert(operation.as_str())
                 })
             {
-                return Err(CatalogueError::Operations(permission.name.clone()));
+                return Err(CatalogError::Operations(permission.name.clone()));
             }
         }
-        Ok(catalogue)
+        Ok(catalog)
     }
 
     /// The permission named `name`.
@@ -125,7 +124,7 @@ impl PermissionCatalogue {
 
 /// Why a catalogue does not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CatalogueError {
+pub enum CatalogError {
     /// Not the catalogue's JSON.
     Form(String),
     /// A version that is not `major.minor`.
@@ -136,7 +135,7 @@ pub enum CatalogueError {
     Operations(String),
 }
 
-impl fmt::Display for CatalogueError {
+impl fmt::Display for CatalogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Form(detail) => {
@@ -160,7 +159,7 @@ impl fmt::Display for CatalogueError {
     }
 }
 
-impl std::error::Error for CatalogueError {}
+impl std::error::Error for CatalogError {}
 
 #[cfg(test)]
 mod tests {
@@ -170,21 +169,21 @@ mod tests {
 
     #[test]
     fn the_embedded_catalogue_reads_and_round_trips_unchanged() {
-        let read = PermissionCatalogue::read(DOCUMENT).expect("the embedded catalogue reads");
-        assert_eq!(&read, catalogue());
+        let read = Catalog::read(DOCUMENT).expect("the embedded catalogue reads");
+        assert_eq!(&read, catalog());
         let written = serde_json::to_value(&read).expect("written");
         let committed: serde_json::Value =
             serde_json::from_str(DOCUMENT).expect("the document is JSON");
         assert_eq!(written, committed, "the document round-trips unchanged");
         assert_eq!(
-            PermissionCatalogue::read(&written.to_string()).expect("read again"),
+            Catalog::read(&written.to_string()).expect("read again"),
             read
         );
     }
 
     #[test]
     fn the_catalogue_holds_todays_permissions_in_their_order() {
-        let names: Vec<&str> = catalogue()
+        let names: Vec<&str> = catalog()
             .permissions
             .iter()
             .map(|permission| permission.name.as_str())
@@ -211,26 +210,23 @@ mod tests {
                 "platform-admin",
             ]
         );
-        assert_eq!(catalogue().version, "1.0");
-        let evaluator = catalogue().find("evaluator").expect("evaluator");
+        assert_eq!(catalog().version, "1.0");
+        let evaluator = catalog().find("evaluator").expect("evaluator");
         assert_eq!(evaluator.operations, ["decision.evaluate"]);
         assert_eq!(evaluator.class, Class::Zone);
-        assert!(catalogue().find("decision.evaluate").is_none());
+        assert!(catalog().find("decision.evaluate").is_none());
     }
 
     #[test]
     fn the_catalogue_reads_the_same_with_windows_line_endings() {
         let crlf = DOCUMENT.replace("\r\n", "\n").replace('\n', "\r\n");
-        assert_eq!(
-            PermissionCatalogue::read(&crlf).expect("read with CRLF"),
-            *catalogue()
-        );
+        assert_eq!(Catalog::read(&crlf).expect("read with CRLF"), *catalog());
     }
 
     #[test]
     fn a_catalogue_that_breaks_a_rule_is_refused_naming_it() {
         let refused = |document: serde_json::Value| {
-            PermissionCatalogue::read(&document.to_string())
+            Catalog::read(&document.to_string())
                 .expect_err("refused")
                 .to_string()
         };

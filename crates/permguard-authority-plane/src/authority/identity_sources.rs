@@ -47,7 +47,7 @@ use crate::identity_sources::settings::{
 use crate::identity_sources::{
     ANCHOR, DOMAIN, IdentitySource, SPIFFE, Settings, SourceRef, SourceState, actions,
 };
-use crate::ports::SourcesChange;
+use crate::ports::IdentitySourcesChange;
 use crate::revocations::{Revocation, Revoked, Standing};
 use crate::tokens::{IssuedToken, status};
 use permguard_host::spiffe;
@@ -55,7 +55,7 @@ use permguard_host::spiffe;
 /// A source as the API carries it: its `name` and `kind`, its `state`, answered and read by
 /// `apply`, and the members of its kind's settings, certificates whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceBody {
+pub struct IdentitySourceBody {
     pub name: String,
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,7 +64,7 @@ pub struct SourceBody {
     pub settings: Settings,
 }
 
-impl SourceBody {
+impl IdentitySourceBody {
     /// `source` as it is answered: what its tenant stated, never what the fetcher read.
     pub fn of(source: &IdentitySource) -> Self {
         Self {
@@ -120,8 +120,8 @@ impl SourceBody {
 
 /// `GET …/identity-sources`: one page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceList {
-    pub identity_sources: Vec<TenantSource>,
+pub struct IdentitySourceList {
+    pub identity_sources: Vec<TenantIdentitySource>,
     /// The revision of the tenant listed, or the sources' for every tenant.
     pub revision: u64,
     pub next_page_token: String,
@@ -129,18 +129,18 @@ pub struct SourceList {
 
 /// A source listed, with its tenant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TenantSource {
+pub struct TenantIdentitySource {
     pub tenant: String,
     /// The identities that admit it, of every tenant.
     pub identities: u64,
     #[serde(flatten)]
-    pub identity_source: SourceBody,
+    pub identity_source: IdentitySourceBody,
 }
 
 /// `GET …/identity-sources/{name}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceGot {
-    pub identity_source: SourceBody,
+pub struct IdentitySourceGot {
+    pub identity_source: IdentitySourceBody,
     /// The revision of its tenant.
     pub revision: u64,
     /// The identities that admit it, of every tenant.
@@ -230,8 +230,8 @@ impl JwksView {
 /// `POST …/identity-sources` and `PATCH …/identity-sources/{name}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WriteSource {
-    pub identity_source: SourceBody,
+pub struct WriteIdentitySource {
+    pub identity_source: IdentitySourceBody,
     #[serde(default)]
     pub expected_revision: Option<u64>,
     /// Under `operations.dual_control`, the plan another principal approved for this change.
@@ -246,7 +246,7 @@ pub struct WriteSource {
 /// `POST …/identity-sources/{name}:disable`, `:enable`, `:retire`, and `DELETE …/{name}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SourceAction {
+pub struct IdentitySourceAction {
     #[serde(default)]
     pub expected_revision: Option<u64>,
     /// Under `operations.dual_control`, the plan another principal approved for this change.
@@ -260,9 +260,9 @@ pub struct SourceAction {
 
 /// What a change of one source answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceAnswer {
+pub struct IdentitySourceAnswer {
     pub answer: ManagementAnswer,
-    pub identity_source: SourceBody,
+    pub identity_source: IdentitySourceBody,
     /// An `oidc` source's JWKS after its create or its update: what the one fetch tried after
     /// the commit read, or why it read none ([`crate::fetcher::answer_jwks`]); none for another
     /// kind and another change.
@@ -272,7 +272,7 @@ pub struct SourceAnswer {
 
 /// What `DELETE` answers: the source emptied, its name kept by its tenant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceDeleted {
+pub struct IdentitySourceDeleted {
     pub answer: ManagementAnswer,
     pub name: String,
 }
@@ -280,19 +280,19 @@ pub struct SourceDeleted {
 /// One tenant's sources as `export` writes them and `apply` reads them: version 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SourcesDocument {
+pub struct IdentitySourcesDocument {
     pub version: u64,
     pub tenant: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
-    pub identity_sources: Vec<SourceBody>,
+    pub identity_sources: Vec<IdentitySourceBody>,
 }
 
 /// `POST …/identity-sources:apply`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ApplySources {
-    pub document: SourcesDocument,
+pub struct ApplyIdentitySources {
+    pub document: IdentitySourcesDocument,
     #[serde(default)]
     pub prune: bool,
     #[serde(default)]
@@ -308,7 +308,7 @@ pub struct ApplySources {
 
 /// One source an apply adds, changes or retires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceChange {
+pub struct IdentitySourceChange {
     pub name: String,
     /// `added`, `changed` or `retired`.
     pub action: String,
@@ -318,7 +318,7 @@ pub struct SourceChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyAnswer {
     pub answer: ManagementAnswer,
-    pub changes: Vec<SourceChange>,
+    pub changes: Vec<IdentitySourceChange>,
 }
 
 fn coded(class: ErrorClass, code: &'static str, message: impl Into<String>) -> ChangeError {
@@ -406,7 +406,7 @@ impl Authority {
         tenant: Option<&str>,
         page_size: Option<usize>,
         page_token: Option<&str>,
-    ) -> Result<SourceList, Refusal> {
+    ) -> Result<IdentitySourceList, Refusal> {
         let named = tenant
             .map(str::trim)
             .filter(|tenant| !tenant.is_empty())
@@ -446,16 +446,16 @@ impl Authority {
             page_token,
         )?;
         let admissions = self.admissions()?;
-        Ok(SourceList {
+        Ok(IdentitySourceList {
             identity_sources: listed
                 .iter()
-                .map(|source| TenantSource {
+                .map(|source| TenantIdentitySource {
                     tenant: source.tenant.to_string(),
                     identities: admissions
                         .get(&source.reference())
                         .copied()
                         .unwrap_or_default(),
-                    identity_source: SourceBody::of(source),
+                    identity_source: IdentitySourceBody::of(source),
                 })
                 .collect(),
             revision,
@@ -469,7 +469,7 @@ impl Authority {
         actor: &Actor,
         tenant: &str,
         name: &str,
-    ) -> Result<SourceGot, Refusal> {
+    ) -> Result<IdentitySourceGot, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         self.admit_on(
             actor,
@@ -479,13 +479,13 @@ impl Authority {
         let source = self
             .source_of(tenant, name)?
             .ok_or_else(|| not_found(format!("no Identity Source `{name}` of `{tenant}`")))?;
-        Ok(SourceGot {
+        Ok(IdentitySourceGot {
             identities: self
                 .admissions()?
                 .get(&source.reference())
                 .copied()
                 .unwrap_or_default(),
-            identity_source: SourceBody::of(&source),
+            identity_source: IdentitySourceBody::of(&source),
             revision: self
                 .identity_sources
                 .tenant_revision(tenant)
@@ -500,7 +500,7 @@ impl Authority {
         &self,
         actor: &Actor,
         tenant: &str,
-    ) -> Result<SourcesDocument, Refusal> {
+    ) -> Result<IdentitySourcesDocument, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         self.admit_on(
             actor,
@@ -512,7 +512,7 @@ impl Authority {
             .of_tenant(tenant)
             .map_err(unavailable)?;
         sources.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(SourcesDocument {
+        Ok(IdentitySourcesDocument {
             version: 1,
             tenant: tenant.to_string(),
             revision: Some(
@@ -520,7 +520,7 @@ impl Authority {
                     .tenant_revision(tenant)
                     .map_err(unavailable)?,
             ),
-            identity_sources: sources.iter().map(SourceBody::of).collect(),
+            identity_sources: sources.iter().map(IdentitySourceBody::of).collect(),
         })
     }
 
@@ -530,8 +530,8 @@ impl Authority {
         &self,
         actor: &Actor,
         tenant: &str,
-        write: WriteSource,
-    ) -> Result<SourceAnswer, Refusal> {
+        write: WriteIdentitySource,
+    ) -> Result<IdentitySourceAnswer, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         let proposed = write
             .identity_source
@@ -566,8 +566,8 @@ impl Authority {
         actor: &Actor,
         tenant: &str,
         name: &str,
-        write: WriteSource,
-    ) -> Result<SourceAnswer, Refusal> {
+        write: WriteIdentitySource,
+    ) -> Result<IdentitySourceAnswer, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         if write.identity_source.name.trim() != name {
             return Err(invalid(format!(
@@ -606,11 +606,13 @@ impl Authority {
                         format!("a source's kind never changes: `{name}` is `{}`", held.kind),
                     ));
                 }
-                Ok(IdentitySource {
-                    state: held.state,
-                    ..proposed.clone()
-                }
-                .carried_from(Some(held)))
+                Ok(crate::fetcher::carried(
+                    IdentitySource {
+                        state: held.state,
+                        ..proposed.clone()
+                    },
+                    Some(held),
+                ))
             },
         )
     }
@@ -622,8 +624,8 @@ impl Authority {
         tenant: &str,
         name: &str,
         enable: bool,
-        change: SourceAction,
-    ) -> Result<SourceAnswer, Refusal> {
+        change: IdentitySourceAction,
+    ) -> Result<IdentitySourceAnswer, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         let (action, operation) = if enable {
             (actions::ENABLED, "authority.identity-sources.enable")
@@ -670,8 +672,8 @@ impl Authority {
         actor: &Actor,
         tenant: &str,
         name: &str,
-        retire: SourceAction,
-    ) -> Result<SourceAnswer, Refusal> {
+        retire: IdentitySourceAction,
+    ) -> Result<IdentitySourceAnswer, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         self.change_source(
             actor,
@@ -703,8 +705,8 @@ impl Authority {
         actor: &Actor,
         tenant: &str,
         name: &str,
-        delete: SourceAction,
-    ) -> Result<SourceDeleted, Refusal> {
+        delete: IdentitySourceAction,
+    ) -> Result<IdentitySourceDeleted, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         let reference = SourceRef {
             tenant,
@@ -751,7 +753,7 @@ impl Authority {
                 })
             },
         )?;
-        Ok(SourceDeleted {
+        Ok(IdentitySourceDeleted {
             answer: answer.answer,
             name: name.to_owned(),
         })
@@ -772,7 +774,7 @@ impl Authority {
         expected_revision: Option<u64>,
         plan: Option<&str>,
         next: &dyn Fn(Option<&IdentitySource>) -> Result<IdentitySource, ChangeError>,
-    ) -> Result<SourceAnswer, Refusal> {
+    ) -> Result<IdentitySourceAnswer, Refusal> {
         let resource = Self::sources_resource(tenant);
         let principal = self.admit_on(actor, operations::IDENTITY_SOURCES_WRITE, &resource)?;
         self.admitted(actor, Some(tenant), operations::IDENTITY_SOURCES_WRITE)?;
@@ -846,7 +848,7 @@ impl Authority {
                 Ok(Applied {
                     revision,
                     target: Some(key.clone()),
-                    value: SourceAnswer {
+                    value: IdentitySourceAnswer {
                         answer: self.answer(
                             applying.operation_id().to_string(),
                             tenant_revision,
@@ -854,7 +856,7 @@ impl Authority {
                             now,
                             false,
                         ),
-                        identity_source: SourceBody::of(&after),
+                        identity_source: IdentitySourceBody::of(&after),
                         jwks: None,
                     },
                 })
@@ -875,7 +877,7 @@ impl Authority {
         &self,
         actor: &Actor,
         tenant: &str,
-        apply: ApplySources,
+        apply: ApplyIdentitySources,
     ) -> Result<ApplyAnswer, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
         if apply.document.version != 1 {
@@ -901,7 +903,7 @@ impl Authority {
             let source = body.read(tenant, state, now)?;
             proposed.push(source);
         }
-        let plan = |held: &[IdentitySource]| -> Result<(Vec<IdentitySource>, Vec<SourceChange>), ChangeError> {
+        let plan = |held: &[IdentitySource]| -> Result<(Vec<IdentitySource>, Vec<IdentitySourceChange>), ChangeError> {
             let mut written = Vec::new();
             let mut changes = Vec::new();
             for source in &proposed {
@@ -928,7 +930,7 @@ impl Authority {
                     }
                     Some(before) if before.same(source) => {}
                     Some(before) => {
-                        changes.push(SourceChange {
+                        changes.push(IdentitySourceChange {
                             name: source.name.clone(),
                             action: if source.state == SourceState::Retired {
                                 "retired"
@@ -937,10 +939,10 @@ impl Authority {
                             }
                             .to_owned(),
                         });
-                        written.push(source.clone().carried_from(Some(before)));
+                        written.push(crate::fetcher::carried(source.clone(), Some(before)));
                     }
                     None => {
-                        changes.push(SourceChange {
+                        changes.push(IdentitySourceChange {
                             name: source.name.clone(),
                             action: "added".to_owned(),
                         });
@@ -954,7 +956,7 @@ impl Authority {
                         && held.state != SourceState::Retired
                         && !proposed.iter().any(|kept| kept.name == held.name)
                 }) {
-                    changes.push(SourceChange {
+                    changes.push(IdentitySourceChange {
                         name: held.name.clone(),
                         action: "retired".to_owned(),
                     });
@@ -1081,7 +1083,7 @@ impl Authority {
         &self,
         applying: &Applying<'_>,
         by: &str,
-        bodies: &[SourceBody],
+        bodies: &[IdentitySourceBody],
         now: u64,
     ) -> Result<Vec<SourceRef>, Failure<ChangeError>> {
         let tenant = Tenant::Administration;
@@ -1106,7 +1108,7 @@ impl Authority {
                     source.name
                 ))));
             }
-            written.push(source.carried_from(before));
+            written.push(crate::fetcher::carried(source, before));
         }
         if written.is_empty() {
             return Ok(Vec::new());
@@ -1211,8 +1213,13 @@ impl Authority {
         self.fits_published((held, &identities), (&after, &identities))
             .map_err(|why| coded(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why))?;
         if lockout {
-            let administrators =
-                |sources: &[IdentitySource]| administrators(&self.own, &identities, sources);
+            let permissions = self
+                .permissions
+                .permissions()
+                .map_err(|error| ChangeError::Unavailable(error.to_string()))?;
+            let administrators = |sources: &[IdentitySource]| {
+                administrators(&self.own, &identities, sources, &permissions)
+            };
             if administrators(held) > 0 && administrators(&after) == 0 {
                 return Err(coded(
                     ErrorClass::Conflict,
@@ -1285,7 +1292,7 @@ impl Authority {
             .identity_sources
             .change(
                 Some(applying),
-                SourcesChange {
+                IdentitySourcesChange {
                     written: recorded.iter().map(|(_, after)| (*after).clone()).collect(),
                     removed: Vec::new(),
                 },

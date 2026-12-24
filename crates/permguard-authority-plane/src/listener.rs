@@ -165,7 +165,7 @@ mod tests {
     use super::*;
     use crate::identity_sources::Settings;
     use crate::identity_sources::local::LocalSources;
-    use crate::ports::SourcesChange;
+    use crate::ports::IdentitySourcesChange;
     use permguard_core::identifier::Tenant;
     use permguard_host::x509::testing::Ca;
 
@@ -190,7 +190,7 @@ mod tests {
         sources
             .change(
                 None,
-                SourcesChange {
+                IdentitySourcesChange {
                     written: vec![source],
                     removed: Vec::new(),
                 },

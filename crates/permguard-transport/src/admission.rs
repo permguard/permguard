@@ -246,7 +246,7 @@ mod tests {
     use axum::Router;
     use axum::routing::{get, post};
     use permguard_core::AccessDenial;
-    use permguard_core::authz::{Actor, ActorContext, Credential, Principal, TokenGrant};
+    use permguard_core::authz::{Actor, ActorContext, Authentication, Principal, TokenGrant};
     use tower::ServiceExt as _;
 
     /// Admits a token bearing the operation under the scope's plane, nobody else.
@@ -501,7 +501,7 @@ mod tests {
         );
         let certificate = Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ));
         assert_eq!(
@@ -636,7 +636,7 @@ mod tests {
         ));
         let certificate = Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ));
         assert!(

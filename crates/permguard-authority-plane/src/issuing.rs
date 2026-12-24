@@ -103,33 +103,6 @@ impl Issuing {
         }
     }
 
-    /// Runs `change` holding the row exclusively, outside the mutation engine: what the first start
-    /// writes of the built-in `admin`. On a database in one transaction that first raises the row,
-    /// its stores' reads and writes in it, so the instances starting together run it one after
-    /// the other and each reads what the one before it committed; on a volume, whose one writer
-    /// orders it, under the write lock. `Err` when the database did not answer.
-    pub fn changing<T, E>(
-        &self,
-        change: impl Fn() -> Result<T, E>,
-    ) -> Result<Result<T, E>, String> {
-        match self {
-            Self::Volume(lock) => {
-                let _held = lock.write().unwrap_or_else(PoisonError::into_inner);
-                Ok(change())
-            }
-            Self::Database(database, plane) => database
-                .transaction(|unit| {
-                    unit.execute(
-                        "UPDATE permguard_authority_revisions SET revision = revision + 1
-                         WHERE plane_id = $1 AND store = 'issuing'",
-                        &[&plane.as_bytes().as_slice()],
-                    )?;
-                    change().map_err(Failure::Refused)
-                })
-                .map_err(|error| error.to_string()),
-        }
-    }
-
     /// Raises the row inside the change's own transaction, on a database: the change then waits
     /// for every issue under way, and every issue after it reads what it committed. Nothing on a
     /// volume, where [`Self::exclusive`] holds it.

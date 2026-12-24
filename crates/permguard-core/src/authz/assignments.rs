@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Assignments (`req1-iam-community.md` Permissions, Identities and permissions): a permission of
-//! the contract's catalogue, or a registered operation standing for itself, given on one selector,
+//! a catalogue, or a registered operation standing for itself, given on one selector,
 //! `<permission>@<selector>`; and their resolution into the token's elements, one per selector,
-//! with no permission in them. The catalogue is read from `permguard-authority-contract`, and held
-//! nowhere else.
+//! with no permission in them. An assignment is read against the permissions of the catalogue the
+//! Authority Plane serves, the contract's or one its backend adds to, never a copy held here.
 //!
 //! A permission stops at the Authority Plane: a Plane reads only the operations of an element, so
 //! it checks a person, a workload and a member the same way.
@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use permguard_authority_contract::permissions::{Permission, catalogue};
+use permguard_authority_contract::permissions::Permission;
 
 use super::operations as op;
 use super::{AuthorizationDetail, ParseError, Selector};
@@ -22,36 +22,41 @@ use crate::codes;
 /// What an assignment gives: a permission of the catalogue, or a registered operation standing for
 /// a permission that holds only it. A permission's name never holds a `.` and an operation's
 /// always does, so the two never clash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Given {
-    Permission(&'static Permission),
+    Permission(Permission),
     Operation(&'static str),
 }
 
 impl Given {
-    /// The permission or the operation named `name`; `None` for a name Community does not define.
-    fn find(name: &str) -> Option<Self> {
+    /// The permission of `permissions` or the operation named `name`; `None` for a name neither
+    /// defines.
+    fn find(name: &str, permissions: &[Permission]) -> Option<Self> {
         if name.contains('.') {
             op::ALL
                 .iter()
                 .find(|operation| **operation == name)
                 .map(|operation| Self::Operation(operation))
         } else {
-            catalogue().find(name).map(Self::Permission)
+            permissions
+                .iter()
+                .find(|permission| permission.name == name)
+                .cloned()
+                .map(Self::Permission)
         }
     }
 
-    fn name(self) -> &'static str {
+    fn name(&self) -> &str {
         match self {
             Self::Permission(permission) => &permission.name,
             Self::Operation(operation) => operation,
         }
     }
 
-    fn operations(self) -> impl Iterator<Item = &'static str> {
+    fn operations(&self) -> impl Iterator<Item = &str> {
         let (permission, operation) = match self {
             Self::Permission(permission) => (&permission.operations[..], None),
-            Self::Operation(operation) => (&[][..], Some(operation)),
+            Self::Operation(operation) => (&[][..], Some(*operation)),
         };
         permission.iter().map(String::as_str).chain(operation)
     }
@@ -67,9 +72,9 @@ pub struct Assignment {
 }
 
 impl Assignment {
-    /// Reads an assignment in its one spelling: one `@`, one permission or operation before it,
-    /// defined, and a selector after it.
-    pub fn parse(text: &str) -> Result<Self, AssignmentError> {
+    /// Reads an assignment in its one spelling: one `@`, one permission of `permissions` or one
+    /// registered operation before it, and a selector after it.
+    pub fn parse(text: &str, permissions: &[Permission]) -> Result<Self, AssignmentError> {
         let refused = |reason| AssignmentError {
             text: text.to_owned(),
             reason,
@@ -82,13 +87,13 @@ impl Assignment {
         }
         let selector = Selector::parse(selector)
             .map_err(|error| refused(AssignmentReason::Selector(error)))?;
-        let given =
-            Given::find(name).ok_or_else(|| refused(AssignmentReason::Unknown(name.to_owned())))?;
+        let given = Given::find(name, permissions)
+            .ok_or_else(|| refused(AssignmentReason::Unknown(name.to_owned())))?;
         Ok(Self { given, selector })
     }
 
     /// The permission it gives, or the operation that stands for itself.
-    pub fn permission(&self) -> &'static str {
+    pub fn permission(&self) -> &str {
         self.given.name()
     }
 
@@ -102,7 +107,7 @@ impl Assignment {
     }
 
     /// The operations it gives on its selector.
-    pub fn operations(&self) -> BTreeSet<&'static str> {
+    pub fn operations(&self) -> BTreeSet<&str> {
         self.given.operations().collect()
     }
 }
@@ -208,11 +213,13 @@ pub fn resolve<'a>(
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use permguard_authority_contract::permissions::{Class, catalog};
+
     use super::*;
     use crate::authz::operations::Reach;
 
     fn assignment(text: &str) -> Assignment {
-        Assignment::parse(text).expect("an assignment")
+        Assignment::parse(text, &catalog().permissions).expect("an assignment")
     }
 
     /// The table of Permissions, whole, as the contract's catalogue holds it: each permission's
@@ -306,7 +313,7 @@ mod tests {
             ("platform-admin", &platform_admin, Reach::Platform),
         ];
         for (name, operations, class) in table {
-            let permission = catalogue().find(name).expect(name);
+            let permission = catalog().find(name).expect(name);
             let held: BTreeSet<&str> = permission.operations.iter().map(String::as_str).collect();
             let specified: BTreeSet<&str> = operations.iter().copied().collect();
             assert_eq!(held, specified, "{name}: its operations are the table's");
@@ -326,7 +333,7 @@ mod tests {
                 assert!(op::is_registered(operation), "{name}: {operation}");
             }
         }
-        let names: BTreeSet<&str> = catalogue()
+        let names: BTreeSet<&str> = catalog()
             .permissions
             .iter()
             .map(|permission| permission.name.as_str())
@@ -336,7 +343,7 @@ mod tests {
             names, specified,
             "the catalogue is the table's, and no other"
         );
-        assert_eq!(catalogue().permissions.len(), 17);
+        assert_eq!(catalog().permissions.len(), 17);
     }
 
     /// A permission's class, its operations': zone when every one is a zone operation, member when every
@@ -408,15 +415,55 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                Assignment::parse(text).expect_err(text).code(),
+                Assignment::parse(text, &catalog().permissions)
+                    .expect_err(text)
+                    .code(),
                 code,
                 "{text}"
             );
         }
-        let refused =
-            Assignment::parse("ledger-manager,ledger-pusher@plane/control/*").expect_err("a list");
+        let refused = Assignment::parse(
+            "ledger-manager,ledger-pusher@plane/control/*",
+            &catalog().permissions,
+        )
+        .expect_err("a list");
         assert_eq!(refused.reason(), &AssignmentReason::Form);
         assert!(refused.to_string().contains("one permission each"));
+    }
+
+    /// An assignment reads against the catalogue it is given, never the contract's alone: a
+    /// permission a backend's catalogue adds resolves into its operations, and one the catalogue
+    /// given lacks is unknown.
+    #[test]
+    fn an_assignment_reads_against_the_catalogue_it_is_given() {
+        let mut permissions = catalog().permissions.clone();
+        permissions.push(Permission {
+            name: "ledger-auditor".to_owned(),
+            class: Class::Zone,
+            operations: vec![op::CATALOG_READ.to_owned(), op::AUDIT_READ.to_owned()],
+            description: "Reads a ledger and its audit.".to_owned(),
+        });
+        let added = Assignment::parse("ledger-auditor@plane/control/*", &permissions)
+            .expect("a permission the catalogue adds");
+        assert_eq!(
+            added.operations(),
+            BTreeSet::from([op::CATALOG_READ, op::AUDIT_READ])
+        );
+        assert_eq!(
+            Assignment::parse("ledger-auditor@plane/control/*", &catalog().permissions)
+                .expect_err("not the contract's")
+                .code(),
+            codes::iam::PERMISSION_UNKNOWN
+        );
+        assert_eq!(
+            Assignment::parse("evaluator@plane/data/*", &[])
+                .expect_err("not in the catalogue given")
+                .code(),
+            codes::iam::PERMISSION_UNKNOWN
+        );
+        let operation =
+            Assignment::parse("hosts.enroll@plane/control/*", &[]).expect("an operation");
+        assert_eq!(operation.operations(), BTreeSet::from([op::HOSTS_ENROLL]));
     }
 
     /// Effective details: one element per selector, the union of its operations, never a
@@ -444,7 +491,7 @@ mod tests {
             element
                 .actions
                 .iter()
-                .all(|action| op::is_registered(action) && catalogue().find(action).is_none())
+                .all(|action| op::is_registered(action) && catalog().find(action).is_none())
         }));
 
         let narrowed = resolve(&assignments, |_, operation| operation == op::POLICY_PUSH);

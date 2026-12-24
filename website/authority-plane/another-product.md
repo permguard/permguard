@@ -60,23 +60,23 @@ The Authority Plane reads and writes its governed state through three ports, pub
 The tokens, the status lists, the revocations and the plans stay in the Authority Plane's own store, whatever your backends.
 
 ```rust
-use permguard_authority_contract::permissions::{Permission, catalogue};
+use permguard_authority_contract::permissions::{Permission, catalog};
 use permguard_authority_plane::ports::{BackendError, PermissionCatalog};
 
 /// Permguard's permission catalogue, read-only, as the contract's document holds it.
-struct Catalogue;
+struct Catalog;
 
-impl PermissionCatalog for Catalogue {
+impl PermissionCatalog for Catalog {
     fn version(&self) -> Result<String, BackendError> {
-        Ok(catalogue().version.clone())
+        Ok(catalog().version.clone())
     }
 
     fn permissions(&self) -> Result<Vec<Permission>, BackendError> {
-        Ok(catalogue().permissions.clone())
+        Ok(catalog().permissions.clone())
     }
 
     fn permission(&self, name: &str) -> Result<Option<Permission>, BackendError> {
-        Ok(catalogue().permissions.iter().find(|p| p.name == name).cloned())
+        Ok(catalog().permissions.iter().find(|p| p.name == name).cloned())
     }
 }
 ```
@@ -93,6 +93,8 @@ A directory and a registry follow the same rules, which the test's in-memory `Me
 | Changed elsewhere     | a backend whose state changes outside the Authority Plane needs a change feed that raises the revision and revokes the tokens a change narrows: Community offers none |
 
 The permission catalogue is Permguard's, `contracts/permissions.json`, a versioned document of the contract: a catalogue of your own still writes `authorization_details` every Plane reads.
+Every assignment is read against the catalogue your backend serves, when it is attached or applied, when a change is checked and at `/token`: a permission it adds, a set of registered operations, resolves into those operations, and one it does not hold is `permission_unknown`.
+The test's catalogue adds `ledger-browser`, `catalog.read`, and the token it issues toward a Control Plane carries what that permission gives.
 
 ## 3. A kind of Identity Source
 
@@ -103,6 +105,8 @@ A kind verifies a credential into a subject; the Authority Plane maps the subjec
 | `kind`            | its name, `[a-z0-9-]`, which a source's `kind` names and discovery declares                                                                              |
 | `settings_schema` | the JSON Schema (2020-12) of a source's settings, which discovery declares and Permguard Admin draws its form from                                       |
 | `methods`         | the client authentications its credentials come in by at `/token`, `tls_client_auth` or `private_key_jwt`, as the metadata lists them                    |
+| `rule_forms`      | the forms of subject its credentials prove, `Spiffe`, `Uri`, `Dns` or `Subject`, and so the rules a source of it maps by; a rule of another is refused   |
+| `client_id`       | what a `client_id` sent beside its credential names: `PermguardId`, the Permguard ID its subject maps to, or `Verified`, a name its `verify` holds       |
 | `check`           | refuses settings the schema cannot, before they are written, naming what is wrong and never a secret                                                     |
 | `reads`           | whether a credential presented at `/token` is of the form it verifies                                                                                    |
 | `names`           | whether a credential names a source before it is verified, as a JWT's `iss` names its issuer's; every source of the kind unless the kind says otherwise  |
@@ -112,8 +116,9 @@ A kind verifies a credential into a subject; the Authority Plane maps the subjec
 The test's kind, `example`, trusts the CA of an issuer named in a source's settings, and proves a client `example:<name>` that shows a certificate the CA signed for `example://idp/<name>`:
 
 ```rust
+use permguard_authority_contract::published::RuleForm;
 use permguard_authority_plane::identity_sources::{
-    IdentitySource, IdentitySourceKind, Settings, SourceState, Subject, SubjectForm, Verified,
+    ClientId, IdentitySource, IdentitySourceKind, Settings, SourceState, Subject, Verified,
 };
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 
@@ -128,6 +133,14 @@ impl IdentitySourceKind for Example {
 
     fn methods(&self) -> &'static [&'static str] {
         &["tls_client_auth"]
+    }
+
+    fn rule_forms(&self) -> &'static [RuleForm] {
+        &[RuleForm::Uri]
+    }
+
+    fn client_id(&self) -> ClientId {
+        ClientId::Verified // `example:<name>`, which `verify` holds the certificate to
     }
 
     fn check(&self, settings: &Settings) -> Result<(), String> {
@@ -159,7 +172,7 @@ impl IdentitySourceKind for Example {
         let proof = named.proof();
         Ok(Verified {
             method: "tls_client_auth",
-            subjects: vec![Subject { form: SubjectForm::Uri, value: subject }],
+            subjects: vec![Subject { form: RuleForm::Uri, value: subject }],
             certificate: Some(CertificateProof {
                 thumbprint: proof.certificate,
                 key: proof.key,
@@ -194,7 +207,7 @@ let memory = Arc::new(Memory::default());
 let backends = Backends {
     identities: memory.clone(),
     identity_sources: memory,
-    permissions: Arc::new(Catalogue),
+    permissions: Arc::new(Catalog),
     kinds: vec![Arc::new(Example::named("example", issuer_ca_der))],
 };
 let app = PlaneServer::new(

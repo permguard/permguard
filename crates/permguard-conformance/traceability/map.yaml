@@ -6356,8 +6356,8 @@ gate:
       - crates/permguard-all-in-one/tests/plane_resources.rs::sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_protocols
       - crates/permguard-audit-plane/src/tests.rs::sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused
       - crates/permguard-audit-plane/src/tests.rs::sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused_on_postgresql
-      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native
-      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_permission_travels_and_elements_are_native
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_permission_travels_and_elements_are_native_on_postgresql
       - crates/permguard-cli/tests/remotes.rs::sec_048_a_reference_in_another_profile_or_none_is_refused
       - crates/permguard-conformance/tests/identifier_vectors.rs::sec_048_the_refused_references_are_refused_invalid_argument
       - crates/permguard-conformance/tests/selector_vectors.rs::sec_048_the_accepted_resources_read_in_the_native_form_and_write_back_unchanged
@@ -6521,8 +6521,8 @@ gate:
       - crates/permguard-inventory-plane/src/tests.rs::arch_007_no_usage_allows_or_refuses_a_report
   "ARCH-008":
     tests:
-      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native
-      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_permission_travels_and_elements_are_native
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_permission_travels_and_elements_are_native_on_postgresql
       - crates/permguard-host/src/authz/access_tokens.rs::arch_008_a_plane_authorizes_from_authorization_details_alone
   "ARCH-009":
     tests:

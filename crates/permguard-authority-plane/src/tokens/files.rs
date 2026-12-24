@@ -24,18 +24,18 @@
 //! | 7     | `index`        | uint          | `list.draw`, `token.issue`, `token.status`: the entry of the list |
 //! | 8     | `jti`          | bytes, 16     | `list.draw`, `token.issue`, `token.status`  |
 //! | 9     | `subject`      | text          | `token.issue`: its `sub`                    |
-//! | 11    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
-//! | 12    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`: when it is forgotten |
-//! | 13    | `status`       | uint          | `token.status`: 0 valid, 1 invalid, 2 suspended |
-//! | 14    | `audience`     | text          | `token.issue`: its `aud`                    |
-//! | 15    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it |
-//! | 16    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT |
-//! | 17    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
-//! | 18    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
-//! | 19    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
-//! | 20    | `spiffe_id`    | text, optional | `token.issue`: the SPIFFE ID of the X.509-SVID it was obtained with, or the subject its source mapped |
-//! | 21    | `assertion`    | text, optional | `assertion.spend`: the JWT's `jti`           |
-//! | 22    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`           |
+//! | 10    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
+//! | 11    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`: when it is forgotten |
+//! | 12    | `status`       | uint          | `token.status`: 0 valid, 1 invalid, 2 suspended |
+//! | 13    | `audience`     | text          | `token.issue`: its `aud`                    |
+//! | 14    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it |
+//! | 15    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT |
+//! | 16    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
+//! | 17    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
+//! | 18    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
+//! | 19    | `source_subject` | `{1 form, 2 value}`, optional | `token.issue`: the subject its Identity Source vouched for, its form `spiffe`, `uri`, `dns` or `subject` |
+//! | 20    | `assertion`    | text, optional | `assertion.spend`: the JWT's `jti`           |
+//! | 21    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`           |
 //!
 //! A list is what every Plane reads a token's status in, so it is kept whole at the space's root:
 //! its entries drawn, each entry's status and its retirement, never under a tenant. An index is
@@ -57,6 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::Tenant;
@@ -76,6 +77,7 @@ use super::{
     TokenError, TokenStore, status,
 };
 use crate::cbor::{self, RecordError};
+use crate::identity_sources::Subject;
 use crate::tenants::{TenantJournals, merge};
 
 /// The tokens' folder below `spaces/<plane_id>/data/tenants/<tenant>/`.
@@ -130,7 +132,7 @@ pub struct TokenTransition {
     pub certificate: Option<String>,
     pub key: Option<String>,
     pub serial: Option<String>,
-    pub spiffe_id: Option<String>,
+    pub source_subject: Option<Subject>,
     pub assertion: Option<String>,
     pub issuer: Option<String>,
 }
@@ -152,6 +154,23 @@ fn scope_of(value: Value) -> Result<AuthorizationDetail, RecordError> {
         actions: operations,
         selector,
     })
+}
+
+fn subject_value(subject: &Subject) -> Value {
+    cbor::map(vec![
+        (1, Some(Value::Text(subject.form.as_str().to_owned()))),
+        (2, Some(Value::Text(subject.value.clone()))),
+    ])
+}
+
+fn subject_of(value: Value) -> Result<Subject, RecordError> {
+    let mut read = cbor::Labelled::new(value, 2)?;
+    let form = read.text(1)?;
+    let form = RuleForm::named(&form)
+        .ok_or_else(|| RecordError::Malformed(format!("a subject's form `{form}`")))?;
+    let value = read.text(2)?;
+    read.finish()?;
+    Ok(Subject { form, value })
 }
 
 impl TokenTransition {
@@ -176,27 +195,27 @@ impl TokenTransition {
             (8, id(self.jti)),
             (9, self.subject.clone().map(Value::Text)),
             (
-                11,
+                10,
                 self.details
                     .as_ref()
                     .map(|details| Value::Array(details.iter().map(scope_value).collect())),
             ),
-            (12, self.expires_at.map(cbor::uint).transpose()?),
-            (13, self.status.map(cbor::uint).transpose()?),
-            (14, self.audience.clone().map(Value::Text)),
-            (15, self.identity_source.clone().map(Value::Text)),
-            (16, self.anchor.clone().map(Value::Text)),
-            (17, self.certificate.clone().map(Value::Text)),
-            (18, self.key.clone().map(Value::Text)),
-            (19, self.serial.clone().map(Value::Text)),
-            (20, self.spiffe_id.clone().map(Value::Text)),
-            (21, self.assertion.clone().map(Value::Text)),
-            (22, self.issuer.clone().map(Value::Text)),
+            (11, self.expires_at.map(cbor::uint).transpose()?),
+            (12, self.status.map(cbor::uint).transpose()?),
+            (13, self.audience.clone().map(Value::Text)),
+            (14, self.identity_source.clone().map(Value::Text)),
+            (15, self.anchor.clone().map(Value::Text)),
+            (16, self.certificate.clone().map(Value::Text)),
+            (17, self.key.clone().map(Value::Text)),
+            (18, self.serial.clone().map(Value::Text)),
+            (19, self.source_subject.as_ref().map(subject_value)),
+            (20, self.assertion.clone().map(Value::Text)),
+            (21, self.issuer.clone().map(Value::Text)),
         ]))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        let mut read = cbor::decode(bytes, 22)?;
+        let mut read = cbor::decode(bytes, 21)?;
         let transition = Self {
             kind: read.text(1)?,
             revision: read.uint(2)?,
@@ -208,20 +227,20 @@ impl TokenTransition {
             jti: read.optional_id(8)?,
             subject: read.optional_text(9)?,
             details: {
-                let details = read.array(11, scope_of)?;
+                let details = read.array(10, scope_of)?;
                 (!details.is_empty()).then_some(details)
             },
-            expires_at: read.optional_uint(12)?,
-            status: read.optional_uint(13)?,
-            audience: read.optional_text(14)?,
-            identity_source: read.optional_text(15)?,
-            anchor: read.optional_text(16)?,
-            certificate: read.optional_text(17)?,
-            key: read.optional_text(18)?,
-            serial: read.optional_text(19)?,
-            spiffe_id: read.optional_text(20)?,
-            assertion: read.optional_text(21)?,
-            issuer: read.optional_text(22)?,
+            expires_at: read.optional_uint(11)?,
+            status: read.optional_uint(12)?,
+            audience: read.optional_text(13)?,
+            identity_source: read.optional_text(14)?,
+            anchor: read.optional_text(15)?,
+            certificate: read.optional_text(16)?,
+            key: read.optional_text(17)?,
+            serial: read.optional_text(18)?,
+            source_subject: read.optional(19, subject_of)?,
+            assertion: read.optional_text(20)?,
+            issuer: read.optional_text(21)?,
         };
         read.finish()?;
         Ok(transition)
@@ -515,7 +534,7 @@ impl TokenStore for FileTokens {
         issued.certificate = draft.certificate;
         issued.key = draft.key;
         issued.serial = draft.serial;
-        issued.spiffe_id = draft.spiffe_id;
+        issued.source_subject = draft.source_subject;
         issued.expires_at = Some(draft.expires_at);
         transitions.push(issued);
         self.write(&mut journals, &mut state, transitions)?;
@@ -947,7 +966,7 @@ fn issue_of(
         certificate: transition.certificate.clone(),
         key: transition.key.clone(),
         serial: transition.serial.clone(),
-        spiffe_id: transition.spiffe_id.clone(),
+        source_subject: transition.source_subject.clone(),
         expires_at,
         spent: None,
     };
@@ -1259,10 +1278,58 @@ mod tests {
         transition.certificate = Some("x5t".to_owned());
         transition.key = Some("jkt".to_owned());
         transition.serial = Some("0a1b".to_owned());
+        transition.source_subject = Some(Subject {
+            form: RuleForm::Dns,
+            value: "billing-dp-01.dp.eu-west-1.acme.internal".to_owned(),
+        });
         transition.expires_at = Some(NOW + 1);
         let bytes = transition.encode().expect("encoded");
         assert_eq!(
             TokenTransition::decode(&bytes).expect("decoded"),
+            transition
+        );
+    }
+
+    /// A subject's form is one a rule takes, and a transition past the registry's last label is
+    /// refused (`contracts/cbor/authority.json`).
+    #[test]
+    fn a_transition_refuses_a_form_or_a_label_the_registry_does_not_hold() {
+        let mut transition = TokenTransition::new(kinds::TOKEN_ISSUE);
+        transition.by = "authority".to_owned();
+        let mut bytes = cbor::map(vec![
+            (1, Some(Value::Text(kinds::TOKEN_ISSUE.to_owned()))),
+            (2, Some(Value::Int(0))),
+            (3, Some(Value::Int(0))),
+            (4, Some(Value::Text("authority".to_owned()))),
+            (
+                19,
+                Some(cbor::map(vec![
+                    (1, Some(Value::Text("cn".to_owned()))),
+                    (2, Some(Value::Text("billing".to_owned()))),
+                ])),
+            ),
+        ]);
+        let refused = TokenTransition::decode(&cbor::encode(&bytes).expect("encoded"))
+            .expect_err("no rule maps a CN");
+        assert!(
+            refused.to_string().contains("a subject's form `cn`"),
+            "{refused}"
+        );
+        bytes = cbor::map(vec![
+            (1, Some(Value::Text(kinds::TOKEN_ISSUE.to_owned()))),
+            (2, Some(Value::Int(0))),
+            (3, Some(Value::Int(0))),
+            (4, Some(Value::Text("authority".to_owned()))),
+            (22, Some(Value::Text("jti".to_owned()))),
+        ]);
+        let refused = TokenTransition::decode(&cbor::encode(&bytes).expect("encoded"))
+            .expect_err("label 22 is no label of a transition");
+        assert!(
+            refused.to_string().contains("unknown label 22"),
+            "{refused}"
+        );
+        assert_eq!(
+            TokenTransition::decode(&transition.encode().expect("encoded")).expect("decoded"),
             transition
         );
     }

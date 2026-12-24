@@ -34,13 +34,15 @@ use crate::identity_sources::settings::{Anchor, Crl, X509Settings, written};
 use crate::identity_sources::{IdentitySource, SourceRef, SourceState, X509};
 use crate::key::Key;
 use crate::ports::{
-    BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry, SourcesChange,
+    BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
+    IdentitySourcesChange,
 };
 use crate::state::StateError;
 use permguard_host::x509;
 
-/// The local CA's source, of `administration`.
-pub const LOCAL: &str = "local";
+/// The local CA's source, of `administration`: the one `infrastructure.sources` names under
+/// `autogenerate`.
+pub const LOCAL: &str = permguard_core::platform::DEVELOPMENT_SOURCE;
 /// The local CA's certificate and CRL, below the working directory, as provisioning writes them.
 pub const LOCAL_CA: (&str, &str) = ("tls/ca.pem", "tls/ca.crl");
 /// Who the seeded changes name as their author.
@@ -286,7 +288,7 @@ pub fn seed(
     sources
         .change(
             None,
-            SourcesChange {
+            IdentitySourcesChange {
                 written: vec![IdentitySource {
                     tenant: Tenant::Administration,
                     name: LOCAL.to_owned(),
@@ -326,7 +328,7 @@ mod tests {
         let dir = permguard_host::storage::Dir::open(&root).expect("a directory");
         let options = permguard_host::storage::journal::Options::default();
         let directory: Arc<dyn IdentityDirectory> = Arc::new(LocalDirectory::new(
-            FileTable::<Identity>::of_tenants(&dir, crate::identities::DIRECTORY, options)
+            FileTable::<Identity>::of_tenants(&dir, crate::identities::STORE, options)
                 .expect("opens")
                 .0,
         ));
@@ -462,6 +464,7 @@ mod tests {
             platform: Some(record),
             profile: permguard_core::assurance::AssuranceProfile::Development,
             sources: &sources,
+            permissions: &permguard_authority_contract::permissions::catalog().permissions,
         };
         let mut seeded: Vec<Identity> = people(&own, 1).expect("the people").into();
         let members = members(&own, 1).expect("the members");

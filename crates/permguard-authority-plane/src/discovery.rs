@@ -114,13 +114,31 @@ mod tests {
         assert_eq!(document.check(), Ok(()));
         let written = serde_json::to_value(&document).expect("written");
         assert!(written["contract"].get("managed_at").is_none(), "{written}");
-        for management in [
-            "service_accounts_endpoint",
-            "attestations_endpoint",
-            "capabilities",
-        ] {
-            assert!(written.get(management).is_none(), "{management}: {written}");
-        }
+        let members: std::collections::BTreeSet<&str> = written
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            members,
+            [
+                "plane",
+                "state",
+                "edition",
+                "issuer",
+                "jwks_uri",
+                "token_endpoint",
+                "status_lists_endpoint",
+                "authorization_server_metadata",
+                "grant_types_supported",
+                "contract",
+                "identity_source_kinds",
+                "transports",
+            ]
+            .into(),
+            "the document's members, and no other: {written}"
+        );
     }
 
     /// Community's kinds, in their order, each with an object schema of the dialect the contract

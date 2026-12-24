@@ -243,7 +243,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_core::authz::{ActorContext, Credential, Principal, Selector};
+    use permguard_core::authz::{ActorContext, Authentication, Principal, Selector};
     use permguard_host::authz::PublicGrant;
 
     use super::*;
@@ -255,7 +255,7 @@ mod tests {
                 "permguard://localhost/global/local/authority-plane/tenants/administration/workload/auditor",
             )
             .expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ))
     }

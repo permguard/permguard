@@ -61,6 +61,16 @@ impl std::fmt::Display for BackendError {
 
 impl std::error::Error for BackendError {}
 
+/// The local store's refusals are the local backends' own.
+impl From<crate::state::StateError> for BackendError {
+    fn from(error: crate::state::StateError) -> Self {
+        match error {
+            crate::state::StateError::Invalid(detail) => Self::Invalid(detail),
+            crate::state::StateError::Unavailable(detail) => Self::Unavailable(detail),
+        }
+    }
+}
+
 /// One change of the identities: each identity of `written` replaces the one of its tenant and
 /// name whole, its assignments with it; each of `removed` goes, with its assignments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,7 +82,7 @@ pub struct IdentitiesChange {
 /// One change of the Identity Sources: each source of `written` replaces the one of its tenant
 /// and name whole; each of `removed` goes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SourcesChange {
+pub struct IdentitySourcesChange {
     pub written: Vec<IdentitySource>,
     pub removed: Vec<SourceRef>,
 }
@@ -144,7 +154,7 @@ pub trait IdentitySourceRegistry: Send + Sync {
     fn change(
         &self,
         applying: Option<&Applying<'_>>,
-        change: SourcesChange,
+        change: IdentitySourcesChange,
         by: &str,
         now: u64,
     ) -> Result<u64, BackendError>;
@@ -160,9 +170,10 @@ pub trait IdentitySourceRegistry: Send + Sync {
 }
 
 /// The permission catalogue (`req1-iam-community.md` Permissions): Permguard's, the contract's
-/// versioned document, read-only; no API writes a permission. A Plane reads only the operations a
-/// token carries, so a catalogue that adds permissions of its own, each a set of registered
-/// operations, needs no change of any Plane.
+/// versioned document, read-only; no API writes a permission. Every assignment is read against it,
+/// when it is attached or applied, when a change is checked, at `/token` and when a start
+/// completes the tokens. A Plane reads only the operations a token carries, so a catalogue that
+/// adds permissions of its own, each a set of registered operations, needs no change of any Plane.
 pub trait PermissionCatalog: Send + Sync {
     /// The catalogue's version, `major.minor`.
     fn version(&self) -> Result<String, BackendError>;

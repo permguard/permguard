@@ -20,16 +20,17 @@ use tonic::{Request, Response, Status};
 use permguard_core::Disclosure;
 
 use crate::authority::{
-    ApplyIdentities, ApplySources, ApprovePlan, AssignmentView, AttachPermission, Authority,
-    ChangeView, CreateIdentity, DestinationDocument, DestinationView, DetachPermission, Explained,
-    IdentitiesAnswer, IdentitiesDocument, IdentityAnswer, IdentityChange, IdentityDocument,
-    IdentityView, JwksView, PermissionView, Refusal, ReportKeys, RevokeHost, RevokeToken,
-    SourceAction, SourceAnswer, SourceBody, SourcesDocument, TokenRefusal, TokenView,
-    UpdateIdentity, WriteSource,
+    ApplyIdentities, ApplyIdentitySources, ApprovePlan, AssignmentView, AttachPermission,
+    Authority, ChangeView, CreateIdentity, DestinationDocument, DestinationView, DetachPermission,
+    Explained, IdentitiesAnswer, IdentitiesDocument, IdentityAnswer, IdentityChange,
+    IdentityDocument, IdentitySourceAction, IdentitySourceAnswer, IdentitySourceBody,
+    IdentitySourcesDocument, IdentityView, JwksView, Refusal, ReportKeys, RevokeHost, RevokeToken,
+    TokenRefusal, TokenView, UpdateIdentity, WriteIdentitySource,
 };
 use crate::v1;
 use crate::wire;
 use permguard_authority_contract::claims;
+use permguard_authority_contract::permissions::Permission;
 use permguard_authority_contract::revocations::RevocationView;
 use permguard_authority_plane::authority::PlanView;
 use permguard_authority_plane::identities::IdentityState;
@@ -100,7 +101,11 @@ impl Served {
 
     /// `answer`, a create or an update of a source of `tenant`, with the JWKS of an `oidc` source
     /// after one fetch ([`permguard_authority_plane::fetcher::answer_jwks`]).
-    async fn with_jwks(&self, tenant: String, answer: SourceAnswer) -> SourceAnswer {
+    async fn with_jwks(
+        &self,
+        tenant: String,
+        answer: IdentitySourceAnswer,
+    ) -> IdentitySourceAnswer {
         permguard_authority_plane::fetcher::answer_jwks(
             Arc::clone(&self.authority),
             self.composition.fetcher(),
@@ -212,7 +217,7 @@ fn settings_out(settings: &permguard_authority_plane::identity_sources::Settings
 
 /// `source` as the service carries it: its name, kind, state and the members of its kind's
 /// settings, the same the REST body flattens beside them.
-fn source_out(source: SourceBody) -> v1::IdentitySource {
+fn source_out(source: IdentitySourceBody) -> v1::IdentitySource {
     v1::IdentitySource {
         settings_json: settings_out(&source.settings),
         name: source.name,
@@ -222,7 +227,7 @@ fn source_out(source: SourceBody) -> v1::IdentitySource {
 }
 
 /// The source a request carries, read as the REST body is: its settings a JSON object.
-fn source_in(source: Option<v1::IdentitySource>) -> Result<SourceBody, Status> {
+fn source_in(source: Option<v1::IdentitySource>) -> Result<IdentitySourceBody, Status> {
     let source = source.ok_or_else(|| Status::invalid_argument("the request names no source"))?;
     let settings = if source.settings_json.trim().is_empty() {
         permguard_authority_plane::identity_sources::Settings::new()
@@ -237,7 +242,7 @@ fn source_in(source: Option<v1::IdentitySource>) -> Result<SourceBody, Status> {
             }
         }
     };
-    Ok(SourceBody {
+    Ok(IdentitySourceBody {
         name: source.name,
         kind: source.kind,
         state: (!source.state.is_empty()).then_some(source.state),
@@ -245,7 +250,7 @@ fn source_in(source: Option<v1::IdentitySource>) -> Result<SourceBody, Status> {
     })
 }
 
-fn source_answer(answer: SourceAnswer) -> v1::IdentitySourceResponse {
+fn source_answer(answer: IdentitySourceAnswer) -> v1::IdentitySourceResponse {
     v1::IdentitySourceResponse {
         answer: Some(answer_out(answer.answer)),
         identity_source: Some(source_out(answer.identity_source)),
@@ -274,7 +279,7 @@ fn jwks_out(jwks: JwksView) -> v1::Jwks {
     }
 }
 
-fn sources_document_out(document: SourcesDocument) -> v1::IdentitySourcesDocument {
+fn sources_document_out(document: IdentitySourcesDocument) -> v1::IdentitySourcesDocument {
     v1::IdentitySourcesDocument {
         version: document.version,
         tenant: document.tenant,
@@ -289,10 +294,10 @@ fn sources_document_out(document: SourcesDocument) -> v1::IdentitySourcesDocumen
 
 fn sources_document_in(
     document: Option<v1::IdentitySourcesDocument>,
-) -> Result<SourcesDocument, Status> {
+) -> Result<IdentitySourcesDocument, Status> {
     let document =
         document.ok_or_else(|| Status::invalid_argument("the request carries no document"))?;
-    Ok(SourcesDocument {
+    Ok(IdentitySourcesDocument {
         version: document.version,
         tenant: document.tenant,
         revision: document.revision,
@@ -444,10 +449,10 @@ fn identities_document_in(
     })
 }
 
-fn permission_out(permission: PermissionView) -> v1::Permission {
+fn permission_out(permission: Permission) -> v1::Permission {
     v1::Permission {
         name: permission.name,
-        class: permission.class,
+        class: permission.class.as_str().to_owned(),
         operations: permission.operations,
         description: permission.description,
     }
@@ -839,7 +844,7 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
     ) -> Answer<v1::IdentitySourceResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let write = WriteSource {
+        let write = WriteIdentitySource {
             identity_source: source_in(asked.identity_source)?,
             expected_revision: asked.expected_revision,
             plan: plan_of(asked.plan),
@@ -861,7 +866,7 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
     ) -> Answer<v1::IdentitySourceResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let write = WriteSource {
+        let write = WriteIdentitySource {
             identity_source: source_in(asked.identity_source)?,
             expected_revision: asked.expected_revision,
             plan: plan_of(asked.plan),
@@ -938,7 +943,7 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
     ) -> Answer<v1::ApplyIdentitySourcesResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let apply = ApplySources {
+        let apply = ApplyIdentitySources {
             document: sources_document_in(asked.document)?,
             prune: asked.prune,
             dry_run: asked.dry_run,
@@ -980,11 +985,11 @@ fn source_action(
     Arc<permguard_core::authz::Actor>,
     String,
     String,
-    SourceAction,
+    IdentitySourceAction,
 ) {
     let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
     let asked = request.into_inner();
-    let change = SourceAction {
+    let change = IdentitySourceAction {
         expected_revision: asked.expected_revision,
         plan: plan_of(asked.plan),
         idempotency,

@@ -99,15 +99,24 @@ impl From<permguard_host::storage::StorageError> for Unserved {
     }
 }
 
+/// What the rule makes of a store it serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Judged {
+    /// It holds this build's manifest: served as it is.
+    Served,
+    /// It holds nothing yet: its manifest is written first, then it is served.
+    LayOut,
+}
+
 /// The rule every backend keeps, given the version of the manifest the store holds and whether it
-/// holds anything else of the Authority Plane: `Ok(true)` when the manifest is to be written
-/// first, the store holding nothing yet; `Ok(false)` when the store is served as it is.
-pub fn judge(manifest: Option<u16>, holds_anything: bool) -> Result<bool, Unserved> {
+/// holds anything else of the Authority Plane: this build's manifest is served, an empty store
+/// laid out, and any other refused.
+pub fn judge(manifest: Option<u16>, holds_anything: bool) -> Result<Judged, Unserved> {
     match manifest {
-        Some(VERSION) => Ok(false),
+        Some(VERSION) => Ok(Judged::Served),
         Some(_) => Err(Unserved::Refused),
         None if holds_anything => Err(Unserved::Refused),
-        None => Ok(true),
+        None => Ok(Judged::LayOut),
     }
 }
 
@@ -117,7 +126,7 @@ pub fn judge(manifest: Option<u16>, holds_anything: bool) -> Result<bool, Unserv
 pub fn on_volume(layout: &Layout, data: &Dir, now: u64) -> Result<(), Unserved> {
     let manifest = layout.manifest()?.map(|manifest| manifest.version);
     let holds_anything = !data.subdirs()?.is_empty() || !data.names()?.is_empty();
-    if judge(manifest, holds_anything)? {
+    if judge(manifest, holds_anything)? == Judged::LayOut {
         layout.declare(VERSION, now)?;
     }
     Ok(())
@@ -204,9 +213,9 @@ mod tests {
 
     #[test]
     fn the_rule_serves_this_version_lays_out_nothing_and_refuses_the_rest() {
-        assert_eq!(judge(Some(VERSION), true), Ok(false));
-        assert_eq!(judge(Some(VERSION), false), Ok(false));
-        assert_eq!(judge(None, false), Ok(true));
+        assert_eq!(judge(Some(VERSION), true), Ok(Judged::Served));
+        assert_eq!(judge(Some(VERSION), false), Ok(Judged::Served));
+        assert_eq!(judge(None, false), Ok(Judged::LayOut));
         assert_eq!(judge(None, true), Err(Unserved::Refused));
         assert_eq!(judge(Some(0), false), Err(Unserved::Refused));
         assert_eq!(judge(Some(2), true), Err(Unserved::Refused));

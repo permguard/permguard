@@ -31,6 +31,8 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
 use permguard_objects::status_list::StatusList;
 
+use crate::identity_sources::Subject;
+
 pub mod files;
 pub mod postgres;
 #[cfg(any(test, feature = "test-support"))]
@@ -155,10 +157,9 @@ pub struct TokenDraft {
     pub key: Option<String>,
     /// The serial number of that certificate, lower-case hex: what its Identity Source's CRL names.
     pub serial: Option<String>,
-    /// The SPIFFE ID of the X.509-SVID it was obtained with, which its Identity Source's rules mapped
-    /// to its `sub`: a change of those rules revokes it only when the SPIFFE ID now maps
-    /// elsewhere.
-    pub spiffe_id: Option<String>,
+    /// The subject its Identity Source vouched for, with its form, which the source's rules mapped
+    /// to its `sub`: a change of those rules revokes it only when the subject now maps elsewhere.
+    pub source_subject: Option<Subject>,
     pub expires_at: u64,
     /// The `jti` of the JWT it was obtained with, spent with it; none for any other credential.
     pub spent: Option<Spent>,
@@ -201,7 +202,7 @@ pub struct IssuedToken {
     pub certificate: Option<String>,
     pub key: Option<String>,
     pub serial: Option<String>,
-    pub spiffe_id: Option<String>,
+    pub source_subject: Option<Subject>,
     pub issued_at: u64,
     pub expires_at: u64,
     pub status: u8,
@@ -222,7 +223,7 @@ impl IssuedToken {
             certificate: draft.certificate,
             key: draft.key,
             serial: draft.serial,
-            spiffe_id: draft.spiffe_id,
+            source_subject: draft.source_subject,
             issued_at: now,
             expires_at: draft.expires_at,
             status: status::VALID,

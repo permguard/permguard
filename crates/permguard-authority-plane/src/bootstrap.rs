@@ -17,7 +17,9 @@ use permguard_host::composition::MutationHandle;
 use permguard_host::time::TimeGuard;
 use serde::{Deserialize, Serialize};
 
-use crate::authority::{Authority, Bootstrapped, IdentityDocument, Parts, Refusal, SourceBody};
+use crate::authority::{
+    Authority, Bootstrapped, IdentityDocument, IdentitySourceBody, Parts, Refusal,
+};
 use crate::identities::Move;
 use crate::issuing::Issuing;
 use crate::ports::{IdentityDirectory, IdentitySourceRegistry};
@@ -37,7 +39,7 @@ pub struct Bundle {
     pub tenant: String,
     /// Each in the form `identity-sources apply` reads.
     #[serde(default)]
-    pub identity_sources: Vec<SourceBody>,
+    pub identity_sources: Vec<IdentitySourceBody>,
     pub identities: Vec<IdentityDocument>,
 }
 
@@ -68,7 +70,7 @@ pub fn run(
         registry: stores.tokens,
         identities: stores.identities,
         identity_sources: stores.identity_sources,
-        permissions: Arc::new(crate::permissions::Catalogue),
+        permissions: Arc::new(crate::permissions::LocalCatalog),
         moves: stores.moves,
         security: stores.security,
         plans: stores.plans,

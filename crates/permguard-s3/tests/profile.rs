@@ -111,7 +111,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
                 certificate: Some("x5t".to_owned()),
                 key: Some("jkt".to_owned()),
                 serial: None,
-                spiffe_id: None,
+                source_subject: None,
                 expires_at: NOW + 600,
                 spent: None,
             },

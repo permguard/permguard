@@ -174,7 +174,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use permguard_core::authz::{ActorContext, Credential, Presented};
+    use permguard_core::authz::{ActorContext, Authentication, Presented};
 
     const BOOTSTRAP: &str =
         "cert:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -208,7 +208,7 @@ mod tests {
             };
             Ok(Actor::Authenticated(ActorContext::new(
                 principal.expect("a principal"),
-                Credential::Certificate,
+                Authentication::Certificate,
                 None,
             )))
         }

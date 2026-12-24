@@ -187,7 +187,8 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
     };
     use permguard_authority_plane::key::Key;
     use permguard_authority_plane::ports::{
-        IdentitiesChange, IdentityDirectory as _, IdentitySourceRegistry as _, SourcesChange,
+        IdentitiesChange, IdentityDirectory as _, IdentitySourceRegistry as _,
+        IdentitySourcesChange,
     };
     use permguard_core::identifier::Tenant;
     // Laid out at version 1 first, as the Authority Plane's first start lays it out.
@@ -208,7 +209,7 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
     let now = permguard_core::time::unix_now();
     let (table, _) = permguard_authority_plane::state::files::FileTable::<Identity>::of_tenants(
         &plane,
-        identities::DIRECTORY,
+        identities::STORE,
         options,
     )
     .expect("the identities open");
@@ -257,7 +258,7 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
     LocalSources::new(table)
         .change(
             None,
-            SourcesChange {
+            IdentitySourcesChange {
                 written: vec![IdentitySource {
                     tenant: Tenant::Administration,
                     name: OPERATORS.to_owned(),
@@ -1995,7 +1996,7 @@ fn bundle(dir: &Path, file: &str, ca: &Path, name: &str, identifier: &str) -> Pa
 fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     use permguard_authority_plane::identity_sources::local::LocalSources;
     use permguard_authority_plane::identity_sources::{IdentitySource, SourceRef, SourceState};
-    use permguard_authority_plane::ports::{IdentitySourceRegistry as _, SourcesChange};
+    use permguard_authority_plane::ports::{IdentitySourceRegistry as _, IdentitySourcesChange};
     use permguard_authority_plane::state::Table as _;
 
     let dir = scratch("bootstrap");
@@ -2151,7 +2152,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
         permguard_authority_plane::identities::Identity,
     >::of_tenants(
         &plane,
-        permguard_authority_plane::identities::DIRECTORY,
+        permguard_authority_plane::identities::STORE,
         options,
     )
     .expect("the identities open");
@@ -2200,7 +2201,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     sources
         .change(
             None,
-            SourcesChange {
+            IdentitySourcesChange {
                 written: vec![IdentitySource {
                     state: SourceState::Retired,
                     ..held

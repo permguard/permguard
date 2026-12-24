@@ -230,18 +230,6 @@
     },
     {
       "names": [
-        "attestation",
-        "service account",
-        "account"
-      ],
-      "paths": [
-        "crates/permguard-authority-plane/src/discovery.rs"
-      ],
-      "line": "\"(service_accounts|attestations)_endpoint\"",
-      "reason": "the test that proves discovery names no member of before"
-    },
-    {
-      "names": [
         "access key"
       ],
       "paths": [

@@ -353,32 +353,11 @@ pub struct DetachPermission {
     pub allow_widen: bool,
 }
 
-/// One permission of the catalogue.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PermissionView {
-    pub name: String,
-    /// `zone`, `member` or `platform`.
-    pub class: String,
-    pub operations: Vec<String>,
-    pub description: String,
-}
-
-impl PermissionView {
-    fn of(permission: &Permission) -> Self {
-        Self {
-            name: permission.name.clone(),
-            class: permission.class.as_str().to_owned(),
-            operations: permission.operations.clone(),
-            description: permission.description.clone(),
-        }
-    }
-}
-
 /// `GET /authority/v1/permissions`: one page, with the catalogue's version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionList {
     pub version: String,
-    pub permissions: Vec<PermissionView>,
+    pub permissions: Vec<Permission>,
     pub next_page_token: String,
 }
 
@@ -497,6 +476,7 @@ fn source_names(identity: &Identity) -> Vec<String> {
 fn assignments_of(
     destinations: &[DestinationDocument],
     held: &[Assignment],
+    permissions: &[Permission],
     id: &mut dyn FnMut() -> Result<String, Refusal>,
 ) -> Result<Vec<Assignment>, Refusal> {
     let mut assignments: Vec<Assignment> = Vec::new();
@@ -508,13 +488,15 @@ fn assignments_of(
             )));
         }
         for text in &destination.assignments {
-            let read = permguard_core::authz::Assignment::parse(text.trim()).map_err(|error| {
-                Refusal::Api(ApiError::new(
-                    ErrorClass::Validation,
-                    error.code(),
-                    error.to_string(),
-                ))
-            })?;
+            let read = permguard_core::authz::Assignment::parse(text.trim(), permissions).map_err(
+                |error| {
+                    Refusal::Api(ApiError::new(
+                        ErrorClass::Validation,
+                        error.code(),
+                        error.to_string(),
+                    ))
+                },
+            )?;
             let (permission, selector) =
                 (read.permission().to_owned(), read.selector().to_string());
             if assignments.iter().any(|assignment| {
@@ -765,7 +747,7 @@ impl Authority {
                 ),
             ))
         };
-        let identifier = identity_sources::check::subject_mapped(source, subject)
+        let identifier = identity_sources::check::subject_mapped(source, self.kinds(), subject)
             .map_err(|why| outside(&why))?;
         if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
             return Err(outside(
@@ -780,7 +762,11 @@ impl Authority {
         Ok(identifier)
     }
 
-    fn rules<'a>(&'a self, sources: &'a [IdentitySource]) -> Rules<'a> {
+    fn rules<'a>(
+        &'a self,
+        sources: &'a [IdentitySource],
+        permissions: &'a [Permission],
+    ) -> Rules<'a> {
         Rules {
             own: &self.own,
             directory: &*self.directory,
@@ -788,6 +774,7 @@ impl Authority {
             platform: self.platform_record(),
             profile: self.profile,
             sources,
+            permissions,
         }
     }
 
@@ -800,8 +787,15 @@ impl Authority {
         allow_widen: bool,
     ) -> Result<check::Checked, ChangeError> {
         let sources = self.identity_sources.all()?;
-        let checked = check::check(&self.rules(&sources), giver, before, after, allow_widen)
-            .map_err(refusal)?;
+        let permissions = self.permissions.permissions()?;
+        let checked = check::check(
+            &self.rules(&sources, &permissions),
+            giver,
+            before,
+            after,
+            allow_widen,
+        )
+        .map_err(refusal)?;
         self.fits_published((&sources, before), (&sources, after))
             .map_err(ChangeError::Invalid)?;
         Ok(checked)
@@ -1015,13 +1009,13 @@ impl Authority {
                 equivalents: Vec::new(),
             });
         };
-        let catalogue = self.permissions.permissions().map_err(unavailable)?;
+        let catalog = self.permissions.permissions().map_err(unavailable)?;
         let equivalents = assignments
             .iter()
             .filter(|assignment| assignment.permission.contains('.'))
             .map(|assignment| Equivalent {
                 operation: assignment.permission.clone(),
-                permissions: catalogue
+                permissions: catalog
                     .iter()
                     .filter(|permission| permission.operations == [assignment.permission.clone()])
                     .map(|permission| permission.name.clone())
@@ -1038,6 +1032,7 @@ impl Authority {
                 .collect(),
             authorization_details: identities::effective(
                 assignments.iter().copied(),
+                &catalog,
                 toward.kind(),
                 |_, _| true,
             ),
@@ -1106,7 +1101,7 @@ impl Authority {
 
     /// The catalogue is read under `permissions.read`, on `plane/authority` or the caller's own
     /// tenant.
-    fn admit_catalogue(&self, actor: &Actor) -> Result<(), Refusal> {
+    fn admit_catalog(&self, actor: &Actor) -> Result<(), Refusal> {
         let tenant = match actor.principal() {
             Ok(Caller::Identifier { identifier, .. }) => identifier.tenant(),
             _ => None,
@@ -1129,7 +1124,7 @@ impl Authority {
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<PermissionList, Refusal> {
-        self.admit_catalogue(actor)?;
+        self.admit_catalog(actor)?;
         let size = page_size.unwrap_or(DEFAULT_PAGE);
         if size == 0 || size > MAX_PAGE {
             return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
@@ -1157,7 +1152,7 @@ impl Authority {
         };
         Ok(PermissionList {
             version: self.permissions.version().map_err(unavailable)?,
-            permissions: permissions.iter().map(PermissionView::of).collect(),
+            permissions,
             next_page_token,
         })
     }
@@ -1176,9 +1171,9 @@ impl Authority {
     }
 
     /// `GET /authority/v1/permissions/{name}`.
-    pub fn get_permission(&self, actor: &Actor, name: &str) -> Result<PermissionView, Refusal> {
-        self.admit_catalogue(actor)?;
-        Ok(PermissionView::of(&self.permission_held(name)?))
+    pub fn get_permission(&self, actor: &Actor, name: &str) -> Result<Permission, Refusal> {
+        self.admit_catalog(actor)?;
+        self.permission_held(name)
     }
 
     /// `GET /authority/v1/permissions/{name}/holders[?tenant=…]`: the identities whose
@@ -1191,7 +1186,7 @@ impl Authority {
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<HolderList, Refusal> {
-        self.admit_catalogue(actor)?;
+        self.admit_catalog(actor)?;
         let permission = self.permission_held(name)?;
         let tenants = match tenant {
             Some(tenant) => {
@@ -1688,9 +1683,11 @@ impl Authority {
                     })?;
                 let mut id =
                     || identities::assignment_id(now.saturating_mul(1_000)).map_err(unavailable);
+                let permissions = self.permissions.permissions().map_err(backend_failure)?;
                 let added = assignments_of(
                     std::slice::from_ref(&destination),
                     &held.assignments,
+                    &permissions,
                     &mut id,
                 )
                 .map_err(|refused| Failure::Refused(Self::change_error(refused)))?;
@@ -1730,10 +1727,11 @@ impl Authority {
                     now,
                 )?;
                 let toward = changed.toward(&resource);
-                let operations: BTreeSet<String> = identities::resolved(toward.iter().copied())
-                    .into_iter()
-                    .flat_map(|detail| detail.actions)
-                    .collect();
+                let operations: BTreeSet<String> =
+                    identities::resolved(toward.iter().copied(), &permissions)
+                        .into_iter()
+                        .flat_map(|detail| detail.actions)
+                        .collect();
                 Ok(Applied {
                     revision: wrote.revision,
                     target: Some(target.clone()),
@@ -1902,6 +1900,7 @@ impl Authority {
         before: &[Identity],
         now: u64,
     ) -> Result<Vec<Identity>, Refusal> {
+        let permissions = self.permissions.permissions().map_err(unavailable)?;
         let mut named = BTreeSet::new();
         let mut identities = Vec::with_capacity(documents.len());
         for document in documents {
@@ -1937,6 +1936,7 @@ impl Authority {
                 &document.permissions,
                 held.map(|held| held.assignments.as_slice())
                     .unwrap_or_default(),
+                &permissions,
                 &mut id,
             )?;
             let identity = Identity {
@@ -2163,9 +2163,10 @@ impl Authority {
     fn bootstrap_holds_an_administrator(
         &self,
         identities: &[Identity],
-        sources: &[super::SourceBody],
+        sources: &[super::IdentitySourceBody],
     ) -> Result<(), Refusal> {
         let authority = permguard_core::authz::Resource::plane(crate::PLANE);
+        let permissions = self.permissions.permissions().map_err(unavailable)?;
         let certified = |identity: &Identity| {
             identity.sources.iter().all(|admitted| {
                 admitted.tenant == Tenant::Administration
@@ -2177,7 +2178,7 @@ impl Authority {
         let mut administrators = 0;
         for identity in identities {
             let administers = identity.destination(&self.own).is_some_and(|(_, held)| {
-                identities::effective(held, Kind::AuthorityPlane, |_, _| true)
+                identities::effective(held, &permissions, Kind::AuthorityPlane, |_, _| true)
                     .iter()
                     .any(|detail| {
                         detail.covers(

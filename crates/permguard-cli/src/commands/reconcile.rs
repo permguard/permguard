@@ -1424,13 +1424,9 @@ fn authority_state(
     Ok(permguard_authority_plane::replay::State {
         identities: Arc::new(
             permguard_authority_plane::identities::local::LocalDirectory::new(
-                FileTable::of_tenants(
-                    &dir,
-                    permguard_authority_plane::identities::DIRECTORY,
-                    options,
-                )
-                .map_err(|error| opened("identities", &error))?
-                .0,
+                FileTable::of_tenants(&dir, permguard_authority_plane::identities::STORE, options)
+                    .map_err(|error| opened("identities", &error))?
+                    .0,
             ),
         ),
         moves: FileTable::open(

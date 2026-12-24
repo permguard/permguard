@@ -22,14 +22,16 @@ use permguard_transport::{ActorOf, Idempotent};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::authority::{
-    ApplyIdentities, ApplySources, AttachPermission, Authority, CreateIdentity, DetachPermission,
-    DpopProof, IdentityChange, Refusal, ReportKeys, RevokeHost, RevokeToken, SourceAction,
-    SourceAnswer, TokenRefusal, TokenRequest, UpdateIdentity, WriteSource,
+    ApplyIdentities, ApplyIdentitySources, AttachPermission, Authority, CreateIdentity,
+    DetachPermission, DpopProof, IdentityChange, IdentitySourceAction, IdentitySourceAnswer,
+    Refusal, ReportKeys, RevokeHost, RevokeToken, TokenRefusal, TokenRequest, UpdateIdentity,
+    WriteIdentitySource,
 };
 use crate::wire;
 use permguard_authority_plane::identities::IdentityState;
 
-/// The token endpoint's path: where `Authorization: Basic` is the client's own credential.
+/// The token endpoint's path: a client proves itself by a certificate, an SVID or a client
+/// assertion, never by a header.
 pub const TOKEN_PATH: &str = "/authority/v1/token";
 /// The key sets every verifier fetches.
 pub const KEYS_PATH: &str = "/authority/v1/keys";
@@ -68,7 +70,11 @@ pub(crate) struct Served {
 impl Served {
     /// `answer`, a create or an update of a source of `tenant`, with the JWKS of an `oidc` source
     /// after one fetch ([`permguard_authority_plane::fetcher::answer_jwks`]).
-    async fn with_jwks(&self, tenant: String, answer: SourceAnswer) -> SourceAnswer {
+    async fn with_jwks(
+        &self,
+        tenant: String,
+        answer: IdentitySourceAnswer,
+    ) -> IdentitySourceAnswer {
         permguard_authority_plane::fetcher::answer_jwks(
             Arc::clone(&self.authority),
             self.composition.fetcher(),
@@ -761,7 +767,7 @@ async fn create_identity_source(
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let result = match body::<WriteSource>(&bytes) {
+    let result = match body::<WriteIdentitySource>(&bytes) {
         Ok(mut write) => {
             write.idempotency = idempotency;
             let of = tenant.clone();
@@ -787,7 +793,7 @@ async fn update_identity_source(
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let result = match body::<WriteSource>(&bytes) {
+    let result = match body::<WriteIdentitySource>(&bytes) {
         Ok(mut write) => {
             write.idempotency = idempotency;
             let of = tenant.clone();
@@ -813,7 +819,7 @@ async fn delete_identity_source(
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let result = match body_or_default::<SourceAction>(&bytes) {
+    let result = match body_or_default::<IdentitySourceAction>(&bytes) {
         Ok(mut delete) => {
             delete.idempotency = idempotency;
             blocking(&served, move |authority| {
@@ -836,7 +842,7 @@ async fn identity_source_action(
 ) -> Response {
     let (name, action) = action_of(&named);
     let (name, action) = (name.to_owned(), action.unwrap_or_default().to_owned());
-    let change = match body_or_default::<SourceAction>(&bytes) {
+    let change = match body_or_default::<IdentitySourceAction>(&bytes) {
         Ok(mut change) => {
             change.idempotency = idempotency;
             change
@@ -890,7 +896,7 @@ async fn apply_identity_sources(
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let result = match body::<ApplySources>(&bytes) {
+    let result = match body::<ApplyIdentitySources>(&bytes) {
         Ok(mut apply) => {
             apply.idempotency = idempotency;
             blocking(&served, move |authority| {
@@ -1379,7 +1385,7 @@ mod tests {
                 .map(|(name, value)| ((*name).to_owned(), Zeroizing::new((*value).to_owned())))
                 .collect::<Vec<_>>()
         };
-        let attested = token_request(pairs(&[
+        let certified = token_request(pairs(&[
             ("grant_type", "client_credentials"),
             (
                 "client_id",
@@ -1393,12 +1399,12 @@ mod tests {
         ]))
         .unwrap_or_else(|_| unreachable!("read"));
         assert_eq!(
-            attested.client_id,
+            certified.client_id,
             "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
         );
-        assert_eq!(attested.scope.as_deref(), Some("decision.evaluate"));
+        assert_eq!(certified.scope.as_deref(), Some("decision.evaluate"));
         assert_eq!(
-            attested.resource.as_deref(),
+            certified.resource.as_deref(),
             Some("permguard://acme.com/global/eu-west-1/control-plane/billing")
         );
         assert!(token_request(pairs(&[("scope", "a"), ("scope", "b")])).is_err());

@@ -38,11 +38,11 @@ fn list_of(claims: &serde_json::Value) -> String {
 #[test]
 fn sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned() {
     let bench = bench("sec-006-token");
-    bench.seed(entry(
+    bench.seed(identity(
         "permguard://acme.com/global/eu-west-1/data-plane/",
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
-    let asked = Bench::attested(&bench.ca, DP, Some(CP));
+    let asked = Bench::certified(&bench.ca, DP, Some(CP));
     bench.commits.fail(true);
     assert!(
         matches!(bench.issue(&asked), Err(TokenRefusal::Unavailable(_))),
@@ -66,14 +66,14 @@ fn sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned() {
 #[test]
 fn sec_006_a_status_list_states_only_what_the_store_committed() {
     let bench = bench("sec-006-list");
-    bench.seed(entry(
+    bench.seed(identity(
         "permguard://acme.com/global/eu-west-1/data-plane/",
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
     let issue = || {
         bench
             .authority
-            .issue_token(&Bench::attested(&bench.ca, DP, Some(CP)), "192.0.2.1")
+            .issue_token(&Bench::certified(&bench.ca, DP, Some(CP)), "192.0.2.1")
             .expect("issued")
     };
     let revoke = |jti: &str| {

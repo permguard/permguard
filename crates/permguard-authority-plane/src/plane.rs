@@ -391,7 +391,7 @@ fn compose(
                     .0;
                 let identities = state::files::FileTable::<Identity>::of_tenants(
                     &dir,
-                    identities::DIRECTORY,
+                    identities::STORE,
                     options,
                 )
                 .map_err(|error| format!("its identities do not open: {error}"))?
@@ -465,12 +465,13 @@ fn compose(
         None => Backends {
             identities: Arc::new(LocalDirectory::new(identities_table)),
             identity_sources: Arc::new(LocalSources::new(sources)),
-            permissions: Arc::new(crate::permissions::Catalogue),
+            permissions: Arc::new(crate::permissions::LocalCatalog),
             kinds: Vec::new(),
         },
     };
     let directory = Arc::clone(&backends.identities);
     let sources = Arc::clone(&backends.identity_sources);
+    let catalog = Arc::clone(&backends.permissions);
     // A change a crash left open is committed or failed before anything reads the state.
     if let Some(handle) = &identities_mutations
         && let Err(error) = handle.recover(&identities::Recovering(&*directory))
@@ -539,7 +540,8 @@ fn compose(
     // is done before anything is served.
     let now = time.now_secs();
     let completing = || {
-        let mut completed = crate::completion::complete_tokens(&*directory, &*registry, now)?;
+        let mut completed =
+            crate::completion::complete_tokens(&*directory, &*catalog, &*registry, now)?;
         completed.invalidated +=
             crate::completion::complete_revocations(&*registry, &*sources, &*revocations, now)?;
         Ok::<_, String>(completed)
@@ -566,7 +568,7 @@ fn compose(
                 event.name = "authority.tokens_completed",
                 component = crate::COMPONENT,
                 invalidated = completed.invalidated,
-                "tokens a change of their identity had left as they were now are as it says"
+                "tokens a change of their identity had not yet revoked or narrowed are now completed"
             );
             Some(completed)
         }

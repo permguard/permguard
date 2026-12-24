@@ -633,6 +633,8 @@ fn head_statement_samples() -> Vec<Sample> {
 }
 
 fn authority_samples() -> Vec<Sample> {
+    use permguard_authority_contract::published::RuleForm;
+    use permguard_authority_plane::identity_sources::Subject;
     use permguard_authority_plane::state::files::{Change, Commit};
     use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
     use permguard_core::authz::{AuthorizationDetail, Selector};
@@ -663,21 +665,24 @@ fn authority_samples() -> Vec<Sample> {
     issued.expires_at = Some(1_800_003_600);
     issued.audience =
         Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
-    let mut attested = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
-    attested.list_id = Some(ZONE_ID);
-    attested.index = Some(7);
-    attested.jti = Some(HOST_ID);
-    attested.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
-    attested.details = Some(vec![detail]);
-    attested.expires_at = Some(1_800_000_600);
-    attested.audience =
+    let mut certified = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
+    certified.list_id = Some(ZONE_ID);
+    certified.index = Some(7);
+    certified.jti = Some(HOST_ID);
+    certified.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
+    certified.details = Some(vec![detail]);
+    certified.expires_at = Some(1_800_000_600);
+    certified.audience =
         Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
-    attested.identity_source = Some("administration/acme-ca".to_owned());
-    attested.anchor = Some("4f1c".repeat(16));
-    attested.certificate = Some(THUMBPRINT_A.to_owned());
-    attested.key = Some(THUMBPRINT_B.to_owned());
-    attested.serial = Some("0a1b2c3d".to_owned());
-    attested.spiffe_id = Some("spiffe://acme.com/ns/orders/sa/orders".to_owned());
+    certified.identity_source = Some("administration/acme-ca".to_owned());
+    certified.anchor = Some("4f1c".repeat(16));
+    certified.certificate = Some(THUMBPRINT_A.to_owned());
+    certified.key = Some(THUMBPRINT_B.to_owned());
+    certified.serial = Some("0a1b2c3d".to_owned());
+    certified.source_subject = Some(Subject {
+        form: RuleForm::Spiffe,
+        value: "spiffe://acme.com/ns/orders/sa/orders".to_owned(),
+    });
     let mut revoked = at(TokenTransition::new(kinds::TOKEN_STATUS), 3);
     revoked.jti = Some(SCOPE_ID);
     revoked.status = Some(1);
@@ -720,7 +725,7 @@ fn authority_samples() -> Vec<Sample> {
         ),
         sample(
             "token_transition",
-            encoded(&attested),
+            encoded(&certified),
             &[
                 "token_transition.list_id",
                 "token_transition.index",
@@ -734,7 +739,7 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.certificate",
                 "token_transition.key",
                 "token_transition.serial",
-                "token_transition.spiffe_id",
+                "token_transition.source_subject",
             ],
             token_decoder(),
         ),
