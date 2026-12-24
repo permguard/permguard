@@ -77,25 +77,169 @@ fn every_shipped_configuration_parses() {
     }
 }
 
+/// The Host port of each Plane's own local files, `config.local*.yml`, which run side by side on
+/// one machine: the Server Host's, 5443, moved by ten for each row of the README's ports table. An
+/// Operations or Peer API such a Host binds takes the next two.
+const STANDALONE_HOSTS: [(&str, u16); 6] = [
+    ("permguard-platform-plane", 5443),
+    ("permguard-authority-plane", 5453),
+    ("permguard-audit-plane", 5463),
+    ("permguard-inventory-plane", 5473),
+    ("permguard-control-plane", 5483),
+    ("permguard-data-plane", 5493),
+];
+
+/// The Host port `path` binds: its Plane's when it is a Plane's own local file, the canonical
+/// 5443 otherwise, the all-in-one's, the Docker templates' and every `config.template.yml`'s.
+fn host_port(path: &Path) -> u16 {
+    let local = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("config.local"));
+    let crate_name = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    STANDALONE_HOSTS
+        .iter()
+        .find(|(name, _)| local && *name == crate_name)
+        .map_or(5443, |(_, port)| *port)
+}
+
 #[test]
 fn every_shipped_configuration_uses_the_canonical_role_ports() {
-    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_TELEMETRY_ADDR};
+    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_PEER_ADDR, SETTING_TELEMETRY_ADDR};
 
     for path in shipped() {
+        let host = host_port(&path);
         for (setting_name, role, expected) in [
-            (SETTING_TELEMETRY_ADDR, "Server Host", "5443"),
-            (SETTING_ADMIN_ADDR, "Host listener", "5444"),
-            (SETTING_CONTROL_HTTP_ADDR, "Control Plane", "6443"),
-            (SETTING_DATA_HTTP_ADDR, "Data Plane", "7443"),
+            (SETTING_TELEMETRY_ADDR, "Server Host", host.to_string()),
+            (SETTING_ADMIN_ADDR, "Operations API", (host + 1).to_string()),
+            (SETTING_PEER_ADDR, "Peer API", (host + 2).to_string()),
+            (
+                SETTING_CONTROL_HTTP_ADDR,
+                "Control Plane",
+                "6443".to_owned(),
+            ),
+            (SETTING_DATA_HTTP_ADDR, "Data Plane", "7443".to_owned()),
         ] {
             let Some(address) = setting(&path, setting_name) else {
                 continue;
             };
             assert_eq!(
                 address.rsplit_once(':').map(|(_, port)| port),
-                Some(expected),
+                Some(expected.as_str()),
                 "{} does not follow the {role} port convention",
                 path.display()
+            );
+        }
+    }
+}
+
+/// Every port `path` binds: its Host's listeners, `host`, `admin` and `peer`, and each Plane's
+/// public listeners, `public.http.addr` and `public.grpc.addr`.
+fn bound_ports(path: &Path) -> Vec<u16> {
+    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_PEER_ADDR, SETTING_TELEMETRY_ADDR};
+
+    let file = ConfigFile::load(path).expect("the file parses");
+    let mut addresses: Vec<String> = file
+        .settings()
+        .into_iter()
+        .filter(|(key, _)| {
+            [
+                SETTING_TELEMETRY_ADDR,
+                SETTING_ADMIN_ADDR,
+                SETTING_PEER_ADDR,
+            ]
+            .contains(&key.as_str())
+        })
+        .map(|(_, value)| value)
+        .collect();
+    for section in [
+        "platformPlane",
+        "authorityPlane",
+        "auditPlane",
+        "inventoryPlane",
+        "controlPlane",
+        "dataPlane",
+    ] {
+        let Some(public) = file.section(section).and_then(|value| value.get("public")) else {
+            continue;
+        };
+        addresses.extend(
+            ["http", "grpc"]
+                .into_iter()
+                .filter_map(|transport| public.get(transport)?.get("addr")?.as_str())
+                .map(str::to_owned),
+        );
+    }
+    let mut ports: Vec<u16> = addresses
+        .iter()
+        .map(|address| {
+            address
+                .rsplit_once(':')
+                .and_then(|(_, port)| port.parse().ok())
+                .unwrap_or_else(|| panic!("{}: {address} names no port", path.display()))
+        })
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+
+    ports
+}
+
+/// Each Plane's own local files run side by side on one machine, as `task run:<plane>` and the
+/// README's `cargo run` lines start them, a Data Plane beside the Control Plane it follows and
+/// every Plane beside the Platform Plane it reads: whichever variant of each runs, no two files of
+/// different Planes bind one port, loopback or not: the second to start would stop with its
+/// address in use. The variants of one Plane, `-tls`, `-mtls` and `-experimental`, are alternatives
+/// and share that Plane's ports.
+#[test]
+fn the_local_files_of_planes_run_side_by_side_never_share_a_bind_address() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory is above this one")
+        .to_path_buf();
+    let mut files = Vec::new();
+    for (crate_name, host) in STANDALONE_HOSTS {
+        let mut variants = 0;
+        for entry in std::fs::read_dir(crates.join(crate_name)).expect("the crate is readable") {
+            let path = entry.expect("the entry is readable").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !(name.starts_with("config.local") && name.ends_with(".yml")) {
+                continue;
+            }
+            let ports = bound_ports(&path);
+            assert!(
+                ports.contains(&host),
+                "{} binds its Host on {host}: {ports:?}",
+                path.display()
+            );
+            files.push((crate_name, path, ports));
+            variants += 1;
+        }
+        assert!(variants > 0, "{crate_name} ships a local file");
+    }
+    assert!(files.len() >= 13, "every local file: {}", files.len());
+    for (at, (one, one_path, one_ports)) in files.iter().enumerate() {
+        for (other, other_path, other_ports) in &files[at + 1..] {
+            if one == other {
+                continue;
+            }
+            let shared: Vec<&u16> = one_ports
+                .iter()
+                .filter(|port| other_ports.contains(port))
+                .collect();
+            assert!(
+                shared.is_empty(),
+                "{} and {} both bind {shared:?}",
+                one_path.display(),
+                other_path.display()
             );
         }
     }

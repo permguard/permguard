@@ -24,6 +24,10 @@ experimental:
     # The Platform Plane serves no ledger; written out, as in every shipped configuration.
     enabled: "false"
 
+# The Host's port when every Plane runs alone on one machine: the Server Host's, 5443, moved
+# by ten for each row of the ports table, so no two Hosts share one (Platform 5443, Authority
+# 5453, Audit 5463, Inventory 5473, Control 5483, Data 5493). The Platform Plane's is 5443;
+# an Operations or Peer API this Host binds takes the next two, 5444 and 5445.
 host:
   addr: 127.0.0.1:5443
 
@@ -52,12 +56,14 @@ platformPlane:
     url: "https://localhost:8443"
   audit:
     identifier: "permguard://localhost/global/local/audit-plane"
-    peer: "https://audit-plane.localhost:5445"
+    # Its Peer API, where Hosts ship: the Peer API port of the Host `task run:audit` starts, when
+    # that Host binds one (`PERMGUARD_PEER_ADDR`); and its public listener, where readers read.
+    peer: "https://audit-plane.localhost:5465"
     url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
     identifier: "permguard://localhost/global/local/inventory-plane"
-    peer: "https://inventory-plane.localhost:5445"
+    peer: "https://inventory-plane.localhost:5475"
     url: "https://inventory-plane.localhost:10443"
     history: []
 

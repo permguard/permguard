@@ -42,8 +42,12 @@ experimental:
     # interface nobody can reach.
     enabled: "false"
 
+# The Host's port when every Plane runs alone on one machine: the Server Host's, 5443, moved
+# by ten for each row of the ports table, so no two Hosts share one (Platform 5443, Authority
+# 5453, Audit 5463, Inventory 5473, Control 5483, Data 5493). The Control Plane's is 5483;
+# an Operations or Peer API this Host binds takes the next two, 5484 and 5485.
 host:
-  addr: 127.0.0.1:5443
+  addr: 127.0.0.1:5483
   # Server authentication only. A scraper is not a Permguard client, and a metrics endpoint that
   # demands a certificate is a metrics endpoint nothing scrapes.
   tls:

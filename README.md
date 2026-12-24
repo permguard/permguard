@@ -779,6 +779,10 @@ cargo run -p permguard-control-plane-server --bin permguard-control-plane -- cra
 cargo run -p permguard-data-plane-server --bin permguard-data-plane -- crates/permguard-data-plane/config.local.yml
 ```
 
+Each Plane's own `config.local.yml` runs it alone, and run together they are six Hosts on one machine, which cannot all listen on `5443`.
+Each moves the Host's ports by ten for each row of the [ports table](#one-server-independent-planes): Platform `5443`, Authority `5453`, Audit `5463`, Inventory `5473`, Control `5483` and Data `5493`, with an Operations or Peer API it binds on the next two, `5484` and `5485` for the Control Plane.
+Every variant of a Plane's file, `-tls`, `-mtls` or `-experimental`, keeps that Plane's port, and the all-in-one, the Docker templates and every `config.template.yml` keep `5443`.
+
 `task run:all` serves every Plane over TLS with the development credential its first start writes under `.volume/all-in-one/`, and the Host's discovery, health and metrics listener, `:5443`, in the clear on the loopback; `task run-as-tls:all`, which the [Five minutes](#five-minutes) run, serves that one over TLS too, on a volume of its own, `.volume/all-in-one-tls/`.
 Every Host reads its partition at start from the Platform Plane its `platform` section names, `url`, `identifier` and `anchor`, never the Authority, Audit or Inventory Plane from its own file; the all-in-one runs its own Platform Plane first.
 The all-in-one mirrors its own Control Plane in-process and serves at once, and ships its decisions and events to that Control Plane the same way, so `permguard decisions list` and `permguard events list` read them within seconds.
@@ -792,8 +796,8 @@ Server commands accept a config file and optional overrides:
 ```sh
 cargo run -p permguard-control-plane-server --bin permguard-control-plane -- \
   crates/permguard-control-plane/config.local.yml \
-  --telemetry-addr 127.0.0.1:5443 \
-  --admin-addr 127.0.0.1:5444 \
+  --telemetry-addr 127.0.0.1:5483 \
+  --admin-addr 127.0.0.1:5484 \
   --log-level debug \
   --log-format terminal
 ```
