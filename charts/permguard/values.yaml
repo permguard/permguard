@@ -263,7 +263,9 @@ controlPlane:
   extraVolumeMounts: []
 
   # Extra configuration merged into the generated ConfigMap, so a value that has no field in this
-  # file can still be set without forking the chart. This is where a control plane in a cluster says
+  # file can still be set without forking the chart. Under `developmentMode` with `autogenerate` the
+  # chart states the signing ring and the decision store below (see `developmentMode`); above it,
+  # state them here. This is where a control plane in a cluster says
   # it serves the decisions its data planes ship it, kept by its Host in the Control Plane's space
   # on the volume, so put that volume on a PersistentVolume: it holds an audit trail, not a cache:
   #
@@ -524,7 +526,8 @@ dataPlane:
   # Extra configuration merged into the generated ConfigMap. A data plane in a cluster mirrors the
   # `policy.mirror` tasks of its replicas' memberships (WP-7.7): no URL, TLS root or key here, the
   # signed manifest binds them. `tasks` narrows them by membership and task ids with zone and ledger
-  # patterns; absent, every task is followed whole.
+  # patterns; absent, every task is followed whole. Under `developmentMode` with `autogenerate` the
+  # chart turns mirroring on (see `developmentMode`); above it, state it here.
   #
   # extraConfig:
   #   dataPlane:
@@ -592,6 +595,11 @@ allInOne:
   # The Host identity's witness, as for the control plane: `controlPlane.identity`.
   identity:
     witness: ""
+  # Each Plane listens on its port inside the Pod, and the chart names it there: its `public_url`,
+  # and the Authority, Audit and Inventory Plane's URLs the Platform Plane publishes. A token's DPoP
+  # proof names the URL the caller dials, so a port-forward keeps each port to itself
+  # (`6443:6443`); to reach a Plane on another port, set its port here and forward that one to
+  # itself. A forward to another host port is refused `invalid_dpop_proof`.
   ports:
     controlHttp: 6443
     dataHttp: 7443
@@ -647,6 +655,8 @@ allInOne:
       memory: 384Mi
   # Extra configuration merged into the generated ConfigMap. An all-in-one mirrors its own control
   # plane in-process, and the tasks of any membership it holds (WP-7.7); `local` narrows the first.
+  # Under `developmentMode` with `autogenerate` the chart turns the mirror on, with the signing ring
+  # and the decision log (see `developmentMode`); above it, state them here.
   #
   # extraConfig:
   #   dataPlane:
@@ -1009,6 +1019,29 @@ logging:
 # `autogenerate` on means a plane will mint its own certificate authority and signing keys when it
 # finds none. That is exactly right on a laptop and exactly wrong in a cluster, where the material
 # should come from something that manages it.
+#
+# Both on, the chart composes what the Docker all-in-one composes
+# (`crates/permguard-all-in-one/config.docker-tls.yml`), so a fresh install publishes, mirrors and
+# records decisions with no other value:
+#
+# - the Control Plane's and the all-in-one's signing ring, `operations.keys` (`publish_ahead: 5m`,
+#   `rotate_every: 1h`, `retain: 1d`): without it a Control Plane serves no git-like store, and a
+#   workspace can neither `remote add` it nor publish a ledger;
+# - the Data Plane's mirror, `dataPlane.mirrors` (`interval: 15s`): the all-in-one's of its own
+#   Control Plane, in-process, and each group's of its memberships' `policy.mirror` tasks; without
+#   it a Data Plane serves no ledger;
+# - the decision log: the Control Plane keeps what its groups ship (`controlPlane.decisions`), and
+#   the all-in-one records its own decisions and keeps them, `dataPlane.decisions.log` with
+#   `mode: required`, when its volume persists (`persistence.enabled`), as `checks.yaml` asks of
+#   every decision log; with it, and on every group that records decisions, the pseudonyms its
+#   records name subjects by, `operations.audit.pseudonym` under the key `audit-pseudonym` of the
+#   `directory` secret store, which the first start writes.
+#
+# Each is a unit's `extraConfig` away from another value: `"false"` turns it off. Neither off, none
+# of it is composed: a deployment above `development` keeps its signing keys in a custody it states
+# (`assurance.custody`), with a lifecycle it owns, resolves its secrets from a store it mounts, and
+# records decisions where its own retention and storage are qualified; a default here would decide
+# those for it. State them in `extraConfig`.
 developmentMode: false
 autogenerate: false
 

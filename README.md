@@ -826,6 +826,10 @@ A workload that runs the Platform Plane or the Authority Plane takes Secrets alo
 `platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
 No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
 `authorityPlane.enabled: false` runs no Authority Plane: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
+Under `developmentMode` with `autogenerate`, the chart composes what `config.docker-tls.yml` composes, so a fresh install publishes, mirrors and records decisions with no other value.
+That is the Control Plane's signing ring, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
+Each is turned off by an `extraConfig` of `"false"`, and nothing of it is composed outside development, where a deployment states its own keys, secrets and decision log.
+The all-in-one names each Plane at the port it listens on inside the Pod, and a token's DPoP proof names the URL the caller dials: forward each port to itself, or set `allInOne.ports`.
 
 </details>
 

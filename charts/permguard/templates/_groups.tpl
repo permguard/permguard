@@ -8,7 +8,9 @@ The data plane's groups, resolved (TD-1): `{"groups": [...], "legacy": [...]}` a
 
 Each group is its values merged over `dataPlane.groupDefaults`, the Plane-wide values filled in where
 it states nothing, and what the templates and `checks.yaml` need computed once: the object base
-name, whether it keeps temporal history, its merged configuration and environment, its tasks.
+name, whether it keeps temporal history, its merged configuration (what a development rendering
+composes, `permguard.developmentConfig`, then the Plane's `extraConfig`, then its own) and
+environment, its tasks.
 
 A merge is written out field by field rather than with `mergeOverwrite`: that one treats `false`, `0`
 and `""` in the group as "not stated", so `persistence: { enabled: false }` would silently keep the
@@ -59,7 +61,9 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
 {{- if and (not (hasKey ($g.autoscaling | default dict) "enabled")) (or (hasKey ($g.autoscaling | default dict) "minReplicas") (hasKey ($g.autoscaling | default dict) "maxReplicas")) -}}
 {{- $_ := set $flag "autoscaling" true -}}
 {{- end -}}
-{{- $extraConfig := mergeOverwrite (deepCopy ($dp.extraConfig | default dict)) (deepCopy ($g.extraConfig | default dict)) -}}
+{{- $evidence := toString (dig "evidence" "mode" $d.evidence.mode $g) -}}
+{{- $development := include "permguard.developmentConfig" (dict "root" $root "kind" "dataPlane" "records" (ne $evidence "disabled")) | fromYaml -}}
+{{- $extraConfig := mergeOverwrite $development (deepCopy ($dp.extraConfig | default dict)) (deepCopy ($g.extraConfig | default dict)) -}}
 {{- $extraEnv := concat ($dp.extraEnv | default list) ($g.extraEnv | default list) -}}
 {{- /* Temporal history: the events block on, nested under `dataPlane` or flat, as the server reads it. */ -}}
 {{- $nested := dig "dataPlane" "events" "enabled" "" $extraConfig -}}
@@ -118,7 +122,7 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
       "replicas" (int (ternary $g.replicas $d.replicas (hasKey $g "replicas")))
       "autoscaling" $autoscaling
       "service" $service
-      "evidence" (toString (dig "evidence" "mode" $d.evidence.mode $g))
+      "evidence" $evidence
       "persistence" $persistence
       "assurance" $assurance
       "podDisruptionBudget" $pdb
@@ -366,20 +370,24 @@ Every Host this release configures, for the checks a configuration answers whate
 `{"units": [{"label", "kind", "extraConfig", "extraEnv", "persists", "assurance", "tls"}]}` as JSON.
 `kind` is `controlPlane`, `allInOne`, `platformPlane`, `auditPlane`, `inventoryPlane` or
 `dataPlane`; a data plane group's `label` is
-`dataPlane.groups[<name>]` and its configuration and environment are the merged ones.
+`dataPlane.groups[<name>]` and its configuration and environment are the merged ones. A unit's
+`extraConfig` is what its ConfigMap renders under the chart's own sections: what a development
+rendering composes (`permguard.developmentConfig`), its values' `extraConfig` over it.
 */}}
 {{- define "permguard.configUnits" -}}
 {{- $root := . -}}
 {{- $units := list -}}
 {{- range $kind, $plane := dict "controlPlane" .Values.controlPlane "allInOne" .Values.allInOne "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane -}}
 {{- if $plane.enabled -}}
+{{- $persists := not (empty (include "permguard.persists" (dict "root" $root "plane" $plane))) -}}
+{{- $development := include "permguard.developmentConfig" (dict "root" $root "kind" $kind "persists" $persists) | fromYaml -}}
 {{- $units = append $units (dict
       "label" $kind
       "enabled" true
       "kind" $kind
-      "extraConfig" ($plane.extraConfig | default dict)
+      "extraConfig" (mergeOverwrite $development (deepCopy ($plane.extraConfig | default dict)))
       "extraEnv" ($plane.extraEnv | default list)
-      "persists" (not (empty (include "permguard.persists" (dict "root" $root "plane" $plane))))
+      "persists" $persists
       "assurance" (include "permguard.planeAssurance" $plane | fromJson)
       "tls" ($plane.tls | default dict)
 ) -}}

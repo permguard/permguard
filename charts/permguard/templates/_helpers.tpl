@@ -489,6 +489,64 @@ port-forward, never by another Host.
 {{- end -}}
 
 {{/*
+What a development rendering, `developmentMode` with `autogenerate`, composes for a Host so that a
+fresh install publishes, mirrors and records decisions, each as the Docker all-in-one sets it
+(`crates/permguard-all-in-one/config.docker-tls.yml`):
+
+| Kind           | Composed                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| `controlPlane` | the signing ring, `operations.keys`, and the store of what its groups ship, `decisions`  |
+| `dataPlane`    | the mirror of its memberships' `policy.mirror` tasks; the pseudonyms its records need    |
+| `allInOne`     | the ring, the in-process mirror of its own Control Plane, the decision log on its volume |
+
+Without the ring a Control Plane serves no git-like store, so no workspace adds it as a remote or
+publishes to it; without `mirrors` a Data Plane serves no ledger. A decision log names its subjects
+by pseudonyms, `operations.audit.pseudonym` under a key of the `directory` secret store, which the
+first start writes under `autogenerate`, and a Host refuses a log without them: a group gets them
+when it records decisions (`records`), the all-in-one with its log. The all-in-one records only
+where its volume persists (`persists`), as `checks.yaml` requires of any decision log. Booleans
+are strings, so an `extraConfig` of `"false"` turns each off: `mergeOverwrite` keeps `true` over a
+boolean `false`. Nothing is composed outside development: a deployment above it states its own
+signing-key lifecycle, custody, secret store and decision log, which no default can know.
+Takes `(dict "root" $ "kind" … "persists" … "records" …)`; answers YAML, empty outside
+development. A unit's `extraConfig` is merged over it.
+*/}}
+{{- define "permguard.developmentConfig" -}}
+{{- if and .root.Values.developmentMode .root.Values.autogenerate -}}
+{{- $ring := dict "enabled" "true" "publish_ahead" "5m" "rotate_every" "1h" "retain" "1d" -}}
+{{- $mirrors := dict "enabled" "true" "interval" "15s" "timeout" "1m" "parallelism" "4" -}}
+{{- $pseudonyms := dict
+      "secrets" (dict "provider" "directory")
+      "audit" (dict "pseudonym" (dict "enabled" "true" "key_ref" "audit-pseudonym" "key_version" "v1"))
+-}}
+{{- $log := dict
+      "enabled" "true"
+      "mode" "required"
+      "spool" (dict "bytes" "64M" "age" "24h")
+      "sample" (dict "permits" "1.0")
+      "include" (dict "subject_properties" list "resource_properties" list "context" list)
+-}}
+{{- $config := dict -}}
+{{- if eq .kind "controlPlane" -}}
+{{- $config = dict "operations" (dict "keys" $ring) "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
+{{- else if eq .kind "dataPlane" -}}
+{{- $config = dict "dataPlane" (dict "mirrors" $mirrors) -}}
+{{- if .records -}}
+{{- $_ := set $config "operations" $pseudonyms -}}
+{{- end -}}
+{{- else if eq .kind "allInOne" -}}
+{{- $config = dict "operations" (dict "keys" $ring) "dataPlane" (dict "mirrors" $mirrors) -}}
+{{- if .persists -}}
+{{- $_ := set $config "operations" (merge (dict "keys" $ring) $pseudonyms) -}}
+{{- $_ := set $config "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
+{{- $_ := set $config.dataPlane "decisions" (dict "log" $log) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $config -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Whether this release runs the partition's Platform Plane: its own workload, or the all-in-one's.
 */}}
 {{- define "permguard.runsPlatform" -}}

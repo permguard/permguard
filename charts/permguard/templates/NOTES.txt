@@ -12,6 +12,22 @@ The all-in-one runtime:
   kubectl --namespace {{ $.Release.Namespace }} port-forward svc/{{ include "permguard.fullname" $ }}-{{ $space }}-plane {{ get $.Values.allInOne.ports $space }}:{{ get $.Values.allInOne.ports $space }}
 {{- end }}
   permguard inspect
+
+Forward each port to itself, as above: every Plane names the address it listens on inside the Pod,
+and a token's DPoP proof names the URL the caller dials, so a forward to another host port is
+refused `invalid_dpop_proof`. To reach a Plane on another port, set `allInOne.ports` to it.
+{{- if and .Values.developmentMode .Values.autogenerate }}
+
+Under `developmentMode` with `autogenerate` the all-in-one composes what the Docker all-in-one
+does: the Control Plane's signing ring, so a workspace adds it as a remote and publishes, and the
+Data Plane's mirror of it, so it decides on what was published.
+{{- if include "permguard.persists" (dict "root" . "plane" .Values.allInOne) }}
+Its decisions are recorded on its volume, and `permguard decisions list` reads them.
+{{- else }}
+Its decisions are recorded only on a volume that persists: set `persistence.enabled=true`, and
+`permguard decisions list` reads them.
+{{- end }}
+{{- end }}
 {{- else -}}
 The planes, each with a service of its own:
 {{ if .Values.controlPlane.enabled }}

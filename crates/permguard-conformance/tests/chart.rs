@@ -17,6 +17,7 @@
 //! | Authority Plane  | `authorityPlane.enabled: false`: none runs, the one `platformPlane.authority` names is used      |
 //! | rollout          | a Deployment over a claim, the all-in-one's too, is recreated; one without surges               |
 //! | service links    | no pod, the drain Job's included, takes Service links under a release named `permguard`         |
+//! | development      | the signing ring, the mirror and the decision log composed as the Docker all-in-one; none above |
 //!
 //! `helm` must be on the `PATH`: the CI jobs that run the workspace's tests install it.
 
@@ -3700,6 +3701,168 @@ fn the_all_in_one_runs_every_plane_and_names_its_shared_planes() {
         config["authorityPlane"]["public"]["http"]["tls"]["cert"], "tls/authority-plane.pem",
         "the Authority Plane's listener serves its development credential"
     );
+}
+
+/// The all-in-one under `developmentMode` with `autogenerate`, with no anchor: its own Platform
+/// Plane, every Plane in it, nothing stated of what it composes.
+const DEVELOPMENT_ALL_IN_ONE: &str = "developmentMode: true\nautogenerate: true\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, assurance: { profile: development } }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\n";
+
+/// What `crates/permguard-all-in-one/config.docker-tls.yml` composes: the signing ring, the Data
+/// Plane's mirror and its decision log, as the chart renders each.
+fn docker_ring() -> Value {
+    json!({ "enabled": "true", "publish_ahead": "5m", "rotate_every": "1h", "retain": "1d" })
+}
+
+fn docker_mirrors() -> Value {
+    json!({ "enabled": "true", "interval": "15s", "timeout": "1m", "parallelism": "4" })
+}
+
+/// What a decision log needs beside it: its subjects' pseudonyms, under a key of the `directory`
+/// secret store, which the first start writes under `autogenerate`.
+fn docker_pseudonyms() -> (Value, Value) {
+    (
+        json!({ "provider": "directory" }),
+        json!({ "pseudonym": { "enabled": "true", "key_ref": "audit-pseudonym", "key_version": "v1" } }),
+    )
+}
+
+fn docker_decision_log() -> Value {
+    json!({
+        "enabled": "true",
+        "mode": "required",
+        "spool": { "bytes": "64M", "age": "24h" },
+        "sample": { "permits": "1.0" },
+        "include": { "subject_properties": [], "resource_properties": [], "context": [] }
+    })
+}
+
+/// The development all-in-one publishes, mirrors and records decisions with no other value, as the
+/// Docker all-in-one does: its Control Plane's signing ring (without it no git-like store is
+/// served, and `remote add` is `route_unknown`), its Data Plane's in-process mirror of that Control
+/// Plane (without it `ledger_not_served`), and, on a volume that persists, its decision log at both
+/// ends with the pseudonyms it names its subjects by (without it `decisions list` is
+/// `route_unknown`; without them the Host refuses to start). On an ephemeral volume the log is left
+/// out, as `checks.yaml` refuses any decision log there, and each is turned off by an `extraConfig`
+/// of `"false"`.
+#[test]
+fn under_development_the_all_in_one_composes_the_ring_the_mirror_and_the_decision_log() {
+    let persisted = render(&format!(
+        "{DEVELOPMENT_ALL_IN_ONE}persistence: {{ enabled: true }}\n"
+    ))
+    .config("permguard-all-in-one");
+    assert_eq!(persisted["operations"]["keys"], docker_ring());
+    assert_eq!(persisted["dataPlane"]["mirrors"], docker_mirrors());
+    assert_eq!(
+        persisted["dataPlane"]["decisions"]["log"],
+        docker_decision_log()
+    );
+    assert_eq!(
+        persisted["controlPlane"]["decisions"],
+        json!({ "enabled": "true" })
+    );
+    let (secrets, audit) = docker_pseudonyms();
+    assert_eq!(persisted["operations"]["secrets"], secrets);
+    assert_eq!(persisted["operations"]["audit"], audit);
+
+    let ephemeral = render(&format!(
+        "{DEVELOPMENT_ALL_IN_ONE}persistence: {{ enabled: false }}\n"
+    ))
+    .config("permguard-all-in-one");
+    assert_eq!(ephemeral["operations"]["keys"], docker_ring());
+    assert_eq!(ephemeral["dataPlane"]["mirrors"], docker_mirrors());
+    assert_eq!(
+        ephemeral["dataPlane"]["decisions"],
+        Value::Null,
+        "no decision log on an emptyDir"
+    );
+    assert_eq!(ephemeral["controlPlane"]["decisions"], Value::Null);
+    assert_eq!(ephemeral["operations"]["audit"], Value::Null);
+
+    let turned_off = render(
+        "developmentMode: true\nautogenerate: true\npersistence: { enabled: true }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\nallInOne:\n  enabled: true\n  assurance: { profile: development }\n  extraConfig:\n    operations: { keys: { enabled: \"false\" } }\n    controlPlane: { decisions: { enabled: \"false\" } }\n    dataPlane: { mirrors: { enabled: \"false\" }, decisions: { log: { enabled: \"false\" } } }\n",
+    )
+    .config("permguard-all-in-one");
+    for path in [
+        "/operations/keys/enabled",
+        "/controlPlane/decisions/enabled",
+        "/dataPlane/mirrors/enabled",
+        "/dataPlane/decisions/log/enabled",
+    ] {
+        assert_eq!(turned_off.pointer(path), Some(&json!("false")), "{path}");
+    }
+}
+
+/// The checks judge what the development rendering composes as what a values file states: the
+/// all-in-one's decision log on a persisted volume opens its runs under `host.operations` while a
+/// decision waits, so a remote KMS for that ring is refused (TS-4), as the server refuses it at
+/// start.
+#[test]
+fn the_checks_judge_the_decision_log_the_development_all_in_one_composes() {
+    let kms = "developmentMode: true\nautogenerate: true\npersistence: { enabled: true }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\nallInOne:\n  enabled: true\n  assurance:\n    profile: development\n    custody: { operations: kms, kms: { address: \"https://vault:8200\", tokenRef: vault-token } }\n";
+    refused(
+        kms,
+        "`host.operations` signs the run a decision record opens, while the decision waits",
+    );
+    render(&kms.replace(
+        "persistence: { enabled: true }",
+        "persistence: { enabled: false }",
+    ));
+}
+
+/// The split rendering under `developmentMode` with `autogenerate` has the same gap and the same
+/// fix: the Control Plane composes its signing ring and keeps what its groups ship, and every Data
+/// Plane group mirrors its memberships' `policy.mirror` tasks; a group's decision log stays its
+/// `evidence.mode`'s, and one that records gets the pseudonyms a Host refuses a log without.
+#[test]
+fn under_development_the_control_plane_and_every_group_compose_the_ring_the_store_and_the_mirror() {
+    let rendered = render(
+        "developmentMode: true\nautogenerate: true\ncontrolPlane:\n  assurance: { profile: development }\ndataPlane:\n  groupDefaults: { assurance: { profile: development } }\n  groups:\n    - { name: eu, selector: plane/data/tenant/application/profile/native/zone/eu/* }\n    - { name: us, selector: plane/data/tenant/application/profile/native/zone/us/*, evidence: { mode: disabled }, persistence: { enabled: false } }\n",
+    );
+    let control = rendered.config("permguard-control-plane");
+    assert_eq!(control["operations"]["keys"], docker_ring());
+    assert_eq!(
+        control["controlPlane"]["decisions"],
+        json!({ "enabled": "true" })
+    );
+    assert_eq!(control["dataPlane"], Value::Null);
+    let (secrets, audit) = docker_pseudonyms();
+    for (group, log, pseudonyms) in [("eu", "true", true), ("us", "false", false)] {
+        let config = rendered.config(&format!("permguard-data-plane-{group}"));
+        assert_eq!(config["dataPlane"]["mirrors"], docker_mirrors(), "{group}");
+        assert_eq!(config["dataPlane"]["decisions"]["log"]["enabled"], log);
+        assert_eq!(config["operations"]["keys"]["enabled"], Value::Null);
+        let (secrets, audit) = if pseudonyms {
+            (secrets.clone(), audit.clone())
+        } else {
+            (Value::Null, Value::Null)
+        };
+        assert_eq!(config["operations"]["secrets"], secrets, "{group}");
+        assert_eq!(config["operations"]["audit"], audit, "{group}");
+    }
+}
+
+/// Outside development nothing is composed: a deployment above it states its signing-key
+/// lifecycle, its custody and its decision log itself, and the chart's render of a production
+/// all-in-one, Control Plane or group carries none of the three, persistence on.
+#[test]
+fn outside_development_no_unit_composes_a_ring_a_mirror_or_a_decision_log() {
+    let split = render("persistence: { enabled: true }\n");
+    let all_in_one = render(
+        "persistence: { enabled: true }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, tls: { secretName: all-in-one-tls } }\n",
+    );
+    let control = split.config("permguard-control-plane");
+    let group = split.config("permguard-data-plane-default");
+    let all_in_one = all_in_one.config("permguard-all-in-one");
+    for config in [&control, &all_in_one] {
+        assert_eq!(config["operations"]["keys"]["enabled"], Value::Null);
+        assert_eq!(config["controlPlane"]["decisions"], Value::Null);
+    }
+    for config in [&group, &all_in_one] {
+        assert_eq!(config["dataPlane"]["mirrors"], Value::Null);
+    }
+    assert_eq!(all_in_one["dataPlane"]["decisions"], Value::Null);
+    // A group's decision log is its evidence mode's, `required` by default, at every profile.
+    assert_eq!(group["dataPlane"]["decisions"]["log"]["mode"], "required");
 }
 
 /// A Platform Plane run by the release, naming the Audit and Inventory Plane where they answer.

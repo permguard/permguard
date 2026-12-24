@@ -87,6 +87,9 @@ data:
     {{- with (include "permguard.storageConfig" $plane.storage | fromYaml) }}
     {{- $config = mergeOverwrite $config . }}
     {{- end }}
+    {{- if eq $component "control-plane" }}
+    {{- $config = mergeOverwrite $config (include "permguard.developmentConfig" (dict "root" $ "kind" "controlPlane") | fromYaml) }}
+    {{- end }}
     {{- $merged := mergeOverwrite $config ($plane.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" $plane | fromJson) | fromYaml) }}
@@ -166,6 +169,7 @@ data:
     {{- $config = mergeOverwrite $config (include "permguard.peerConfig" (dict "root" . "name" "all-in-one" "port" $aio.ports.peer) | fromYaml) }}
     {{- $config = mergeOverwrite $config (include "permguard.platformConfig" . | fromYaml) }}
     {{- $config = mergeOverwrite $config (include "permguard.credentialConfig" (dict "credentials" $aio.credentials "spaces" $spaces) | fromYaml) }}
+    {{- $config = mergeOverwrite $config (include "permguard.developmentConfig" (dict "root" . "kind" "allInOne" "persists" (include "permguard.persists" (dict "root" . "plane" $aio))) | fromYaml) }}
     {{- $merged := mergeOverwrite $config ($aio.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" . | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" $aio | fromJson) | fromYaml) }}

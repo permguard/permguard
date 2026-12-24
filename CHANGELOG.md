@@ -265,6 +265,9 @@ Nothing yet.
 - The Helm chart publishes a listener behind `tls.terminatedUpstream` at `https://`, as the all-in-one did: a split Control Plane and each Data Plane group published `http://`, which no client behind the terminator dials and a DPoP proof's `htu` does not name.
   One helper says every listener's scheme, the published `public_url`, the Audit and Inventory Planes' addresses and the Authority Plane's.
 - The chart's bootstrap bundle gives `permguard authority bootstrap` no `--volume` for an Authority Plane on `postgresql-s3`, as `NOTES.txt` says: it has no volume.
+- The Helm chart under `developmentMode` with `autogenerate` composes what the Docker all-in-one does, so a fresh install publishes, mirrors and records decisions: the Control Plane's signing ring, `operations.keys`, and its store of shipped decisions; the Data Plane's mirror, the all-in-one's of its own Control Plane and each group's of its memberships; the all-in-one's decision log, when its volume persists, and the pseudonyms of every decision log.
+  Without them `remote add` was `route_unknown`, the Data Plane answered `ledger_not_served`, `decisions list` was `route_unknown`, and a group recording decisions refused to start; an `extraConfig` of `"false"` turns each off, and nothing is composed outside development.
+  `NOTES.txt` and `allInOne.ports` say that a port-forward keeps each port to itself, since a token's DPoP proof names the URL the caller dials.
 
 ## [0.1.40] - 2026-12-20
 
