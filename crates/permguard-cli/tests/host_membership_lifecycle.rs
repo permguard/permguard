@@ -502,7 +502,7 @@ fn launch_host(
                 )
                 .expect("the sweep is provided");
             let surface = Surface::listener(
-                "host-api",
+                "operations-api",
                 "127.0.0.1:0",
                 permguard_server::host_api::routes(Arc::clone(&api), Disclosure::Full),
             )

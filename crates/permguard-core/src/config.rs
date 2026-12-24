@@ -2633,13 +2633,15 @@ impl Config {
     /// The listeners this configuration states alone, the Host listener and telemetry, as
     /// discovery and `GET /host/v1/status` publish them (WP-2.11); the server adds each Plane's.
     pub fn core_listeners(&self) -> Vec<crate::listener::ListenerReport> {
-        use crate::listener::{HOST_LISTENER, ListenerClass, ListenerReport, TELEMETRY_LISTENER};
+        use crate::listener::{
+            ListenerClass, ListenerReport, OPERATIONS_LISTENER, TELEMETRY_LISTENER,
+        };
 
         let mut listeners = Vec::new();
         if self.admin_addr().is_some() {
             listeners.push(ListenerReport::of(
-                HOST_LISTENER,
-                ListenerClass::Host,
+                OPERATIONS_LISTENER,
+                ListenerClass::Operations,
                 self.admin_tls.as_ref(),
                 false,
             ));

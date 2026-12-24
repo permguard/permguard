@@ -48,5 +48,5 @@ pub use banner::Banner;
 #[cfg(feature = "cli")]
 pub use command::{Action, AuditCommand, Cli, Command, KeysCommand, ServeArgs, VolumeCommand};
 pub use host::{DefaultServerHost, LAST_START_KEY};
-pub use host_api::{HostApiService, PeerApiService};
+pub use host_api::{OperationsApiService, PeerApiService};
 pub use plane::{PlaneModule, PlaneServer, addresses_for_plane, build_settings};

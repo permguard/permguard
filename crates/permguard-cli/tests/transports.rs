@@ -2041,8 +2041,8 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
         )),
         peer_sessions: permguard_host::api::sessions::PeerSessions::none(),
         listeners: vec![permguard_core::ListenerReport::of(
-            "host-api",
-            permguard_core::ListenerClass::Host,
+            "operations-api",
+            permguard_core::ListenerClass::Operations,
             Some(&TlsSettings::new("c", "k")),
             false,
         )],
@@ -2060,7 +2060,7 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             .expect("the Host's runtime");
         runtime.block_on(async move {
             let surface = permguard_transport::Surface::listener(
-                "host-api",
+                "operations-api",
                 "127.0.0.1:0",
                 permguard_server::host_api::routes(api, permguard_core::Disclosure::Full),
             )

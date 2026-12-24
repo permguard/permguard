@@ -202,13 +202,13 @@ fn the_listeners_publish_their_class_and_authentication_sorted_by_name() {
             ("control-http-grpc", "plane_public", "upstream_tls", None),
             ("data-grpc", "plane_public", "none", None),
             ("data-http", "plane_public", "mutual_tls", Some("1.2")),
-            ("host-api", "host", "mutual_tls", Some("1.3")),
+            ("operations-api", "operations", "mutual_tls", Some("1.3")),
             ("telemetry", "telemetry", "none", None),
         ]
     );
     assert_eq!(
         crate::host_api::COMPONENT,
-        permguard_core::listener::HOST_LISTENER
+        permguard_core::listener::OPERATIONS_LISTENER
     );
     // Nothing a report carries names where the listener is.
     let json = serde_json::to_string(&reports).expect("serializes");

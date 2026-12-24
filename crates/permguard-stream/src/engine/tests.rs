@@ -6979,7 +6979,7 @@ fn gc_at(prunable: &dyn super::retention::Prunable, now: u64) -> Vec<super::rete
 /// both roles, a page with its gap and anchor after a prefix went, the signers, subscriptions,
 /// gaps and anchors; a resource the engine does not hold is read without creating anything.
 #[test]
-fn the_host_api_reads_what_the_engine_holds() {
+fn the_operations_api_reads_what_the_engine_holds() {
     use permguard_host::api::streams::StreamReads as _;
     struct Source;
     impl super::retention::RetentionSource for Source {

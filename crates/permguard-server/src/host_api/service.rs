@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener as a [`Service`]: binds `admin.addr` over `admin.tls` and serves both
+//! The Operations API's listener as a [`Service`]: binds `admin.addr` over `admin.tls` and serves both
 //! transports of the Operations API on it. It starts and stops with
 //! the Host's other services and is listed by the lifecycle like them.
 
@@ -17,13 +17,13 @@ use permguard_transport::Surface;
 
 use super::COMPONENT;
 
-/// The Host listener.
+/// The Operations API's listener.
 #[derive(Default)]
-pub struct HostApiService {
+pub struct OperationsApiService {
     running: Mutex<Option<Surface>>,
 }
 
-impl HostApiService {
+impl OperationsApiService {
     /// Builds a listener that has not started yet.
     pub fn new() -> Self {
         Self::default()
@@ -39,7 +39,7 @@ impl HostApiService {
     }
 }
 
-impl Service for HostApiService {
+impl Service for OperationsApiService {
     fn name(&self) -> &'static str {
         COMPONENT
     }
@@ -50,9 +50,9 @@ impl Service for HostApiService {
             // administered offline.
             let Some(configured) = context.config().admin_addr() else {
                 info!(
-                    event.name = "host_api.disabled",
+                    event.name = "operations_api.disabled",
                     component = COMPONENT,
-                    "no Host listener address is configured; the Host is administered offline"
+                    "no Operations API address is configured; the Host is administered offline"
                 );
                 return Ok(());
             };
@@ -67,7 +67,7 @@ impl Service for HostApiService {
             // clear.
             let Some(tls) = context.config().admin_tls() else {
                 bail!(
-                    "the Host listener at {configured} has no TLS material: nothing \
+                    "the Operations API at {configured} has no TLS material: nothing \
                      administrative travels in the clear"
                 );
             };
@@ -76,7 +76,7 @@ impl Service for HostApiService {
             // plain TLS.
             if !tls.is_mutual() && !context.config().admin_plain_tls_allowed() {
                 bail!(
-                    "the Host listener at {configured} demands no client certificate and is not a \
+                    "the Operations API at {configured} demands no client certificate and is not a \
                      loopback bind in development: set `admin.tls.client_auth: credential`"
                 );
             }
@@ -121,16 +121,16 @@ impl Service for HostApiService {
                 .streaming([super::peer::channel_path()])
                 .start()
                 .await
-                .context("starting the Host listener")?;
+                .context("starting the Operations API")?;
 
             let bound = surface.address();
             *self
                 .running
                 .lock()
-                .map_err(|_| anyhow!("the Host listener lock is poisoned"))? = Some(surface);
+                .map_err(|_| anyhow!("the Operations API's lock is poisoned"))? = Some(surface);
 
             info!(
-                event.name = "host_api.listening",
+                event.name = "operations_api.listening",
                 component = COMPONENT,
                 address = %bound,
                 mutual_tls = tls.is_mutual(),
@@ -158,7 +158,7 @@ impl Service for HostApiService {
 
         let surface = match self.running.lock() {
             Ok(mut running) => running.take(),
-            Err(_) => return ready(Err(anyhow!("the Host listener lock is poisoned"))),
+            Err(_) => return ready(Err(anyhow!("the Operations API's lock is poisoned"))),
         };
         Box::pin(async move {
             let surfaces =
@@ -190,7 +190,7 @@ impl Service for HostApiService {
     fn stop<'a>(&'a self, context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
         let surface = match self.running.lock() {
             Ok(mut running) => running.take(),
-            Err(_) => return ready(Err(anyhow!("the Host listener lock is poisoned"))),
+            Err(_) => return ready(Err(anyhow!("the Operations API's lock is poisoned"))),
         };
 
         Box::pin(async move {
@@ -201,10 +201,10 @@ impl Service for HostApiService {
             let address = surface
                 .stop(context.config().shutdown_timeout())
                 .await
-                .context("waiting for the Host listener to finish")?;
+                .context("waiting for the Operations API to finish")?;
 
             info!(
-                event.name = "host_api.stopped_listening",
+                event.name = "operations_api.stopped_listening",
                 component = COMPONENT,
                 address = %address,
                 "stopped listening"

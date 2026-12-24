@@ -125,10 +125,7 @@ fn the_old_names_are_caught_by_what_the_line_says() {
             "crates/permguard-host/src/membership/appraisal.rs",
             "/// A verifier of attestation evidence, registered in the composition",
         ),
-        (
-            "crates/permguard-server/src/host_api/service.rs",
-            "event.name = \"host_api.listening\",",
-        ),
+        ("crates/permguard-server/src/lib.rs", "pub mod host_api;"),
     ] {
         assert!(named(&mut rules, path, line).is_empty(), "{path}: {line}");
     }

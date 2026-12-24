@@ -3472,7 +3472,7 @@ impl Composition {
             // (iteration 05, decisions C8 and I6).
             side.store
                 .hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
-                    permguard_core::planes::discovery::host_api_base(config),
+                    permguard_core::planes::discovery::operations_api_base(config),
                     permguard_core::planes::discovery::host_http_base(config),
                 ));
         }
@@ -3603,7 +3603,7 @@ impl Composition {
                 .map_err(anyhow::Error::msg)
                 .context("recovering the plans' mutations a crash left open")?;
             tracing::info!(
-                event.name = "host_api.replay_opened",
+                event.name = "operations_api.replay_opened",
                 component = "server",
                 held = replay.held().context("reading the replay window")?,
                 recovered_truncated_bytes = truncated,

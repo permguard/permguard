@@ -64,7 +64,7 @@ fn get(port: u16, path: &str) -> Option<(u16, Vec<u8>)> {
 }
 
 #[test]
-fn a_server_without_a_host_api_listener_still_presents_its_host() {
+fn a_server_without_an_operations_api_listener_still_presents_its_host() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-all-in-one-ring-statement-{}",
         std::process::id()

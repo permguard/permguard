@@ -185,10 +185,10 @@
         "crates/permguard-core/src/assurance.rs",
         "crates/permguard-core/src/domains.rs",
         "crates/permguard-server/src/host_api/grpc/members.rs",
-        "crates/permguard-server/tests/host_api.rs",
+        "crates/permguard-server/tests/operations_api.rs",
         "crates/permguard-client/src/host.rs",
         "crates/permguard-cli/tests/host_membership_lifecycle.rs",
-        "crates/permguard-conformance/tests/host_api_stub.rs",
+        "crates/permguard-conformance/tests/operations_api_stub.rs",
         "contracts/proto/permguard/host/v1/host.proto",
         "contracts/openapi/host.json",
         "contracts/cbor/session.json"

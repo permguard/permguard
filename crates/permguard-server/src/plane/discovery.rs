@@ -22,7 +22,7 @@ pub fn host_keys_location(config: &Config) -> Option<String> {
     if config.admin_tls().is_none_or(|tls| tls.is_mutual()) {
         return None;
     }
-    host_api_base(config).map(|base| {
+    operations_api_base(config).map(|base| {
         format!(
             "{base}/host/v1/keys/{}",
             permguard_host::composition::HOST_OPERATIONS.as_str()
@@ -850,7 +850,7 @@ mod document_tests {
             (permguard_core::config::SETTING_KEYS_ENABLED, "true"),
         ]);
         assert_eq!(
-            host_api_base(&advertised).as_deref(),
+            operations_api_base(&advertised).as_deref(),
             Some("https://ops.example.com:5444")
         );
         assert_eq!(

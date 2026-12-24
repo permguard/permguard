@@ -8538,17 +8538,17 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The surface: `host-api`, `telemetry`, or a Plane's `<plane>-<protocol>` (`control-http`, `data-grpc`, `control-http-grpc` for one listener serving both).",
+            "description": "The surface: `operations-api`, `telemetry`, or a Plane's `<plane>-<protocol>` (`control-http`, `data-grpc`, `control-http-grpc` for one listener serving both).",
             "x-grpc-field": "name"
           },
           "class": {
             "type": "string",
             "enum": [
-              "host",
+              "operations",
               "plane_public",
               "telemetry"
             ],
-            "description": "The listener class (WP-2.11): `host` (TLS, mTLS, Host proof for peers, Host grants for operators), `plane_public` (TLS or a declared upstream termination, deny by default) or `telemetry` (loopback or private bind, TLS outside that trust).",
+            "description": "The listener class (WP-2.11): `operations` (the Operations API's: TLS, mTLS, Host grants for operators), `plane_public` (TLS or a declared upstream termination, deny by default) or `telemetry` (loopback or private bind, TLS outside that trust).",
             "x-grpc-field": "class"
           },
           "authentication": {

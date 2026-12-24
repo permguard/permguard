@@ -15,7 +15,7 @@ fn served<T>() -> &'static str {
 }
 
 #[test]
-fn test_the_host_api_declares_the_five_services_of_every_host() {
+fn test_the_operations_api_declares_the_five_services_of_every_host() {
     let services = [
         served::<host_v1::identity_service_server::IdentityServiceServer<()>>(),
         served::<host_v1::membership_service_server::MembershipServiceServer<()>>(),
@@ -267,7 +267,7 @@ const SHAPED: &[&str] = &[
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.
 #[test]
-fn test_no_unserved_host_api_message_assigns_a_field_number_yet() {
+fn test_no_unserved_operations_api_message_assigns_a_field_number_yet() {
     let source = std::fs::read_to_string(
         permguard_conformance::contracts::root().join("proto/permguard/host/v1/host.proto"),
     )

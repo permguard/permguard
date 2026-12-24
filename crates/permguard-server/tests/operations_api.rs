@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener (WP-2.5): both transports answer the same vectors through one facade, a
+//! The Operations API (WP-2.5): both transports answer the same vectors through one facade, a
 //! retried mutation returns its stored result on each, and the listener binds `admin.addr` over
 //! TLS, gated and authenticated like every other surface.
 
@@ -30,7 +30,7 @@ use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 use permguard_host::authz::{Authorization, PublicGrant};
 use permguard_host::composition::HOST_OPERATIONS;
 use permguard_host::storage::volume::Volume;
-use permguard_server::host_api::{self, HostApiService};
+use permguard_server::host_api::{self, OperationsApiService};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
 use permguard_transport::ActorLayer;
@@ -332,8 +332,8 @@ fn facade(tag: &str) -> Arc<HostApi> {
                     true,
                 ),
                 permguard_core::ListenerReport::of(
-                    "host-api",
-                    permguard_core::ListenerClass::Host,
+                    "operations-api",
+                    permguard_core::ListenerClass::Operations,
                     Some(
                         &permguard_core::TlsSettings::new("c", "k")
                             .with_client_auth(permguard_core::ClientAuth::Credential)
@@ -2459,7 +2459,7 @@ fn schema_of(case: &str) -> &'static str {
 /// Every REST answer of the script is an instance of its schema in `host.json`, and every REST
 /// refusal is a `HostWireError` or a `WireDenial`: the document describes the wire, not a wish.
 #[tokio::test]
-async fn every_rest_answer_conforms_to_the_host_api_document() {
+async fn every_rest_answer_conforms_to_the_operations_api_document() {
     use permguard_conformance::schema::Document;
 
     let rest = Transport::Rest(
@@ -2992,7 +2992,7 @@ async fn the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring() {
     )
     .with_host_handles(api);
 
-    let service = HostApiService::new();
+    let service = OperationsApiService::new();
     service.start(&context).await.expect("the listener starts");
     let address = {
         // The bound address is only known through the surface the service holds; the log says it
@@ -3040,7 +3040,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
 
     let idle = Config::default();
     let context = ServerContext::new(identity, &idle, &storage, &audit);
-    HostApiService::new()
+    OperationsApiService::new()
         .start(&context)
         .await
         .expect("no address, nothing to bind");
@@ -3049,7 +3049,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
     let configured = listener_config(&root, "127.0.0.1:0", true);
     permguard_std::provision::prepare(&configured).expect("the material is generated");
     let context = ServerContext::new(identity, &configured, &storage, &audit);
-    let refused = HostApiService::new()
+    let refused = OperationsApiService::new()
         .start(&context)
         .await
         .expect_err("an address and no facade is a composition error");
@@ -3062,7 +3062,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
     let clear = listener_config(&root, "127.0.0.1:0", false);
     let context = ServerContext::new(identity, &clear, &storage, &audit)
         .with_host_handles(facade("listener-no-tls-facade"));
-    let refused = HostApiService::new()
+    let refused = OperationsApiService::new()
         .start(&context)
         .await
         .expect_err("never in the clear");
@@ -3075,7 +3075,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
     permguard_std::provision::prepare(&exposed).expect("the material is generated");
     let context = ServerContext::new(identity, &exposed, &storage, &audit)
         .with_host_handles(facade("listener-plain-off-loopback-facade"));
-    let refused = HostApiService::new()
+    let refused = OperationsApiService::new()
         .start(&context)
         .await
         .expect_err("plain TLS is for loopback development only");

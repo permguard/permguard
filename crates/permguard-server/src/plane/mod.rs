@@ -844,7 +844,7 @@ impl PlaneServer {
             .with_service(Box::new(KeyService::new()))
             // The Host listener (WP-2.5): the `admin` section, serving `/host/v1` and
             // `permguard.host.v1` when `admin.addr` is set, and nothing otherwise.
-            .with_service(Box::new(crate::host_api::HostApiService::new()))
+            .with_service(Box::new(crate::host_api::OperationsApiService::new()))
             .with_service(Box::new(crate::host_api::PeerApiService::new()));
 
         // A Plane of another product takes an id of its own: Permguard's Plane ids are Permguard's,

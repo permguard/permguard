@@ -1,9 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Operations API facade (WP-2.5): every operation of `/host/v1` and `permguard.host.v1`
-//! defined once, behind the common envelope of the Operations API contract. The transports own
-//! decoding, the authenticated context and response mapping, and nothing else.
+//! The facade of the Host's two APIs (WP-2.5, `req1-iam-community.md` APIs): every operation of
+//! `/host/v1` and `permguard.host.v1` defined once, behind the common envelope of the Operations
+//! API contract; the Operations API serves them to operators, and the Peer API the few operations
+//! another Host calls. The transports own decoding, the authenticated context and response
+//! mapping, and nothing else.
 //!
 //! The envelope, as the contract names it:
 //!
@@ -66,8 +68,9 @@ pub use keys::{
 pub use replay::Replay;
 pub use status::{Assurance, ComponentView, DegradedView, StatusView};
 
-/// The `component` every record of the facade carries.
-pub const COMPONENT: &str = "host-api";
+/// The `component` every record of the facade carries: the operators' operations it records are
+/// the Operations API's.
+pub const COMPONENT: &str = "operations-api";
 
 /// The longest request id a mutation may carry, in bytes.
 pub const MAX_REQUEST_ID_BYTES: usize = 128;
@@ -1422,8 +1425,8 @@ pub(crate) mod testing {
             time,
             peer_sessions: sessions::PeerSessions::none(),
             listeners: vec![permguard_core::ListenerReport::of(
-                permguard_core::listener::HOST_LISTENER,
-                permguard_core::ListenerClass::Host,
+                permguard_core::listener::OPERATIONS_LISTENER,
+                permguard_core::ListenerClass::Operations,
                 Some(
                     &permguard_core::TlsSettings::new("c", "k")
                         .with_client_auth(permguard_core::ClientAuth::Credential),

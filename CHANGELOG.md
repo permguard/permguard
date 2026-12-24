@@ -171,7 +171,8 @@ Nothing yet.
 - An `oidc` source is verified through its kind as every kind is: a kind whose credential is a JWT, Community's or one composed in, names the sources of its issuer and fills `Verified::asserted`, and the Authority Plane spends its `jti`; `Unproved::Refused` carries the reason a source gave.
 
 - **The Host's `admin` listener is called by its specification's name, the Operations API, wherever it was the Host API: the command line's help and errors, the contracts' descriptions, the documentation and the code.**
-  `/host/v1` and `permguard.host.v1` are unchanged, as are the identifiers that carry the old name, `host_api.listening` and the `host_api` modules among them; `task check:vocabulary` refuses `Host API` outside this file.
+  `/host/v1` and `permguard.host.v1` are unchanged; `task check:vocabulary` refuses `Host API` outside this file.
+  What names that listener alone is renamed with it: the listener reported in discovery and `GET /host/v1/status` is `operations-api`, of class `operations` (were `host-api` and `host`), the `component` of its records is `operations-api`, and its log events are `operations_api.listening`, `operations_api.disabled`, `operations_api.stopped_listening` and `operations_api.replay_opened` (were `host_api.*`): a dashboard or an alert that matched the old values matches the new ones.
   A Host started with `admin.addr` or `peer.addr` and no Operations API composed says `the composition built no Operations API` or `no Peer API`.
 
 ### Removed

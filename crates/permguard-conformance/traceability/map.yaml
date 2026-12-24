@@ -82,9 +82,9 @@ sections:
       - crates/permguard-server/src/plane/discovery.rs
       - crates/permguard-telemetry/src/host.rs
     tests:
-      - crates/permguard-server/tests/host_api.rs::the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring
-      - crates/permguard-server/tests/host_api.rs::the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without_tls_or_facade
-      - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
+      - crates/permguard-server/tests/operations_api.rs::the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring
+      - crates/permguard-server/tests/operations_api.rs::the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without_tls_or_facade
+      - crates/permguard-server/tests/operations_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
       - crates/permguard-server/src/plane/listeners/tests.rs::a_plane_public_listener_in_the_clear_beyond_loopback_is_refused_from_production
       - crates/permguard-core/tests/refusals.rs::test_a_telemetry_listener_on_a_public_address_without_tls_is_refused_from_production
       - crates/permguard-server/src/plane/discovery.rs::the_process_document_names_the_host_and_every_state
@@ -158,7 +158,7 @@ sections:
       - crates/permguard-host/src/composition.rs::a_plane_receives_the_producer_of_a_stream_it_declared
       - crates/permguard-host/src/identity/tests.rs::a_provisioned_identity_opens_again_as_itself_with_a_new_boot_id
       - crates/permguard-core/src/authz.rs::authorize_is_deny_by_default_and_matches_principal_operation_selector_and_type
-      - crates/permguard-server/tests/host_api.rs::the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring
+      - crates/permguard-server/tests/operations_api.rs::the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring
       - crates/permguard-host/src/storage/layout.rs::a_server_is_refused_an_unknown_subsystem_and_an_unread_version
   "1-architecture/10-architecture-findings-traceability.md#holistic-architecture-review":
     paths:
@@ -1937,7 +1937,7 @@ sections:
       - crates/permguard-transport/src/gate.rs::test_a_caller_without_standing_is_403_without_a_challenge
       - crates/permguard-data-plane-server/tests/proto_unknown_fields.rs::test_an_unknown_or_retired_protobuf_field_never_changes_the_canonical_question
       - crates/permguard-conformance/tests/cbor_registries.rs::test_manifest_refuses_unknown_labels
-      - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
+      - crates/permguard-server/tests/operations_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
       - crates/permguard-control-plane-server/tests/authorization.rs::f22_billing_reads_billing_and_cannot_read_people_nor_tell_it_from_a_zone_that_is_not_there
       - crates/permguard-conformance/tests/versioned_contracts.rs::every_record_type_protected_type_and_contract_carries_its_version
       - crates/permguard-conformance/tests/versioned_contracts.rs::every_resource_path_of_every_openapi_document_carries_its_version
@@ -4723,7 +4723,7 @@ sections:
       - crates/permguard-host/src/api/plans/tests.rs::a_run_consumes_the_receipt_once
       - crates/permguard-host/src/api/plans/tests.rs::under_regulated_reset_and_key_revocation_are_refused_below_the_approval_count
       - crates/permguard-host/src/api/bounds.rs::concurrency_is_bounded_per_principal_and_released_on_drop
-      - crates/permguard-server/tests/host_api.rs::the_rest_vectors_refuse_with_the_contract_codes
+      - crates/permguard-server/tests/operations_api.rs::the_rest_vectors_refuse_with_the_contract_codes
   "7-contracts/8-contract-operations-peer-apis.md#identity":
     paths:
       - crates/permguard-host/src/api/identity.rs
@@ -4765,7 +4765,7 @@ sections:
       - crates/permguard-server/tests/peer_session.rs::a_listener_that_serves_no_peer_sessions_refuses_the_channel
       - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
       - crates/permguard-host/src/membership/appraisal/tests.rs::a_declaration_never_satisfies_what_the_policy_wants_appraised
-      - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
+      - crates/permguard-server/tests/operations_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
   "7-contracts/8-contract-operations-peer-apis.md#keys-and-secrets":
     paths:
       - crates/permguard-host/src/api/keys.rs
@@ -4787,8 +4787,8 @@ sections:
     tests:
       - crates/permguard-host/src/api/audit.rs::reading_needs_audit_read_on_the_resource_before_any_filter
       - crates/permguard-host/src/api/audit.rs::a_tampered_cursor_is_refused
-      - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
-      - crates/permguard-server/tests/host_api.rs::every_rest_answer_conforms_to_the_host_api_document
+      - crates/permguard-server/tests/operations_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
+      - crates/permguard-server/tests/operations_api.rs::every_rest_answer_conforms_to_the_operations_api_document
   "7-contracts/8-contract-operations-peer-apis.md#streams":
     paths:
       - crates/permguard-host/src/api/streams.rs
@@ -4798,8 +4798,8 @@ sections:
     tests:
       - crates/permguard-host/src/api/streams.rs::the_stream_reads_authorize_first_and_say_what_they_lack
       - crates/permguard-host/src/api/streams.rs::a_records_read_is_bounded_and_names_a_whole_run
-      - crates/permguard-stream/src/engine/tests.rs::the_host_api_reads_what_the_engine_holds
-      - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
+      - crates/permguard-stream/src/engine/tests.rs::the_operations_api_reads_what_the_engine_holds
+      - crates/permguard-server/tests/operations_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
     gaps:
       - "open (code, deferred by the owner): POST /host/v1/streams/{plane}/{type}/batches and ShipStreamBatch are not served"
   "7-contracts/8-contract-operations-peer-apis.md#lifecycle-configuration-and-operations":
@@ -4825,10 +4825,10 @@ sections:
       - crates/permguard-host/src/api/keys.rs
       - crates/permguard-telemetry/src/probes.rs
     tests:
-      - crates/permguard-server/tests/host_api.rs::the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring
-      - crates/permguard-server/tests/host_api.rs::the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without_tls_or_facade
+      - crates/permguard-server/tests/operations_api.rs::the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring
+      - crates/permguard-server/tests/operations_api.rs::the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without_tls_or_facade
       - crates/permguard-telemetry/tests/probes.rs::test_the_keys_route_redirects_to_the_host_listener_once_one_is_named
-      - crates/permguard-conformance/tests/host_api_stub.rs::test_the_host_api_declares_the_five_services_of_every_host
+      - crates/permguard-conformance/tests/operations_api_stub.rs::test_the_operations_api_declares_the_five_services_of_every_host
       - crates/permguard-host/src/api/keys/tests.rs::the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated
   "7-contracts/8-contract-operations-peer-apis.md#identities-and-tokens":
     informative: "a pointer to 2-security/5, stating no rule of its own"
@@ -4848,7 +4848,7 @@ sections:
     tests:
       - crates/permguard-host/src/authz/mod.rs::a_token_decides_alone_and_a_public_grant_never_widens_it
       - crates/permguard-host/src/authz/mod.rs::the_bootstrap_holds_its_per_host_operations_and_nothing_more
-      - crates/permguard-server/tests/host_api.rs::every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator
+      - crates/permguard-server/tests/operations_api.rs::every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator
   "2-security/1-security-overview.md#methods-and-profiles":
     paths:
       - crates/permguard-authority-plane/src/plane.rs
@@ -4867,7 +4867,7 @@ sections:
       - crates/permguard-host/src/api/mod.rs
       - crates/permguard-host/src/audit/mod.rs
     tests:
-      - crates/permguard-server/tests/host_api.rs::a_call_a_token_allowed_names_its_jti_in_the_access_trail
+      - crates/permguard-server/tests/operations_api.rs::a_call_a_token_allowed_names_its_jti_in_the_access_trail
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/1-security-overview.md#what-is-observed":
     paths:
@@ -4904,14 +4904,14 @@ sections:
       - crates/permguard-server/src/host_api/service.rs
       - crates/permguard-telemetry/src/service.rs
     tests:
-      - crates/permguard-server/tests/host_api.rs::every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator
+      - crates/permguard-server/tests/operations_api.rs::every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator
   "2-security/6-security-api-protection.md#every-route-behind-an-operation":
     paths:
       - crates/permguard-server/src/host_api/http.rs
       - crates/permguard-server/src/host_api/grpc.rs
       - crates/permguard-host/src/authz/mod.rs
     tests:
-      - crates/permguard-server/tests/host_api.rs::every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator
+      - crates/permguard-server/tests/operations_api.rs::every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator
       - crates/permguard-control-plane-server/tests/authorization.rs::f22_billing_reads_billing_and_cannot_read_people_nor_tell_it_from_a_zone_that_is_not_there
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_token_caller_evaluates_within_its_scope_and_targets_alone
       - crates/permguard-conformance/tests/api_layout.rs::endpoints_csv_is_what_the_contracts_say
@@ -5029,7 +5029,7 @@ sections:
       - crates/permguard-authority-plane/src/authority.rs
       - crates/permguard-host/src/audit/mod.rs
     tests:
-      - crates/permguard-server/tests/host_api.rs::a_call_a_token_allowed_names_its_jti_in_the_access_trail
+      - crates/permguard-server/tests/operations_api.rs::a_call_a_token_allowed_names_its_jti_in_the_access_trail
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/8-security-authority.md#identity-sources":
     paths:
@@ -6350,8 +6350,8 @@ gate:
       - crates/permguard-inventory-plane/src/tests.rs::sec_047_no_enrollment_commits_past_the_expiry_of_its_token
       - crates/permguard-inventory-plane/src/tests.rs::sec_047_no_enrollment_commits_past_the_expiry_of_its_token_on_postgresql
       - crates/permguard-runtime/tests/composition.rs::test_sec_047_a_host_names_its_platform_plane_and_reads_it
-      - crates/permguard-server/tests/host_api.rs::sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_with_a_token
-      - crates/permguard-server/tests/host_api.rs::sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_caller_with_a_token
+      - crates/permguard-server/tests/operations_api.rs::sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_with_a_token
+      - crates/permguard-server/tests/operations_api.rs::sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_caller_with_a_token
       - crates/permguard-server/tests/peer_session.rs::sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_another_identifier
   "SEC-048":
     tests:
