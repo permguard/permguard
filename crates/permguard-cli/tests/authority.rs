@@ -3370,6 +3370,81 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         "{dry}"
     );
 
+    // The bootstrap bundle holds both parts, without `revision` (The contract of an Authority
+    // Plane): each `apply` reads its own part and leaves the other; a file without its part, or
+    // with any other field, is refused before anything is sent.
+    let identities_file = dir.join("administration-identities.yaml");
+    ok(&with_tenant(&[
+        "authority",
+        "identities",
+        "export",
+        "--out",
+        &path(&identities_file),
+    ]));
+    let yaml = |file: &Path| -> Value {
+        serde_norway::from_str(&std::fs::read_to_string(file).expect("the export reads"))
+            .expect("YAML")
+    };
+    let mut bundle = yaml(&exported_file);
+    bundle["identities"] = yaml(&identities_file)["identities"].clone();
+    bundle
+        .as_object_mut()
+        .expect("a document")
+        .remove("revision");
+    let bundle_file = dir.join("bootstrap.yaml");
+    std::fs::write(
+        &bundle_file,
+        serde_norway::to_string(&bundle).expect("YAML"),
+    )
+    .expect("written");
+    for part in ["identity-sources", "identities"] {
+        let dry = ok(&with_tenant(&[
+            "authority",
+            part,
+            "apply",
+            "--file",
+            &path(&bundle_file),
+            "--dry-run",
+        ]));
+        assert_eq!(dry["answer"]["state"], "dry_run", "{part}: {dry}");
+        assert!(
+            dry["changes"].as_array().is_some_and(Vec::is_empty),
+            "{part}: {dry}"
+        );
+    }
+    let without = run(&with_tenant(&[
+        "authority",
+        "identity-sources",
+        "apply",
+        "--file",
+        &path(&identities_file),
+    ]));
+    assert_eq!(without.status.code(), Some(64), "{without:?}");
+    assert!(
+        String::from_utf8_lossy(&without.stderr).contains("no `identity_sources`"),
+        "{without:?}"
+    );
+    bundle["identity_source"] = serde_json::json!([]);
+    std::fs::write(
+        &bundle_file,
+        serde_norway::to_string(&bundle).expect("YAML"),
+    )
+    .expect("written");
+    for part in ["identity-sources", "identities"] {
+        let unknown = run(&with_tenant(&[
+            "authority",
+            part,
+            "apply",
+            "--file",
+            &path(&bundle_file),
+        ]));
+        assert_eq!(unknown.status.code(), Some(64), "{part}: {unknown:?}");
+        assert!(
+            String::from_utf8_lossy(&unknown.stderr).contains("unknown field `identity_source`"),
+            "{part}: {unknown:?}"
+        );
+    }
+
     // The source that proves the last administrator is never retired: `bootstrap` is the way
     // back. Another is, for good.
     refused(

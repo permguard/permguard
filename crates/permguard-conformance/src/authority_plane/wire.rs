@@ -10,7 +10,9 @@
 //! must send what an Authority Plane is to refuse (a proof without a nonce, a client secret, an
 //! `Authorization` header at `/token`, a connection with no certificate) and read every answer as
 //! it came, status and headers included. A blocking exchange is enough for a command that asks one
-//! thing at a time.
+//! thing at a time. The tests that ask the token endpoint with a certificate use it too: a client
+//! certificate and its key, PEM files, are shown the same way on every platform, where the command
+//! line HTTP client a platform ships may not read them.
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};

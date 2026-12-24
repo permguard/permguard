@@ -42,7 +42,7 @@
 //! Plane's by less judges the vector the same.
 
 mod jose;
-mod wire;
+pub mod wire;
 
 use std::path::PathBuf;
 

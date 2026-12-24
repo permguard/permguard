@@ -153,6 +153,8 @@ is cut.
 - **A source's security record names each CRL by its digest, so a source with its CRLs at their bound is written and recorded.**
   The record carries each CRL, given or read, as the SHA-256 of its DER with its `thisUpdate` and `nextUpdate`, never its bytes, and its certificates whole as before; `restore reconcile` takes each CRL back from the source the restored state holds, a read one it lacks is read again by the fetcher, and a given one it lacks leaves the source `disabled` without it, logged `authority.restore_crl_lost`, until its tenant gives it again.
   A record of the Authority Plane's journals on a volume takes what one frame of a Host's journal carries, 16 MiB, so the file backend refuses no change the PostgreSQL backend keeps.
+- **A source holds its certificates and CRLs in one form, whatever line ends or wrapping they were sent with.**
+  Each PEM block a source is given is written again from its base64, in lines of 64 characters ended by a line feed, so the source a `restore reconcile` replay rebuilds is the one held, on every platform, and the same certificates sent with other line ends change nothing.
 - **The trust fetcher reaches public unicast addresses only.**
   Beside loopback, private, link-local and unspecified, it refuses `100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/24`, `0.0.0.0/8`, `240.0.0.0/4`, multicast and documentation ranges, and judges an IPv6 address that carries an IPv4 one, mapped, compatible, NAT64 or 6to4, by that address; `authorityPlane.egress.allow` stays the way in.
 - **`/token` admits as the infrastructure's sources and the trust root say.**
@@ -181,6 +183,10 @@ is cut.
 - A Host's credential `chain`, its own or a space's, is sent after its certificate wherever the credential is shown: at `/token`, on every TLS handshake of registration, membership, shipping to the Audit Plane, reports to the Inventory Plane and ledger sync, by the Peer API, which serves the Control, Audit and Inventory Planes' credentials, and in a Control Plane's first-contact proof.
   It was read and never sent, so a certificate an external PKI issued through an intermediate was refused at `/token` and by every peer.
 - A Host whose space is configured with an SVID where the platform's `infrastructure.sources` names no `spiffe` source is refused at its start naming the setting: against the platform record it holds before the SVID is read, and at its first start when the SVID maps to no identity of the infrastructure.
+- `permguard authority identities apply` reads the bootstrap bundle, as `identity-sources apply` does, each its own part: it refused the bundle's `identity_sources`, so the Helm chart's bundle could not be applied again when the release changed.
+  Both refuse a file without their part, and any field but `version`, `tenant`, `revision`, `identity_sources` and `identities`: `identity-sources apply` ignored an unknown field, a misspelt `revision` among them.
+- A volume released by a process is free at once: the lock on `host/LOCK` is released before its descriptor is closed.
+  A child another thread was starting held a copy of the descriptor until it ran its program, and with it the lock, so a claim right after a release could be refused as held by another process.
 
 ## [0.1.40] - 2026-12-20
 

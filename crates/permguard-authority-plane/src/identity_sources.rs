@@ -201,18 +201,7 @@ pub fn recorded(source: &IdentitySource) -> Result<String, String> {
         }
     }
     armour_walk(&mut value, &|text| {
-        let blocks: Vec<String> = text
-            .split("-----END ")
-            .filter_map(|block| {
-                let (head, body) = block.split_once("-----BEGIN ")?.1.split_once("-----")?;
-                let der: String = body
-                    .lines()
-                    .filter(|line| !line.starts_with("-----"))
-                    .collect();
-                Some(format!("{head}:{der}"))
-            })
-            .collect();
-        format!("{ARMOURLESS}{}", blocks.join(";"))
+        format!("{ARMOURLESS}{}", armourless(text))
     });
     serde_json::to_string(&value).map_err(|error| error.to_string())
 }
@@ -340,23 +329,55 @@ pub fn rebuilt(
 pub fn from_recorded(text: &[u8]) -> Result<IdentitySource, String> {
     let mut value: serde_json::Value =
         serde_json::from_slice(text).map_err(|error| error.to_string())?;
-    armour_walk(&mut value, &|text| {
-        text.split(';')
-            .filter_map(|block| block.split_once(':'))
-            .map(|(label, der)| {
-                let lines: Vec<String> = der
-                    .as_bytes()
-                    .chunks(64)
-                    .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-                    .collect();
-                format!(
-                    "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-                    lines.join("\n")
-                )
-            })
-            .collect()
-    });
+    armour_walk(&mut value, &armoured);
     serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+/// `settings` with the PEM of each of its texts written again from its blocks, as a replay of
+/// [`recorded`] writes it ([`from_recorded`]): each block's base64 in lines of 64 characters, every
+/// line ended by `\n`, whatever line ends and wrapping its writer sent and without the text around
+/// the blocks. The form a source is written in, so the source a replay rebuilds is the one held
+/// (`req1-iam-community.md` Restore and clone), and the same certificates are the same settings
+/// on every platform.
+pub fn armoured_again(settings: &mut Settings) {
+    for value in settings.values_mut() {
+        armour_walk(value, &|text| armoured(&armourless(text)));
+    }
+}
+
+/// The PEM blocks of `text`, each `<label>:<base64>`, joined by `;`: their armour, their line
+/// ends and the text around them taken off.
+fn armourless(text: &str) -> String {
+    let blocks: Vec<String> = text
+        .split("-----END ")
+        .filter_map(|block| {
+            let (head, body) = block.split_once("-----BEGIN ")?.1.split_once("-----")?;
+            let der: String = body
+                .lines()
+                .filter(|line| !line.starts_with("-----"))
+                .collect();
+            Some(format!("{head}:{der}"))
+        })
+        .collect();
+    blocks.join(";")
+}
+
+/// The blocks [`armourless`] wrote, each armoured again, its base64 in lines of 64 characters.
+fn armoured(text: &str) -> String {
+    text.split(';')
+        .filter_map(|block| block.split_once(':'))
+        .map(|(label, der)| {
+            let lines: Vec<String> = der
+                .as_bytes()
+                .chunks(64)
+                .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+                .collect();
+            format!(
+                "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+                lines.join("\n")
+            )
+        })
+        .collect()
 }
 
 /// What marks a value [`recorded`] took the armour off.

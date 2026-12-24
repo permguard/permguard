@@ -35,6 +35,7 @@ use permguard_authority_plane::ports::{
     BackendError, Backends, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
     IdentitySourcesChange, PermissionCatalog,
 };
+use permguard_conformance::authority_plane::wire::{Request, Wire};
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{Identifier, Tenant};
 use permguard_core::{ProductIdentity, brand, build};
@@ -643,47 +644,35 @@ async fn token(
     resource: Option<&str>,
 ) -> (u16, serde_json::Value) {
     let ca = dir.join("tls").join("ca.pem");
-    let client = format!("client_id=example:{name}");
-    let toward = resource.map(|resource| format!("resource={resource}"));
+    let mut form = format!("grant_type=client_credentials&client_id=example:{name}");
+    if let Some(resource) = resource {
+        form.push_str(&format!("&resource={resource}"));
+    }
     let (certificate, key) = (
         dir.join(format!("{shown}.pem")),
         dir.join(format!("{shown}.key")),
     );
     let answered = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("curl")
-            .args([
-                "-sS",
-                "--max-time",
-                "10",
-                "--ssl-revoke-best-effort",
-                "--cacert",
-            ])
-            .arg(ca)
-            .arg("--cert")
-            .arg(certificate)
-            .arg("--key")
-            .arg(key)
-            .args([
-                "-w",
-                "\n%{http_code}",
-                "-d",
-                "grant_type=client_credentials",
-                "-d",
-            ])
-            .arg(client)
-            .args(toward.iter().flat_map(|toward| ["-d", toward.as_str()]))
-            .arg(format!("https://localhost:{port}/authority/v1/token"))
-            .output()
-            .expect("curl runs")
+        let wire = Wire::new(
+            &format!("https://localhost:{port}"),
+            Some(&ca),
+            None,
+            &certificate,
+            None,
+            &key,
+        )?;
+        wire.send(&Request {
+            method: "POST",
+            path: "/authority/v1/token",
+            headers: Vec::new(),
+            form: Some(form),
+            credential: true,
+        })
     })
     .await
-    .expect("curl's task");
-    let text = String::from_utf8(answered.stdout).expect("text");
-    let (body, status) = text.rsplit_once('\n').expect("a status after the body");
-    (
-        status.trim().parse().expect("a status"),
-        serde_json::from_str(body).expect("a JSON body"),
-    )
+    .expect("the request's task")
+    .expect("/token answers");
+    (answered.status, answered.json().expect("a JSON body"))
 }
 
 /// The claims of a JWT, its payload decoded.

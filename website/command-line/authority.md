@@ -406,6 +406,7 @@ permguard authority bootstrap [OPTIONS] (--volume <DIR> [--server-config <FILE>]
 | `--file <BUNDLE>`        | the bundle, in the format `identity-sources apply` and `identities apply` read                                                                                               |
 
 The bundle holds `identity_sources` and `identities`, each new or replaced whole, applied in one change.
+When the release changes, `identity-sources apply` and `identities apply` read the same bundle, each its own part, and refuse a file without it or with any other field.
 It holds at least one person under `…/authority-plane/tenants/administration/identity/`, proved by an `x509` source of the bundle with the certificate its subject names, given `authority-admin@plane/authority` toward `…/authority-plane`; a bundle whose administrators are proved otherwise is refused, `invalid_argument`, and no workload is made an administrator.
 Each source of the bundle is `administration`'s: a retired one is refused, a disabled one made active again, and every check of `apply` runs but the lockout.
 Run again with a bundle that holds only an administrator and its source, it is the way back when every administrator, or the source that proves them, is lost.

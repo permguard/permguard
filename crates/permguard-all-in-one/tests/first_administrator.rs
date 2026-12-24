@@ -14,9 +14,9 @@ mod support;
 use std::io::Read as _;
 use std::process::{Child, Command};
 
-// `--ssl-revoke-best-effort`: curl on Windows (Schannel) refuses a certificate whose revocation
-// it cannot check, and the test's own authority publishes no list a client could fetch; the
-// option is ignored by every other TLS backend.
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use permguard_conformance::authority_plane::wire::{Request, Wire};
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -149,32 +149,44 @@ fn a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administer
     let base = format!("https://localhost:{port}");
     // The Authority Plane serves its credential, under the volume's local authority.
     let tls = dir.join("tls");
-    let path = |name: &str| tls.join(name).to_string_lossy().into_owned();
     let administrator = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
     let outcome = (|| {
-        let certified = |extra: &[&str]| {
-            let mut arguments = vec![
-                "--ssl-revoke-best-effort".to_owned(),
-                "--cacert".to_owned(),
-                path("ca.pem"),
-                "--data".to_owned(),
-                "grant_type=client_credentials".to_owned(),
-                "--data".to_owned(),
-                format!("client_id={administrator}"),
-            ];
-            arguments.extend(extra.iter().map(|argument| (*argument).to_owned()));
-            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            curl("POST", &format!("{base}/authority/v1/token"), &arguments)
+        let wire = Wire::new(
+            &base,
+            Some(&tls.join("ca.pem")),
+            None,
+            &tls.join("administrator.pem"),
+            None,
+            &tls.join("administrator.key"),
+        )?;
+        let asked = |form: &str, headers: Vec<(&'static str, String)>, credential: bool| {
+            wire.send(&Request {
+                method: "POST",
+                path: "/authority/v1/token",
+                headers,
+                form: Some(format!(
+                    "grant_type=client_credentials&client_id={administrator}{form}"
+                )),
+                credential,
+            })
+            .map(|answer| {
+                (
+                    answer.status,
+                    String::from_utf8_lossy(&answer.body).into_owned(),
+                )
+            })
         };
-        let issued = certified(&[
-            "--cert",
-            &path("administrator.pem"),
-            "--key",
-            &path("administrator.key"),
-        ]);
+        let issued = asked("", Vec::new(), true)?;
         // A client secret, `client_secret_basic` or `client_secret_post`, proves nobody.
-        let basic = certified(&["-u", "administrator:a-secret"]);
-        let post = certified(&["--data", "client_secret=a-secret"]);
+        let basic = asked(
+            "",
+            vec![(
+                "Authorization",
+                format!("Basic {}", BASE64.encode("administrator:a-secret")),
+            )],
+            false,
+        )?;
+        let post = asked("&client_secret=a-secret", Vec::new(), false)?;
         let token = issued
             .1
             .split_once("\"access_token\":\"")

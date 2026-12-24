@@ -1598,7 +1598,11 @@ fn a_source_holding_a_crl_near_its_bound_is_written_and_recorded() {
         .get(&reference)
         .expect("read")
         .expect("held");
-    assert_eq!(held.settings["crl"][0]["pem"], crl.as_str(), "held whole");
+    assert_eq!(
+        held.settings["crl"][0]["pem"],
+        crate::identity_sources::settings::crl_pem(&der),
+        "held whole, written again from its DER"
+    );
 
     let records = bench.recorded(
         "plane/authority/tenant/administration",

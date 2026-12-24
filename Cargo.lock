@@ -2601,6 +2601,7 @@ dependencies = [
  "permguard-authority-contract",
  "permguard-authority-plane",
  "permguard-client",
+ "permguard-conformance",
  "permguard-contracts",
  "permguard-core",
  "permguard-host",

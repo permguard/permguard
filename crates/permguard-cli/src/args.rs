@@ -3878,7 +3878,7 @@ pub enum IdentitySourcesAction {
         after_help = "Examples:\n  permguard authority identity-sources apply --tenant administration --file administration-sources.yaml --dry-run\n  permguard authority identity-sources apply --tenant administration --file administration-sources.yaml --prune"
     )]
     Apply {
-        /// The file `export` wrote.
+        /// The file `export` wrote, or the bootstrap bundle, whose `identity_sources` it reads.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         /// The tenant the file is of.
@@ -4052,7 +4052,7 @@ pub enum IdentitiesAction {
         after_help = "Examples:\n  permguard authority identities apply --tenant administration --file administration-identities.yaml --prune --dry-run\n  permguard authority identities apply --tenant administration --file administration-identities.yaml --allow-widen"
     )]
     Apply {
-        /// The file `export` wrote.
+        /// The file `export` wrote, or the bootstrap bundle, whose `identities` it reads.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         /// The tenant the file is of.

@@ -75,9 +75,10 @@ impl IdentitySourceBody {
         }
     }
 
-    /// The source this body states, of `tenant`, in `state`, at `now`: a first bundle handed
-    /// over, `bundle.initial`, read as what the fetcher holds of it and never kept in its
-    /// settings.
+    /// The source this body states, of `tenant`, in `state`, at `now`: its certificates in the
+    /// one form a source holds them ([`armoured_again`](crate::identity_sources::armoured_again));
+    /// a first bundle handed over, `bundle.initial`, read as what the fetcher holds of it and
+    /// never kept in its settings.
     pub fn read(
         &self,
         tenant: Tenant,
@@ -86,6 +87,7 @@ impl IdentitySourceBody {
     ) -> Result<IdentitySource, Refusal> {
         let name = self.name.trim().to_owned();
         let mut settings = self.settings.clone();
+        crate::identity_sources::armoured_again(&mut settings);
         let mut material = None;
         let initial = settings
             .get_mut("bundle")

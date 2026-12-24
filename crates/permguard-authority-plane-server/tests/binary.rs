@@ -14,9 +14,7 @@
 use std::io::Read as _;
 use std::process::{Child, Command};
 
-// `--ssl-revoke-best-effort`: curl on Windows (Schannel) refuses a certificate whose revocation
-// it cannot check, and the test's own authority publishes no list a client could fetch; the
-// option is ignored by every other TLS backend.
+use permguard_conformance::authority_plane::wire::{Answer, Request, Wire};
 
 /// The development administrator, as provisioning attests it.
 const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
@@ -78,6 +76,16 @@ fn stop(mut child: Child) {
     let _ = child.wait();
 }
 
+/// An answer as a failed assertion shows it: its status, its headers and its body.
+fn said(answer: &Answer) -> String {
+    format!(
+        "{} {:?} {}",
+        answer.status,
+        answer.headers,
+        String::from_utf8_lossy(&answer.body)
+    )
+}
+
 #[test]
 fn help_names_the_product_and_exits_cleanly() {
     let output = binary().arg("--help").output().expect("the binary runs");
@@ -126,95 +134,40 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
             dir.join("tls").join("administrator.pem"),
             dir.join("tls").join("administrator.key"),
         );
-        let issued = Command::new("curl")
-            .args([
-                "-sS",
-                "--max-time",
-                "10",
-                "-w",
-                "\n%{http_code}",
-                "--ssl-revoke-best-effort",
-                "--cacert",
-            ])
-            .arg(&ca)
-            .arg("--cert")
-            .arg(&certificate)
-            .arg("--key")
-            .arg(&key)
-            .args(["--data", "grant_type=client_credentials", "--data"])
-            .arg(format!("client_id={ADMINISTRATOR}"))
-            .arg(format!("https://localhost:{port}/authority/v1/token"))
-            .output()
-            .expect("curl runs");
-        let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
+        let base = format!("https://localhost:{port}");
+        let wire = Wire::new(&base, Some(&ca), None, &certificate, None, &key)?;
+        let token = |headers: Vec<(&'static str, String)>| {
+            wire.send(&Request {
+                method: "POST",
+                path: "/authority/v1/token",
+                headers,
+                form: Some(format!(
+                    "grant_type=client_credentials&client_id={ADMINISTRATOR}"
+                )),
+                credential: true,
+            })
+        };
+        let issued = token(Vec::new())?;
         // With a proof of the certificate's key: refused first for the nonce, which the answer
         // gives, then bound to the key.
-        let url = format!("https://localhost:{port}/authority/v1/token");
+        let url = format!("{base}/authority/v1/token");
         let client = Prover::of(&key);
-        let ask = |proof: &str| {
-            let answered = Command::new("curl")
-                .args([
-                    "-sS",
-                    "--http1.1",
-                    "--max-time",
-                    "10",
-                    "-D",
-                    "-",
-                    "--ssl-revoke-best-effort",
-                    "--cacert",
-                ])
-                .arg(&ca)
-                .arg("--cert")
-                .arg(&certificate)
-                .arg("--key")
-                .arg(&key)
-                .args(["--data", "grant_type=client_credentials", "--data"])
-                .arg(format!("client_id={ADMINISTRATOR}"))
-                .arg("-H")
-                .arg(format!("DPoP: {proof}"))
-                .arg(&url)
-                .output()
-                .expect("curl runs");
-            String::from_utf8_lossy(&answered.stdout).into_owned()
-        };
-        let challenged = ask(&client.proof(&url, None));
+        let challenged = token(vec![("DPoP", client.proof(&url, None))])?;
         let nonce = challenged
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("dpop-nonce")
-                    .then(|| value.trim().to_owned())
-            })
-            .ok_or(format!("no DPoP-Nonce: {challenged}"))?;
-        let bound = ask(&client.proof(&url, Some(&nonce)));
-        let discovery = Command::new("curl")
-            .args([
-                "-sS",
-                "--max-time",
-                "10",
-                "--ssl-revoke-best-effort",
-                "--cacert",
-            ])
-            .arg(&ca)
-            .arg(format!(
-                "https://localhost:{port}/.well-known/server-configuration"
-            ))
-            .output()
-            .expect("curl runs");
-        Ok::<_, String>((
-            issued,
-            String::from_utf8_lossy(&discovery.stdout).into_owned(),
-            (challenged, bound, client.jkt()),
-        ))
+            .header("dpop-nonce")
+            .map(str::to_owned)
+            .ok_or(format!("no DPoP-Nonce: {}", said(&challenged)))?;
+        let bound = token(vec![("DPoP", client.proof(&url, Some(&nonce)))])?;
+        let discovery = wire.send(&Request::get("/.well-known/server-configuration"))?;
+        Ok::<_, String>((issued, discovery, (challenged, bound, client.jkt())))
     })();
     stop(child);
     let _ = std::fs::remove_dir_all(&dir);
     let (issued, discovery, (challenged, bound, jkt)) =
         outcome.unwrap_or_else(|reason| panic!("{reason}"));
-    assert!(issued.trim_end().ends_with("200"), "{issued}");
-    assert!(issued.contains("\"token_type\":\"Bearer\""), "{issued}");
-    let body = issued.rsplit_once('\n').map_or("", |(body, _)| body);
-    let answer: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    assert_eq!(issued.status, 200, "{}", said(&issued));
+    let answer = issued.json().expect("JSON");
+    assert_eq!(answer["token_type"], "Bearer", "{answer}");
     let claims = permguard_host::authz::access_tokens::claims_of(
         answer["access_token"].as_str().expect("a token"),
     )
@@ -224,23 +177,26 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         "bound to the certificate: {claims}"
     );
     assert_eq!(claims["sub"], ADMINISTRATOR);
-    assert!(challenged.starts_with("HTTP/1.1 400"), "{challenged}");
-    assert!(
-        challenged.contains("\"error\":\"use_dpop_nonce\""),
-        "{challenged}"
+    assert_eq!(challenged.status, 400, "{}", said(&challenged));
+    assert_eq!(
+        challenged.error().as_deref(),
+        Some("use_dpop_nonce"),
+        "{}",
+        said(&challenged)
     );
-    assert!(bound.starts_with("HTTP/1.1 200"), "{bound}");
-    assert!(bound.contains("\"token_type\":\"DPoP\""), "{bound}");
-    let body = bound.split("\r\n\r\n").nth(1).expect("a body");
-    let answer: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    assert_eq!(bound.status, 200, "{}", said(&bound));
+    let answer = bound.json().expect("JSON");
+    assert_eq!(answer["token_type"], "DPoP", "{answer}");
     let claims = permguard_host::authz::access_tokens::claims_of(
         answer["access_token"].as_str().expect("a token"),
     )
     .expect("the claims read");
     assert_eq!(claims["cnf"], serde_json::json!({ "jkt": jkt }));
-    assert!(
-        discovery.contains("\"plane\":\"authority-plane\""),
-        "{discovery}"
+    assert_eq!(
+        discovery.json().expect("JSON")["plane"],
+        "authority-plane",
+        "{}",
+        said(&discovery)
     );
     assert!(seen.contains("authority.development_seeded"), "{seen}");
 }

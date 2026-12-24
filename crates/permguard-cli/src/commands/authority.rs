@@ -792,28 +792,65 @@ fn pem_of(base: &Path, file: &Path, label: &str) -> Result<String, Failure> {
     ))
 }
 
-/// A file `export` wrote, as `apply` reads it, of the tenant `--tenant` names.
-fn document_file<T: serde::de::DeserializeOwned>(
+/// The file `apply` reads (`req1-iam-community.md` The contract of an Authority Plane): what
+/// `export` wrote, one part, or the bootstrap bundle, which holds both. Each `apply` reads its own
+/// part and leaves the other to the other `apply`; any other field is refused.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyFile {
+    version: u32,
+    tenant: String,
+    revision: Option<u64>,
+    identity_sources: Option<Vec<IdentitySource>>,
+    identities: Option<Vec<permguard_client::authority::IdentityDocument>>,
+}
+
+impl ApplyFile {
+    /// Its Identity Sources, as `identity-sources apply` sends them.
+    fn identity_sources(self) -> Option<IdentitySourcesDocument> {
+        Some(IdentitySourcesDocument {
+            version: u64::from(self.version),
+            tenant: self.tenant,
+            revision: self.revision,
+            identity_sources: self.identity_sources?,
+        })
+    }
+
+    /// Its identities, as `identities apply` sends them.
+    fn identities(self) -> Option<IdentitiesDocument> {
+        Some(IdentitiesDocument {
+            version: self.version,
+            tenant: self.tenant,
+            revision: self.revision,
+            identities: self.identities?,
+        })
+    }
+}
+
+/// The `part` of the file `apply --file` names, of the tenant `--tenant` names, taken by `take`;
+/// a file without it is refused.
+fn apply_file<T>(
     globals: &Globals,
     path: &Path,
     label: &str,
     tenant: &str,
-    tenant_of: impl Fn(&T) -> &str,
+    part: &str,
+    take: impl FnOnce(ApplyFile) -> Option<T>,
 ) -> Result<T, Failure> {
     let path = rooted_file(globals, path);
     let bytes = crate::confirm::read_named(&path, "--file", label, MOST_READ)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
-    let document: T = serde_norway::from_str(text)
+    let file: ApplyFile = serde_norway::from_str(text)
         .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
-    if tenant_of(&document) != tenant {
+    if file.tenant != tenant {
         return Err(Failure::usage(format!(
             "{} holds the {label} of `{}`, not of `{tenant}`",
             path.display(),
-            tenant_of(&document)
+            file.tenant
         )));
     }
-    Ok(document)
+    take(file).ok_or_else(|| Failure::usage(format!("{}: no `{part}`", path.display())))
 }
 
 /// Writes what `export` answered to a new file, the file claimed first so the answer has
@@ -1005,12 +1042,13 @@ fn identity_sources(
             dry_run,
             plan,
         } => {
-            let document: IdentitySourcesDocument = document_file(
+            let document = apply_file(
                 globals,
                 &file,
                 "Identity Sources",
                 &tenant,
-                |document: &IdentitySourcesDocument| &document.tenant,
+                "identity_sources",
+                ApplyFile::identity_sources,
             )?;
             let applied = authority
                 .apply_identity_sources(
@@ -1227,12 +1265,13 @@ fn identities(
             dry_run,
             allow_widen,
         } => {
-            let document: IdentitiesDocument = document_file(
+            let document = apply_file(
                 globals,
                 &file,
                 "identities",
                 &tenant,
-                |document: &IdentitiesDocument| &document.tenant,
+                "identities",
+                ApplyFile::identities,
             )?;
             let applied = authority
                 .apply_identities(

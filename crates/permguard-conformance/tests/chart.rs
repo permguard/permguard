@@ -203,11 +203,14 @@ impl Rendered {
     }
 
     /// The Plane configuration a ConfigMap carries, as data.
-    /// The bootstrap bundle the release renders, `<release>-bootstrap`.
+    /// The bootstrap bundle the release renders, `<release>-bootstrap`, which `authority
+    /// bootstrap` reads.
     fn bundle(&self) -> Value {
         let text = self.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
             .as_str()
             .expect("the bundle");
+        serde_norway::from_str::<permguard_authority_plane::bootstrap::Bundle>(text)
+            .expect("the bundle `authority bootstrap` reads");
         serde_norway::from_str(text).expect("the bundle is YAML")
     }
 
