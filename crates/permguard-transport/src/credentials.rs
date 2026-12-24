@@ -100,7 +100,8 @@ impl std::fmt::Display for Served {
 /// One space's credential, as the listener serves it.
 #[derive(Debug)]
 pub struct ServedCredential {
-    /// The space's identifier: the credential's one URI SAN, or the one its SPIFFE ID maps to.
+    /// The space's identifier: the credential's one URI SAN, or the one the published Identity
+    /// Sources map its SPIFFE ID, or the names of a certificate an external PKI issued, to.
     pub identifier: Identifier,
     pub source: Served,
 }
@@ -334,7 +335,15 @@ fn load(served: &ServedCredential) -> Result<Read> {
             }
         }
     }
-    if uris != [uri.as_str()] {
+    // A certificate an external PKI names by its own names, a SAN URI or a DNS name, names no
+    // Permguard ID: what the published Identity Sources map them to is the identifier the start
+    // read (`req1-iam-community.md` An external PKI). Any other names the identifier as its one
+    // URI SAN, an SVID its SPIFFE ID.
+    let unnamed = matches!(served.source, Served::Files { .. })
+        && !uris
+            .iter()
+            .any(|named| named.starts_with(permguard_core::identifier::SCHEME));
+    if !unnamed && uris != [uri.as_str()] {
         bail!(
             "{}: its URI SANs are {uris:?}, and a credential holds one, `{uri}`",
             served.source

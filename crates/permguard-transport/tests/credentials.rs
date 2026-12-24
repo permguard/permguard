@@ -333,6 +333,31 @@ fn a_space_without_a_dns_name_or_two_under_one_are_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A space whose certificate an external PKI names by its own names, a URI of its own and a DNS
+/// name, and no Permguard ID, is served as the identifier the start mapped them to
+/// (`req1-iam-community.md` An external PKI); one that names another Permguard ID is refused.
+#[test]
+fn a_space_named_by_an_external_pki_s_own_names_is_served() {
+    let dir = scratch("pki");
+    Credentials::new(vec![served(
+        BILLING,
+        credential(
+            &dir,
+            "pki",
+            "https://id.acme.internal/cp/billing",
+            &["billing.cp.acme.internal"],
+        ),
+    )])
+    .expect("its own names, mapped at start");
+    let refused = Credentials::new(vec![served(
+        BILLING,
+        credential(&dir, "named", PAYMENTS, &["billing.cp.acme.internal"]),
+    )])
+    .expect_err("another Permguard ID");
+    assert!(format!("{refused:#}").contains("URI SANs"), "{refused:#}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A certificate replaced on disk is the one the next connection shows (SEC-020): its space
 /// rotates without a restart.
 #[tokio::test]

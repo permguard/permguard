@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Who the Host and each Plane it runs are: the one URI SAN of the certificate of their own
-//! credential (`req1-iam-community.md` Run a Plane with its credential). It is what a token's
-//! `aud` must name for a listener to admit it, and, for the Authority Plane, everything it governs.
+//! credential, or, for an SVID or a certificate an external PKI names by its own names, what the
+//! published Identity Sources map it to (`req1-iam-community.md` Run a Plane with its credential,
+//! An external PKI). It is what a token's `aud` must name for a listener to admit it, and, for the
+//! Authority Plane, everything it governs.
 //!
 //! | Space           | Credential               | In development, with none configured                      |
 //! | --------------- | ------------------------- | --------------------------------------------------------- |
@@ -185,9 +187,9 @@ fn stated(config: &Config, space: &Space) -> Result<Option<Credential>, String> 
 
 /// The identifier of `space`: the one URI SAN of its credential's certificate, of its kind and
 /// with no tenant. Without a credential, under `autogenerate`, the one provisioning wrote; else
-/// refused, naming the setting. An SVID is refused too: its identifier is what the published
-/// Identity Sources map its SPIFFE ID to, which a starting Host reads from the Authority Plane
-/// ([`svid_of`]), never a file.
+/// refused, naming the setting. An SVID, and a certificate that names no Permguard ID, are refused
+/// too: their identifier is what the published Identity Sources map them to, which a starting Host
+/// reads from the Authority Plane ([`svid_of`], [`unnamed_chain`]), never a file.
 pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, String> {
     let certificate = match stated(config, space)? {
         Some(Credential::Files { cert, .. }) => config.resolve(&cert),
@@ -210,6 +212,14 @@ pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, Stri
             ));
         }
     };
+    if !names_identifier(&certificate_der(&certificate)?, &certificate)? {
+        return Err(format!(
+            "{}'s certificate names no Permguard ID: its identifier is what the published Identity \
+             Sources map its names to, which only a starting Host reads, from the Authority Plane; \
+             give it a certificate whose URI SAN is its identifier ({}.cert and .key)",
+            space.what, space.section
+        ));
+    }
     let identifier = identifier_of(&certificate)?;
     if identifier.kind() != space.kind || identifier.tenant().is_some() {
         return Err(format!(
@@ -283,6 +293,52 @@ pub fn chain_of(config: &Config, space: &Space) -> Result<Option<PathBuf>, Strin
         }) => Some(config.resolve(&chain)),
         _ => None,
     })
+}
+
+/// The chain of `space`'s credential certificate, DER, the certificate first and then the
+/// intermediates its `chain` names, when the certificate names no Permguard ID: an external PKI's
+/// own names alone, a SAN URI or a DNS name, which the published Identity Sources' rules map to the
+/// space's identifier (`req1-iam-community.md` An external PKI; The infrastructure's sources,
+/// Mapping). `None` for a certificate with a `permguard://` URI SAN, an SVID, or no credential.
+pub fn unnamed_chain(config: &Config, space: &Space) -> Result<Option<Vec<Vec<u8>>>, String> {
+    let Some(certificate) = certificate_of(config, space)? else {
+        return Ok(None);
+    };
+    let der = certificate_der(&certificate)?;
+    if names_identifier(&der, &certificate)? {
+        return Ok(None);
+    }
+    let mut chain = vec![der];
+    if let Some(intermediates) = chain_of(config, space)? {
+        let pem = std::fs::read_to_string(&intermediates)
+            .map_err(|error| format!("reading {}: {error}", intermediates.display()))?;
+        chain.extend(
+            crate::x509::pem_certificates(&pem)
+                .map_err(|error| format!("{}: {error}", intermediates.display()))?,
+        );
+    }
+    Ok(Some(chain))
+}
+
+/// Whether the certificate `der`, read from `path`, names a Permguard ID: a `permguard://` URI
+/// SAN.
+fn names_identifier(der: &[u8], path: &Path) -> Result<bool, String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
+    Ok(certificate
+        .subject_alternative_name()
+        .map_err(|error| {
+            format!(
+                "{}: the subject alternative names do not read: {error}",
+                path.display()
+            )
+        })?
+        .is_some_and(|extension| {
+            extension.value.general_names.iter().any(|name| {
+                matches!(name, GeneralName::URI(uri)
+                    if uri.starts_with(permguard_core::identifier::SCHEME))
+            })
+        }))
 }
 
 /// The key `space`'s credential names in the Host's custody, `pkcs11` or `kms`: `None` for a key
@@ -497,7 +553,9 @@ pub fn public_key_of(path: &Path) -> Result<(crate::identity::Suite, Vec<u8>), S
 pub struct SpaceCredential {
     /// The space: `None` for the Host's own, `host`, else the plane id of the Plane's.
     pub space: Option<crate::spaces::PlaneId>,
-    /// The identifier its one URI SAN names, for the life of the space.
+    /// The identifier it proves, for the life of the space: the one URI SAN of its certificate, or
+    /// what the published Identity Sources map an SVID's SPIFFE ID, or the names of a certificate
+    /// an external PKI issued, to.
     pub identifier: Identifier,
     /// Where it comes from.
     pub source: Source,
@@ -1203,6 +1261,40 @@ mod tests {
         let foreign = scratch("foreign");
         let path = certificate(&foreign, &["spiffe://acme.com/ns/billing"]);
         assert!(identifier_of(&path).is_err(), "a SPIFFE ID");
+    }
+
+    /// An external PKI: a certificate that names its space's identifier as a `permguard://` URI
+    /// SAN gives it; one named by the PKI's own names alone, a URI of its own or no URI, gives its
+    /// chain for the published Identity Sources to map at start, and no identifier from the file.
+    #[test]
+    fn a_certificate_of_an_external_pki_s_own_names_leaves_its_identifier_to_the_published_rules() {
+        let dir = scratch("unnamed");
+        let named = certificate(
+            &dir,
+            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+        );
+        let config = config_with(DATA_PLANE.keys, &named);
+        assert_eq!(unnamed_chain(&config, &DATA_PLANE).expect("read"), None);
+        assert_eq!(
+            own_identifier(&config, &DATA_PLANE)
+                .expect("its URI SAN")
+                .to_string(),
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+        );
+        for sans in [vec![], vec!["https://id.acme.internal/dp/billing-dp-01"]] {
+            let unnamed = certificate(&scratch(&format!("unnamed-{}", sans.len())), &sans);
+            let config = config_with(DATA_PLANE.keys, &unnamed);
+            let chain = unnamed_chain(&config, &DATA_PLANE)
+                .expect("read")
+                .expect("its chain, for the published rules");
+            assert_eq!(chain.len(), 1, "{sans:?}");
+            let refused = own_identifier(&config, &DATA_PLANE).expect_err("no file names it");
+            assert!(
+                refused.contains("names no Permguard ID")
+                    && refused.contains("dataPlane.credential.cert"),
+                "{refused}"
+            );
+        }
     }
 
     /// Each person of development is an identity of its tenant under the development Authority

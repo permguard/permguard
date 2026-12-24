@@ -181,8 +181,9 @@ impl Authority {
                  do: {reason}"
             )));
         }
-        // Who asks is known before anything of the request is read: a client that names itself and
-        // presents a certificate, or one that presents a client assertion alone.
+        // Who asks is known before anything of the request is read: a client that presents a
+        // certificate, naming its Permguard ID or leaving it to its source's rules, or one that
+        // presents a client assertion alone.
         let by_assertion =
             !request.client_assertion.is_empty() || request.client_assertion_type.is_some();
         if by_assertion {
@@ -191,7 +192,7 @@ impl Authority {
                     "the client authenticates once: a client assertion or a certificate".to_owned(),
                 ));
             }
-        } else if request.client_id.is_empty() || request.chain.is_empty() {
+        } else if request.chain.is_empty() {
             return Err(TokenRefusal::InvalidClient);
         }
         if request.grant_type != CLIENT_CREDENTIALS {

@@ -140,7 +140,7 @@ fn the_svid_named_is_the_credential() {
         .expect("a Workload API")
         .current()
         .expect("the SVID");
-    assert_eq!(certificate.identifier, CHECKOUT);
+    assert_eq!(certificate.client_id.as_deref(), Some(CHECKOUT));
     assert_eq!(certificate.chain().len(), 2, "the SVID and its chain");
     assert!(certificate.not_after > permguard_core::time::unix_now());
     assert_eq!(
@@ -164,10 +164,10 @@ fn the_svid_is_read_from_a_task_of_an_asynchronous_runtime() {
             .expect("a Workload API")
             .current()
             .expect("the SVID, read inside the runtime")
-            .identifier
+            .client_id
             .clone()
     });
-    assert_eq!(identifier, CHECKOUT);
+    assert_eq!(identifier.as_deref(), Some(CHECKOUT));
 }
 
 /// Without an id the only SVID is taken; when the socket gives several, the id is required, and
@@ -180,7 +180,7 @@ fn several_svids_need_the_id_and_an_unknown_one_is_refused() {
         .expect("a Workload API")
         .current()
         .expect("the only SVID");
-    assert_eq!(certificate.identifier, CHECKOUT);
+    assert_eq!(certificate.client_id.as_deref(), Some(CHECKOUT));
 
     let (several, _) = serve(vec![svid(&ca, OTHER), svid(&ca, CHECKOUT)]);
     let refused = CredentialFiles::svid(&several, None)

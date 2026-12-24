@@ -253,9 +253,9 @@ message GetMetadataResponse {
 message IssueTokenRequest {
   // `client_credentials`, the only grant of the community edition.
   string grant_type = 1;
-  // For a certificate, the identifier it proves, its one URI SAN; for an SVID, its SPIFFE ID
-  // (RFC 8705, `tls_client_auth`); beside `client_assertion`, when sent, the Permguard ID the JWT
-  // maps to.
+  // For a certificate, when sent, the Permguard ID it proves, which its source's rules map it to
+  // when it is not sent; for an SVID, its SPIFFE ID (RFC 8705, `tls_client_auth`); beside
+  // `client_assertion`, when sent, the Permguard ID the JWT maps to.
   string client_id = 2;
   // Permguard keeps no secret of any identity: no client secret is read.
   reserved 3;

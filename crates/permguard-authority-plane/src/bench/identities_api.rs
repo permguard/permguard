@@ -473,6 +473,125 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
     ));
 }
 
+/// SEC-053 and An external PKI: a certificate the PKI names by its own URI or DNS name, and by no
+/// Permguard ID, gets a token without `client_id`, its `sub` the Permguard ID its source's rules map
+/// it to, as a JWT's does; a `client_id`, when sent, must be that Permguard ID, else
+/// `invalid_client`; and two sources that map it to two Permguard IDs leave it to `client_id` to
+/// name one, never choosing.
+#[test]
+fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permguard_id() {
+    const ORDERS: &str = "permguard://acme.com/global/eu-west-1/application/orders";
+    const NAMED: &str = "https://id.acme.internal/eu-west-1/app/orders";
+    const TENANTS_ORDERS: &str =
+        "permguard://acme.com/global/eu-west-1/application/tenants/application/orders";
+    let bench = bench("identities-pki");
+    let pki = Ca::new("corp pki", None);
+    bench.trust(&IdentitySource {
+        settings: settings(serde_json::json!({
+            "anchor": { "pem": pki.pem() },
+            "map": [
+                {
+                    "uri": "https://id.acme.internal/eu-west-1/app/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+                },
+                {
+                    "dns": "{name}.dp.eu-west-1.acme.internal",
+                    "permguard": "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+                },
+            ],
+        })),
+        ..x509_source(Tenant::Administration, "corp-pki", &pki)
+    });
+    let mut orders = entry_admitting(ORDERS, "corp-pki", &[(DP, &[ZONE_EVALUATOR])]);
+    orders.subject = Some(NAMED.to_owned());
+    bench.seed(orders);
+    let mut dp = entry_admitting(
+        DP,
+        "corp-pki",
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    );
+    dp.name = "billing-dp-01".to_owned();
+    dp.subject = Some("billing-dp-01.dp.eu-west-1.acme.internal".to_owned());
+    bench.seed(dp);
+
+    // Its own URI: no `client_id`, the source's rules name it.
+    let mut asked = Bench::attested(&pki, NAMED, Some(DP));
+    asked.client_id = String::new();
+    let token = bench.issue(&asked).expect("mapped by its source's rules");
+    assert_eq!(token["sub"], ORDERS, "{token}");
+    assert_eq!(token["client_id"], ORDERS, "{token}");
+    assert_eq!(
+        token["permguard_identity_source"]["name"], "corp-pki",
+        "{token}"
+    );
+    assert_eq!(
+        token["permguard_identity_source"]["subject"], NAMED,
+        "{token}"
+    );
+    // Its Permguard ID as `client_id`: the same; another, or the PKI's own name, refused.
+    asked.client_id = ORDERS.to_owned();
+    assert_eq!(
+        bench.issue(&asked).expect("its own Permguard ID")["sub"],
+        ORDERS
+    );
+    for other in [
+        "permguard://acme.com/global/eu-west-1/application/invoices",
+        NAMED,
+    ] {
+        asked.client_id = other.to_owned();
+        let refused = logged(|| {
+            assert!(
+                matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
+                "{other}"
+            );
+        });
+        assert!(!refused.contains("corp-pki"), "naming no source: {refused}");
+    }
+    // A DNS name alone, a Data Plane's.
+    let (certificate, _) = pki.attest_dns(&["billing-dp-01.dp.eu-west-1.acme.internal"]);
+    let by_dns = TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        resource: Some(CP.to_owned()),
+        chain: vec![certificate],
+        ..TokenRequest::default()
+    };
+    assert_eq!(bench.issue(&by_dns).expect("its DNS name")["sub"], DP);
+
+    // The same CA, a source of the tenant `application` too, mapping the same URI inside the
+    // tenant, and an identity there admitting it: two Permguard IDs, so `client_id` names one.
+    bench.trust(&IdentitySource {
+        settings: settings(serde_json::json!({
+            "anchor": { "pem": pki.pem() },
+            "map": [{
+                "uri": "https://id.acme.internal/eu-west-1/app/{name}",
+                "permguard":
+                    "permguard://acme.com/global/eu-west-1/application/tenants/application/{name}",
+            }],
+        })),
+        ..x509_source(Tenant::Application, "apps-pki", &pki)
+    });
+    let mut tenants_orders =
+        entry_admitting(TENANTS_ORDERS, "corp-pki", &[(DP, &[ZONE_EVALUATOR])]);
+    tenants_orders.sources = vec![SourceRef {
+        tenant: Tenant::Application,
+        name: "apps-pki".to_owned(),
+    }];
+    tenants_orders.subject = Some(NAMED.to_owned());
+    bench.seed(tenants_orders);
+    asked.client_id = String::new();
+    let refused = logged(|| {
+        assert!(matches!(
+            bench.issue(&asked),
+            Err(TokenRefusal::InvalidClient)
+        ));
+    });
+    assert!(refused.contains("two Permguard IDs"), "{refused}");
+    for named in [ORDERS, TENANTS_ORDERS] {
+        asked.client_id = named.to_owned();
+        assert_eq!(bench.issue(&asked).expect("the one it names")["sub"], named);
+    }
+}
+
 /// Longest match and one destination: of the identities that cover an identifier, the longest
 /// applies alone with its assignments; of its destinations, the longest that covers the resource.
 #[test]

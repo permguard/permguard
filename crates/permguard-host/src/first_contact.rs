@@ -223,8 +223,10 @@ pub struct SvidKeysOf(pub Arc<dyn SvidKeys>);
 /// or the SVID's own key.
 #[derive(Clone)]
 pub struct SigningCredential {
-    /// The identifier the space proves: for a certificate the one its URI SAN names; for an SVID
-    /// the one the published Identity Sources map its SPIFFE ID to, as the Host read it at start.
+    /// The identifier the space proves, as the Host read it at start: its certificate's URI SAN,
+    /// or what the published Identity Sources map an SVID's SPIFFE ID or an external PKI's names
+    /// to. `None` for a credential given as files alone ([`Self::at`]), whose certificate's URI SAN
+    /// names it at each proof.
     identifier: Option<Identifier>,
     material: Material,
 }
@@ -285,8 +287,7 @@ impl SigningCredential {
             },
         };
         Some(Self {
-            identifier: matches!(material, Material::Svid { .. })
-                .then(|| credential.identifier.clone()),
+            identifier: Some(credential.identifier.clone()),
             material,
         })
     }

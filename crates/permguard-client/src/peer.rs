@@ -731,7 +731,9 @@ fn presenting(
         .map_err(|failure| {
             let reason = format!(
                 "no token toward `{}` for `{}`: {}",
-                target.identifier, certificate.identifier, failure.detail
+                target.identifier,
+                certificate.named(),
+                failure.detail
             );
             // A credential past its dates asks no token: this Host's own to renew.
             if failure.usage {

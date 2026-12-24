@@ -496,13 +496,16 @@ impl TokenSource {
                     .map(|key| key.jkt().to_owned())
                     .unwrap_or_default(),
             ),
+            // A certificate that names no `client_id` is mapped by its source's rules, unknown
+            // before a token: its thumbprint names it.
             (Credential::Certificate(_), Some(certificate), Profile::Dpop) => (
-                certificate.identifier.clone(),
+                certificate.client_id.clone().unwrap_or_default(),
                 certificate.proof_key.jkt().to_owned(),
             ),
-            (Credential::Certificate(_), Some(certificate), _) => {
-                (certificate.identifier.clone(), certificate.x5t.clone())
-            }
+            (Credential::Certificate(_), Some(certificate), _) => (
+                certificate.client_id.clone().unwrap_or_default(),
+                certificate.x5t.clone(),
+            ),
             (Credential::Certificate(_), None, _) => (String::new(), String::new()),
         };
         Held {
@@ -546,7 +549,7 @@ impl TokenSource {
                     certificate: Some(Arc::clone(certificate)),
                     proof: (profile == Profile::Dpop).then_some(Proving::Credential),
                 }));
-                certificate.identifier.clone()
+                certificate.client_id.clone().unwrap_or_default()
             }
             (Credential::Certificate(_), None) => {
                 return Err(usage("no credential is read: nothing to ask a token with"));

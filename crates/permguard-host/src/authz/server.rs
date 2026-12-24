@@ -184,16 +184,7 @@ fn prove(
     if source.kind == "spiffe" {
         return verify_svid_peer(source, &anchors, chain, expected, now);
     }
-    let crls = source
-        .crls
-        .iter()
-        .map(|crl| {
-            crl.pem
-                .as_deref()
-                .map(x509::pem_crl)
-                .unwrap_or_else(|| Err(format!("a CRL of {} is not read yet", named())))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let crls = published_crls(source)?;
     let crls = (!crls.is_empty()).then_some(crls.as_slice());
     let verified = x509::verify_server_named(chain, &anchors, crls, now)
         .map_err(|refused| format!("it does not chain to {}: {refused}", named()))?;
@@ -270,6 +261,23 @@ fn verify_svid_peer(
     Ok(svid.proved(mapped))
 }
 
+/// The CRLs `source`, an `x509` source the document publishes, holds, DER: one not read yet
+/// refuses whatever chain it would judge.
+fn published_crls(source: &PublishedIdentitySource) -> Result<Vec<Vec<u8>>, String> {
+    source
+        .crls
+        .iter()
+        .map(|crl| {
+            crl.pem.as_deref().map(x509::pem_crl).unwrap_or_else(|| {
+                Err(format!(
+                    "a CRL of the source `{}` of {} is not read yet",
+                    source.name, source.tenant
+                ))
+            })
+        })
+        .collect()
+}
+
 /// The identifier of a space of `kind` proved by `chain`, an X.509-SVID, under `document`, the
 /// published Identity Sources in force (`req1-iam-community.md` Authority Plane and SPIFFE, One
 /// SVID per space): the one `active` source of the SVID's trust domain whose bundle is fresh and
@@ -339,6 +347,90 @@ pub fn mapped_identifier(
         [one] => Ok(one.clone()),
         [] => Err(last),
         _ => Err("two Identity Sources map its SPIFFE ID".to_owned()),
+    }
+}
+
+/// The identifier of a space of `kind` proved by `chain`, a certificate an external PKI names by
+/// its own names alone, a SAN URI or a DNS name and no `permguard://` URI SAN, under `document`,
+/// the published Identity Sources in force (`req1-iam-community.md` An external PKI; The
+/// infrastructure's sources, Mapping): the `active` `x509` sources whose anchors and CRLs the
+/// chain verifies under, each mapping one of its names by exactly one rule to an identifier of
+/// `kind` whose identity, the longest that covers it, admits that source, as `/token` maps it.
+/// None, or two identifiers, refuse it, naming no owner.
+pub fn mapped_certificate(
+    document: &PublishedDocument,
+    chain: &[Vec<u8>],
+    kind: permguard_core::identifier::Kind,
+    now: u64,
+) -> Result<Identifier, String> {
+    let sources = &document.claims.identity_sources;
+    let mut mapped: Vec<Identifier> = Vec::new();
+    let mut last = "no Identity Source of kind `x509` that maps names is published".to_owned();
+    for source in sources.iter().filter(|source| {
+        source.state == "active" && source.kind == "x509" && !source.map.is_empty()
+    }) {
+        let anchors = source
+            .anchors
+            .iter()
+            .map(|pem| x509::pem_certificates(pem))
+            .collect::<Result<Vec<_>, _>>()?
+            .concat();
+        let crls = match published_crls(source) {
+            Ok(crls) => crls,
+            Err(why) => {
+                last = why;
+                continue;
+            }
+        };
+        let Ok(named) = x509::verify_named(
+            chain,
+            &anchors,
+            (!crls.is_empty()).then_some(crls.as_slice()),
+            now,
+        ) else {
+            last = "it chains to no anchor of an Identity Source of kind `x509`, or a CRL \
+                    revokes it"
+                .to_owned();
+            continue;
+        };
+        let subjects: Vec<(RuleForm, &str)> = named
+            .uris
+            .iter()
+            .map(|uri| (RuleForm::Uri, uri.as_str()))
+            .chain(named.dns.iter().map(|dns| (RuleForm::Dns, dns.as_str())))
+            .collect();
+        let identifier = match crate::rules::map(&source.map, &subjects) {
+            Ok((_, identifier)) => identifier,
+            Err(why) => {
+                last = why;
+                continue;
+            }
+        };
+        if identifier.kind() != kind || identifier.tenant().is_some() {
+            last = format!(
+                "its names map to `{identifier}`, not an identifier of a {} space",
+                kind.as_str()
+            );
+            continue;
+        }
+        let admits = admitting(sources, &identifier)
+            .iter()
+            .any(|by| by.tenant == source.tenant && by.name == source.name);
+        if !admits {
+            last = format!(
+                "the identity that covers `{identifier}` does not admit the Identity Source that \
+                 maps it"
+            );
+            continue;
+        }
+        if !mapped.contains(&identifier) {
+            mapped.push(identifier);
+        }
+    }
+    match mapped.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(last),
+        _ => Err("two Identity Sources map its names to two identifiers".to_owned()),
     }
 }
 
@@ -830,6 +922,96 @@ mod tests {
             verify_peer(Some(&held), &[unmapped], &id(CONTROL_PLANE), now())
                 .expect_err("no rule maps it")
                 .contains("no rule maps"),
+        );
+    }
+
+    /// An external PKI, The infrastructure's sources (Mapping): a space proved by a certificate the
+    /// PKI names by its own names alone takes the identifier its source's rules map them to when
+    /// the identity that covers it admits that source, as `/token` maps it; an identifier of
+    /// another kind, a name no rule maps, a chain to another CA and a revoked certificate are
+    /// refused.
+    #[test]
+    fn a_space_of_an_external_pki_takes_the_identifier_its_names_map_to() {
+        use permguard_core::identifier::Kind;
+        let pki = Ca::new("corp PKI", None);
+        let (revoked, _) = pki.attest_named(&[], &["revoked.dp.acme.internal"]);
+        let corp = |crls: Vec<permguard_authority_contract::published::PublishedCrl>| {
+            PublishedIdentitySource {
+                map: vec![MapRule {
+                    spiffe: None,
+                    uri: None,
+                    dns: Some("{name}.dp.acme.internal".to_owned()),
+                    subject: None,
+                    permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
+                }],
+                crls,
+                ..source(
+                    "corp-pki",
+                    "active",
+                    &pki,
+                    &["permguard://acme.com/global/eu-west-1/data-plane/"],
+                )
+            }
+        };
+        let held = document(vec![corp(Vec::new())], now());
+        let (dp, _) = pki.attest_named(&[], &["billing-dp-01.dp.acme.internal", "localhost"]);
+        assert_eq!(
+            mapped_certificate(&held, std::slice::from_ref(&dp), Kind::DataPlane, now())
+                .expect("its DNS name maps"),
+            id("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
+        );
+        assert!(
+            mapped_certificate(&held, std::slice::from_ref(&dp), Kind::ControlPlane, now())
+                .expect_err("a Data Plane's identifier")
+                .contains("not an identifier of a control-plane space"),
+        );
+        let (unmapped, _) = pki.attest_named(&[], &["billing.elsewhere.example"]);
+        assert!(
+            mapped_certificate(&held, &[unmapped], Kind::DataPlane, now())
+                .expect_err("no rule maps it")
+                .contains("no rule maps"),
+        );
+        let (stranger, _) =
+            Ca::new("another CA", None).attest_named(&[], &["billing-dp-01.dp.acme.internal"]);
+        assert!(
+            mapped_certificate(&held, &[stranger], Kind::DataPlane, now())
+                .expect_err("another CA")
+                .contains("chains to no anchor"),
+        );
+        let listing = document(
+            vec![corp(vec![
+                permguard_authority_contract::published::PublishedCrl {
+                    url: None,
+                    pem: Some(pki.crl_pem(&[revoked.as_slice()])),
+                },
+            ])],
+            now(),
+        );
+        assert!(
+            mapped_certificate(
+                &listing,
+                std::slice::from_ref(&revoked),
+                Kind::DataPlane,
+                now()
+            )
+            .is_err(),
+            "revoked by its CA's CRL"
+        );
+        assert!(
+            mapped_certificate(&listing, std::slice::from_ref(&dp), Kind::DataPlane, now()).is_ok(),
+            "the CRL lists another"
+        );
+        let elsewhere = document(
+            vec![PublishedIdentitySource {
+                identities: vec!["permguard://acme.com/global/eu-west-1/control-plane/".to_owned()],
+                ..corp(Vec::new())
+            }],
+            now(),
+        );
+        assert!(
+            mapped_certificate(&elsewhere, &[dp], Kind::DataPlane, now())
+                .expect_err("no identity admitting it covers the identifier")
+                .contains("does not admit"),
         );
     }
 }

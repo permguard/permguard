@@ -46,10 +46,13 @@ impl Listener {
 }
 
 /// A credential as read now: the certificate, the key it was issued for, and what a token is
-/// bound to. Never printed: `Debug` names the identifier and the thumbprints.
+/// bound to. Never printed: `Debug` names its `client_id` and the thumbprints.
 pub struct Certificate {
-    /// The identifier its one URI SAN names: the `client_id` at the token endpoint.
-    pub identifier: String,
+    /// The `client_id` at the token endpoint: the Permguard ID its `permguard://` URI SAN names,
+    /// or an X.509-SVID's SPIFFE ID, its one URI SAN. `None` for a certificate an external PKI
+    /// names by its own names alone, which the rules of its Identity Source map to a Permguard ID
+    /// (`req1-iam-community.md` An external PKI).
+    pub client_id: Option<String>,
     /// The certificate and the chain after it, as the files hold them.
     chain: Vec<CertificateDer<'static>>,
     /// The PEM of the chain, for a transport that takes text.
@@ -74,7 +77,7 @@ enum Key {
 impl std::fmt::Debug for Certificate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Certificate")
-            .field("identifier", &self.identifier)
+            .field("client_id", &self.client_id)
             .field("x5t", &self.x5t)
             .field("jkt", &self.proof_key.jkt())
             .field("not_after", &self.not_after)
@@ -83,8 +86,9 @@ impl std::fmt::Debug for Certificate {
 }
 
 impl Certificate {
-    /// Reads the credential at `certificate` and `key`: the certificate's one URI SAN, its end of
-    /// validity, its thumbprint, and the key, refused unless it is the certificate's.
+    /// Reads the credential at `certificate` and `key`: the Permguard ID or SPIFFE ID its URI SAN
+    /// names, its end of validity, its thumbprint, and the key, refused unless it is the
+    /// certificate's.
     pub fn read(certificate: &Path, key: &Path) -> Result<Self, String> {
         let (chain_pem, key_pem) = read_files(certificate, None, &KeyAt::File(key.to_path_buf()))?;
         Self::of(chain_pem, key_pem).map_err(|error| format!("{}: {error}", certificate.display()))
@@ -143,13 +147,7 @@ impl Certificate {
                     .collect()
             })
             .unwrap_or_default();
-        let [identifier] = uris.as_slice() else {
-            return Err(format!(
-                "the certificate holds {} URI SANs: a credential holds exactly one, the \
-                 workload's identifier",
-                uris.len()
-            ));
-        };
+        let client_id = client_id_of(&uris)?;
         let not_after = u64::try_from(parsed.validity().not_after.timestamp()).unwrap_or(0);
         let (proof_key, key) = key(leaf.as_ref())?;
         let x5t = {
@@ -158,7 +156,7 @@ impl Certificate {
                 .encode(ring::digest::digest(&ring::digest::SHA256, leaf.as_ref()))
         };
         Ok(Self {
-            identifier: (*identifier).to_owned(),
+            client_id,
             chain,
             chain_pem,
             key,
@@ -167,6 +165,13 @@ impl Certificate {
             not_after,
             digest,
         })
+    }
+
+    /// What a message names the credential by: its `client_id`, else its certificate's thumbprint.
+    pub fn named(&self) -> String {
+        self.client_id
+            .clone()
+            .unwrap_or_else(|| format!("the certificate x5t#S256 {}", self.x5t))
     }
 
     /// Whether `other` holds the same certificate and key.
@@ -211,6 +216,30 @@ impl Certificate {
     }
 }
 
+/// The `client_id` a certificate whose URI SANs are `uris` is asked a token with: its one
+/// `permguard://` URI SAN, the Permguard ID it names; an X.509-SVID's SPIFFE ID, its one URI SAN;
+/// none for a certificate an external PKI names by its own names, a URI or a DNS name the rules of
+/// its Identity Source map (`req1-iam-community.md` An external PKI, 5. Exchange it for a token,
+/// step 4). Two Permguard IDs are refused: a credential proves one.
+fn client_id_of(uris: &[&str]) -> Result<Option<String>, String> {
+    let named: Vec<&str> = uris
+        .iter()
+        .copied()
+        .filter(|uri| uri.starts_with(permguard_core::identifier::SCHEME))
+        .collect();
+    match (named.as_slice(), uris) {
+        ([one], _) => Ok(Some((*one).to_owned())),
+        ([], [svid]) if svid.starts_with(permguard_host::spiffe::SCHEME) => {
+            Ok(Some((*svid).to_owned()))
+        }
+        ([], _) => Ok(None),
+        (many, _) => Err(format!(
+            "the certificate names {} Permguard IDs as URI SANs: a credential proves one",
+            many.len()
+        )),
+    }
+}
+
 /// The rustls signing key of a key the Host's custody holds: a handshake signs there, the client's
 /// or a listener's.
 pub fn held_signing_key(
@@ -235,6 +264,9 @@ pub fn held_signing_key(
 #[derive(Debug)]
 pub struct CredentialFiles {
     source: Source,
+    /// The Permguard ID its certificate is asked a token as, when its holder knows it: a Host's
+    /// space, whose identifier is fixed at start, whatever names its certificate carries.
+    named: Option<String>,
     held: std::sync::Mutex<Option<Arc<Certificate>>>,
 }
 
@@ -353,9 +385,18 @@ impl CredentialFiles {
         crate::workload_api::WorkloadApi::new(socket, id).map(|api| Self::of(Source::Workload(api)))
     }
 
+    /// This credential, asked a token as `identifier`, the Permguard ID its holder knows it proves:
+    /// `/token` then refuses a certificate its source's rules map elsewhere (5. Exchange it for a
+    /// token, step 4). A certificate naming another Permguard ID does not read.
+    pub fn naming(mut self, identifier: String) -> Self {
+        self.named = Some(identifier);
+        self
+    }
+
     fn of(source: Source) -> Self {
         Self {
             source,
+            named: None,
             held: std::sync::Mutex::new(None),
         }
     }
@@ -406,7 +447,7 @@ impl CredentialFiles {
         {
             return Ok(Arc::clone(kept));
         }
-        let read = match (&self.source, key_pem) {
+        let mut read = match (&self.source, key_pem) {
             (_, Some(key_pem)) => Certificate::of(chain_pem, key_pem),
             (
                 Source::Held {
@@ -420,6 +461,19 @@ impl CredentialFiles {
             (_, None) => unreachable!("only a key the custody holds is not read"),
         }
         .map_err(|error| format!("{named}: {error}"))?;
+        if let Some(identifier) = &self.named {
+            if read
+                .client_id
+                .as_ref()
+                .is_some_and(|client_id| client_id != identifier)
+            {
+                return Err(format!(
+                    "{named}: the certificate names {}, not {identifier}",
+                    read.named()
+                ));
+            }
+            read.client_id = Some(identifier.clone());
+        }
         let read = Arc::new(read);
         *held = Some(Arc::clone(&read));
         Ok(read)
@@ -535,7 +589,7 @@ pub(crate) fn expired(certificate: &Certificate) -> Failure {
         detail: format!(
             "the credential of {} expired at {}: no new token is asked with it; renew the \
              certificate",
-            certificate.identifier,
+            certificate.named(),
             permguard_core::time::to_rfc3339(i64::try_from(certificate.not_after).unwrap_or(0))
         ),
         usage: true,
@@ -621,4 +675,114 @@ pub(crate) fn showing(
     let mut config = (**base).clone();
     config.client_auth_cert_resolver = Arc::clone(&showing) as Arc<dyn ResolvesClientCert>;
     Ok((Arc::new(config), showing))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    const ORDERS: &str = "permguard://acme.com/global/eu-west-1/application/orders";
+
+    /// A self-signed certificate naming `uris` and `dns`, with its key, both PEM.
+    fn certificate(uris: &[&str], dns: &[&str]) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        let mut params = rcgen::CertificateParams::new(
+            dns.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .expect("parameters");
+        for uri in uris {
+            params.subject_alt_names.push(rcgen::SanType::URI(
+                rcgen::string::Ia5String::try_from(*uri).expect("a URI"),
+            ));
+        }
+        let certificate = params.self_signed(&key).expect("signed");
+        (
+            certificate.pem().into_bytes(),
+            Zeroizing::new(key.serialize_pem().into_bytes()),
+        )
+    }
+
+    fn client_id(uris: &[&str], dns: &[&str]) -> Result<Option<String>, String> {
+        let (chain, key) = certificate(uris, dns);
+        Certificate::of(chain, key).map(|read| read.client_id.clone())
+    }
+
+    /// An external PKI, 5. Exchange it for a token (step 4): a certificate names its `client_id`
+    /// by its `permguard://` URI SAN, an X.509-SVID by its SPIFFE ID; one an external PKI names by
+    /// its own URI or DNS name names none, its source's rules mapping it at `/token`; two
+    /// Permguard IDs do not read.
+    #[test]
+    fn a_certificate_names_its_client_id_only_by_a_permguard_id_or_an_svid() {
+        assert_eq!(client_id(&[ORDERS], &[]), Ok(Some(ORDERS.to_owned())));
+        assert_eq!(
+            client_id(
+                &[ORDERS, "https://id.acme.internal/app/orders"],
+                &["orders.acme.com"]
+            ),
+            Ok(Some(ORDERS.to_owned())),
+            "the Permguard ID among the PKI's own names"
+        );
+        let svid = "spiffe://acme.com/ns/checkout/sa/checkout";
+        assert_eq!(client_id(&[svid], &[]), Ok(Some(svid.to_owned())));
+        assert_eq!(
+            client_id(&["https://id.acme.internal/app/orders"], &[]),
+            Ok(None)
+        );
+        assert_eq!(client_id(&[], &["orders.apps.acme.internal"]), Ok(None));
+        let refused = client_id(
+            &[
+                ORDERS,
+                "permguard://acme.com/global/eu-west-1/application/invoices",
+            ],
+            &[],
+        )
+        .expect_err("two Permguard IDs");
+        assert!(refused.contains("2 Permguard IDs"), "{refused}");
+    }
+
+    /// A Host's space is asked a token as the identifier it read at start: a certificate an
+    /// external PKI names by its own names is asked as that identifier, and one naming another
+    /// Permguard ID does not read.
+    #[test]
+    fn a_credential_named_is_asked_as_its_identifier() {
+        let dir =
+            std::env::temp_dir().join(format!("permguard-client-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let write = |stem: &str, uris: &[&str], dns: &[&str]| {
+            let (chain, key) = certificate(uris, dns);
+            let (pem, key_path) = (
+                dir.join(format!("{stem}.pem")),
+                dir.join(format!("{stem}.key")),
+            );
+            std::fs::write(&pem, chain).expect("written");
+            std::fs::write(&key_path, key.as_slice()).expect("written");
+            (pem, key_path)
+        };
+        let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+        let (pem, key) = write("pki", &[], &["billing-dp-01.dp.eu-west-1.acme.internal"]);
+        let read = CredentialFiles::new(pem.clone(), key.clone())
+            .current()
+            .expect("read");
+        assert_eq!(read.client_id, None);
+        assert!(read.named().starts_with("the certificate x5t#S256 "));
+        let named = CredentialFiles::new(pem, key)
+            .naming(dp.to_owned())
+            .current()
+            .expect("read");
+        assert_eq!(named.client_id.as_deref(), Some(dp));
+        let (pem, key) = write("other", &[ORDERS], &[]);
+        let refused = CredentialFiles::new(pem, key)
+            .naming(dp.to_owned())
+            .current()
+            .expect_err("another Permguard ID");
+        assert!(
+            refused.contains(&format!("the certificate names {ORDERS}, not {dp}")),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

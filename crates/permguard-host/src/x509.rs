@@ -1161,6 +1161,23 @@ pub mod testing {
             );
             (certificate, key)
         }
+        /// A credential an external PKI issues a workload, named by its own names alone, the URIs
+        /// `uris` and the DNS names `dns`, for client and server authentication, as a space that
+        /// serves with it holds.
+        pub fn attest_named(&self, uris: &[&str], dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+            let certificate = self.certify_names(
+                uris,
+                dns,
+                &[
+                    rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+                    rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+                ],
+                &key,
+            );
+            (certificate, key)
+        }
+
         pub fn attest_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
             self.attest_for(
                 uri,

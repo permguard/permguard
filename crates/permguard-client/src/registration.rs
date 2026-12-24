@@ -147,10 +147,13 @@ impl SpaceSources {
                 };
                 // The intermediates up to the source's CA, sent after the certificate on every
                 // handshake and at `/token` (`req1-iam-community.md` An external PKI, The chain).
-                match chain {
+                let files = match chain {
                     Some(chain) => files.with_chain(chain.clone())?,
                     None => files,
-                }
+                };
+                // Asked as the space's identifier, fixed at start, which its certificate's names
+                // map to when an external PKI issued it (An external PKI).
+                files.naming(credential.identifier.to_string())
             }
             #[cfg(feature = "grpc")]
             Source::Svid { socket, id } => CredentialFiles::svid(socket, Some(id))?,

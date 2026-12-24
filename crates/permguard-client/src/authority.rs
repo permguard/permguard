@@ -43,12 +43,14 @@ pub const TOKEN_PATH: &str = "/authority/v1/token";
 /// The tenant a list names to list every tenant the caller manages: never a tenant's name.
 pub const EVERY_TENANT: &str = "-";
 
-/// What a token is asked with: the credential the TLS options present, `client_id` the identifier
-/// it proves, or an SVID's SPIFFE ID (RFC 8705); or a JWT of an `oidc` source as a client
-/// assertion, with the DPoP proof the TLS options' authorizer sends (RFC 7523, `private_key_jwt`).
+/// What a token is asked with: the credential the TLS options present, `client_id` the Permguard
+/// ID it proves, none when its Identity Source's rules map it, or an SVID's SPIFFE ID (RFC 8705);
+/// or a JWT of an `oidc` source as a client assertion, with the DPoP proof the TLS options'
+/// authorizer sends (RFC 7523, `private_key_jwt`).
 #[derive(Clone, Default)]
 pub struct TokenAsk {
-    /// The identifier the certificate proves, or the SVID's SPIFFE ID.
+    /// The Permguard ID the certificate proves, empty when it names none and the rules of its
+    /// Identity Source map it; the SVID's SPIFFE ID. Sent only when not empty.
     pub client_id: String,
     /// Operations, space separated, narrowing what the identity's permissions give.
     pub scope: Option<String>,
@@ -947,8 +949,8 @@ fn removal_query(removal: Removal) -> Vec<(&'static str, Option<String>)> {
 }
 
 #[cfg(feature = "http")]
-/// The token request as RFC 6749 encodes it, in the form: the credential's identifier and what is
-/// asked; the credential itself is the certificate the connection presents.
+/// The token request as RFC 6749 encodes it, in the form: the credential's identifier, when it
+/// names one, and what is asked; the credential itself is the certificate the connection presents.
 fn token_form(ask: &TokenAsk) -> String {
     let form = crate::encode::value;
     let mut body = format!("grant_type={CLIENT_CREDENTIALS}");
@@ -977,12 +979,10 @@ fn token_form(ask: &TokenAsk) -> String {
             form(JWT_BEARER),
             form(ask.client_assertion.trim())
         ));
-        if !ask.client_id.trim().is_empty() {
-            body.push_str(&format!("&client_id={}", form(&ask.client_id)));
-        }
-        return body;
     }
-    body.push_str(&format!("&client_id={}", form(&ask.client_id)));
+    if !ask.client_id.trim().is_empty() {
+        body.push_str(&format!("&client_id={}", form(&ask.client_id)));
+    }
     body
 }
 
@@ -1034,6 +1034,12 @@ fn refused_token(error: &str, description: &str, ask: &TokenAsk) -> String {
                     endpoint once, so one already used is refused, as is one expired or of an \
                     issuer, audience or key the Authority Plane does not admit; replace it with a \
                     new one"
+                .to_owned();
+        }
+        if client_id.trim().is_empty() {
+            return "the Authority Plane did not accept the certificate: it chains to no active \
+                    Identity Source whose rules map it to an identity that admits it, is outside \
+                    its dates, or is revoked"
                 .to_owned();
         }
         return format!(
@@ -2653,6 +2659,24 @@ mod tests {
         assert!(body.contains("resource=permguard"));
         assert!(body.contains("client_id=permguard"), "{body}");
         assert!(!body.contains("secret"), "{body}");
+        // A certificate an external PKI names by its own names sends no `client_id`.
+        let unnamed = token_form(&TokenAsk {
+            resource: Some("permguard://acme.com/global/eu-west-1/data-plane/dp".to_owned()),
+            ..TokenAsk::default()
+        });
+        assert!(!unnamed.contains("client_id"), "{unnamed}");
+        let failure = token_failure(
+            401,
+            br#"{"error":"invalid_client","error_description":"x"}"#,
+            &TokenAsk::default(),
+        );
+        assert!(
+            failure
+                .detail
+                .starts_with("the Authority Plane did not accept the certificate: it chains"),
+            "{}",
+            failure.detail
+        );
         assert!(segment("a/b").is_err());
         assert_eq!(segment("billing").ok().as_deref(), Some("billing"));
         let attested = TokenAsk {

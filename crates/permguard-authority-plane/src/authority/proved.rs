@@ -10,7 +10,7 @@
 //! | 1    | the handshake proved the key of the chain presented: the transport's, before this step                |
 //! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind, its anchors, CRLs or bundle in force |
 //! | 3    | the source's rules map exactly one subject to a Permguard ID, in the Authority Plane's namespace and, for a tenant's source, inside its tenant |
-//! | 4    | a certificate's Permguard ID is `client_id`, an SVID's SPIFFE ID is                                   |
+//! | 4    | a certificate's Permguard ID is `client_id` when one is sent, else its sources map it to one alone; an SVID's SPIFFE ID is `client_id` |
 //!
 //! It answers every [`Proved`] the credential gives, one a source that verified and mapped it, its
 //! tenant's own first: the identity of the longest match for each Permguard ID decides which
@@ -93,7 +93,10 @@ impl Authority {
                 last = "a tenant's source outside its tenant";
                 continue;
             }
-            if kind.kind() == X509 && identifier.to_string() != credential.client_id {
+            if kind.kind() == X509
+                && !credential.client_id.is_empty()
+                && identifier.to_string() != credential.client_id
+            {
                 last = "the Permguard ID its certificate maps to is not client_id";
                 continue;
             }
@@ -109,6 +112,17 @@ impl Authority {
         }
         if proved.is_empty() {
             return Err(refused(last));
+        }
+        // Named by no `client_id`, a certificate is the one Permguard ID its sources map it to:
+        // two sources that map it to two are refused, never one chosen for it.
+        if credential.client_id.is_empty()
+            && proved
+                .iter()
+                .any(|other| other.identifier != proved[0].identifier)
+        {
+            return Err(refused(
+                "its sources map it to two Permguard IDs and no client_id names one",
+            ));
         }
         // A credential two sources prove, one of its identity's tenant and one of
         // `administration`, is proved by its own tenant's (One CA, one source).

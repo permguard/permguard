@@ -6391,6 +6391,7 @@ gate:
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_private_ca_only_cluster_proves_its_hosts_by_certificates_and_refuses_any_other
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_spiffe_only_cluster_proves_its_hosts_by_svids_and_refuses_any_other
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_its_crls
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permguard_id
       - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_053_token_refuses_a_credential_its_identity_does_not_admit
   "SEC-054":
     tests:

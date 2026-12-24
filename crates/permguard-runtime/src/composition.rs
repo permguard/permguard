@@ -89,8 +89,9 @@ pub struct AuthoritySource {
     pub fetch_authority: bool,
 }
 
-/// What a Host reads for a space attested by an X.509-SVID (`req1-iam-community.md` Authority
-/// Plane and SPIFFE), through the client its binary supplies: the runtime reaches no socket and no
+/// What a Host reads for a space proved by an X.509-SVID (`req1-iam-community.md` Authority Plane
+/// and SPIFFE), and for one proved by a certificate an external PKI names by its own names (An
+/// external PKI), through the client its binary supplies: the runtime reaches no socket and no
 /// network of its own. Each call blocks, and is made off the runtime's threads.
 pub trait SvidClient: permguard_host::first_contact::SvidKeys {
     /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
@@ -1698,9 +1699,11 @@ impl Composition {
         &self,
         config: &Config,
         host_id: &str,
-        svids: &SvidIdentities<'_>,
+        mapped: &MappedIdentifiers<'_>,
     ) -> Result<Vec<ServedSpace>> {
-        use permguard_host::credential::{HOST, attested_identifier, check_key, svid_of};
+        use permguard_host::credential::{
+            HOST, attested_identifier, check_key, svid_of, unnamed_chain,
+        };
 
         // An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated) holds no
         // credential and runs no space: its identifier is `<host.namespace>infrastructure-host/
@@ -1730,13 +1733,28 @@ impl Composition {
         )];
         spaces.extend(self.plane_configs(config));
         refuse_svid_on_trust_root(&spaces)?;
+        let trust_root = spaces.iter().any(|(_, space, _)| is_trust_root(space.kind));
         let mut served = Vec::new();
         for (key, space, config) in spaces {
             // A space proved by an X.509-SVID takes the identifier the published Identity Sources
-            // map its SPIFFE ID to (Authority Plane and SPIFFE, One SVID per space).
+            // map its SPIFFE ID to (Authority Plane and SPIFFE, One SVID per space), and one proved
+            // by a certificate an external PKI names by its own names the one they map those
+            // names to (An external PKI).
             let identifier = match svid_of(&config, &space).map_err(anyhow::Error::msg)? {
-                Some((socket, id)) => Some(svids.identifier(&space, &socket, &id)?),
-                None => attested_identifier(&config, &space).map_err(anyhow::Error::msg)?,
+                Some((socket, id)) => Some(mapped.svid(&space, &socket, &id)?),
+                None => match unnamed_chain(&config, &space).map_err(anyhow::Error::msg)? {
+                    Some(_) if trust_root => bail!(
+                        "{}'s certificate names no Permguard ID, and this Host runs the trust \
+                         root: every space of a Host that runs the Platform Plane or the \
+                         Authority Plane proves itself under `platform.anchor` by a certificate \
+                         whose URI SAN is its identifier, before any mapping can be read; give it \
+                         one ({}.cert and .key)",
+                        space.what,
+                        space.section
+                    ),
+                    Some(chain) => Some(mapped.certificate(&space, &chain)?),
+                    None => attested_identifier(&config, &space).map_err(anyhow::Error::msg)?,
+                },
             };
             let Some(identifier) = identifier else {
                 bail!(
@@ -2230,7 +2248,7 @@ impl Composition {
         // Who this Host and each Plane it runs are, from their credentials, before any Plane's
         // state opens: every space starts with its own (`req1-iam-community.md` Run a Plane with
         // its credential).
-        let svids = SvidIdentities {
+        let mapped = MappedIdentifiers {
             client: self.svid_client.as_deref(),
             config,
             volume: volume.as_ref(),
@@ -2238,7 +2256,7 @@ impl Composition {
             now: time.now_secs(),
             read: std::sync::OnceLock::new(),
         };
-        let served = self.served_spaces(config, &host_identity.host_id_text(), &svids)?;
+        let served = self.served_spaces(config, &host_identity.host_id_text(), &mapped)?;
         let host_served = served
             .iter()
             .find(|served| served.plane == permguard_core::server::HOST_IDENTIFIER)
@@ -4875,7 +4893,7 @@ fn is_trust_root(kind: permguard_core::identifier::Kind) -> bool {
 /// names: on such a Host that read reaches this very process before it listens, so the Host would
 /// start only while the Identity Sources it holds are in force, and never again once it stayed
 /// stopped past their expiry, an hour after they were signed. The two Planes' own spaces are refused an SVID by
-/// their own rule, as the start reads their identifiers ([`SvidIdentities::identifier`]).
+/// their own rule, as the start reads their identifiers ([`MappedIdentifiers::svid`]).
 fn refuse_svid_on_trust_root(
     spaces: &[(&'static str, permguard_host::credential::Space, Arc<Config>)],
 ) -> Result<()> {
@@ -4911,12 +4929,13 @@ fn refuse_svid_on_trust_root(
     Ok(())
 }
 
-/// The identifiers of this Host's spaces proved by an X.509-SVID (`req1-iam-community.md`
-/// Authority Plane and SPIFFE, One SVID per space; Who the server is): what the published rules
-/// give each SPIFFE ID, read from the published Identity Sources the Host holds in force, else once
-/// from the Authority Plane its platform record names, or, with none held, the Platform Plane's
-/// document names, each server proved under `platform.anchor`.
-struct SvidIdentities<'a> {
+/// The identifiers of this Host's spaces proved by an X.509-SVID or by a certificate an external
+/// PKI names by its own names (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
+/// space; An external PKI; Who the server is): what the published rules give each SPIFFE ID or
+/// certificate's names, read from the published Identity Sources the Host holds in force, else
+/// once from the Authority Plane its platform record names, or, with none held, the Platform
+/// Plane's document names, each server proved under `platform.anchor`.
+struct MappedIdentifiers<'a> {
     client: Option<&'a dyn SvidClient>,
     config: &'a Config,
     volume: Option<&'a permguard_host::storage::volume::Volume>,
@@ -4925,9 +4944,9 @@ struct SvidIdentities<'a> {
     read: std::sync::OnceLock<Result<permguard_host::authz::published::PublishedDocument, String>>,
 }
 
-impl SvidIdentities<'_> {
+impl MappedIdentifiers<'_> {
     /// The identifier of `space`, proved by the SVID `id` the Workload API at `socket` gives.
-    fn identifier(
+    fn svid(
         &self,
         space: &permguard_host::credential::Space,
         socket: &str,
@@ -4985,6 +5004,49 @@ impl SvidIdentities<'_> {
             })
     }
 
+    /// The identifier of `space`, proved by `chain`, its certificate and intermediates, DER, a
+    /// certificate an external PKI names by its own names alone.
+    fn certificate(
+        &self,
+        space: &permguard_host::credential::Space,
+        chain: &[Vec<u8>],
+    ) -> Result<permguard_core::identifier::Identifier> {
+        // A certificate where the platform record the Host holds names no `x509` source is
+        // refused by its setting before any mapping is read (SEC-054).
+        if let Some(record) = self.record().map_err(anyhow::Error::msg)? {
+            permguard_host::platform::check_credentials(
+                &record,
+                &[permguard_host::platform::HeldCredential {
+                    setting: space.section,
+                    kind: permguard_core::platform::SourceKind::X509,
+                }],
+            )
+            .map_err(anyhow::Error::msg)?;
+        }
+        let document = self
+            .read
+            .get_or_init(|| self.published())
+            .as_ref()
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .with_context(|| {
+                format!(
+                    "{}'s identifier is what the published Identity Sources map the names of its \
+                     certificate to",
+                    space.what
+                )
+            })?;
+        permguard_host::authz::server::mapped_certificate(document, chain, space.kind, self.now)
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .with_context(|| {
+                format!(
+                    "`{}` is a certificate that names no Permguard ID, whose names map to no \
+                     identifier of {}: the infrastructure's identities admit only the sources the \
+                     platform's `infrastructure.sources` names",
+                    space.section, space.what
+                )
+            })
+    }
+
     /// The platform record the Host holds, none before its first start read one.
     fn record(&self) -> Result<Option<permguard_core::platform::PlatformRecord>, String> {
         use permguard_host::platform::PlatformStore as _;
@@ -5021,7 +5083,9 @@ impl SvidIdentities<'_> {
         let anchor = Arc::new(permguard_host::authz::server::PlatformAnchor::read(
             &self.config.resolve(named.anchor()),
         )?);
-        let client = self.client.ok_or("no SVID client")?;
+        let client = self
+            .client
+            .ok_or("this build reads no published Identity Sources")?;
         off_the_runtime(|| {
             client.published(
                 named.url(),
@@ -6009,7 +6073,7 @@ mod tests {
             .expect("held");
         let (_, space, config) =
             space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01"));
-        let svids = SvidIdentities {
+        let mapped = MappedIdentifiers {
             client: None,
             config: &config,
             volume: Some(&volume),
@@ -6017,8 +6081,8 @@ mod tests {
             now: permguard_core::time::unix_now(),
             read: std::sync::OnceLock::new(),
         };
-        let said = svids
-            .identifier(
+        let said = mapped
+            .svid(
                 &space,
                 "unix:///run/spire/sockets/agent.sock",
                 "spiffe://acme.com/eu-west-1/data-plane/dp-01",
@@ -6157,7 +6221,7 @@ mod tests {
                 .accept_identity_sources(&publisher.identity_sources(revision, now, sources), now)
                 .expect("held");
             let client = OneSvid(svid.clone());
-            SvidIdentities {
+            MappedIdentifiers {
                 client: Some(&client),
                 config: &config,
                 volume: Some(&volume),
@@ -6165,7 +6229,7 @@ mod tests {
                 now,
                 read: std::sync::OnceLock::new(),
             }
-            .identifier(&space, "unix:///run/spire/sockets/agent.sock", id)
+            .svid(&space, "unix:///run/spire/sockets/agent.sock", id)
         };
         assert_eq!(
             identifier(

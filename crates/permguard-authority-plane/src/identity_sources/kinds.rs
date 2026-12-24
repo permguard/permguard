@@ -8,7 +8,7 @@
 //!
 //! | Kind          | Reads                                       | Method                                      | Subjects                           |
 //! | ------------- | ------------------------------------------- | ------------------------------------------- | ---------------------------------- |
-//! | [`X509Kind`]      | a certificate chain, `client_id` no SVID's  | `tls_client_auth`                           | its SAN URIs and DNS names         |
+//! | [`X509Kind`]      | a certificate chain, `client_id` none or a Permguard ID | `tls_client_auth`               | its SAN URIs and DNS names         |
 //! | [`SpiffeKind`]    | an X.509-SVID chain, `client_id` its SPIFFE ID | `tls_client_auth`                        | its SPIFFE ID                      |
 //! | [`OidcKind`]      | a client assertion, an issuer's JWT         | `private_key_jwt`                           | the value of its claim             |
 //!
@@ -170,12 +170,14 @@ impl IdentitySourceKind for X509Kind {
         Ok(())
     }
 
-    /// A certificate whose `client_id` is a Permguard ID, the one its subject must map to (step 4).
+    /// A certificate that names no `client_id`, its source's rules mapping it to its Permguard ID,
+    /// or names that Permguard ID (step 4); any other `client_id` is left to the other kinds.
     fn reads(&self, credential: &Presented<'_>) -> bool {
         !credential.chain.is_empty()
-            && credential
-                .client_id
-                .starts_with(permguard_core::identifier::SCHEME)
+            && (credential.client_id.is_empty()
+                || credential
+                    .client_id
+                    .starts_with(permguard_core::identifier::SCHEME))
     }
 
     fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {

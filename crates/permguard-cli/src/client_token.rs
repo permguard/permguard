@@ -355,7 +355,7 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                 return Err(Failure::usage(format!(
                     "the credential of {} expired at {}: no new token is asked with it; renew \
                      the certificate",
-                    certificate.identifier,
+                    certificate.named(),
                     permguard_core::time::to_rfc3339(
                         i64::try_from(certificate.not_after).unwrap_or(0)
                     )
@@ -611,10 +611,13 @@ impl Client {
                 self.source.bound_jkt().unwrap_or_default().to_owned(),
             ),
             (Some(certificate), Profile::Dpop) => (
-                certificate.identifier.clone(),
+                certificate.client_id.clone().unwrap_or_default(),
                 certificate.proof_key.jkt().to_owned(),
             ),
-            (Some(certificate), _) => (certificate.identifier.clone(), certificate.x5t.clone()),
+            (Some(certificate), _) => (
+                certificate.client_id.clone().unwrap_or_default(),
+                certificate.x5t.clone(),
+            ),
             (None, _) => return None,
         };
         Some(folder.join(format!(

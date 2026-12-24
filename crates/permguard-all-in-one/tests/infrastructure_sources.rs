@@ -15,7 +15,7 @@
 //! | -------------------- | ------------------------ | -------------------------------------------- | ------------------------ |
 //! | SPIFFE only          | `spire`                  | SVIDs of the Workload API                    | an SVID                  |
 //! | a private CA only    | `local`                  | certificates of the CA                       | a certificate            |
-//! | an external PKI      | `corp-pki`               | certificates of its issuing CA, with chains  | a certificate it names   |
+//! | an external PKI      | `corp-pki`               | certificates its issuing CA names by its own DNS names, with chains | a certificate it names by its own URI |
 //! | SPIFFE beside a CA   | `local`, `spire`         | the Control Plane's by the CA, the Data Plane's by SVIDs | an SVID and a certificate |
 //!
 //! In each, `decision.evaluate` answers an application from the Data Plane's own mirror, its
@@ -24,8 +24,11 @@
 //! source has, naming the setting (SEC-054), and at `/token` whatever its kind (SEC-053). The
 //! external PKI's root stays offline: the issuing CA comes in each chain, each CA's CRL is read
 //! from its `url`, a Host certificate it lists is refused, and a CRL past its `nextUpdate` closes
-//! every chain through its CA. The command line reaches the Authority Plane with a certificate of
-//! the PKI only with its chain.
+//! every chain through its CA. The PKI knows no Permguard identifier: the Hosts, the Planes and the
+//! application are named by its own names, which `corp-pki`'s rules map, and the application gets
+//! its decision through the client library and through the command line, neither naming a
+//! `client_id`. The command line reaches the Authority Plane with a certificate of the PKI only
+//! with its chain.
 
 #![allow(clippy::expect_used)]
 
@@ -77,6 +80,16 @@ fn spiffe_of(identifier: &str) -> String {
         .strip_prefix(&format!("{PREFIX}/"))
         .expect("a workload of the partition");
     format!("spiffe://{TRUST_DOMAIN}/{path}")
+}
+
+/// The DNS name the external PKI writes for the workload whose Permguard ID is `identifier`, which
+/// `corp-pki`'s rules map back: `<name>.<kind>.localhost.internal`.
+fn pki_name(identifier: &str) -> String {
+    let path = identifier
+        .strip_prefix(&format!("{PREFIX}/"))
+        .expect("a workload of the partition");
+    let (kind, name) = path.split_once('/').expect("a kind and a name");
+    format!("{name}.{kind}.localhost.internal")
 }
 
 /// `der`, a certificate, in PEM.
@@ -136,12 +149,14 @@ impl Issuer {
         }
     }
 
-    /// The subject an exact identity of `identifier` names: its SPIFFE ID for `spire`, its
-    /// Permguard ID otherwise, the SAN URI of the certificate.
+    /// The subject an exact identity of `identifier` names: its SPIFFE ID for `spire`, the DNS
+    /// name the PKI writes for `corp-pki`, its Permguard ID, the SAN URI of the certificate, for
+    /// `local`.
     fn subject(&self, identifier: &str) -> String {
         match self {
             Self::Spire(_) => spiffe_of(identifier),
-            Self::Local | Self::Pki(_) => identifier.to_owned(),
+            Self::Pki(_) => pki_name(identifier),
+            Self::Local => identifier.to_owned(),
         }
     }
 
@@ -159,7 +174,7 @@ impl Issuer {
                 format!("{{ spiffe: {{ socket: \"{socket}\", id: \"{id}\" }} }}")
             }
             Self::Pki(issuing) => {
-                let (der, key) = issuing.attest_server(identifier, &["localhost"]);
+                let (der, key) = issuing.attest_named(&[], &[&pki_name(identifier), "localhost"]);
                 write_credential(&volume.join("tls"), stem, &der, &key, Some(issuing));
                 format!(
                     "{{ cert: tls/{stem}.pem, key: tls/{stem}.key, chain: tls/{stem}-chain.pem }}"
@@ -747,16 +762,19 @@ impl Cluster {
             assert_eq!(granted.status, 0, "{tree}: {}", granted.said);
         }
 
-        // The Data Plane's Host, following the Control Plane at its Peer API.
+        // The Data Plane's Host, following the Control Plane at its Peer API, its public listener
+        // a certificate of its identifier under the CA the command line trusts, as the Control
+        // Plane's.
         hosts::share_authority(&self.root, &data_volume);
         let host = data.host(&self.root, &data_volume);
+        hosts::attest(&self.root, &data_volume, "billing-dp-01-listener", DATA);
         let section = format!(
             "dataPlane:\n  - credential: {}\n    public:\n      {}\n    \
              control: {{ url: \"https://localhost:{peer}\", identifier: \"{CONTROL}\" }}\n    \
              mirrors: {{ enabled: \"true\", interval: 1s }}\n    \
              decisions: {{ log: {{ enabled: \"true\" }} }}\n",
             data.credential(&self.root, &data_volume, "billing-dp-01", DATA),
-            hosts::public(data_port, "server", "credential", "      "),
+            hosts::public(data_port, "billing-dp-01-listener", "credential", "      "),
         );
         std::fs::write(
             data_volume.join("config.yml"),
@@ -781,14 +799,8 @@ impl Cluster {
         let token = self
             .token(credential, client_id, DATA)
             .unwrap_or_else(|code| panic!("{client_id}'s token toward the Data Plane: {code}"));
-        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/basics/requests/permit.json");
-        let mut request: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(example).expect("the example's request"))
-                .expect("JSON");
-        request["zone"] = serde_json::json!(zone);
-        request["ledger"] = serde_json::json!(ledger);
-        let decide = || {
+        let request = permit(zone, ledger);
+        self.answered(|| {
             permguard_client::pdp::client(
                 &format!("https://localhost:{port}"),
                 &self.presenting(credential, Some(&token)),
@@ -797,7 +809,101 @@ impl Cluster {
             .expect("the Data Plane's client")
             .evaluate(&request)
             .map_err(|failure| format!("{} {}", failure.reason, failure.detail))
+        })
+    }
+
+    /// What the Data Plane on `port` answers the application proved by `credential` through the
+    /// client library's own credential, the certificate, its chain and its key read as an
+    /// application gives them, its token obtained at `/token` by the client, which names a
+    /// `client_id` only for a certificate with a `permguard://` URI SAN.
+    fn decides_through_client(
+        &self,
+        port: u16,
+        credential: &Credential,
+        zone: &str,
+        ledger: &str,
+    ) -> serde_json::Value {
+        use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
+        let mut files = permguard_client::credentials::CredentialFiles::new(
+            credential.certificate.clone(),
+            credential.key.clone(),
+        );
+        if let Some(chain) = &credential.chain {
+            files = files.with_chain(chain.clone()).expect("a chain file");
+        }
+        let trusted = permguard_client::tls::TlsOptions {
+            ca_file: Some(self.root.join("tls/ca.pem")),
+            ..permguard_client::tls::TlsOptions::default()
         };
+        let source = Arc::new(
+            TokenSource::new(
+                AuthorityPlane::at(&format!("https://localhost:{}", self.authority)),
+                token_source::Credential::Certificate(files),
+                None,
+                Renewal::Workload,
+                trusted.clone(),
+            )
+            .expect("the client's token source"),
+        );
+        let options = permguard_client::tls::TlsOptions {
+            authorizer: Some(source.toward(Some(DATA))),
+            ..trusted
+        };
+        let request = permit(zone, ledger);
+        self.answered(|| {
+            permguard_client::pdp::client(
+                &format!("https://localhost:{port}"),
+                &options,
+                Box::new(permguard_client::narrate::Silent),
+            )
+            .expect("the Data Plane's client")
+            .evaluate(&request)
+            .map_err(|failure| format!("{} {}", failure.reason, failure.detail))
+        })
+    }
+
+    /// What `permguard check` answers the application proved by `credential`, toward the Data
+    /// Plane on `port` by its identifier, the example's permitted request in `zone`/`ledger`.
+    fn decides_through_cli(
+        &self,
+        port: u16,
+        credential: &Credential,
+        zone: &str,
+        ledger: &str,
+    ) -> serde_json::Value {
+        let file = self.scratch.0.join("permit.json");
+        std::fs::write(&file, permit(zone, ledger).to_string()).expect("written");
+        let workdir = self.scratch.volume("check");
+        let endpoint = format!("https://localhost:{port}");
+        let line = [
+            "-w",
+            workdir.to_str().expect("UTF-8"),
+            "--data-plane",
+            DATA,
+            "--data-endpoint",
+            &endpoint,
+            "check",
+            "--ignore-workspace",
+            "-f",
+            file.to_str().expect("UTF-8"),
+        ];
+        let mut checked = self.cli.with(credential, true, &line);
+        self.answered(|| {
+            if checked.status == 0 {
+                return Ok(checked.report.clone());
+            }
+            let said = checked.said.clone();
+            checked = self.cli.with(credential, true, &line);
+            Err(said)
+        })
+    }
+
+    /// The decision `decide` answers once the Data Plane's mirror holds the ledger:
+    /// `decision.evaluate` answered from the Data Plane's own mirror.
+    fn answered(
+        &self,
+        mut decide: impl FnMut() -> Result<serde_json::Value, String>,
+    ) -> serde_json::Value {
         let mut answered = decide();
         let logs = [
             self.root.clone(),
@@ -814,6 +920,18 @@ impl Cluster {
         });
         answered.expect("decided")
     }
+}
+
+/// The example's permitted request, asked in `zone`/`ledger`.
+fn permit(zone: &str, ledger: &str) -> serde_json::Value {
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/basics/requests/permit.json");
+    let mut request: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(example).expect("the example's request"))
+            .expect("JSON");
+    request["zone"] = serde_json::json!(zone);
+    request["ledger"] = serde_json::json!(ledger);
+    request
 }
 
 /// Copies every file below `from` to `to`.
@@ -1020,8 +1138,9 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
 
     let mut cluster = Cluster::root("cluster-pki", &[("corp-pki", "x509")], true);
     std::fs::write(cluster.root.join("corp-root.pem"), root.pem()).expect("written");
-    // Its rules: the Hosts', the Planes' and the people's certificates name their Permguard IDs,
-    // the applications' the names the PKI writes.
+    // Its rules: the Hosts' and the Planes' certificates carry the DNS names the PKI writes, the
+    // applications' a URI of its own, and the people's, and the Hosts' it renews below, their
+    // Permguard IDs.
     let rules: String = [
         "host",
         "control-plane",
@@ -1031,15 +1150,26 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
     .iter()
     .map(|kind| {
         (
+            "uri",
             format!("{PREFIX}/{kind}/{{name}}"),
             format!("{PREFIX}/{kind}/{{name}}"),
         )
     })
+    .chain(["host", "control-plane", "data-plane"].iter().map(|kind| {
+        (
+            "dns",
+            format!("{{name}}.{kind}.localhost.internal"),
+            format!("{PREFIX}/{kind}/{{name}}"),
+        )
+    }))
     .chain([(
+        "uri",
         "https://id.localhost.internal/app/{name}".to_owned(),
         format!("{PREFIX}/application/{{name}}"),
     )])
-    .map(|(uri, permguard)| format!("  - uri: \"{uri}\"\n    permguard: \"{permguard}\"\n"))
+    .map(|(form, name, permguard)| {
+        format!("  - {form}: \"{name}\"\n    permguard: \"{permguard}\"\n")
+    })
     .collect();
     let created = cluster.source(
         "corp-pki",
@@ -1070,10 +1200,31 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
         cluster.token(&orders, ORDERS, DATA).is_ok()
     });
 
+    // The Hosts and the Planes, named by the PKI's DNS names, each Host mapping its own and its
+    // Planes' names to their identifiers at start through the published sources.
     let pki = Issuer::Pki(Arc::clone(&issuing));
     let (zone, ledger, port) = cluster.members(&pki, &pki);
     let answer = cluster.decides(port, &orders, ORDERS, &zone, &ledger);
     assert_eq!(answer["decision"], true, "{answer}");
+    // The application's certificate names no Permguard ID, and no `client_id` names one: its
+    // source's rules map it at `/token`, through the client library and the command line alike.
+    let answer = cluster.decides_through_client(port, &orders, &zone, &ledger);
+    assert_eq!(answer["decision"], true, "{answer}");
+    let answer = cluster.decides_through_cli(port, &orders, &zone, &ledger);
+    assert_eq!(answer["decision"], true, "{answer}");
+    assert_eq!(answer["evaluated"], true, "{answer}");
+    cluster
+        .token(&orders, "", DATA)
+        .expect("no client_id: corp-pki's rules name it");
+    // A `client_id` that is not its Permguard ID, another application's or the PKI's own name,
+    // is refused, naming no source.
+    for wrong in [INVOICES, named] {
+        assert_eq!(
+            cluster.token(&orders, wrong, DATA),
+            Err("invalid_client".to_owned()),
+            "{wrong}"
+        );
+    }
 
     // A Host certificate the issuing CA's CRL lists gets no token; another of the same Host
     // does.

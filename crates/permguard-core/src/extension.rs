@@ -164,7 +164,9 @@ impl Admission for AdmitAll {
 /// sent. Permguard keeps no secret of any identity, so no credential is a secret (SEC-059).
 #[derive(Clone, Copy)]
 pub struct Presented<'a> {
-    /// `client_id`: the identifier a certificate attests, or an SVID's SPIFFE ID.
+    /// `client_id`: the Permguard ID a certificate proves, empty when the client leaves it to the
+    /// source's rules; an SVID's SPIFFE ID; with a client assertion, the Permguard ID the JWT maps
+    /// to, when sent.
     pub client_id: &'a str,
     /// The certificate chain the handshake proved the key of, end entity first, DER; empty when
     /// none came. Never one a proxy asserted.
