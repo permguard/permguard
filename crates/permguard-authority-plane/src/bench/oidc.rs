@@ -234,6 +234,98 @@ fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_postgresql() {
     );
 }
 
+/// WP-16 security, finding 2; `req1-iam-community.md` Present the JWT at `/token` (steps 3, 8
+/// and 9), One CA, one source: one issuer registered by two tenants never lets one capture the
+/// other's JWTs, since a JWT its sources map to two Permguard IDs and no `client_id` names one is
+/// refused, as a certificate is; and a JWT is admitted once its issuer's, whichever source admits
+/// it, so two sources of one issuer an identity admits never spend one `jti` twice.
+fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let other = "0198f2aa-0000-7000-8000-0000000000e1";
+    let other_tenant = Tenant::parse(other).expect("a tenant");
+    let bench = issuing("oidc-two-tenants", AssuranceProfile::Development, &[&key]);
+    // Another tenant registers the issuer and audience `administration` uses, mapping the same
+    // claim into its own tenant, and admits it.
+    let theirs = source(
+        other_tenant,
+        "captured-idp",
+        serde_json::json!([{
+            "subject": "user/{name}",
+            "permguard": format!(
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{other}/identity/{{name}}"
+            ),
+        }]),
+        held(&[&key], now() - 60),
+    );
+    bench.trust(&theirs);
+    let mut capturing = entry_admitting(
+        &format!("permguard://acme.com/global/eu-west-1/authority-plane/tenants/{other}/identity/"),
+        "unused",
+        &[(DP, &["evaluator@plane/data/*"])],
+    );
+    capturing.sources = vec![theirs.reference()];
+    bench.seed(capturing);
+    let prover = Prover::new();
+    let refused = present(
+        &bench,
+        &prover,
+        &key.jwt("user/lucia", "j-captured", now(), 300),
+        DP,
+    )
+    .expect_err("two Permguard IDs and no client_id");
+    assert_eq!(refused, TokenRefusal::InvalidClient);
+    let named = bench
+        .authority
+        .issue_token(
+            &prover.proving(
+                &bench,
+                &TokenRequest {
+                    client_id: LUCIA.to_owned(),
+                    ..asserting(&key.jwt("user/lucia", "j-named", now(), 300), DP)
+                },
+            ),
+            "192.0.2.1",
+        )
+        .expect("client_id names one");
+    assert_eq!(claims_of(&named.answer.access_token)["sub"], LUCIA);
+
+    // Lucia's identity admits her tenant's source of the same issuer beside `corp-idp`: the JWT
+    // maps to her by both, and is admitted once.
+    let bench = issuing("oidc-two-sources", AssuranceProfile::Development, &[&key]);
+    let hers = source(
+        Tenant::Application,
+        "application-idp",
+        serde_json::json!([{
+            "subject": "user/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+        }]),
+        held(&[&key], now() - 60),
+    );
+    bench.trust(&hers);
+    let mut both = lucia();
+    both.sources.push(hers.reference());
+    bench.seed(both);
+    let jwt = key.jwt("user/lucia", "j-once", now(), 300);
+    present(&bench, &prover, &jwt, DP).expect("admitted once");
+    refused_for(
+        &present(&bench, &prover, &jwt, DP).expect_err("spent, whichever source admits it"),
+        codes::iam::ASSERTION_REPLAYED,
+    );
+}
+
+#[test]
+fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_a_volume() {
+    one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt();
+}
+
+#[test]
+fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_postgresql() {
+    on_postgresql(
+        "one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_postgresql",
+        one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt,
+    );
+}
+
 /// SEC-063, refused: an unregistered issuer, another audience, an expired JWT, one past
 /// `max_lifetime`, a key outside the JWKS, `none`, `HS256`, a JWT that does not read and another
 /// assertion type are each `invalid_client`, naming no source, their reason recorded in the log;
@@ -477,7 +569,7 @@ fn sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens()
         ),
         DP,
     )
-    .expect("another source is served");
+    .expect("another issuer's source is served");
 }
 
 #[test]
@@ -714,12 +806,12 @@ fn sec_064_one_jwt_presented_twice_at_once_gets_one_token() {
     );
 }
 
-/// SEC-064 on `postgresql-s3`: a source holding 100 000 unexpired `jti`s is refused
-/// `rate_limited`, never admitted unchecked, while another source is served.
+/// SEC-064 on `postgresql-s3`: an issuer holding 100 000 unexpired `jti`s is refused
+/// `rate_limited`, never admitted unchecked, while another issuer's source is served.
 #[test]
-fn sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresql() {
+fn sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresql() {
     on_postgresql(
-        "sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresql",
+        "sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresql",
         || {
             let key = IssuerKey::new("k-2026-12", "ES256");
             let bench = issuing("oidc-full", AssuranceProfile::Development, &[&key]);
@@ -733,16 +825,16 @@ fn sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresq
             database
                 .write(|unit| {
                     unit.execute(
-                        "INSERT INTO permguard_authority_assertions
-                             (plane_id, tenant, identity_source, jti, until)
-                         SELECT $1::bytea, 'administration', 'corp-idp', 'seeded-' || n, $2::bigint
+                        "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until)
+                         SELECT $1::bytea, $4, 'seeded-' || n, $2::bigint
                          FROM generate_series(1, $3::bigint) AS n",
                         &[
                             &crate::state::postgres::space(&database)
                                 .as_bytes()
                                 .as_slice(),
                             &until,
-                            &i64::try_from(crate::tokens::MAX_SPENT_PER_SOURCE).expect("a count"),
+                            &i64::try_from(crate::tokens::MAX_SPENT_PER_ISSUER).expect("a count"),
+                            &ISSUER,
                         ],
                     )?;
                     Ok(())
@@ -795,7 +887,7 @@ fn sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresq
                 ),
                 DP,
             )
-            .expect("another source is served");
+            .expect("another issuer's source is served");
         },
     );
 }

@@ -295,6 +295,7 @@ fn parts(
         restored: None,
         max_clock_skew: 30,
         dual_control: false,
+        platform_anchor: None,
         max_staleness: 300,
     }
 }

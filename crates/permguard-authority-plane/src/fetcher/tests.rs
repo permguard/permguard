@@ -42,9 +42,11 @@ impl Fetch for Answers {
     }
 }
 
-/// SEC-034, the rules: loopback, private, link-local (the cloud metadata address among them) and
-/// unspecified addresses are refused unless `authorityPlane.egress.allow` lists them, an
-/// IPv4-mapped address read as IPv4; only `https`, but in `development`; no user, no fragment.
+/// SEC-034, the rules: every address that is not a public unicast address is refused unless
+/// `authorityPlane.egress.allow` lists it, loopback, private, link-local (the cloud metadata
+/// address among them), unspecified, and (WP-16 security, finding 5) shared, benchmarking,
+/// reserved, multicast and documentation ranges, and an IPv6 address that carries one, mapped,
+/// compatible, NAT64 or 6to4; only `https`, but in `development`; no user, no fragment.
 #[test]
 fn sec_034_the_egress_rules_refuse_what_the_specification_names() {
     let closed = Egress::default();
@@ -60,6 +62,29 @@ fn sec_034_the_egress_rules_refuse_what_the_specification_names() {
         "fd00:ec2::254",
         "fe80::1",
         "::ffff:127.0.0.1",
+        "100.64.0.1",
+        "100.100.100.200",
+        "198.18.0.1",
+        "198.19.255.254",
+        "192.0.0.8",
+        "0.1.2.3",
+        "240.0.0.1",
+        "255.255.255.255",
+        "224.0.0.1",
+        "203.0.113.7",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b::7f00:1",
+        "64:ff9b:1::1",
+        "2002:a9fe:a9fe::1",
+        "2002:0a00:0001::1",
+        "::169.254.169.254",
+        "::8.8.8.8",
+        "::ffff:100.64.0.1",
+        "fec0::1",
+        "ff02::1",
+        "2001:db8::1",
+        "2001::1",
+        "100::1",
     ] {
         let address: IpAddr = refused.parse().expect("an address");
         assert!(
@@ -67,9 +92,18 @@ fn sec_034_the_egress_rules_refuse_what_the_specification_names() {
             "{refused}"
         );
     }
-    closed
-        .admits("203.0.113.7".parse().expect("an address"))
-        .expect("a public address");
+    for public in [
+        "8.8.8.8",
+        "100.128.0.1",
+        "::ffff:8.8.8.8",
+        "64:ff9b::808:808",
+        "2002:808:808::1",
+        "2606:4700::1111",
+    ] {
+        closed
+            .admits(public.parse().expect("an address"))
+            .unwrap_or_else(|refused| panic!("{public} is a public address: {refused}"));
+    }
     let allowed = Egress::new(vec!["10.1.0.0/16".parse().expect("a network")], false);
     allowed
         .admits("10.1.2.3".parse().expect("an address"))

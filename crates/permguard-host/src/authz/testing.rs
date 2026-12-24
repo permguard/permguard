@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_authority_contract::published::PublishedIdentitySource;
+use permguard_authority_contract::published::{
+    IdentityState, PublishedIdentity, PublishedIdentitySource, SourceKind, SourceState,
+};
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
@@ -230,14 +232,18 @@ pub fn identity_source(id: &str, prefix: &str) -> PublishedIdentitySource {
     PublishedIdentitySource {
         tenant: "administration".to_owned(),
         name: id.to_owned(),
-        kind: "x509".to_owned(),
-        state: "active".to_owned(),
+        kind: SourceKind::X509,
+        state: SourceState::Active,
         anchors: vec!["-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_owned()],
         crls: Vec::new(),
         trust_domain: None,
         bundle: None,
         map: Vec::new(),
-        identities: vec![prefix.to_owned()],
+        identities: vec![PublishedIdentity {
+            identifier: prefix.to_owned(),
+            subject: None,
+            state: IdentityState::Active,
+        }],
     }
 }
 

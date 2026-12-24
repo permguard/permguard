@@ -376,6 +376,7 @@ impl IdentitySourceKind for Example {
                 serial: proof.serial,
             }),
             not_after: Some(proof.not_after),
+            asserted: None,
         })
     }
 }

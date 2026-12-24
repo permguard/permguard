@@ -354,6 +354,9 @@ pub struct Verified {
     pub certificate: Option<CertificateProof>,
     /// When the credential ends, seconds since the epoch: no token outlives it.
     pub not_after: Option<u64>,
+    /// What a JWT proved beside its subject, when a JWT is the credential: its `jti` is spent
+    /// once its issuer's, whichever source admits it.
+    pub asserted: Option<Asserted>,
 }
 
 /// A kind of Identity Source, pluggable (`req1-iam-community.md` An Authority Plane of another
@@ -381,13 +384,21 @@ pub trait IdentitySourceKind: Send + Sync {
     /// Whether `credential` is of the form this kind verifies.
     fn reads(&self, credential: &Presented<'_>) -> bool;
 
+    /// Whether `credential` names `source` before it is verified, as a JWT's `iss` names its
+    /// issuer's: a credential no `active` source of its kind is named by is refused
+    /// `issuer_unknown`. Every source of its kind by default, as a certificate names none.
+    fn names(&self, _source: &IdentitySource, _credential: &Presented<'_>) -> bool {
+        true
+    }
+
     /// What is checked once a request, before the token's transaction: the slow part, which a
     /// transaction run again must not repeat.
     fn precheck(&self, credential: &Presented<'_>, now: u64) -> Result<(), Unproved>;
 
     /// Verifies `credential` against `source`, in the token's transaction, under the state read
     /// there: a credential the source no longer accepts gives no token, whatever connection
-    /// carried it. A source not `active` verifies nothing.
+    /// carried it. A source not `active` verifies nothing. [`Unproved::InvalidClient`] when it is
+    /// not this source's credential, [`Unproved::Refused`] with its reason when it is and fails.
     fn verify(
         &self,
         source: &IdentitySource,
@@ -411,17 +422,19 @@ pub struct Proved {
     /// no privileged operation in `production` and is bound only to a key a DPoP proof proves.
     pub certificate: Option<CertificateProof>,
     pub not_after: Option<u64>,
-    /// What a JWT of an `oidc` source proved beside its subject; none for any other credential.
+    /// What a JWT proved beside its subject; none for any other credential.
     pub asserted: Option<Asserted>,
 }
 
-/// What a JWT of an `oidc` source proved beside its subject: the key of its source's JWKS that
-/// signed it, which every token it obtains records, and its `jti`, spent with the token and kept
+/// What a JWT proved beside its subject: the key of its source's JWKS that signed it, which every
+/// token it obtains records, and its `jti`, spent with the token, once its issuer's, and kept
 /// until `spent_until`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asserted {
     /// The RFC 7638 thumbprint of the JWKS key that signed the JWT.
     pub key: String,
+    /// The JWT's `iss`: its `jti` is spent once across every source of that issuer.
+    pub issuer: String,
     pub jti: String,
     /// The JWT's `exp` and the leeway, in seconds: past it, the JWT is refused whatever is spent.
     pub spent_until: u64,

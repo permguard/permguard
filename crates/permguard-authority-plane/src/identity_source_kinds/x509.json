@@ -20,8 +20,9 @@
       "additionalProperties": false
     },
     "crl": {
-      "description": "One full CRL per CA of the source's chains, each where it is read or the CRL itself; with any, a chain through a CA whose CRL the source does not hold is refused.",
+      "description": "One full CRL per CA of the source's chains, each where it is read or the CRL itself, signed by an anchor or by its `issuer`; with any, a chain through a CA whose CRL the source does not hold is refused.",
       "type": "array",
+      "maxItems": 16,
       "items": {
         "type": "object",
         "properties": {
@@ -34,6 +35,21 @@
             "description": "The CRL, PEM.",
             "type": "string",
             "minLength": 1
+          },
+          "issuer": {
+            "description": "The intermediate CA that signs the CRL, when it is not an anchor.",
+            "type": "object",
+            "properties": {
+              "pem": {
+                "description": "The issuing CA's certificate first, then each CA between it and an anchor, PEM: one to four.",
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "pem"
+            ],
+            "additionalProperties": false
           }
         },
         "oneOf": [

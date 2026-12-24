@@ -686,7 +686,7 @@ fn authority_samples() -> Vec<Sample> {
     retired.list_id = Some(ZONE_ID);
     let bare = at(TokenTransition::new(kinds::LIST_RETIRE), 5);
     let mut spent = at(TokenTransition::new(kinds::ASSERTION_SPEND), 6);
-    spent.identity_source = Some("administration/corp-idp".to_owned());
+    spent.issuer = Some("https://idp.acme.com".to_owned());
     spent.assertion = Some("jti-0198f2aa".to_owned());
     spent.expires_at = Some(1_800_000_360);
     let token_decoder = || -> Option<Decoder> {
@@ -759,7 +759,7 @@ fn authority_samples() -> Vec<Sample> {
             "token_transition",
             encoded(&spent),
             &[
-                "token_transition.identity_source",
+                "token_transition.issuer",
                 "token_transition.assertion",
                 "token_transition.expires_at",
             ],

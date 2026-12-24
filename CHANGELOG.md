@@ -27,7 +27,7 @@ is cut.
 - **An Identity Source of kind `oidc`: an issuer of JWTs, whose JWTs are presented at `/token` as client assertions.**
   Its settings are its `issuer`, the `audience` its JWTs name, its `jwks` URL, read from the issuer's discovery document when left out, with `max_age` (24 hours), the `algorithms` it admits, never `none` or an `HS*`, the `claim` mapped (`sub`), `max_lifetime` (10 minutes, at most one hour) and 1 to 64 `subject` rules, each literal text and up to four `{name}`; discovery declares their schema.
   The JWKS is read through the trust fetcher under `authorityPlane.egress.allow`, refreshed on its `Cache-Control` `max-age` between 5 minutes and one hour and once for a `kid` it lacks, at most once a minute; past `jwks.max_age` without a good fetch no token is issued under the source, and a key the JWKS no longer holds revokes every token its JWTs obtained.
-  `/token` takes `client_assertion_type` jwt-bearer and `client_assertion` with a DPoP proof (`private_key_jwt`, listed in the metadata), checks them in ten ordered steps, answers every refusal `invalid_client` naming no source and records its reason (`issuer_unknown`, `assertion_malformed`, `assertion_audience`, `assertion_expired`, `assertion_replayed`, `assertion_signature`, `jwks_stale`); each `jti` is spent once across replicas in the token's transaction, a source holding 100 000 unexpired ones refused `rate_limited`.
+  `/token` takes `client_assertion_type` jwt-bearer and `client_assertion` with a DPoP proof (`private_key_jwt`, listed in the metadata), checks them in ten ordered steps, answers every refusal `invalid_client` naming no source and records its reason (`issuer_unknown`, `assertion_malformed`, `assertion_audience`, `assertion_expired`, `assertion_replayed`, `assertion_signature`, `jwks_stale`); each `jti` is spent once its issuer's across replicas in the token's transaction, whichever source of whichever tenant admits it, an issuer holding 100 000 unexpired ones refused `rate_limited`; a JWT its sources map to two Permguard IDs, `client_id` naming none, is refused, as a certificate is.
   The token is bound to the proof's key and lives as its caller's do; in `production` it holds no `Administrative` operation, `members.grant`, `members.approve`, `members.revoke` or `policy.push`.
   No identity of a Host or a Plane admits an `oidc` source.
 - A create or an update of an `oidc` Identity Source that leaves it `active` holding no JWKS, as a create does and an update of its issuer, its JWKS URL or its algorithms, reads its JWKS once after the change is committed, within 10 seconds, through the trust fetcher and its egress rules, and keeps it as the fetcher keeps one.
@@ -45,7 +45,7 @@ is cut.
   The chart refuses at render the infrastructure's sources the Platform Plane refuses, and a workload's credential of a kind none of them has.
 - The documentation guides an Authority Plane of another product, `website/authority-plane/another-product.md`, through the composition test `crates/permguard-authority-plane-server/tests/composition.rs`, step by step: backends of its own for the three ports, a kind of Identity Source of its own, `module_with`, its configuration and the Platform Plane that names it, and how its discovery and `/token` are checked.
   The documentation site's Authority Plane, Platform Plane, SDKs, command line and release notes describe Identity Sources, identities, permissions, the infrastructure's sources and the credential.
-- PostgreSQL: the table `permguard_authority_assertions` holds the spent `jti`s, in migration `0001`; on a volume they are `assertion.spend` transitions of the tenant's `tokens/` journal, label 21 of `contracts/cbor/authority.json`.
+- PostgreSQL: the table `permguard_authority_assertions` holds the spent `jti`s by issuer, in migration `0001`; on a volume they are `assertion.spend` transitions of the space's `lists/` journal, labels 21 and 22 of `contracts/cbor/authority.json`, so deleting a tenant forgets none.
 - **`permguard authority bootstrap (--volume <dir> | --server-config <file>) --file <bundle>` applies the bootstrap bundle offline, every replica stopped.**
   The bundle is the format `identity-sources apply` and `identities apply` read, the chart's; its first administrator is a person proved by an `x509` source of the bundle; run again, it recovers a lost administrator.
 - **A management command reads the Authority Plane's discovery first.**
@@ -141,6 +141,19 @@ is cut.
   Its Data Planes' listeners are mutual TLS, `client_auth: credential`: `lab-client`, a workload of `application`, and `lab-app` decide by their certificates, their tokens bound to them.
   With `SPIFFE=1` the Platform Plane names `local-spire` beside `local` among the infrastructure's sources, and the Data Plane its SVID proves is an exact identity admitting `local-spire`, its subject the SPIFFE ID.
   The tour gives billing, a workload of `application`, a certificate the all-in-one's CA issues and an identity that admits that CA.
+- **The published `identity-sources` document carries only what a Host uses, as `/token` would admit it.**
+  It publishes the Identity Sources of `administration` that an identity of a Host or a Plane admits, never a tenant's, which stays behind `identity-sources.read` of its tenant; each identity with its identifier or prefix, an exact one's `subject` and its state, and a Host proves a peer server, or maps its own SVID or certificate, only through an `active` identity that, exact, names the subject proved.
+  Anchors and CRLs are published written again from their DER, never as the PEM text sent.
+  An `x509` source holds at most 16 CRLs of at most 256 KiB each, a tenant at most 64 sources, and a change of a source, of an identity or of what the fetcher reads that would take the document past 1 MiB or 4 096 sources is refused when it is written, never failing the publication after it.
+- **A CRL is held only signed by a CA of its source.**
+  An anchor signs it, or the intermediate its entry's `issuer` names, the issuing CA's certificate and the CAs up to an anchor, which chains to an anchor; a CRL nothing the source holds signed is refused when given and when read.
+- **The trust fetcher reaches public unicast addresses only.**
+  Beside loopback, private, link-local and unspecified, it refuses `100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/24`, `0.0.0.0/8`, `240.0.0.0/4`, multicast and documentation ranges, and judges an IPv6 address that carries an IPv4 one, mapped, compatible, NAT64 or 6to4, by that address; `authorityPlane.egress.allow` stays the way in.
+- **`/token` admits as the infrastructure's sources and the trust root say.**
+  The tenant's state is answered only for a credential an identity admitted; a Host or a Plane is proved only by a source the platform record in force names, `anchor` for the trust root; an SVID never proves the trust root, nor a person, and an identity that names or covers people, or a trust root's exact identity, admits no `spiffe` source.
+  `anchor` holds the CA certificates of `platform.anchor` and no other: `permguard authority bootstrap` reads them from `--server-config`.
+  The token form's body and its client assertion are held zeroized.
+- An `oidc` source is verified through its kind as every kind is: a kind whose credential is a JWT, Community's or one composed in, names the sources of its issuer and fills `Verified::asserted`, and the Authority Plane spends its `jti`; `Unproved::Refused` carries the reason a source gave.
 
 ### Removed
 

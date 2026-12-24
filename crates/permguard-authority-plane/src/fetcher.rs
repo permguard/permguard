@@ -11,7 +11,7 @@
 //! | Control     | Rule                                                                             |
 //! | ----------- | -------------------------------------------------------------------------------- |
 //! | Scheme      | `https` only, but in `development`                                               |
-//! | Destination | refused when an address it resolves to is loopback, private (RFC 1918, `fc00::/7`), link-local (`169.254.0.0/16`, the cloud metadata address, `fe80::/10`) or unspecified, unless `authorityPlane.egress.allow` lists it ([`Egress`]) |
+//! | Destination | refused when an address it resolves to is not a public unicast address: loopback, private (RFC 1918, `fc00::/7`), shared (`100.64.0.0/10`), link-local (`169.254.0.0/16`, the cloud metadata address, `fe80::/10`), unspecified, multicast, reserved or of the special-purpose registries, an IPv6 address that carries an IPv4 one judged by it; unless `authorityPlane.egress.allow` lists it ([`Egress`], [`refused_range`]) |
 //! | DNS         | resolved once, every address checked, and the connection made to the address checked |
 //! | Redirects   | refused                                                                          |
 //! | Limits      | [`FETCH_TIMEOUT`] a fetch, [`MAX_ANSWER_BYTES`] an answer, 100 certificates or keys a bundle or a JWKS |
@@ -105,14 +105,18 @@ impl Egress {
         ))
     }
 
-    /// Whether a fetch may reach `address`: refused when it is loopback, private, link-local or
-    /// unspecified, unless `authorityPlane.egress.allow` lists it.
+    /// Whether a fetch may reach `address`: refused when it is not a public unicast address
+    /// ([`refused_range`]), unless `authorityPlane.egress.allow` lists it, as written or as the
+    /// IPv4 address an IPv4-mapped one carries.
     pub fn admits(&self, address: IpAddr) -> Result<(), Refused> {
-        let address = address.to_canonical();
         let Some(range) = refused_range(address) else {
             return Ok(());
         };
-        if self.allow.iter().any(|network| network.contains(address)) {
+        if self
+            .allow
+            .iter()
+            .any(|network| network.contains(address) || network.contains(address.to_canonical()))
+        {
             return Ok(());
         }
         Err(Refused::Egress(format!(
@@ -168,23 +172,78 @@ impl Egress {
     }
 }
 
-/// The range a fetch never reaches by itself that `address` is in, when it is in one.
+/// The range a fetch never reaches by itself that `address` is in, when it is in one: every
+/// address that is not a public unicast address (the IANA special-purpose registries), an IPv6
+/// address that carries an IPv4 one, IPv4-mapped, IPv4-compatible, NAT64 or 6to4, judged by the
+/// IPv4 address it carries.
 pub fn refused_range(address: IpAddr) -> Option<&'static str> {
-    match address.to_canonical() {
-        IpAddr::V4(v4) if v4.is_loopback() => Some("loopback"),
-        IpAddr::V4(v4) if v4.is_private() => Some("private (RFC 1918)"),
-        IpAddr::V4(v4) if v4.is_link_local() => {
-            Some("link-local, where the cloud metadata address is")
-        }
-        IpAddr::V4(v4) if v4.is_unspecified() => Some("unspecified"),
-        IpAddr::V6(v6) if v6.is_loopback() => Some("loopback"),
-        IpAddr::V6(v6) if v6.is_unspecified() => Some("unspecified"),
-        IpAddr::V6(v6) if (v6.segments()[0] & 0xfe00) == 0xfc00 => {
-            Some("a unique local address (fc00::/7)")
-        }
-        IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80 => Some("link-local (fe80::/10)"),
-        _ => None,
+    match address {
+        IpAddr::V4(v4) => refused_v4(v4),
+        IpAddr::V6(v6) => refused_v6(v6),
     }
+}
+
+fn refused_v4(address: std::net::Ipv4Addr) -> Option<&'static str> {
+    let [a, b, c, _] = address.octets();
+    Some(match (a, b, c) {
+        (0, _, _) => "unspecified, \"this network\" (0.0.0.0/8)",
+        (10, _, _) | (172, 16..=31, _) | (192, 168, _) => "private (RFC 1918)",
+        (100, 64..=127, _) => "shared address space (100.64.0.0/10)",
+        (127, _, _) => "loopback",
+        (169, 254, _) => "link-local, where the cloud metadata address is",
+        (192, 0, 0) => "an IETF protocol assignment (192.0.0.0/24)",
+        (192, 0, 2) | (198, 51, 100) | (203, 0, 113) => "for documentation",
+        (192, 88, 99) => "a 6to4 relay (192.88.99.0/24)",
+        (198, 18..=19, _) => "for benchmarking (198.18.0.0/15)",
+        (224..=239, _, _) => "multicast",
+        (240..=255, _, _) => "reserved, or broadcast (240.0.0.0/4)",
+        _ => return None,
+    })
+}
+
+fn refused_v6(address: std::net::Ipv6Addr) -> Option<&'static str> {
+    let segments = address.segments();
+    let carried = |high: u16, low: u16| {
+        let [a, b] = high.to_be_bytes();
+        let [c, d] = low.to_be_bytes();
+        std::net::Ipv4Addr::new(a, b, c, d)
+    };
+    if address.is_unspecified() {
+        return Some("unspecified");
+    }
+    if address.is_loopback() {
+        return Some("loopback");
+    }
+    // IPv4-mapped `::ffff:0:0/96` and IPv4-compatible `::/96`: the IPv4 address they carry.
+    if segments[..5] == [0; 5] && matches!(segments[5], 0 | 0xffff) {
+        let ipv4 = refused_v4(carried(segments[6], segments[7]));
+        return match segments[5] {
+            0xffff => ipv4,
+            _ => Some(ipv4.unwrap_or("an IPv4-compatible address (::/96), deprecated")),
+        };
+    }
+    // NAT64, `64:ff9b::/96`: the IPv4 address it carries; `64:ff9b:1::/48` is local.
+    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return refused_v4(carried(segments[6], segments[7]));
+    }
+    if segments[0] == 0x64 && segments[1] == 0xff9b && segments[2] == 1 {
+        return Some("a local-use NAT64 prefix (64:ff9b:1::/48)");
+    }
+    // 6to4, `2002::/16`: the IPv4 address in its next 32 bits.
+    if segments[0] == 0x2002 {
+        return refused_v4(carried(segments[1], segments[2]));
+    }
+    Some(match segments[0] {
+        0xfc00..=0xfdff => "a unique local address (fc00::/7)",
+        0xfe80..=0xfebf => "link-local (fe80::/10)",
+        0xfec0..=0xfeff => "site-local (fec0::/10)",
+        0xff00..=0xffff => "multicast",
+        0x2001 if segments[1] < 0x0200 => "an IETF protocol assignment (2001::/23)",
+        0x2001 if segments[1] == 0x0db8 => "for documentation (2001:db8::/32)",
+        0x3fff if segments[1] < 0x1000 => "for documentation (3fff::/20)",
+        0x2000..=0x3fff => return None,
+        _ => "not a global unicast address (outside 2000::/3)",
+    })
 }
 
 /// What a fetch reaches.

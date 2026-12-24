@@ -699,8 +699,8 @@ fn material(base: &Path, member: &mut serde_json::Value, label: &str) -> Result<
 /// The Identity Source `path` holds, as `identity-sources create` and `update` read it: `name`,
 /// `kind` and the members of its kind's settings, sent as they are written, so any kind the
 /// Authority Plane's discovery declares is written the same way; but for the files it names, each
-/// read and sent in place of its path: `anchor: { file }`, each `crl`'s `{ file }` and
-/// `bundle.initial`.
+/// read and sent in place of its path: `anchor: { file }`, each `crl`'s `{ file }` and its
+/// `issuer: { file }`, and `bundle.initial`.
 fn source_file(globals: &Globals, path: &Path) -> Result<IdentitySource, Failure> {
     let path = rooted_file(globals, path);
     let bytes = crate::confirm::read_named(&path, "--file", "Identity Source", MOST_READ)?;
@@ -716,13 +716,28 @@ fn source_file(globals: &Globals, path: &Path) -> Result<IdentitySource, Failure
     if let Some(anchor) = source.settings.get_mut("anchor") {
         material(base, anchor, "anchor").map_err(named)?;
     }
+    // Each CRL, `{ file }`, `{ pem }` or `{ url }`, with the `issuer: { file }` that signs it
+    // when it is not an anchor.
+    let crl_material = |crl: &mut serde_json::Value| -> Result<(), Failure> {
+        let mut issuer = crl
+            .as_object_mut()
+            .and_then(|members| members.remove("issuer"));
+        if let Some(issuer) = issuer.as_mut() {
+            material(base, issuer, "CRL's issuer")?;
+        }
+        material(base, crl, "CRL")?;
+        if let (Some(issuer), Some(members)) = (issuer, crl.as_object_mut()) {
+            members.insert("issuer".to_owned(), issuer);
+        }
+        Ok(())
+    };
     match source.settings.get_mut("crl") {
         Some(serde_json::Value::Array(crls)) => {
             for crl in crls {
-                material(base, crl, "CRL").map_err(named)?;
+                crl_material(crl).map_err(named)?;
             }
         }
-        Some(crl) => material(base, crl, "CRL").map_err(named)?,
+        Some(crl) => crl_material(crl).map_err(named)?,
         None => {}
     }
     if let Some(initial) = source
@@ -1472,12 +1487,22 @@ fn bootstrap(
             mutations,
             configured,
             bundle,
+            permguard_authority_plane::plane::platform_anchor(&config).map_err(Failure::usage)?,
         )
     } else {
         use permguard_authority_plane::state::files::FileTable;
         use permguard_host::storage::Dir;
 
         let volume = volume_of(globals)?;
+        // What the trust root's source `anchor` must hold: none without a configuration, which
+        // then writes no `anchor`.
+        let platform_anchor = match server_config {
+            Some(_) => permguard_authority_plane::plane::platform_anchor(
+                &super::shared::config_of(server_config)?,
+            )
+            .map_err(Failure::usage)?,
+            None => None,
+        };
         // The Authority Plane's namespace is read from its own credential, never from the
         // identifier given: its configuration's, or the one provisioning left on the volume.
         let attested = match server_config {
@@ -1572,6 +1597,7 @@ fn bootstrap(
             mutations,
             attested,
             bundle,
+            platform_anchor,
         );
         drop(held);
         result

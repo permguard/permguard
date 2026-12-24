@@ -10,7 +10,7 @@
 //! | Material | Never back (SEC-013)                                                                |
 //! | -------- | ----------------------------------------------------------------------------------- |
 //! | bundle   | a lower `spiffe_sequence` refused; the same one with other roots refused, the held bundle kept; the same bundle read again only refreshes it once half its `max_age` has passed |
-//! | CRL      | a full CRL, never a delta or an indirect one; signed by an anchor when its issuer is one; issued before the held one refused; another one issued at the same time refused; the same one read again changes nothing |
+//! | CRL      | a full CRL, never a delta or an indirect one, within its bound; signed by an anchor of the source or by the intermediate its entry's `issuer` names, never unsigned; issued before the held one refused; another one issued at the same time refused; the same one read again changes nothing |
 //! | JWKS     | the keys that count, whole; the same keys read again only refresh it once half its `jwks.max_age` has passed; a key no longer in it revokes every token its JWTs obtained (SEC-065) |
 //!
 //! A create or an update of an `oidc` source that leaves it `active` with no JWKS held, its issuer,
@@ -52,21 +52,17 @@ pub enum FirstJwks {
     Read(Box<Due>),
 }
 
-/// Checks a CRL read for `source`: a full CRL, neither a delta nor an indirect one; one whose
-/// issuer is an anchor of the source signed by it. A CRL of an intermediate, which the source does
-/// not hold, is verified against that intermediate when a chain through it is presented.
-fn check_crl(source: &IdentitySource, der: &[u8]) -> Result<(), String> {
-    x509::check_full_crl(der)?;
+/// Checks a CRL read from `url` for `source`, as the source's entry of that `url` states it: a
+/// full CRL within its bound, signed by an anchor of the source or by the intermediate its entry's
+/// `issuer` names, never one nothing the source holds signed.
+fn check_crl(source: &IdentitySource, url: &str, der: &[u8]) -> Result<(), String> {
     let settings: X509Settings = settings::read(&source.settings)?;
-    for anchor in settings.anchor.der()? {
-        if x509::crl_names_issuer(der, &anchor) && x509::revoked_serials(der, &anchor).is_none() {
-            return Err(
-                "the CRL names an anchor of its source as its issuer, and is not signed by it"
-                    .to_owned(),
-            );
-        }
-    }
-    Ok(())
+    let entry = settings
+        .crl
+        .iter()
+        .find(|crl| crl.url.as_deref() == Some(url))
+        .ok_or_else(|| format!("the source reads no CRL at `{url}`"))?;
+    entry.check(der, &settings.anchor.der()?)
 }
 
 /// The material `source` keeps once `read`, fetched from `url`, is taken at `now`; `None` when it
@@ -115,7 +111,7 @@ pub fn merged(
             Ok(Some(material))
         }
         Read::Crl(der) => {
-            check_crl(source, der)?;
+            check_crl(source, url, der)?;
             let (issued, _) =
                 x509::crl_times(der).ok_or_else(|| "the CRL's dates do not read".to_owned())?;
             if let Some(held_pem) = material.crls.get(url) {
@@ -337,6 +333,13 @@ impl Authority {
                             }
                         })
                         .collect();
+                    // Past what a Host reads, the material is refused and the last good one
+                    // serves, as for any failing fetch: its own source only.
+                    let identities = self.identities.all().map_err(|error| {
+                        Failure::Refused(ChangeError::Unavailable(error.to_string()))
+                    })?;
+                    self.fits_published((&held, &identities), (&all, &identities))
+                        .map_err(|why| Failure::Refused(ChangeError::Conflict(why)))?;
                     let denied = self.crl_denials(&all, now)?;
                     self.record_sources(
                         applying,

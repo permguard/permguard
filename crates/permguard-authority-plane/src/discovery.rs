@@ -28,11 +28,11 @@ use crate::authority::EDITION;
 use crate::identity_sources::kinds;
 
 static KINDS: LazyLock<Vec<IdentitySourceKind>> = LazyLock::new(|| {
-    kinds::schemas()
-        .into_iter()
-        .map(|(kind, settings_schema)| IdentitySourceKind {
-            kind: kind.to_owned(),
-            settings_schema: settings_schema.clone(),
+    kinds::community()
+        .iter()
+        .map(|kind| IdentitySourceKind {
+            kind: kind.kind().to_owned(),
+            settings_schema: kind.settings_schema().clone(),
         })
         .collect()
 });

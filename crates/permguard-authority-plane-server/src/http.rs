@@ -19,7 +19,7 @@ use permguard_authority_contract::status::StatusListIds;
 use permguard_authority_contract::token::TokenAnswer;
 use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
 use permguard_transport::{ActorOf, Idempotent};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::authority::{
     ApplyIdentities, ApplySources, AttachPermission, Authority, CreateIdentity, DetachPermission,
@@ -230,7 +230,14 @@ pub(crate) fn percent_decode(text: &str) -> String {
         }
         at += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    // The decoded bytes become the text itself, never a copy left behind: a member may be a
+    // client assertion, a credential.
+    String::from_utf8(out).unwrap_or_else(|error| {
+        let mut bytes = error.into_bytes();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        bytes.zeroize();
+        text
+    })
 }
 
 /// The first value of each of `names` in `query`.
@@ -300,11 +307,18 @@ fn header_authenticated(headers: &axum::http::HeaderMap) -> bool {
 
 /// Reads the form of a token request: each member once, an unknown one ignored as RFC 6749 asks;
 /// a `client_secret`, `client_secret_post`, is `invalid_client`, since Permguard holds no secret of
-/// any identity (SEC-059).
-pub(crate) fn token_request(pairs: Vec<(String, String)>) -> Result<TokenRequest, TokenRefusal> {
+/// any identity (SEC-059). Each value is held zeroized until it is read, and the client assertion
+/// stays so.
+pub(crate) fn token_request(
+    pairs: Vec<(String, Zeroizing<String>)>,
+) -> Result<TokenRequest, TokenRefusal> {
     let mut request = TokenRequest::default();
     let mut seen = std::collections::BTreeSet::new();
-    for (name, value) in pairs {
+    for (name, mut value) in pairs {
+        if name == "client_assertion" && seen.insert(name.clone()) {
+            request.client_assertion = value;
+            continue;
+        }
         if matches!(
             name.as_str(),
             "grant_type"
@@ -321,6 +335,7 @@ pub(crate) fn token_request(pairs: Vec<(String, String)>) -> Result<TokenRequest
                 "`{name}` is given more than once"
             )));
         }
+        let value = std::mem::take(&mut *value);
         match name.as_str() {
             "grant_type" => request.grant_type = value,
             "client_id" => request.client_id = value,
@@ -329,7 +344,6 @@ pub(crate) fn token_request(pairs: Vec<(String, String)>) -> Result<TokenRequest
             "resource" => request.resource = Some(value),
             "authorization_details" => request.authorization_details = Some(value),
             "client_assertion_type" => request.client_assertion_type = Some(value),
-            "client_assertion" => request.client_assertion = Zeroizing::new(value),
             "requested_lifetime" => {
                 request.requested_lifetime = Some(value.trim().parse().map_err(|_| {
                     TokenRefusal::InvalidRequest(
@@ -390,11 +404,14 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         }
     };
     let proved = dpop.is_some();
+    // The form may carry a client assertion, a credential: read into a buffer zeroized when it
+    // is dropped.
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), MAX_TOKEN_FORM_BYTES).await else {
         return token_refused(&TokenRefusal::InvalidRequest(format!(
             "the form is at most {MAX_TOKEN_FORM_BYTES} bytes"
         )));
     };
+    let bytes = Zeroizing::new(Vec::from(bytes));
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return token_refused(&TokenRefusal::InvalidRequest(
             "the form is not UTF-8".to_owned(),
@@ -405,7 +422,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         .filter(|pair| !pair.is_empty())
         .map(|pair| {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (percent_decode(name), percent_decode(value))
+            (percent_decode(name), Zeroizing::new(percent_decode(value)))
         })
         .collect();
     let parsed = match token_request(pairs) {
@@ -1359,7 +1376,7 @@ mod tests {
         let pairs = |items: &[(&str, &str)]| {
             items
                 .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .map(|(name, value)| ((*name).to_owned(), Zeroizing::new((*value).to_owned())))
                 .collect::<Vec<_>>()
         };
         let attested = token_request(pairs(&[

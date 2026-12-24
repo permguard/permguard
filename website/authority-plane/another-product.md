@@ -105,6 +105,7 @@ A kind verifies a credential into a subject; the Authority Plane maps the subjec
 | `methods`         | the client authentications its credentials come in by at `/token`, `tls_client_auth` or `private_key_jwt`, as the metadata lists them                    |
 | `check`           | refuses settings the schema cannot, before they are written, naming what is wrong and never a secret                                                     |
 | `reads`           | whether a credential presented at `/token` is of the form it verifies                                                                                    |
+| `names`           | whether a credential names a source before it is verified, as a JWT's `iss` names its issuer's; every source of the kind unless the kind says otherwise  |
 | `precheck`        | the slow part, once a request, before the token's transaction                                                                                            |
 | `verify`          | in the token's transaction, under the state read there: the subjects the credential proves, never a Permguard ID; a source not `active` verifies nothing |
 
@@ -166,6 +167,7 @@ impl IdentitySourceKind for Example {
                 serial: proof.serial,
             }),
             not_after: Some(proof.not_after),
+            asserted: None,
         })
     }
 }
@@ -173,6 +175,8 @@ impl IdentitySourceKind for Example {
 
 A credential that comes over mutual TLS names the certificate the handshake proved, `certificate`, so the token is bound to it, `cnf.x5t#S256`, and a revocation of that certificate, its key or its anchor reaches the tokens issued on it.
 `not_after` is when the credential ends: no token outlives it.
+A kind whose credential is a JWT fills `asserted` with the key that signed it, its issuer, its `jti` and when it is forgotten: the Authority Plane spends the `jti` once its issuer's, whichever source admits it, as for an `oidc` source.
+`verify` answers `Unproved::InvalidClient` for a credential that is not its source's, and `Unproved::Refused` with the reason the trail records for one that is and fails.
 Every refusal is `invalid_client` on the wire and names no source.
 
 ## 4. Compose it on the Permguard Host

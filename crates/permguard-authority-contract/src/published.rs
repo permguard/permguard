@@ -14,21 +14,23 @@ use serde::{Deserialize, Serialize};
 /// The path the document is served at, `GET /authority/v1/identity-sources`.
 pub const PATH: &str = "/authority/v1/identity-sources";
 
-/// One Identity Source as the Authority Plane publishes it: by its tenant and name, with its
-/// state, the CA certificates in force, its CRLs, a SPIFFE trust domain's bundle, its rules and
-/// the identities of Hosts and Planes that admit it.
+/// One Identity Source as the Authority Plane publishes it: a source of `administration` that an
+/// identity of a Host or a Plane admits, by its name, with its state, the CA certificates in
+/// force, its CRLs, a SPIFFE trust domain's bundle, its rules and those identities. A tenant's
+/// source is never published: no identity of a Host or a Plane admits one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishedIdentitySource {
     pub tenant: String,
     pub name: String,
-    /// `x509` or `spiffe`: the kinds a peer's certificate or SVID is verified under.
-    pub kind: String,
-    /// `active`, `disabled` or `retired`: a source that is not `active` proves nothing, and what
-    /// only it proved is refused, never proved by another.
-    pub state: String,
-    /// The CA certificates in force, PEM: an `x509` source's anchors; a `spiffe` one's fixed
-    /// root, or the roots of the bundle it last read from its endpoint.
+    /// The kind a peer's certificate or SVID is verified under.
+    pub kind: SourceKind,
+    /// A source that is not `active` proves nothing, and what only it proved is refused, never
+    /// proved by another.
+    pub state: SourceState,
+    /// The CA certificates in force, PEM, each written again from its DER: an `x509` source's
+    /// anchors; a `spiffe` one's fixed root, or the roots of the bundle it last read from its
+    /// endpoint.
     pub anchors: Vec<String>,
     /// An `x509` source's CRLs, one a CA of its chains.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -43,10 +45,59 @@ pub struct PublishedIdentitySource {
     /// certificate's one SAN URI as the Permguard ID.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub map: Vec<MapRule>,
-    /// The identities of Hosts and Planes that admit it, each a Permguard ID or a prefix ending
-    /// with `/`: the servers it may vouch for, the longest that covers a peer applying alone.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identities: Vec<String>,
+    /// The identities of Hosts and Planes that admit it: the servers it may vouch for, the
+    /// longest that covers a peer applying alone, as at `/token`.
+    pub identities: Vec<PublishedIdentity>,
+}
+
+/// The kind of a published source: the credential a peer shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    /// A certificate chained to the source's anchors.
+    X509,
+    /// An X.509-SVID chained to the trust domain's bundle.
+    Spiffe,
+}
+
+/// Whether a published source proves anything: `active` proves, `disabled` and `retired` prove
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceState {
+    Active,
+    Disabled,
+    Retired,
+}
+
+/// Whether a published identity admits a credential: `suspended` admits none, and stays the
+/// longest match for what it covers, so no shorter identity speaks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityState {
+    Active,
+    Suspended,
+}
+
+/// One identity of a Host or a Plane that admits a source, as `/token` judges it: a peer server
+/// is proved only as the Authority Plane would give it a token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishedIdentity {
+    /// A Permguard ID, or a prefix of them ending with `/`.
+    pub identifier: String,
+    /// An exact identity's subject, the SAN URI, the DNS name or the SPIFFE ID its source vouches
+    /// for: a credential proves it only with that subject. None for a prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub state: IdentityState,
+}
+
+impl PublishedIdentity {
+    /// Whether it is a prefix, which takes every subject its sources map under it.
+    pub fn is_prefix(&self) -> bool {
+        self.identifier.ends_with('/')
+    }
 }
 
 /// One CRL of a source, as it is held: where the fetcher reads it, the CRL itself, or both once
@@ -133,7 +184,7 @@ pub struct IdentitySources {
     pub issued_at: u64,
     /// One hour after `issued_at`.
     pub expires_at: u64,
-    /// Every source, by tenant and name.
+    /// The sources an identity of a Host or a Plane admits, by tenant and name.
     pub identity_sources: Vec<PublishedIdentitySource>,
     /// `sha256:<hex>` of the canonical sources alone (RFC 8785).
     pub digest: String,
@@ -155,8 +206,8 @@ mod tests {
             identity_sources: vec![PublishedIdentitySource {
                 tenant: "administration".to_owned(),
                 name: "acme-spire".to_owned(),
-                kind: "spiffe".to_owned(),
-                state: "active".to_owned(),
+                kind: SourceKind::Spiffe,
+                state: SourceState::Active,
                 anchors: vec![],
                 crls: vec![],
                 trust_domain: Some("acme.com".to_owned()),
@@ -172,7 +223,19 @@ mod tests {
                     subject: None,
                     permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
                 }],
-                identities: vec!["permguard://acme.com/global/eu-west-1/host/".to_owned()],
+                identities: vec![
+                    PublishedIdentity {
+                        identifier: "permguard://acme.com/global/eu-west-1/host/".to_owned(),
+                        subject: None,
+                        state: IdentityState::Active,
+                    },
+                    PublishedIdentity {
+                        identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
+                            .to_owned(),
+                        subject: Some("spiffe://acme.com/eu-west-1/authority-plane".to_owned()),
+                        state: IdentityState::Suspended,
+                    },
+                ],
             }],
             digest: "sha256:00".to_owned(),
         };
@@ -181,6 +244,17 @@ mod tests {
             serde_json::from_value::<IdentitySources>(written.clone()).expect("read"),
             document
         );
+        assert_eq!(
+            written["identity_sources"][0]["identities"][1],
+            serde_json::json!({
+                "identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
+                "subject": "spiffe://acme.com/eu-west-1/authority-plane",
+                "state": "suspended",
+            })
+        );
+        let mut unknown_kind = written.clone();
+        unknown_kind["identity_sources"][0]["kind"] = serde_json::json!("oidc");
+        assert!(serde_json::from_value::<IdentitySources>(unknown_kind).is_err());
         written["identity_sources"][0]["prefixes"] = serde_json::json!([]);
         assert!(serde_json::from_value::<IdentitySources>(written).is_err());
     }

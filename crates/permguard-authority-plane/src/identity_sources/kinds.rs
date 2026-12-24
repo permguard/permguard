@@ -17,14 +17,14 @@
 //! source's JWKS must be in force, and the handshake or the DPoP proof proves the key, never that
 //! the credential is still trusted.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_host::spiffe::SpiffeId;
 use permguard_host::x509;
 
 use super::settings::{
-    self, Anchor, Crl, MAX_ANCHORS, Material, Profile, SpiffeSettings, X509Settings,
+    self, Anchor, Crl, MAX_ANCHORS, MAX_CRLS, Material, Profile, SpiffeSettings, X509Settings,
 };
 use super::{
     IdentitySource, IdentitySourceKind, OIDC, SPIFFE, Settings, SourceState, Subject, SubjectForm,
@@ -53,13 +53,39 @@ static SPIFFE_SCHEMA: LazyLock<serde_json::Value> =
 static OIDC_SCHEMA: LazyLock<serde_json::Value> =
     LazyLock::new(|| schema(OIDC, include_str!("../identity_source_kinds/oidc.json")));
 
-/// Community's kinds' names and their settings' schemas, in the order discovery lists them.
-pub fn schemas() -> [(&'static str, &'static serde_json::Value); 3] {
-    [
-        (X509, &X509_SCHEMA),
-        (SPIFFE, &SPIFFE_SCHEMA),
-        (OIDC, &OIDC_SCHEMA),
-    ]
+/// Community's kinds, in the order discovery lists them: the one list of them.
+pub fn community() -> Vec<Arc<dyn IdentitySourceKind>> {
+    vec![Arc::new(X509Kind), Arc::new(SpiffeKind), Arc::new(OidcKind)]
+}
+
+/// Community's kinds, then each of `added` a composition serves beside them: refused when a kind
+/// is served twice, Community's included, or is not named `[a-z0-9-]`, since a source's `kind`
+/// names one kind and discovery declares each once.
+pub fn served(
+    added: &[Arc<dyn IdentitySourceKind>],
+) -> Result<Vec<Arc<dyn IdentitySourceKind>>, String> {
+    let mut served = community();
+    for kind in added {
+        let name = kind.kind();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(format!(
+                "the Identity Source kind `{name}` is not named `[a-z0-9-]`: a source names its \
+                 kind so"
+            ));
+        }
+        if served.iter().any(|held| held.kind() == name) {
+            return Err(format!(
+                "the Identity Source kind `{name}` is served twice: a composition serves each \
+                 kind once"
+            ));
+        }
+        served.push(Arc::clone(kind));
+    }
+    Ok(served)
 }
 
 /// Says in the log why a credential was refused, and answers `invalid_client`, which names no
@@ -158,14 +184,21 @@ impl IdentitySourceKind for X509Kind {
         &[TLS_CLIENT_AUTH]
     }
 
-    /// Its anchor, 1 to 16 CA certificates none of which constrains URI names; each CRL a `url`
-    /// the fetcher reads, or one that reads; its rules, 64 at most, checked by the Authority Plane
-    /// with the rest of its `map`.
+    /// Its anchor, 1 to 16 CA certificates none of which constrains URI names; at most
+    /// [`MAX_CRLS`] CRLs, each a `url` the fetcher reads, or one given that is signed by an anchor
+    /// or by the intermediate its `issuer` names; its rules, 64 at most, checked by the Authority
+    /// Plane with the rest of its `map`.
     fn check(&self, settings: &Settings) -> Result<(), String> {
         let settings: X509Settings = settings::read(settings)?;
         check_anchor(&settings.anchor)?;
+        if settings.crl.len() > MAX_CRLS {
+            return Err(format!(
+                "a source holds at most {MAX_CRLS} CRLs, one a CA of its chains"
+            ));
+        }
+        let anchors = settings.anchor.der()?;
         for crl in &settings.crl {
-            check_crl(crl)?;
+            check_crl(crl, &anchors)?;
         }
         Ok(())
     }
@@ -217,15 +250,22 @@ impl IdentitySourceKind for X509Kind {
             subjects,
             certificate: Some(certificate(&proof)),
             not_after: Some(proof.not_after),
+            asserted: None,
         })
     }
 }
 
-/// Checks one CRL of a source: a `url` the fetcher reads, or a `pem` that reads, one of the two.
-fn check_crl(crl: &Crl) -> Result<(), String> {
+/// Checks one CRL of a source, under its `anchors`: a `url` the fetcher reads, its `issuer`
+/// chaining to an anchor, or a `pem` signed by an anchor or by its `issuer`, one of the two.
+fn check_crl(crl: &Crl, anchors: &[Vec<u8>]) -> Result<(), String> {
     match (&crl.url, &crl.pem) {
-        (Some(url), None) => check_fetched_url(url, "CRL's `url`"),
-        (None, Some(pem)) => x509::pem_crl(pem).map(|_| ()),
+        (Some(url), None) => {
+            if let Some(issuer) = &crl.issuer {
+                x509::check_issuer_chain(&x509::pem_certificates(&issuer.pem)?, anchors)?;
+            }
+            check_fetched_url(url, "CRL's `url`")
+        }
+        (None, Some(pem)) => crl.check(&x509::pem_crl(pem)?, anchors),
         _ => Err("a CRL is a `url` or a `pem`, one of the two".to_owned()),
     }
 }
@@ -371,16 +411,32 @@ impl IdentitySourceKind for SpiffeKind {
             }],
             certificate: Some(certificate(&proof)),
             not_after: Some(proof.not_after),
+            asserted: None,
         })
     }
 }
 
 /// An issuer of JWTs: a client assertion verified by a key of the JWKS its source holds within
-/// `jwks.max_age`, its `aud` and its times checked, its claim's value the subject. The token
-/// endpoint judges an assertion step by step, recording each reason (`crate::authority`), through
-/// [`oidc::Checked`], which this kind's [`IdentitySourceKind::verify`] runs as well; the `jti` and
-/// the rules are the Authority Plane's.
+/// `jwks.max_age`, its `aud` and its times checked, its claim's value the subject; steps 2 and 4
+/// to 7 of Present the JWT at `/token`, through [`oidc::Checked`], each refusal by its reason. Its
+/// `jti` and its rules are the Authority Plane's, as for any kind whose credential is a JWT.
 pub struct OidcKind;
+
+/// `refusal`, said in the log by why, refused by its code; with `read_again` when the JWKS in
+/// force lacks the key it names.
+fn assertion_refused(refusal: &oidc::Refused, read_again: bool) -> Unproved {
+    tracing::info!(
+        event.name = "authority.credential_refused",
+        component = crate::COMPONENT,
+        reason = refusal.code,
+        detail = refusal.why,
+        "a client assertion was refused at the token endpoint"
+    );
+    Unproved::Refused {
+        reason: refusal.code,
+        read_again,
+    }
+}
 
 impl IdentitySourceKind for OidcKind {
     fn kind(&self) -> &'static str {
@@ -405,28 +461,46 @@ impl IdentitySourceKind for OidcKind {
         !credential.assertion.is_empty() && credential.chain.is_empty()
     }
 
-    fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
-        Ok(())
+    /// The source whose issuer is the JWT's `iss`, byte for byte (step 3).
+    fn names(&self, source: &IdentitySource, credential: &Presented<'_>) -> bool {
+        let Ok(assertion) = oidc::Assertion::read(credential.assertion) else {
+            return false;
+        };
+        settings::read::<settings::OidcSettings>(&source.settings)
+            .is_ok_and(|held| held.issuer == assertion.iss)
+    }
+
+    /// Step 2 once a request: the JWT a compact JWS of the claims it needs.
+    fn precheck(&self, credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
+        oidc::Assertion::read(credential.assertion)
+            .map(drop)
+            .map_err(|refusal| assertion_refused(&refusal, false))
     }
 
     /// The JWT against `source`: its issuer the source's, then steps 2 and 4 to 7, each refusal
-    /// said in the log by its reason.
+    /// said in the log by its reason; a `kid` the JWKS in force lacks asks it to be read again.
     fn verify(
         &self,
         source: &IdentitySource,
         credential: &Presented<'_>,
         now: u64,
     ) -> Result<Verified, Unproved> {
-        let assertion =
-            oidc::Assertion::read(credential.assertion).map_err(|refusal| refused(refusal.why))?;
-        let issuer = settings::read::<settings::OidcSettings>(&source.settings)
-            .map_err(unavailable)?
-            .issuer;
-        if assertion.iss != issuer {
-            return Err(refused("the JWT's iss is not the source's issuer"));
+        let assertion = oidc::Assertion::read(credential.assertion)
+            .map_err(|refusal| assertion_refused(&refusal, false))?;
+        if !self.names(source, credential) {
+            return Err(Unproved::InvalidClient);
+        }
+        // `client_id`, when sent, is the Permguard ID the JWT maps to, which the Authority Plane
+        // compares once mapped; no other form names it (SEC-053).
+        if !credential.client_id.is_empty()
+            && !credential
+                .client_id
+                .starts_with(permguard_core::identifier::SCHEME)
+        {
+            return Err(refused("client_id is not the Permguard ID the JWT maps to"));
         }
         let checked = oidc::Checked::of(source, &assertion, now)
-            .map_err(|(refusal, _)| refused(refusal.why))?;
+            .map_err(|(refusal, unknown_kid)| assertion_refused(&refusal, unknown_kid.is_some()))?;
         Ok(Verified {
             method: PRIVATE_KEY_JWT,
             subjects: vec![Subject {
@@ -435,6 +509,81 @@ impl IdentitySourceKind for OidcKind {
             }],
             certificate: None,
             not_after: None,
+            asserted: Some(super::Asserted {
+                key: checked.key,
+                issuer: assertion.iss.clone(),
+                jti: assertion.jti.clone(),
+                spent_until: assertion.spent_until(),
+            }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    struct Named(&'static str);
+
+    impl IdentitySourceKind for Named {
+        fn kind(&self) -> &'static str {
+            self.0
+        }
+
+        fn settings_schema(&self) -> &serde_json::Value {
+            &X509_SCHEMA
+        }
+
+        fn methods(&self) -> &'static [&'static str] {
+            &[TLS_CLIENT_AUTH]
+        }
+
+        fn check(&self, _settings: &Settings) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn reads(&self, _credential: &Presented<'_>) -> bool {
+            false
+        }
+
+        fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
+            Ok(())
+        }
+
+        fn verify(
+            &self,
+            _source: &IdentitySource,
+            _credential: &Presented<'_>,
+            _now: u64,
+        ) -> Result<Verified, Unproved> {
+            Err(Unproved::InvalidClient)
+        }
+    }
+
+    /// WP-16 fresh eyes, F9; `req1-iam-community.md` An Authority Plane of another product: one
+    /// list of Community's kinds, `x509`, `spiffe` and `oidc`, and one check that each kind is
+    /// served once, Community's included, named `[a-z0-9-]`.
+    #[test]
+    fn each_kind_is_served_once_beside_community_s_three() {
+        let names = |kinds: &[Arc<dyn IdentitySourceKind>]| {
+            kinds.iter().map(|kind| kind.kind()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&community()), [X509, SPIFFE, OIDC]);
+        let added: Arc<dyn IdentitySourceKind> = Arc::new(Named("federated"));
+        assert_eq!(
+            names(&served(&[added]).expect("served")),
+            [X509, SPIFFE, OIDC, "federated"]
+        );
+        for (twice, why) in [
+            (OIDC, "served twice"),
+            (X509, "served twice"),
+            ("Fed", "not named"),
+        ] {
+            let added: Arc<dyn IdentitySourceKind> = Arc::new(Named(twice));
+            let refused = served(&[added]).map(|_| ()).expect_err(twice);
+            assert!(refused.contains(why), "{refused}");
+        }
     }
 }

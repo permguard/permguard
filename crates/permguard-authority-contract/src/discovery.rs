@@ -71,7 +71,7 @@ pub struct Contract {
 /// One kind of Identity Source an Authority Plane serves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourceKind {
-    /// `permguard`, `x509`, `spiffe`, or a kind composed in outside Permguard.
+    /// `x509`, `spiffe`, `oidc`, or a kind composed in outside Permguard.
     pub kind: String,
     /// The JSON Schema (2020-12) of a source's settings of this kind: what Permguard Admin draws
     /// its form from, a kind it does not know included.
@@ -282,7 +282,7 @@ mod tests {
                 "https://ap.acme.com:8443/.well-known/oauth-authorization-server".to_owned(),
             grant_types_supported: vec![crate::token::CLIENT_CREDENTIALS.to_owned()],
             contract,
-            identity_source_kinds: vec![kind("permguard"), kind("x509"), kind("spiffe")],
+            identity_source_kinds: vec![kind("x509"), kind("spiffe"), kind("oidc")],
             transports: Transports {
                 http: true,
                 grpc: true,
@@ -304,12 +304,12 @@ mod tests {
             .iter()
             .filter_map(|kind| kind["kind"].as_str())
             .collect();
-        assert_eq!(kinds, ["permguard", "x509", "spiffe"]);
+        assert_eq!(kinds, ["x509", "spiffe", "oidc"]);
         let read: Discovery = serde_json::from_value(written).expect("read");
         assert_eq!(read, served);
         assert_eq!(read.check(), Ok(()));
         assert!(read.identity_source_kind("x509").is_some());
-        assert!(read.identity_source_kind("oidc").is_none());
+        assert!(read.identity_source_kind("federated").is_none());
     }
 
     #[test]
@@ -397,7 +397,7 @@ mod tests {
         let refused = loose.check().expect_err("refused");
         assert_eq!(
             refused.to_string(),
-            "the settings schema of the identity source kind `permguard` is not an object schema \
+            "the settings schema of the identity source kind `x509` is not an object schema \
              of https://json-schema.org/draft/2020-12/schema"
         );
     }

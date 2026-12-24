@@ -6268,10 +6268,22 @@ gate:
       - crates/permguard-authority-plane/src/key.rs::a_key_belongs_to_a_tenant_only_inside_its_branches
   "SEC-046":
     tests:
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse
+      - crates/permguard-authority-plane/src/bench.rs::a_change_that_would_publish_past_the_document_s_limit_is_refused_at_write
+      - crates/permguard-authority-plane/src/bench.rs::a_tenant_holds_a_bounded_number_of_sources
       - crates/permguard-authority-plane/src/bench.rs::sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant
       - crates/permguard-authority-plane/src/bench.rs::sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant_on_postgresql
       - crates/permguard-authority-plane/src/bench.rs::sec_046_an_element_outside_the_tenant_refuses_the_token
       - crates/permguard-authority-plane/src/bench.rs::sec_046_an_element_outside_the_tenant_refuses_the_token_on_postgresql
+      - crates/permguard-authority-plane/src/bench/oidc.rs::one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_a_volume
+      - crates/permguard-authority-plane/src/bench/oidc.rs::one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_postgresql
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_013_a_crl_never_goes_back_and_revokes_what_it_lists
+      - crates/permguard-authority-plane/src/fetcher/tests.rs::sec_034_the_egress_rules_refuse_what_the_specification_names
+      - crates/permguard-authority-plane/src/identity_sources/published.rs::a_source_is_published_with_the_hosts_and_planes_that_admit_it
+      - crates/permguard-authority-plane/src/identity_sources/published.rs::a_tenant_s_source_and_a_source_no_host_or_plane_admits_are_never_published
+      - crates/permguard-authority-plane/src/identity_sources/published.rs::an_anchor_is_published_from_its_der_never_as_the_text_sent
+      - crates/permguard-authority-plane/src/identity_sources/settings.rs::a_crl_and_a_source_s_crls_are_bounded
+      - crates/permguard-authority-plane/src/identity_sources/settings.rs::a_crl_is_held_only_signed_by_an_anchor_or_the_intermediate_its_entry_names
   "SEC-047":
     tests:
       - crates/permguard-all-in-one/tests/control_plane_registrations.rs::sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_peer_api
@@ -6378,6 +6390,9 @@ gate:
   "SEC-050":
     tests:
       - crates/permguard-all-in-one/tests/svid_spaces.rs::sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svid
+      - crates/permguard-authority-plane/src/bench.rs::the_trust_root_s_source_holds_platform_anchor_alone
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::an_svid_never_proves_the_trust_root_at_token
+      - crates/permguard-authority-plane/src/identities/check.rs::an_identity_of_people_or_of_the_trust_root_admits_no_spiffe_source
       - crates/permguard-conformance/tests/chart.rs::sec_050_no_svid_on_a_workload_of_the_trust_root
       - crates/permguard-runtime/src/composition.rs::sec_050_an_svid_on_a_space_of_the_trust_root_is_refused
       - crates/permguard-runtime/src/composition.rs::sec_050_svids_are_taken_wherever_the_trust_root_does_not_run
@@ -6391,14 +6406,17 @@ gate:
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_private_ca_only_cluster_proves_its_hosts_by_certificates_and_refuses_any_other
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_spiffe_only_cluster_proves_its_hosts_by_svids_and_refuses_any_other
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_its_crls
+      - crates/permguard-authority-plane/src/bench.rs::sec_046_an_element_outside_the_tenant_refuses_the_token
       - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permguard_id
       - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_053_token_refuses_a_credential_its_identity_does_not_admit
+      - crates/permguard-host/src/authz/server.rs::a_peer_is_proved_only_with_the_exact_identity_s_subject_and_while_it_is_active
   "SEC-054":
     tests:
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_any_other
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_private_ca_only_cluster_proves_its_hosts_by_certificates_and_refuses_any_other
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_a_spiffe_only_cluster_proves_its_hosts_by_svids_and_refuses_any_other
       - crates/permguard-all-in-one/tests/infrastructure_sources.rs::d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_its_crls
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names
       - crates/permguard-authority-plane/src/identities/check.rs::sec_054_the_infrastructure_s_identities_admit_only_the_platform_s_sources
       - crates/permguard-host/src/platform/tests.rs::sec_054_a_credential_of_a_kind_no_infrastructure_source_has_is_refused_naming_its_setting
       - crates/permguard-host/src/platform/tests.rs::sec_054_the_first_document_without_a_source_of_a_held_credential_stops_the_host
@@ -6450,10 +6468,12 @@ gate:
       - crates/permguard-authority-plane/src/bench/oidc.rs::sec_063_every_refusal_is_invalid_client_with_its_reason_on_postgresql
   "SEC-064":
     tests:
-      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresql
+      - crates/permguard-authority-plane/src/bench/oidc.rs::one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_a_volume
+      - crates/permguard-authority-plane/src/bench/oidc.rs::one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt_on_postgresql
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_a_full_issuer_is_refused_rate_limited_and_another_served_on_postgresql
       - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_one_jwt_presented_twice_at_once_gets_one_token
-      - crates/permguard-authority-plane/src/tokens/files.rs::sec_064_a_spent_jti_survives_a_restart_and_a_full_source_is_refused
-      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_064_a_jti_is_spent_once_across_replicas_and_a_full_source_is_refused_on_postgresql
+      - crates/permguard-authority-plane/src/tokens/files.rs::sec_064_a_spent_jti_survives_a_restart_and_a_full_issuer_is_refused
+      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_064_a_jti_is_spent_once_across_replicas_and_a_full_issuer_is_refused_on_postgresql
   "SEC-065":
     tests:
       - crates/permguard-authority-plane/src/bench/oidc.rs::sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens_on_a_volume

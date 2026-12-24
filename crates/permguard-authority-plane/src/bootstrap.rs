@@ -53,12 +53,15 @@ pub struct Stores {
     pub issuing: Issuing,
 }
 
-/// Applies `bundle` to the Authority Plane `own`, in one mutation run by `mutations`.
+/// Applies `bundle` to the Authority Plane `own`, in one mutation run by `mutations`;
+/// `platform_anchor`, the CA certificates of `platform.anchor` its configuration names, DER, is
+/// what the trust root's source `anchor` must hold, and none writes no `anchor`.
 pub fn run(
     stores: Stores,
     mutations: MutationHandle,
     own: Identifier,
     bundle: Bundle,
+    platform_anchor: Option<Vec<Vec<u8>>>,
 ) -> Result<Bootstrapped, Refusal> {
     let facade = Authority::new(Parts {
         own,
@@ -101,6 +104,7 @@ pub fn run(
         max_staleness: 0,
         max_clock_skew: 0,
         dual_control: false,
+        platform_anchor,
     })
     .map_err(|error| crate::authority::unavailable_refusal(error.to_string()))?;
     facade.bootstrap(bundle)

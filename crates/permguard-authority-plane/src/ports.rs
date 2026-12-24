@@ -175,7 +175,7 @@ pub trait PermissionCatalog: Send + Sync {
 }
 
 /// What `module_with(Backends)` composes the Authority Plane over: one backend of each port, and
-/// the Identity Source kinds it serves beside Community's `permguard`, `x509` and `spiffe`.
+/// the Identity Source kinds it serves beside Community's `x509`, `spiffe` and `oidc`.
 #[derive(Clone)]
 pub struct Backends {
     pub identities: Arc<dyn IdentityDirectory>,

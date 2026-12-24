@@ -817,6 +817,55 @@ pub fn check_full_crl(der: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+// conformance: boundary
+/// Checks that `chain`, CA certificates, each signed by the next and the last by one of
+/// `anchors`, through at most four, chains to an anchor of an Identity Source: the intermediate
+/// whose CRL the source verifies when it reads it (`req1-iam-community.md` An external PKI, The
+/// CRLs).
+pub fn check_issuer_chain(chain: &[Vec<u8>], anchors: &[Vec<u8>]) -> Result<(), String> {
+    if chain.is_empty() || chain.len() > MAX_INTERMEDIATES {
+        return Err(format!(
+            "a CRL's issuer is 1 to {MAX_INTERMEDIATES} CA certificates, the issuing CA first"
+        ));
+    }
+    fn parsed(der: &[u8]) -> Result<X509Certificate<'_>, String> {
+        X509Certificate::from_der(der)
+            .map(|(_, certificate)| certificate)
+            .map_err(|error| format!("a CRL's issuer does not read: {error}"))
+    }
+    let chain = chain
+        .iter()
+        .map(|der| parsed(der))
+        .collect::<Result<Vec<_>, _>>()?;
+    let anchors = anchors
+        .iter()
+        .map(|der| parsed(der))
+        .collect::<Result<Vec<_>, _>>()?;
+    let signs = |issuer: &X509Certificate<'_>, below: &X509Certificate<'_>| {
+        issuer.subject().as_raw() == below.issuer().as_raw()
+            && below.verify_signature(Some(issuer.public_key())).is_ok()
+    };
+    for (at, certificate) in chain.iter().enumerate() {
+        if !is_ca(certificate) {
+            return Err(format!(
+                "`{}`, in a CRL's issuer, is not a CA certificate",
+                certificate.subject()
+            ));
+        }
+        let signed = match chain.get(at + 1) {
+            Some(above) => signs(above, certificate),
+            None => anchors.iter().any(|anchor| signs(anchor, certificate)),
+        };
+        if !signed {
+            return Err(format!(
+                "`{}`, in a CRL's issuer, chains to no anchor of the source",
+                certificate.subject()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the CRL `crl` names the certificate `ca` as its issuer.
 pub fn crl_names_issuer(crl: &[u8], ca: &[u8]) -> bool {
     let (Ok((_, list)), Ok((_, ca))) = (
@@ -1097,6 +1146,32 @@ pub mod testing {
         /// A CRL of this CA revoking `revoked`, each a certificate it signed, as DER, in PEM.
         pub fn crl_pem(&self, revoked: &[&[u8]]) -> String {
             self.crl_pem_until(revoked, 9999)
+        }
+
+        /// A CRL of this CA listing `count` serials of its own making, in PEM: one as large as a
+        /// test needs.
+        pub fn crl_pem_listing(&self, count: u64) -> String {
+            let params = rcgen::CertificateRevocationListParams {
+                this_update: rcgen::date_time_ymd(2020, 1, 1),
+                next_update: rcgen::date_time_ymd(9999, 1, 1),
+                crl_number: rcgen::SerialNumber::from(1_u64),
+                issuing_distribution_point: None,
+                revoked_certs: (1..=count)
+                    .map(|serial| rcgen::RevokedCertParams {
+                        serial_number: rcgen::SerialNumber::from(serial),
+                        revocation_time: rcgen::date_time_ymd(2020, 1, 1),
+                        reason_code: None,
+                        invalidity_date: None,
+                    })
+                    .collect(),
+                key_identifier_method: rcgen::KeyIdMethod::Sha256,
+            };
+            let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
+            params
+                .signed_by(&issuer)
+                .expect("signed")
+                .pem()
+                .expect("PEM")
         }
 
         /// [`Ca::crl_pem`], its `nextUpdate` the first day of `year`.

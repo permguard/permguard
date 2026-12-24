@@ -704,6 +704,7 @@ fn build_bench(
         max_staleness: 300,
         max_clock_skew: 30,
         dual_control: profile == AssuranceProfile::Regulated,
+        platform_anchor: Some(vec![ca.der()]),
     })
     .expect("the Authority is made");
     let outage = permguard_host::backend::Outage::default();
@@ -1429,6 +1430,130 @@ fn write(body: SourceBody) -> WriteSource {
     }
 }
 
+/// WP-16 security, finding 8; `req1-iam-community.md` The infrastructure's sources (The trust
+/// root): `anchor`, the trust root's source, holds the CA certificates of `platform.anchor` and no
+/// other, so no other CA proves the Platform or the Authority Plane.
+#[test]
+fn the_trust_root_s_source_holds_platform_anchor_alone() {
+    let bench = bench("anchor-is-platform-anchor");
+    let anchor = |pem: String| {
+        write(source_body(
+            crate::identity_sources::ANCHOR,
+            "x509",
+            serde_json::json!({ "anchor": { "pem": pem } }),
+        ))
+    };
+    let refused = bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "administration",
+            anchor(Ca::new("another CA", None).pem()),
+        )
+        .expect_err("another CA");
+    assert!(
+        format!("{refused:?}").contains(codes::iam::INFRASTRUCTURE_MISMATCH)
+            && format!("{refused:?}").contains("other CA certificates than `platform.anchor`"),
+        "{refused:?}"
+    );
+    // The CA of `platform.anchor` passes; here it is `acme-ca`'s too, one CA one source.
+    let held = bench
+        .authority
+        .create_identity_source(&operator(), "administration", anchor(bench.ca.pem()))
+        .expect_err("the CA of platform.anchor, which acme-ca holds already");
+    assert!(
+        format!("{held:?}").contains("one CA, one trust domain or one issuer"),
+        "{held:?}"
+    );
+}
+
+/// WP-16 security, finding 1: a tenant holds at most [`MAX_SOURCES_PER_TENANT`] sources, so no
+/// tenant fills the Authority Plane's sources; the one past it is refused when it is written.
+///
+/// [`MAX_SOURCES_PER_TENANT`]: crate::identity_sources::settings::MAX_SOURCES_PER_TENANT
+#[test]
+fn a_tenant_holds_a_bounded_number_of_sources() {
+    use crate::identity_sources::settings::MAX_SOURCES_PER_TENANT;
+    let bench = bench("sources-per-tenant");
+    let create = |at: usize| {
+        let ca = Ca::new(&format!("corporate CA {at}"), None);
+        bench.authority.create_identity_source(
+            &operator(),
+            "application",
+            write(source_body(
+                &format!("corporate-{at}"),
+                "x509",
+                serde_json::json!({ "anchor": { "pem": ca.pem() } }),
+            )),
+        )
+    };
+    for at in 0..MAX_SOURCES_PER_TENANT {
+        create(at).expect("within the bound");
+    }
+    let refused = create(MAX_SOURCES_PER_TENANT).expect_err("past the bound");
+    assert!(
+        format!("{refused:?}").contains(codes::common::INVALID_ARGUMENT)
+            && format!("{refused:?}").contains("past 64"),
+        "{refused:?}"
+    );
+}
+
+/// WP-16 security, finding 1: a change that would take the published document past what a Host
+/// reads is refused when it is written, never the publication after it commits, which keeps
+/// serving the document before it.
+#[test]
+fn a_change_that_would_publish_past_the_document_s_limit_is_refused_at_write() {
+    let bench = bench("published-bound");
+    let mut hosts = administrator("permguard://acme.com/global/eu-west-1/host/", &["acme-ca"]);
+    hosts.name = "hosts".to_owned();
+    hosts.subject = None;
+    hosts.assignments.clear();
+    bench
+        .authority
+        .identities()
+        .change(
+            None,
+            crate::ports::IdentitiesChange {
+                written: vec![hosts],
+                removed: Vec::new(),
+            },
+            "bench",
+            now(),
+        )
+        .expect("the hosts' identity");
+    let before = bench
+        .authority
+        .identity_sources_document()
+        .expect("published");
+    // Five CRLs of about 220 KB each: each within its bound, together past 1 MiB.
+    let crls: Vec<serde_json::Value> = (0..5)
+        .map(|_| serde_json::json!({ "pem": bench.ca.crl_pem_listing(11_000) }))
+        .collect();
+    let heavy = |name: &str| {
+        write(source_body(
+            name,
+            "x509",
+            serde_json::json!({ "anchor": { "pem": bench.ca.pem() }, "crl": crls }),
+        ))
+    };
+    let refused = bench
+        .authority
+        .update_identity_source(&operator(), "administration", "acme-ca", heavy("acme-ca"))
+        .expect_err("past the published document's limit");
+    assert!(
+        format!("{refused:?}").contains("past what a Host reads"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        bench
+            .authority
+            .identity_sources_document()
+            .expect("still published"),
+        before,
+        "nothing moved"
+    );
+}
+
 /// SEC-046 and `req1-iam-community.md` Register the CA as an Identity Source (What a tenant's
 /// source proves, Who): a tenant manages only its own sources, each inside its tenant: a rule that
 /// maps outside it is refused `identity_source_forbidden`, a certificate its source maps outside
@@ -1648,8 +1773,15 @@ fn sec_046_an_element_outside_the_tenant_refuses_the_token() {
         token["permguard_tenant"],
         serde_json::json!({"id": "administration", "type": "administration"})
     );
-    // A tenant the directory does not hold.
+    // A tenant the directory does not hold: a credential no identity admits learns nothing of
+    // it, `invalid_client` as any other (WP-16 security, finding 6); one an identity admits is
+    // told its tenant is unknown.
     let stranger = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/00000000-0000-7000-8000-000000000001/identity/x";
+    assert!(matches!(
+        bench.issue(&Bench::attested(&bench.ca, stranger, Some(CP))),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    bench.seed(entry(stranger, &[(CP, &["zone-manager@plane/control/*"])]));
     assert!(matches!(
         bench.issue(&Bench::attested(&bench.ca, stranger, Some(CP))),
         Err(TokenRefusal::TenantUnknown(_))
@@ -1979,8 +2111,8 @@ fn apply(document: SourcesDocument, prune: bool) -> ApplySources {
 
 /// SEC-013 for the sources, `req1-iam-community.md` Register the CA as an Identity Source
 /// (Revision, Tenant's scope): their revision only rises, and an apply exported at an older
-/// revision of its tenant is refused; export leaves the built-in `permguard` out; export and apply
-/// round trip; a file of another tenant is never applied, nor one that changes the built-in.
+/// revision of its tenant is refused; export writes every source of the tenant; export and apply
+/// round trip; a file of another tenant is never applied, nor a source of a kind not served.
 #[test]
 fn sec_013_sources_never_go_back_to_an_older_revision() {
     let bench = bench("sec-013");
@@ -1995,7 +2127,7 @@ fn sec_013_sources_never_go_back_to_an_older_revision() {
         .iter()
         .map(|source| source.name.as_str())
         .collect();
-    assert_eq!(names, ["acme-ca"], "the built-in `permguard` left out");
+    assert_eq!(names, ["acme-ca"]);
     let before = bench.authority.identity_sources().revision().expect("read");
     let answer = bench
         .authority
@@ -2540,6 +2672,7 @@ impl crate::identity_sources::IdentitySourceKind for Federated {
             }],
             certificate: None,
             not_after: None,
+            asserted: None,
         })
     }
 }
@@ -2668,7 +2801,8 @@ fn arch_012_a_kind_of_source_composes_beside_community_s() {
             "actions": ["catalog.read"],
         }])
     );
-    // Step 8 unchanged: a tenant the directory does not hold.
+    // Admission unchanged: a tenant the directory does not hold, which no identity admits, is
+    // `invalid_client`, telling nothing of the tenant.
     let (stranger, key) = federated(
         &provider,
         "idp:corporate/0198f2aa-0000-7000-8000-0000000000aa/stranger",
@@ -2676,7 +2810,7 @@ fn arch_012_a_kind_of_source_composes_beside_community_s() {
     );
     assert!(matches!(
         bench.issue(&revocations::Prover::of(&key).proving(&bench, &stranger)),
-        Err(TokenRefusal::TenantUnknown(_))
+        Err(TokenRefusal::InvalidClient)
     ));
     // Its own refusal, and a credential no kind reads, are `invalid_client`.
     let (forged, key) = federated(&bench.ca, "idp:corporate/application/lucia", CP);
@@ -2892,22 +3026,34 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
     assert_eq!(
         claims.identity_sources.len(),
         1,
-        "no built-in source: no peer's"
+        "only the source an identity of a Host or a Plane admits"
     );
     let acme = &claims.identity_sources[0];
     assert_eq!(
         (
             acme.tenant.as_str(),
             acme.name.as_str(),
-            acme.kind.as_str(),
-            acme.state.as_str()
+            acme.kind,
+            acme.state
         ),
-        ("administration", "acme-ca", "x509", "active")
+        (
+            "administration",
+            "acme-ca",
+            permguard_authority_contract::published::SourceKind::X509,
+            permguard_authority_contract::published::SourceState::Active
+        )
     );
-    assert_eq!(acme.anchors, [bench.ca.pem()]);
+    assert_eq!(
+        acme.anchors,
+        [crate::identity_sources::settings::pem_of(&bench.ca.der())]
+    );
     assert_eq!(
         acme.identities,
-        ["permguard://acme.com/global/eu-west-1/host/"]
+        [permguard_authority_contract::published::PublishedIdentity {
+            identifier: "permguard://acme.com/global/eu-west-1/host/".to_owned(),
+            subject: None,
+            state: permguard_authority_contract::published::IdentityState::Active,
+        }]
     );
     assert_eq!(
         claims.digest,
@@ -2938,7 +3084,8 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
         "the same revision and digest, issued later"
     );
 
-    // A change of the sources: a later revision, published at once.
+    // A change of the sources: a later revision, published at once; a source no identity of a
+    // Host or a Plane admits is not published.
     bench.trust(&x509_source(
         Tenant::Administration,
         "spare-ca",
@@ -2950,7 +3097,7 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
         .expect("published");
     let changed = published::verify_document(&changed, &sets.trust.keys, later).expect("signed");
     assert!(changed.claims.revision > claims.revision);
-    assert_eq!(changed.claims.identity_sources.len(), 2);
+    assert_eq!(changed.claims.identity_sources.len(), 1);
     assert_eq!(
         published::order(Some(&refreshed.claims), &changed.claims),
         Ok(Order::Newer)
@@ -2992,12 +3139,20 @@ fn an_identity_that_admits_a_published_source_is_named_in_the_next_document_at_o
             .identity_sources
             .iter()
             .find(|source| source.name == "acme-ca")
-            .expect("acme-ca is published")
-            .identities
-            .clone()
+            .map(|source| {
+                source
+                    .identities
+                    .iter()
+                    .map(|identity| identity.identifier.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
     };
     let before = read();
-    assert!(admitting(&before).is_empty(), "no identity admits it yet");
+    assert!(
+        admitting(&before).is_empty(),
+        "no identity of a Host or a Plane admits it yet: it is not published"
+    );
 
     // Created: named at once, under a later revision.
     let control_planes = "permguard://acme.com/global/eu-west-1/control-plane/";

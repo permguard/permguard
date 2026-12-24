@@ -278,6 +278,7 @@ pub fn seed(
         crl: vec![Crl {
             url: None,
             pem: Some(crl.to_owned()),
+            issuer: None,
         }],
         map: Vec::new(),
     })

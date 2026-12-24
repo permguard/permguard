@@ -83,14 +83,13 @@ CREATE TABLE permguard_authority_token_details (
 );
 CREATE TABLE permguard_authority_assertions (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
-    tenant text NOT NULL,
-    identity_source text NOT NULL,
+    issuer text NOT NULL,
     jti text NOT NULL CHECK (char_length(jti) BETWEEN 1 AND 256),
     until bigint NOT NULL,
-    PRIMARY KEY (plane_id, tenant, identity_source, jti)
+    PRIMARY KEY (plane_id, issuer, jti)
 );
 CREATE INDEX permguard_authority_assertions_until
-    ON permguard_authority_assertions (plane_id, tenant, identity_source, until);
+    ON permguard_authority_assertions (plane_id, issuer, until);
 CREATE TABLE permguard_authority_token_operations (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
     operation_id bytea NOT NULL CHECK (octet_length(operation_id) = 16),

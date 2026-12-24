@@ -381,6 +381,7 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
 /// the fetcher read is stored only when it is not issued before the one held from the same `url`,
 /// nor another at the same time; with a CRL to read, a chain through a CA whose CRL the source does
 /// not hold proves nothing; a CRL that revokes a certificate revokes its tokens and denies its key.
+/// WP-16 security, finding 1: a CRL nothing the source holds signed, another CA's, is never kept.
 #[test]
 fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
     let bench = bench("sec-013-crl");
@@ -404,9 +405,10 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
     };
     let key = "administration/acme-ca";
     let keep = |read: Read| bench.authority.keep_fetched(&held(&bench, key), url, read);
-    assert_eq!(
-        keep(crl(&Ca::new("another CA", None), &[], 2020)).expect("another CA's CRL"),
-        Kept::Stored { revoked: 0 }
+    assert!(
+        keep(crl(&Ca::new("another CA", None), &[], 2020))
+            .expect_err("another CA's CRL")
+            .contains("signed by no anchor of its source")
     );
     assert!(
         matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
@@ -787,6 +789,120 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
             ))
             .expect("which serves until its max_age");
     });
+}
+
+/// The platform record of a partition whose infrastructure is `sources`, as the Authority
+/// Plane's Host holds it.
+fn record_naming(
+    sources: &[(&str, permguard_core::platform::SourceKind)],
+) -> Arc<permguard_host::platform::HeldPlatform> {
+    use permguard_core::platform::{AuthorityPlane, InfrastructureSource, SharedPlane};
+    let planes = "permguard://acme.com/global/eu-west-1";
+    let shared = |path: &str| SharedPlane {
+        identifier: identifier(&format!("{planes}/{path}")),
+        peer: "https://peer.acme.internal:5445".to_owned(),
+        url: "https://shared.acme.com".to_owned(),
+        history: Vec::new(),
+    };
+    let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+        identifier(&format!("{planes}/platform-plane")),
+    ));
+    platform.offer(
+        permguard_host::platform::document::sealed(
+            identifier(&format!("{planes}/platform-plane")),
+            sources
+                .iter()
+                .map(|(name, kind)| InfrastructureSource {
+                    name: (*name).to_owned(),
+                    kind: *kind,
+                })
+                .collect(),
+            AuthorityPlane {
+                identifier: identifier(AP),
+                url: "https://authority.example:8443".to_owned(),
+                issuer: "https://authority.example:8443".to_owned(),
+            },
+            shared("audit-plane"),
+            shared("inventory-plane"),
+        )
+        .expect("a record"),
+    );
+    platform
+}
+
+/// WP-16 security, finding 9; SEC-054 at `/token`: a Host or a Plane is proved only by a source
+/// the platform record in force names, whenever its identity was written, so a source the
+/// platform's configuration drops proves none of the infrastructure from the next token on.
+#[test]
+fn a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names() {
+    use permguard_core::platform::SourceKind::{Spiffe, X509};
+    let mut bench = bench("sec-054-at-token");
+    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    let asked = Bench::attested(&bench.ca, DP, Some(CP));
+    bench
+        .issue(&asked)
+        .expect("no record held: no source of the record is judged");
+    bench
+        .authority
+        .read_platform(record_naming(&[("acme-ca", X509), ("acme-spire", Spiffe)]));
+    bench
+        .issue(&asked)
+        .expect("acme-ca is among the infrastructure's sources");
+    bench
+        .authority
+        .read_platform(record_naming(&[("acme-spire", Spiffe)]));
+    assert!(
+        matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
+        "acme-ca dropped from infrastructure.sources"
+    );
+}
+
+/// WP-16 security, finding 8; SEC-050 at `/token`: an SVID never proves the trust root, the
+/// Platform Plane or the Authority Plane, whatever identity admits its trust domain and however it
+/// was written; the same trust domain proves a Control Plane.
+#[test]
+fn an_svid_never_proves_the_trust_root_at_token() {
+    let bench = bench("sec-050-at-token");
+    let roots = Ca::new("acme SPIRE", None);
+    let mut source = spire(&[&roots], 42, 0);
+    source.settings.insert(
+        "map".to_owned(),
+        serde_json::json!([
+            {
+                "spiffe": "spiffe://acme.com/{region}/authority-plane",
+                "permguard": "permguard://acme.com/global/{region}/authority-plane",
+            },
+            {
+                "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
+                "permguard": "permguard://acme.com/global/{region}/{kind}/{name}",
+            },
+        ]),
+    );
+    bench.trust(&source);
+    let svid_of = "spiffe://acme.com/eu-west-1/authority-plane";
+    bench.seed(Identity {
+        subject: Some(svid_of.to_owned()),
+        ..entry_admitting(
+            AP,
+            "acme-spire",
+            &[(CP, &["membership.read@plane/control/*"])],
+        )
+    });
+    assert!(
+        matches!(
+            bench.issue(&svid(&roots, svid_of, CP)),
+            Err(TokenRefusal::InvalidClient)
+        ),
+        "an SVID never proves the Authority Plane"
+    );
+    let control = "spiffe://acme.com/eu-west-1/control-plane/billing";
+    bench.seed(Identity {
+        subject: Some(control.to_owned()),
+        ..entry_admitting(CP, "acme-spire", &[(DP, &["membership.read@plane/data/*"])])
+    });
+    bench
+        .issue(&svid(&roots, control, DP))
+        .expect("the same trust domain proves a Control Plane");
 }
 
 /// SEC-042 (`req1-iam-community.md` One semantics on both backends): these security tests again,

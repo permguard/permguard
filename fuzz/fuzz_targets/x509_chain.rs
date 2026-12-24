@@ -34,4 +34,6 @@ fuzz_target!(|data: &[u8]| {
     let _ = x509::verify_server_named(&chain, &[data.to_vec()], None, now);
     let _ = x509::verify_server_named(&chain, &[data.to_vec()], Some(&crls[..]), now);
     let _ = x509::check_full_crl(data);
+    // A CRL's issuer an operator gives: the intermediate and the CAs up to an anchor.
+    let _ = x509::check_issuer_chain(&chain, &[data.to_vec()]);
 });

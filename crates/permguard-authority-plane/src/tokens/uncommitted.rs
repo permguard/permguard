@@ -13,7 +13,6 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
 use super::{IssuedToken, ListView, Spending, TokenDraft, TokenError, TokenStore};
-use crate::identity_sources::SourceRef;
 
 /// `store`, its issues and status changes refused before anything is written while
 /// [`Uncommitted::fail`] holds: the transaction that would make them true does not commit.
@@ -56,8 +55,8 @@ impl TokenStore for Uncommitted {
         self.store.issue(draft, now)
     }
 
-    fn spending(&self, source: &SourceRef, jti: &str, now: u64) -> Result<Spending, TokenError> {
-        self.store.spending(source, jti, now)
+    fn spending(&self, issuer: &str, jti: &str, now: u64) -> Result<Spending, TokenError> {
+        self.store.spending(issuer, jti, now)
     }
 
     fn set_status(

@@ -4992,16 +4992,22 @@ impl MappedIdentifiers<'_> {
                     space.what
                 )
             })?;
-        permguard_host::authz::server::mapped_identifier(document, &chain, space.kind, self.now)
-            .map_err(|why| anyhow::anyhow!("{why}"))
-            .with_context(|| {
-                format!(
-                    "`{}` is an SVID, {id}, which maps to no identifier of {}: the \
+        permguard_host::authz::server::mapped_space(
+            document,
+            &chain,
+            space.kind,
+            permguard_core::platform::SourceKind::Spiffe,
+            self.now,
+        )
+        .map_err(|why| anyhow::anyhow!("{why}"))
+        .with_context(|| {
+            format!(
+                "`{}` is an SVID, {id}, which maps to no identifier of {}: the \
                      infrastructure's identities admit only the sources the platform's \
                      `infrastructure.sources` names",
-                    space.section, space.what
-                )
-            })
+                space.section, space.what
+            )
+        })
     }
 
     /// The identifier of `space`, proved by `chain`, its certificate and intermediates, DER, a
@@ -5035,16 +5041,22 @@ impl MappedIdentifiers<'_> {
                     space.what
                 )
             })?;
-        permguard_host::authz::server::mapped_certificate(document, chain, space.kind, self.now)
-            .map_err(|why| anyhow::anyhow!("{why}"))
-            .with_context(|| {
-                format!(
-                    "`{}` is a certificate that names no Permguard ID, whose names map to no \
+        permguard_host::authz::server::mapped_space(
+            document,
+            chain,
+            space.kind,
+            permguard_core::platform::SourceKind::X509,
+            self.now,
+        )
+        .map_err(|why| anyhow::anyhow!("{why}"))
+        .with_context(|| {
+            format!(
+                "`{}` is a certificate that names no Permguard ID, whose names map to no \
                      identifier of {}: the infrastructure's identities admit only the sources the \
                      platform's `infrastructure.sources` names",
-                    space.section, space.what
-                )
-            })
+                space.section, space.what
+            )
+        })
     }
 
     /// The platform record the Host holds, none before its first start read one.
@@ -6165,7 +6177,9 @@ mod tests {
     /// it admits that source beside a CA; one the identity does not admit maps to nothing.
     #[test]
     fn an_svid_space_takes_its_identifier_from_the_identity_sources_the_host_holds() {
-        use permguard_authority_contract::published::{MapRule, PublishedIdentitySource};
+        use permguard_authority_contract::published::{
+            IdentityState, MapRule, PublishedIdentity, PublishedIdentitySource, SourceKind,
+        };
         use permguard_host::authz::authority::Contact;
         use permguard_host::authz::testing::{ISSUER, TestAuthority, identity_source};
         use permguard_host::x509::testing::Ca;
@@ -6197,7 +6211,7 @@ mod tests {
         let spire = Ca::new("acme SPIRE", None);
         let spiffe = |name: &str, identities: &[&str]| PublishedIdentitySource {
             name: name.to_owned(),
-            kind: "spiffe".to_owned(),
+            kind: SourceKind::Spiffe,
             anchors: vec![spire.pem()],
             trust_domain: Some("acme.com".to_owned()),
             map: vec![MapRule {
@@ -6209,7 +6223,11 @@ mod tests {
             }],
             identities: identities
                 .iter()
-                .map(|identity| (*identity).to_owned())
+                .map(|identity| PublishedIdentity {
+                    identifier: (*identity).to_owned(),
+                    subject: None,
+                    state: IdentityState::Active,
+                })
                 .collect(),
             ..identity_source(name, planes)
         };
@@ -6246,8 +6264,19 @@ mod tests {
         // The identity of `billing` admits the CA alone: the trust domain proves nothing for it.
         let carved = PublishedIdentitySource {
             identities: vec![
-                planes.to_owned(),
-                "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+                PublishedIdentity {
+                    identifier: planes.to_owned(),
+                    subject: None,
+                    state: IdentityState::Active,
+                },
+                PublishedIdentity {
+                    identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
+                        .to_owned(),
+                    subject: Some(
+                        "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+                    ),
+                    state: IdentityState::Active,
+                },
             ],
             ..identity_source("acme-ca", planes)
         };

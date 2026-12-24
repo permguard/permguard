@@ -37,7 +37,7 @@
     "token_transition": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "kind", "type": "text", "occurs": "required", "note": "list.open, list.draw, token.status or list.retire in the lists' journal at the space's root; token.issue in the journal of the tenant its subject names; assertion.spend in the journal of its Identity Source's tenant" },
+        { "label": 1, "name": "kind", "type": "text", "occurs": "required", "note": "list.open, list.draw, token.status, list.retire or assertion.spend in the lists' journal at the space's root; token.issue in the journal of the tenant its subject names" },
         { "label": 2, "name": "revision", "type": "uint", "occurs": "required", "note": "the registry revision the transition is" },
         { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds UTC" },
         { "label": 4, "name": "by", "type": "text", "occurs": "required", "note": "who made it" },
@@ -50,13 +50,14 @@
         { "label": 12, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, assertion.spend: seconds UTC" },
         { "label": 13, "name": "status", "type": "uint", "occurs": "optional", "note": "token.status: 0 valid, 1 invalid, 2 suspended" },
         { "label": 14, "name": "audience", "type": "text", "occurs": "optional", "note": "token.issue: its aud, the one destination it is for" },
-        { "label": 15, "name": "identity_source", "type": "text", "occurs": "optional", "note": "token.issue: the Identity Source that proved its credential, <tenant>/<name>; assertion.spend: the JWT's" },
+        { "label": 15, "name": "identity_source", "type": "text", "occurs": "optional", "note": "token.issue: the Identity Source that proved its credential, <tenant>/<name>" },
         { "label": 16, "name": "anchor", "type": "text", "occurs": "optional", "note": "token.issue: the SHA-256 of the anchor the credential chained to, hex, or the RFC 7638 thumbprint of the JWKS key that signed its JWT" },
         { "label": 17, "name": "certificate", "type": "text", "occurs": "optional", "note": "token.issue: the x5t#S256 of the certificate it was obtained with" },
         { "label": 18, "name": "key", "type": "text", "occurs": "optional", "note": "token.issue: the RFC 7638 thumbprint of the key it is bound to, or of its certificate's key, whichever confirmation it carries" },
         { "label": 19, "name": "serial", "type": "text", "occurs": "optional", "note": "token.issue: the serial number of the certificate it was obtained with, hex: what a CRL of its Identity Source names" },
         { "label": 20, "name": "spiffe_id", "type": "text", "occurs": "optional", "note": "token.issue: the SPIFFE ID of the X.509-SVID it was obtained with, or the subject its Identity Source's rules mapped to its sub" },
-        { "label": 21, "name": "assertion", "type": "text", "occurs": "optional", "note": "assertion.spend: the jti of a JWT of an oidc source, spent with the token it obtained, its source in identity_source, kept until expires_at" }
+        { "label": 21, "name": "assertion", "type": "text", "occurs": "optional", "note": "assertion.spend: the jti of a JWT, spent with the token it obtained, its issuer in issuer, kept until expires_at" },
+        { "label": 22, "name": "issuer", "type": "text", "occurs": "optional", "note": "assertion.spend: the iss of the JWT whose jti it spends: a jti is spent once an issuer, whichever source admits it" }
       ]
     }
   },

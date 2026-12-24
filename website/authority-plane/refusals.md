@@ -44,15 +44,15 @@ A Plane answers a DPoP proof it refuses with `401`, the same codes, and a `WWW-A
 
 A JWT of an `oidc` source refused at one of its steps is answered `invalid_client` too, naming no source, so a caller learns nothing of the sources or their keys; the log and the Authority Plane's trail record the step's reason:
 
-| Reason                | The JWT presented                                                             |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `assertion_malformed` | is no compact JWS, or lacks `iss`, `aud`, `exp`, `jti` or the source's claim  |
-| `issuer_unknown`      | names an `iss` no `active` `oidc` source holds                                |
-| `jwks_stale`          | is of a source whose JWKS is past its `max_age` without a good fetch          |
-| `assertion_signature` | names a key the JWKS in force lacks, or its signature does not verify         |
-| `assertion_audience`  | names another `aud` than the source's `audience`                              |
-| `assertion_expired`   | has expired, or its `exp` lies further ahead than the source's `max_lifetime` |
-| `assertion_replayed`  | carries a `jti` already admitted for that source: a JWT is spent at `/token`  |
+| Reason                | The JWT presented                                                                                         |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `assertion_malformed` | is no compact JWS, or lacks `iss`, `aud`, `exp`, `jti` or the source's claim                              |
+| `issuer_unknown`      | names an `iss` no `active` `oidc` source holds                                                            |
+| `jwks_stale`          | is of a source whose JWKS is past its `max_age` without a good fetch                                      |
+| `assertion_signature` | names a key the JWKS in force lacks, or its signature does not verify                                     |
+| `assertion_audience`  | names another `aud` than the source's `audience`                                                          |
+| `assertion_expired`   | has expired, or its `exp` lies further ahead than the source's `max_lifetime`                             |
+| `assertion_replayed`  | carries a `jti` already admitted for its issuer, whichever source admitted it: a JWT is spent at `/token` |
 
 ## On every Plane
 

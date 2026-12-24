@@ -424,6 +424,7 @@ mod tests {
                 .collect(),
             certificate: None,
             not_after: None,
+            asserted: None,
         };
         let pki = corp_pki(
             Tenant::Administration,

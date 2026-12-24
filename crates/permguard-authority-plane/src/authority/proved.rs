@@ -2,30 +2,49 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `/token`'s first step (`req1-iam-community.md` Exchange a credential for a token, 5. Exchange
-//! it for a token, steps 1 to 4): who the caller is, proved by the Identity Source that vouches
-//! for its credential.
+//! it for a token, steps 1 to 4; Present the JWT at `/token`, steps 2 to 9): who the caller is,
+//! proved by the Identity Source that vouches for its credential, one path for every kind.
 //!
 //! | Step | Here                                                                                                  |
 //! | ---: | ----------------------------------------------------------------------------------------------------- |
-//! | 1    | the handshake proved the key of the chain presented: the transport's, before this step                |
-//! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind, its anchors, CRLs or bundle in force |
-//! | 3    | the source's rules map exactly one subject to a Permguard ID, in the Authority Plane's namespace and, for a tenant's source, inside its tenant |
-//! | 4    | a certificate's Permguard ID is `client_id` when one is sent, else its sources map it to one alone; an SVID's SPIFFE ID is `client_id` |
+//! | 1    | the handshake proved the key of the chain presented, or the DPoP proof the caller's key: the transport's and the token endpoint's, before this step |
+//! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind it names, its anchors, CRLs, bundle or JWKS in force; a JWT that names none, `issuer_unknown` |
+//! | 3    | a JWT's `jti` unspent for its issuer, whichever source admits it, its issuer not full ([`crate::tokens::TokenStore::spending`]) |
+//! | 4    | the source's rules map exactly one subject to a Permguard ID, in the Authority Plane's namespace and, for a tenant's source, inside its tenant |
+//! | 5    | `client_id`, when it names a Permguard ID, that ID; in another form, an SVID's SPIFFE ID, its kind's to judge; named by none, the credential's sources map it to one Permguard ID alone |
 //!
 //! It answers every [`Proved`] the credential gives, one a source that verified and mapped it, its
 //! tenant's own first: the identity of the longest match for each Permguard ID decides which
-//! source it admits, and a credential no source proves is `invalid_client`, naming no source.
+//! source it admits, and a credential no source proves is `invalid_client`, naming no source; a
+//! source's refusal is recorded by its reason.
 
+use permguard_core::codes;
 use permguard_core::extension::{Presented, Unproved};
 use permguard_core::identifier::Tenant;
 
-use super::Authority;
-use crate::identity_sources::kinds::refused;
-use crate::identity_sources::{IdentitySource, Proved, SourceState, X509, check};
+use super::{Authority, TokenRefusal};
+use crate::identity_sources::{IdentitySource, Proved, SourceState, check};
 use crate::key::Key;
+use crate::tokens::Spending;
 
-fn unavailable(error: impl std::fmt::Display) -> Unproved {
-    Unproved::Unavailable(error.to_string())
+/// Says in the log why a credential was refused: `invalid_client`, which names no source.
+fn refused(why: &str) -> TokenRefusal {
+    crate::identity_sources::kinds::refused(why);
+    TokenRefusal::InvalidClient
+}
+
+fn unavailable(error: impl std::fmt::Display) -> TokenRefusal {
+    TokenRefusal::Unavailable(error.to_string())
+}
+
+/// The refusal the first step's answer is.
+pub(super) fn refusal(unproved: Unproved) -> TokenRefusal {
+    match unproved {
+        Unproved::InvalidClient => TokenRefusal::InvalidClient,
+        Unproved::Refused { reason, .. } => TokenRefusal::Assertion(reason),
+        Unproved::InvalidRequest(detail) => TokenRefusal::InvalidRequest(detail),
+        Unproved::Unavailable(detail) => TokenRefusal::Unavailable(detail),
+    }
 }
 
 impl Authority {
@@ -33,22 +52,28 @@ impl Authority {
     pub(super) fn kind_reading(
         &self,
         credential: &Presented<'_>,
-    ) -> Result<&dyn crate::identity_sources::IdentitySourceKind, Unproved> {
+    ) -> Result<&dyn crate::identity_sources::IdentitySourceKind, TokenRefusal> {
         self.kinds
             .iter()
             .find(|kind| kind.reads(credential))
             .map(|kind| &**kind)
-            .ok_or(Unproved::InvalidClient)
+            .ok_or(TokenRefusal::InvalidClient)
     }
 
     /// What can be checked of `credential` before the token's transaction, once a request: the
     /// slow part.
-    pub(super) fn precheck(&self, credential: &Presented<'_>, now: u64) -> Result<(), Unproved> {
-        self.kind_reading(credential)?.precheck(credential, now)
+    pub(super) fn precheck(
+        &self,
+        credential: &Presented<'_>,
+        now: u64,
+    ) -> Result<(), TokenRefusal> {
+        self.kind_reading(credential)?
+            .precheck(credential, now)
+            .map_err(refusal)
     }
 
     /// The sources a credential of `kind` may be proved by: each `active` one of that kind held.
-    fn sources_for(&self, kind: &str) -> Result<Vec<IdentitySource>, Unproved> {
+    fn sources_for(&self, kind: &str) -> Result<Vec<IdentitySource>, TokenRefusal> {
         Ok(self
             .identity_sources
             .all()
@@ -58,63 +83,116 @@ impl Authority {
             .collect())
     }
 
-    /// `/token`'s first step, in the token's transaction, under the sources read there: every
-    /// source that verifies `credential` and maps its subject, as a [`Proved`] each, the sources of
-    /// the tenant whose identifier it proves first. None, and it is `invalid_client`.
+    /// `/token`'s first step, in the token's transaction, under the sources and the tokens read
+    /// there: every source the credential names that verifies it and maps its subject, as a
+    /// [`Proved`] each, the sources of the tenant whose identifier it proves first. None, and the
+    /// first reason a source gave refuses it, else `invalid_client`.
     pub(super) fn prove(
         &self,
         credential: &Presented<'_>,
         now: u64,
-    ) -> Result<Vec<Proved>, Unproved> {
+    ) -> Result<Vec<Proved>, TokenRefusal> {
         let kind = self.kind_reading(credential)?;
+        let named: Vec<IdentitySource> = self
+            .sources_for(kind.kind())?
+            .into_iter()
+            .filter(|source| kind.names(source, credential))
+            .collect();
+        // A JWT names its issuer: one no `active` source holds is `issuer_unknown`.
+        if named.is_empty() && !credential.assertion.is_empty() {
+            tracing::info!(
+                event.name = "authority.credential_refused",
+                component = crate::COMPONENT,
+                reason = codes::iam::ISSUER_UNKNOWN,
+                "no active source of its kind is named by the credential"
+            );
+            return Err(TokenRefusal::Assertion(codes::iam::ISSUER_UNKNOWN));
+        }
         let mut proved = Vec::new();
-        let mut last = "no source of its kind proves it";
-        for source in self.sources_for(kind.kind())? {
+        // The first reason a source gave: what refuses the credential when none proves it.
+        let mut first: Option<TokenRefusal> = None;
+        for source in named {
+            let reference = source.reference();
             let verified = match kind.verify(&source, credential, now) {
                 Ok(verified) => verified,
                 Err(Unproved::InvalidClient) => continue,
-                Err(other) => return Err(other),
-            };
-            let (subject, identifier) = match check::mapped(&source, &verified) {
-                Ok(mapped) => mapped,
-                Err(_) => {
-                    last = "no rule, or two, map its subject";
+                Err(Unproved::Refused { reason, read_again }) => {
+                    if read_again {
+                        self.want_jwks(&reference, now);
+                    }
+                    first.get_or_insert(TokenRefusal::Assertion(reason));
                     continue;
                 }
+                Err(other) => return Err(refusal(other)),
             };
-            if identifier.org() != self.own.org() || identifier.partition() != self.own.partition()
-            {
-                last = "it maps to an identifier of another trust domain or partition";
+            // A JWT's `jti` is spent once its issuer's, whichever source admits it (step 8).
+            if let Some(asserted) = &verified.asserted {
+                match self
+                    .registry
+                    .spending(&asserted.issuer, &asserted.jti, now)
+                    .map_err(unavailable)?
+                {
+                    Spending::Unspent => {}
+                    Spending::Spent => {
+                        refused("the JWT's jti was admitted before for its issuer");
+                        first
+                            .get_or_insert(TokenRefusal::Assertion(codes::iam::ASSERTION_REPLAYED));
+                        continue;
+                    }
+                    Spending::Full => {
+                        tracing::warn!(
+                            event.name = "authority.assertions_saturated",
+                            component = crate::COMPONENT,
+                            identity_source = %reference,
+                            "an issuer holds as many unexpired jtis as it may: its JWTs are \
+                             refused until entries expire"
+                        );
+                        first.get_or_insert(TokenRefusal::RateLimited);
+                        continue;
+                    }
+                }
+            }
+            let Ok((subject, identifier)) = check::mapped(&source, &verified) else {
+                first.get_or_insert(refused("no rule, or two, map its subject"));
+                continue;
+            };
+            let outside = identifier.org() != self.own.org()
+                || identifier.partition() != self.own.partition()
+                || (source.tenant != Tenant::Administration
+                    && !Key::Identifier(identifier.clone())
+                        .within_tenant(&self.own, source.tenant));
+            if outside {
+                first.get_or_insert(refused("it maps outside its source's namespace or tenant"));
                 continue;
             }
-            if source.tenant != Tenant::Administration
-                && !Key::Identifier(identifier.clone()).within_tenant(&self.own, source.tenant)
-            {
-                last = "a tenant's source outside its tenant";
-                continue;
-            }
-            if kind.kind() == X509
-                && !credential.client_id.is_empty()
+            // `client_id`, when it names a Permguard ID, names the one the credential maps to; in
+            // any other form, an SVID's SPIFFE ID, its kind judged it (SEC-053).
+            if credential
+                .client_id
+                .starts_with(permguard_core::identifier::SCHEME)
                 && identifier.to_string() != credential.client_id
             {
-                last = "the Permguard ID its certificate maps to is not client_id";
+                first.get_or_insert(refused(
+                    "client_id is not the Permguard ID its credential maps to",
+                ));
                 continue;
             }
             proved.push(Proved {
-                source: source.reference(),
+                source: reference,
                 method: verified.method,
                 subject: Some(subject),
                 identifier,
                 certificate: verified.certificate,
                 not_after: verified.not_after,
-                asserted: None,
+                asserted: verified.asserted,
             });
         }
         if proved.is_empty() {
-            return Err(refused(last));
+            return Err(first.unwrap_or_else(|| refused("no source of its kind proves it")));
         }
-        // Named by no `client_id`, a certificate is the one Permguard ID its sources map it to:
-        // two sources that map it to two are refused, never one chosen for it.
+        // Named by no `client_id`, a credential is the one Permguard ID its sources map it to: two
+        // sources that map it to two are refused, never one chosen for it, a certificate's and a
+        // JWT's alike (One CA, one source).
         if credential.client_id.is_empty()
             && proved
                 .iter()

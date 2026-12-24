@@ -34,7 +34,6 @@ use permguard_host::operations::mutation::Applying;
 use permguard_objects::status_list::ENTRIES;
 
 use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status};
-use crate::identity_sources::SourceRef;
 
 const NOW: u64 = 1_800_000_000;
 
@@ -103,38 +102,34 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     a_jti_is_spent_once(&*make());
 }
 
-/// The `jti` replay cache (SEC-064): a JWT's `jti` is spent with the token it obtains, refused
-/// `Replayed` while unexpired with nothing written, read as spent by [`TokenStore::spending`],
-/// spent again once its end has passed; another source's `jti` of the same text is its own; a
-/// tenant's deletion forgets its sources' `jti`s.
+/// The `jti` replay cache (SEC-064): a JWT's `jti` is spent with the token it obtains, by its
+/// issuer, refused `Replayed` while unexpired with nothing written, whichever source admitted it,
+/// read as spent by [`TokenStore::spending`], spent again once its end has passed; another
+/// issuer's `jti` of the same text is its own.
 fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
-    let source = |name: &str| SourceRef {
-        tenant: permguard_core::identifier::Tenant::Administration,
-        name: name.to_owned(),
-    };
-    let asserted = |name: &str, jti: &str, until: u64| TokenDraft {
+    let corp = "https://idp.acme.com";
+    let asserted = |issuer: &str, jti: &str, until: u64| TokenDraft {
         spent: Some(Spent {
-            source: source(name),
+            issuer: issuer.to_owned(),
             jti: jti.to_owned(),
             until,
         }),
         ..draft("lucia")
     };
-    let corp = source("corp-idp");
     assert_eq!(
-        store.spending(&corp, "j-1", NOW).expect("read"),
+        store.spending(corp, "j-1", NOW).expect("read"),
         Spending::Unspent
     );
     store
-        .issue(asserted("corp-idp", "j-1", NOW + 360), NOW)
+        .issue(asserted(corp, "j-1", NOW + 360), NOW)
         .expect("spent with its token");
     assert_eq!(
-        store.spending(&corp, "j-1", NOW).expect("read"),
+        store.spending(corp, "j-1", NOW).expect("read"),
         Spending::Spent
     );
     let before = store.live_tokens(NOW).expect("read").len();
     assert!(matches!(
-        store.issue(asserted("corp-idp", "j-1", NOW + 360), NOW + 10),
+        store.issue(asserted(corp, "j-1", NOW + 360), NOW + 10),
         Err(TokenError::Replayed)
     ));
     assert_eq!(
@@ -143,18 +138,21 @@ fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
         "nothing written"
     );
     store
-        .issue(asserted("partner-idp", "j-1", NOW + 360), NOW)
-        .expect("another source's jti is its own");
+        .issue(
+            asserted("https://idp.partner.example", "j-1", NOW + 360),
+            NOW,
+        )
+        .expect("another issuer's jti is its own");
     assert_eq!(
-        store.spending(&corp, "j-1", NOW + 360).expect("read"),
+        store.spending(corp, "j-1", NOW + 360).expect("read"),
         Spending::Unspent,
         "past its end"
     );
     store
-        .issue(asserted("corp-idp", "j-1", NOW + 720), NOW + 360)
+        .issue(asserted(corp, "j-1", NOW + 720), NOW + 360)
         .expect("spent again past its end");
     assert!(matches!(
-        store.issue(asserted("corp-idp", "j-1", NOW + 720), NOW + 361),
+        store.issue(asserted(corp, "j-1", NOW + 720), NOW + 361),
         Err(TokenError::Replayed)
     ));
 }

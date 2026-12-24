@@ -100,6 +100,26 @@ pub struct Checked {
     pub changes: Vec<Change>,
 }
 
+/// Whether `identity` is the trust root's (`req1-iam-community.md` The infrastructure's sources,
+/// The trust root): the exact identity of the Platform Plane or of the Authority Plane, or an exact
+/// one that admits `anchor`, the Host that runs either; each proves itself by a certificate under
+/// `platform.anchor`, never by an SVID (SEC-050).
+pub fn trust_root(identity: &Identity) -> bool {
+    match &identity.identifier {
+        Key::Identifier(identifier) => {
+            identifier.principal().is_none()
+                && (matches!(
+                    identifier.kind(),
+                    Kind::PlatformPlane | Kind::AuthorityPlane
+                ) || identity.sources.iter().any(|source| {
+                    source.tenant == Tenant::Administration
+                        && source.name == identity_sources::ANCHOR
+                }))
+        }
+        Key::Prefix(_) => false,
+    }
+}
+
 /// Whether `operation` is one held in `production` through a certificate or an SVID only
 /// (Configure): of the `Administrative` class, `members.grant`, `members.approve`,
 /// `members.revoke` or `policy.push`.
@@ -312,13 +332,26 @@ impl Rules<'_> {
                 "the exact identity `{}` names the subject its source vouches for",
                 identity.name
             ))),
-            Key::Identifier(identifier)
-                if is_person(identifier) && kinds.contains(&identity_sources::SPIFFE) =>
-            {
+            // An SVID never proves a person: an identity that names or covers people admits no
+            // `spiffe` source, exact or prefix.
+            _ if named.reaches_people() && kinds.contains(&identity_sources::SPIFFE) => {
                 Err(invalid(format!(
-                    "`{}` is a person, proved by a certificate: an SVID never proves a person",
+                    "`{}` names or covers people, proved by a certificate or a JWT: an SVID never \
+                     proves a person, so it admits no `spiffe` source",
                     identity.name
                 )))
+            }
+            // The trust root proves itself by a certificate under `platform.anchor`, never by an
+            // SVID (SEC-050).
+            _ if trust_root(identity) && kinds.contains(&identity_sources::SPIFFE) => {
+                Err(Refused::Invalid(
+                    codes::iam::INFRASTRUCTURE_MISMATCH,
+                    format!(
+                        "the identity `{}` is the trust root's, proved by a certificate under \
+                         `platform.anchor`, never by an SVID: it admits no `spiffe` source",
+                        identity.name
+                    ),
+                ))
             }
             _ => Ok(()),
         }
@@ -1400,5 +1433,56 @@ mod tests {
             )],
         )
         .expect("a person of a source outside the infrastructure's");
+    }
+
+    /// WP-16 security, findings 8 and 10: an SVID never proves a person nor the trust root, so an
+    /// identity that names or covers people admits no `spiffe` source, a prefix as an exact one,
+    /// and the trust root's exact identities, `…/platform-plane`, `…/authority-plane`, admit none
+    /// either (SEC-050); a prefix of a tenant's workloads may.
+    #[test]
+    fn an_identity_of_people_or_of_the_trust_root_admits_no_spiffe_source() {
+        let spire = || vec![reference(Tenant::Administration, "acme-spire")];
+        for (tenant, prefix) in [
+            (
+                Tenant::Application,
+                format!("{AP}/tenants/application/identity/"),
+            ),
+            (Tenant::Application, format!("{AP}/tenants/application/")),
+            (
+                Tenant::Administration,
+                format!("{AP}/tenants/administration/identity/"),
+            ),
+        ] {
+            let refused = judge(&[identity(tenant, "people", &prefix, spire())])
+                .expect_err("a prefix that covers people");
+            assert!(
+                matches!(&refused, Refused::Invalid(code, message)
+                    if *code == codes::common::INVALID_ARGUMENT
+                        && message.contains("an SVID never proves a person")),
+                "{prefix}: {refused:?}"
+            );
+        }
+        judge(&[identity(
+            Tenant::Application,
+            "pipelines",
+            &format!("{AP}/tenants/application/workload/"),
+            spire(),
+        )])
+        .expect("a tenant's workloads may be proved by an SVID");
+        for path in ["platform-plane", "authority-plane"] {
+            let refused = judge(&[identity(
+                Tenant::Administration,
+                path,
+                &format!("permguard://acme.com/global/eu-west-1/{path}"),
+                spire(),
+            )])
+            .expect_err("the trust root");
+            assert!(
+                matches!(&refused, Refused::Invalid(code, message)
+                    if *code == codes::iam::INFRASTRUCTURE_MISMATCH
+                        && message.contains("never by an SVID")),
+                "{path}: {refused:?}"
+            );
+        }
     }
 }

@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::routing::get;
-use permguard_authority_contract::published::PublishedIdentitySource;
+use permguard_authority_contract::published::{
+    IdentityState, PublishedIdentity, PublishedIdentitySource, SourceKind, SourceState,
+};
 use permguard_client::v1 as proto;
 use permguard_client::v1::git_like_store_server::{GitLikeStore, GitLikeStoreServer};
 use permguard_core::TlsSettings;
@@ -141,14 +143,18 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
         vec![PublishedIdentitySource {
             tenant: "administration".to_owned(),
             name: "local".to_owned(),
-            kind: "x509".to_owned(),
-            state: "active".to_owned(),
+            kind: SourceKind::X509,
+            state: SourceState::Active,
             anchors: vec![ca.pem()],
             crls: Vec::new(),
             trust_domain: None,
             bundle: None,
             map: Vec::new(),
-            identities: vec!["permguard://localhost/global/local/".to_owned()],
+            identities: vec![PublishedIdentity {
+                identifier: "permguard://localhost/global/local/".to_owned(),
+                subject: None,
+                state: IdentityState::Active,
+            }],
         }],
     );
     let keys = authority.key_set().to_string();

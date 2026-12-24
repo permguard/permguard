@@ -22,7 +22,7 @@
 //! | a token is revocable until a clock skew past its expiry | [`TokenStore::set_status`]          |
 //! | a list retires once every entry is drawn and every token it holds has expired, an open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
-//! | a JWT's `jti` is spent once a source, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
+//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_ISSUER`] unexpired an issuer at most | [`TokenStore::issue`], [`TokenStore::spending`] |
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_core::identifier::Tenant;
@@ -30,8 +30,6 @@ use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
 use permguard_objects::status_list::StatusList;
-
-use crate::identity_sources::SourceRef;
 
 pub mod files;
 pub mod postgres;
@@ -45,9 +43,9 @@ pub mod uncommitted;
 pub const OPEN_LISTS: usize = 4;
 /// The domain token revocations run in.
 pub const DOMAIN: &str = "authority.tokens";
-/// The most unexpired `jti`s an `oidc` source holds spent: past it, its JWTs are refused
-/// `rate_limited` until entries expire, and no other source is touched (SEC-064).
-pub const MAX_SPENT_PER_SOURCE: usize = 100_000;
+/// The most unexpired `jti`s of one issuer held spent: past it, its JWTs are refused
+/// `rate_limited` until entries expire, and no other issuer is touched (SEC-064).
+pub const MAX_SPENT_PER_ISSUER: usize = 100_000;
 
 /// The entry values (`2-security/9` The list).
 pub mod status {
@@ -113,9 +111,9 @@ pub enum TokenError {
     Random,
     /// The store did not answer, or what it holds does not read: nothing is known of the change.
     Unavailable(String),
-    /// A JWT's `jti` its source spent before, unexpired: nothing is written.
+    /// A JWT's `jti` its issuer's JWTs spent before, unexpired: nothing is written.
     Replayed,
-    /// A JWT's source holds [`MAX_SPENT_PER_SOURCE`] unexpired `jti`s: nothing is written.
+    /// A JWT's issuer holds [`MAX_SPENT_PER_ISSUER`] unexpired `jti`s: nothing is written.
     Saturated,
 }
 
@@ -128,7 +126,7 @@ impl std::fmt::Display for TokenError {
             Self::Random => f.write_str("the system's random generator failed"),
             Self::Replayed => f.write_str("the JWT's jti was spent before"),
             Self::Saturated => {
-                f.write_str("the JWT's source holds as many unexpired jtis as it may")
+                f.write_str("the JWT's issuer holds as many unexpired jtis as it may")
             }
         }
     }
@@ -167,10 +165,12 @@ pub struct TokenDraft {
 }
 
 /// A JWT's `jti`, spent with the token it obtained (`req1-iam-community.md` The `jti` replay
-/// cache): filed under its Identity Source's tenant, beside that tenant's tokens.
+/// cache): kept by its issuer, the space's own, so a JWT is admitted once whichever source of
+/// whichever tenant admits it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spent {
-    pub source: SourceRef,
+    /// The JWT's `iss`.
+    pub issuer: String,
     pub jti: String,
     /// When it is forgotten: its JWT's `exp` and the leeway, past which the JWT is refused anyway.
     pub until: u64,
@@ -183,7 +183,7 @@ pub enum Spending {
     Unspent,
     /// Spent, and not expired: the JWT is a replay.
     Spent,
-    /// Its source holds [`MAX_SPENT_PER_SOURCE`] unexpired.
+    /// Its issuer holds [`MAX_SPENT_PER_ISSUER`] unexpired.
     Full,
 }
 
@@ -289,12 +289,12 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// than [`OPEN_LISTS`] are, in the same change. Never raises the tokens' revision: issues run
     /// side by side. A draft obtained with a JWT spends its `jti` in the same change, once
     /// across every replica: [`TokenError::Replayed`] when it is spent and unexpired,
-    /// [`TokenError::Saturated`] when its source holds [`MAX_SPENT_PER_SOURCE`], and nothing is
+    /// [`TokenError::Saturated`] when its issuer holds [`MAX_SPENT_PER_ISSUER`], and nothing is
     /// written.
     fn issue(&self, draft: TokenDraft, now: u64) -> Result<IssuedToken, TokenError>;
 
-    /// Whether the `jti` of a JWT of `source` may be spent at `now`, as [`Self::issue`] judges it.
-    fn spending(&self, source: &SourceRef, jti: &str, now: u64) -> Result<Spending, TokenError>;
+    /// Whether the `jti` of a JWT of `issuer` may be spent at `now`, as [`Self::issue`] judges it.
+    fn spending(&self, issuer: &str, jti: &str, now: u64) -> Result<Spending, TokenError>;
 
     /// Sets the status of every live token `matches` selects, at `now`, inside the operation
     /// `applying` names when one does: an `INVALID` token stays so. Answers how many changed.

@@ -7,7 +7,7 @@
 //!
 //! | Kind     | Settings                                                                                       |
 //! | -------- | ---------------------------------------------------------------------------------------------- |
-//! | `x509`   | `anchor`, 1 to 16 CA certificates; `crl`, a list, one CRL a CA, each a `url` or a `pem`; `map` |
+//! | `x509`   | `anchor`, 1 to 16 CA certificates; `crl`, at most 16, one CRL a CA, each a `url` or a `pem`, with the `issuer` that signs it when it is not an anchor; `map` |
 //! | `spiffe` | `trust_domain`; `bundle`, its endpoint, or `anchor`, a fixed root, one of the two; `map`       |
 //! | `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `algorithms`; `claim`; `max_lifetime`; `map` |
 //!
@@ -25,6 +25,12 @@ use super::Settings;
 
 /// The most CA certificates one anchor holds.
 pub const MAX_ANCHORS: usize = 16;
+/// The most CRLs an `x509` source holds: one a CA of its chains.
+pub const MAX_CRLS: usize = 16;
+/// The most bytes one CRL takes, DER, given or read.
+pub const MAX_CRL_BYTES: usize = 256 * 1024;
+/// The most Identity Sources one tenant holds, whatever their state.
+pub const MAX_SOURCES_PER_TENANT: usize = 64;
 /// How long a bundle serves without a fresh one when `bundle.max_age` is left out: 24 hours.
 pub const BUNDLE_MAX_AGE: u64 = 24 * 3_600;
 
@@ -42,7 +48,8 @@ impl Anchor {
     }
 }
 
-/// One CRL of a source: read from `url` through the fetcher, or given as `pem`.
+/// One CRL of a source: read from `url` through the fetcher, or given as `pem`; signed by an
+/// anchor of the source, or by the intermediate `issuer` holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crl {
@@ -50,6 +57,55 @@ pub struct Crl {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pem: Option<String>,
+    /// The intermediate CA that signs the CRL, when it is not an anchor: its certificate first,
+    /// then each CA between it and an anchor, PEM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<Issuer>,
+}
+
+/// The intermediate CA that signs a CRL, and the CAs between it and an anchor of the source, PEM,
+/// one text: the source verifies the CRL by it when it is read, never holds it as an anchor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Issuer {
+    pub pem: String,
+}
+
+impl Crl {
+    /// Checks `der`, this CRL as it is given or read, against `anchors`, the source's: a full
+    /// CRL, neither a delta nor an indirect one, of at most [`MAX_CRL_BYTES`], signed by one of
+    /// the anchors or by the intermediate its `issuer` names, which chains to one of them; never
+    /// a CRL nothing the source holds signed.
+    pub fn check(&self, der: &[u8], anchors: &[Vec<u8>]) -> Result<(), String> {
+        if der.len() > MAX_CRL_BYTES {
+            return Err(format!(
+                "the CRL takes {} bytes, past {MAX_CRL_BYTES}",
+                der.len()
+            ));
+        }
+        x509::check_full_crl(der)?;
+        let issuer = match &self.issuer {
+            Some(issuer) => {
+                let chain = x509::pem_certificates(&issuer.pem)?;
+                x509::check_issuer_chain(&chain, anchors)?;
+                chain.into_iter().next()
+            }
+            None => None,
+        };
+        let signed = anchors
+            .iter()
+            .chain(issuer.as_ref())
+            .any(|ca| x509::crl_names_issuer(der, ca) && x509::revoked_serials(der, ca).is_some());
+        if !signed {
+            return Err(
+                "the CRL is signed by no anchor of its source, nor by the intermediate its \
+                 `issuer` names: give the issuing CA's certificate, and the CAs up to an anchor, \
+                 as the CRL's `issuer`"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// How a SPIFFE bundle endpoint is trusted (`req1-iam-community.md` Federation).
@@ -306,4 +362,88 @@ pub fn pem_block(label: &str, der: &[u8]) -> String {
     }
     pem.push_str(&format!("-----END {label}-----\n"));
     pem
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::identity_sources::IdentitySourceKind as _;
+    use crate::identity_sources::kinds::X509Kind;
+    use permguard_host::x509::testing::Ca;
+
+    fn given(pem: &str, issuer: Option<String>) -> Crl {
+        Crl {
+            url: None,
+            pem: Some(pem.to_owned()),
+            issuer: issuer.map(|pem| Issuer { pem }),
+        }
+    }
+
+    fn checked(crl: &Crl, anchors: &[Vec<u8>]) -> Result<(), String> {
+        crl.check(
+            &x509::pem_crl(crl.pem.as_deref().expect("given")).expect("a CRL"),
+            anchors,
+        )
+    }
+
+    /// WP-16 security, finding 1; `req1-iam-community.md` An external PKI (The CRLs): a CRL is
+    /// held only signed by a CA of its source, an anchor or the intermediate its `issuer` names,
+    /// which chains to an anchor; another CA's CRL, an intermediate's CRL without its `issuer`,
+    /// and an `issuer` of another PKI are refused.
+    #[test]
+    fn a_crl_is_held_only_signed_by_an_anchor_or_the_intermediate_its_entry_names() {
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing 1");
+        let anchors = [root.der()];
+        checked(&given(&root.crl_pem(&[]), None), &anchors).expect("the anchor's");
+        checked(&given(&issuing.crl_pem(&[]), Some(issuing.pem())), &anchors)
+            .expect("the intermediate's, by its issuer");
+        let refused = checked(&given(&issuing.crl_pem(&[]), None), &anchors)
+            .expect_err("an intermediate's CRL without its issuer");
+        assert!(refused.contains("signed by no anchor"), "{refused}");
+        let refused = checked(
+            &given(&Ca::new("another CA", None).crl_pem(&[]), None),
+            &anchors,
+        )
+        .expect_err("another CA's CRL");
+        assert!(refused.contains("signed by no anchor"), "{refused}");
+        let stranger = Ca::root("another root").intermediate("another issuing");
+        let refused = checked(
+            &given(&stranger.crl_pem(&[]), Some(stranger.pem())),
+            &anchors,
+        )
+        .expect_err("an issuer of another PKI");
+        assert!(refused.contains("chains to no anchor"), "{refused}");
+    }
+
+    /// WP-16 security, finding 1: a CRL is at most [`MAX_CRL_BYTES`], and a source at most
+    /// [`MAX_CRLS`] of them, so one source never fills the document every Host reads.
+    #[test]
+    fn a_crl_and_a_source_s_crls_are_bounded() {
+        let ca = Ca::new("acme CA", None);
+        let anchors = [ca.der()];
+        let large = ca.crl_pem_listing(20_000);
+        assert!(x509::pem_crl(&large).expect("a CRL").len() > MAX_CRL_BYTES);
+        let refused = checked(&given(&large, None), &anchors).expect_err("past the bound");
+        assert!(refused.contains("bytes, past"), "{refused}");
+        let crl = |count: usize| {
+            serde_json::json!({
+                "anchor": { "pem": ca.pem() },
+                "crl": vec![serde_json::json!({ "pem": ca.crl_pem(&[]) }); count],
+            })
+        };
+        let settings = |value: serde_json::Value| match value {
+            serde_json::Value::Object(settings) => settings,
+            _ => unreachable!("an object"),
+        };
+        X509Kind
+            .check(&settings(crl(MAX_CRLS)))
+            .expect("as many CRLs as a source holds");
+        let refused = X509Kind
+            .check(&settings(crl(MAX_CRLS + 1)))
+            .expect_err("one too many");
+        assert!(refused.contains("at most 16 CRLs"), "{refused}");
+    }
 }

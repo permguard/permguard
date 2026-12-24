@@ -30,6 +30,8 @@ use permguard_host::composition::{IdentitySourcesV1, Jws, RingPresentation, Sign
 use serde::{Deserialize, Serialize};
 
 use super::{Authority, Refusal, unavailable};
+use crate::identities::Identity;
+use crate::identity_sources::IdentitySource;
 use crate::state::{Item, Table, Written};
 
 /// The table of the document among the Authority Plane's state.
@@ -42,6 +44,9 @@ const DOCUMENT: &str = "identity-sources";
 /// How often the sources, the identities and their revisions are read again when a change lands
 /// between the two reads.
 const READS: usize = 4;
+/// What a signed document takes beyond its payload, at most: its protected header, the two dots
+/// and its signature, each base64url.
+const SIGNED_OVERHEAD: usize = 4 * 1024;
 
 /// What the Authority Plane publishes with: the `trust` key set that signs the sources, the
 /// Host's presentation of each key set, and the state the signed document is kept in.
@@ -213,6 +218,55 @@ impl Authority {
             "the Identity Sources and the identities kept changing while they were read for their \
              document",
         ))
+    }
+
+    /// Refuses a change that would leave `sources` and `identities` publishing a document past
+    /// what a Host reads, [`published::MAX_DOCUMENT_BYTES`] signed or
+    /// [`published::MAX_IDENTITY_SOURCES`] sources, unless it publishes less than `before` did:
+    /// the change is refused when it is written, never the publication after it commits, so no
+    /// change of the sources, the identities or the material read for them stops the document
+    /// every Host verifies its peers by.
+    pub(super) fn fits_published(
+        &self,
+        before: (&[IdentitySource], &[Identity]),
+        after: (&[IdentitySource], &[Identity]),
+    ) -> Result<(), String> {
+        let (bytes, count) = self.published_size(after.0, after.1)?;
+        if bytes <= published::MAX_DOCUMENT_BYTES && count <= published::MAX_IDENTITY_SOURCES {
+            return Ok(());
+        }
+        if self.published_size(before.0, before.1)? > (bytes, count) {
+            return Ok(());
+        }
+        Err(format!(
+            "the change would publish {count} Identity Sources in a document of about {bytes} \
+             bytes, past what a Host reads, {} sources and {} bytes: publish fewer CRLs, anchors \
+             or sources to the infrastructure's identities",
+            published::MAX_IDENTITY_SOURCES,
+            published::MAX_DOCUMENT_BYTES
+        ))
+    }
+
+    /// How many bytes the document of `sources` and `identities` takes once signed, at most, and
+    /// how many sources it publishes.
+    fn published_size(
+        &self,
+        sources: &[IdentitySource],
+        identities: &[Identity],
+    ) -> Result<(usize, usize), String> {
+        let mut publishing = Vec::new();
+        for source in sources {
+            if let Some(source) = crate::identity_sources::published::published(source, identities)?
+            {
+                publishing.push(source);
+            }
+        }
+        let count = publishing.len();
+        // The widest revision and time a document writes as JSON numbers: its size bound.
+        const WIDEST: u64 = 1 << 50;
+        let document = published::document(&self.own, WIDEST, WIDEST, publishing)?;
+        let payload = published::payload(&document)?.len();
+        Ok((payload.div_ceil(3) * 4 + SIGNED_OVERHEAD, count))
     }
 
     /// Signs the sources again when the sources or the identities moved or the document is due,

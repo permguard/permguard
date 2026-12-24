@@ -206,6 +206,14 @@ pub enum Unproved {
     /// No kind of source reads it, or none that reads it proves it: `invalid_client`, which names
     /// no source or key.
     InvalidClient,
+    /// Refused by a source it names, for `reason`, the code the trail and the log record:
+    /// `invalid_client` on the wire, naming no source or key. `read_again` when the source's
+    /// material lacks what the credential names, such as a key its JWKS does not hold yet, so it
+    /// is read again at once.
+    Refused {
+        reason: &'static str,
+        read_again: bool,
+    },
     /// The request does not carry what the credential needs: `invalid_request`.
     InvalidRequest(String),
     /// The state it is checked against could not be read: answered `503`, said in the log.

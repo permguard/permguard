@@ -800,7 +800,11 @@ impl Authority {
         allow_widen: bool,
     ) -> Result<check::Checked, ChangeError> {
         let sources = self.identity_sources.all()?;
-        check::check(&self.rules(&sources), giver, before, after, allow_widen).map_err(refusal)
+        let checked = check::check(&self.rules(&sources), giver, before, after, allow_widen)
+            .map_err(refusal)?;
+        self.fits_published((&sources, before), (&sources, after))
+            .map_err(ChangeError::Invalid)?;
+        Ok(checked)
     }
 
     /// `expected_revision` against the revision of `tenant`'s identities.

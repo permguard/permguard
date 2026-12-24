@@ -87,13 +87,13 @@ permguard authority identity-sources apply [OPTIONS] --tenant <TENANT> --file <F
 | `--plan <PLAN>`           | every change under `operations.dual_control`: the plan another principal approved                         |
 
 A source file names `name`, `kind` and the settings of its kind, which the Authority Plane's discovery declares as a JSON Schema; `create` refuses a kind it does not serve, `invalid_argument`.
-The CLI reads every file the source names, its anchor, a CRL given as a file, a bundle's first root, and sends its content, so the Authority Plane keeps the certificates, never a path.
+The CLI reads every file the source names, its anchor, a CRL given as a file and its issuer, a bundle's first root, and sends its content, so the Authority Plane keeps the certificates, never a path.
 
-| Kind     | Settings                                                                                                                                                                              |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `x509`   | `anchor`, 1 to 16 CA certificates; `crl`, one entry for each CA of its chains, `{ url }` or `{ file }`; `map`, rules from a SAN URI (`uri:`) or a DNS name (`dns:`) to a Permguard ID |
-| `spiffe` | `trust_domain`; `bundle`, its endpoint `{ url }` or a fixed root; `map`, rules from a SPIFFE ID (`spiffe:`) to a Permguard ID                                                         |
-| `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `algorithms`; `claim`; `max_lifetime`; `map`, rules from the claim's value (`subject:`) to a Permguard ID                      |
+| Kind     | Settings                                                                                                                                                                                                                                                                   |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `x509`   | `anchor`, 1 to 16 CA certificates; `crl`, at most 16, one entry for each CA of its chains, `{ url }` or `{ file }`, signed by an anchor or by the intermediate its `issuer: { file }` names; `map`, rules from a SAN URI (`uri:`) or a DNS name (`dns:`) to a Permguard ID |
+| `spiffe` | `trust_domain`; `bundle`, its endpoint `{ url }` or a fixed root; `map`, rules from a SPIFFE ID (`spiffe:`) to a Permguard ID                                                                                                                                              |
+| `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `algorithms`; `claim`; `max_lifetime`; `map`, rules from the claim's value (`subject:`) to a Permguard ID                                                                                                           |
 
 An `x509` source without `map` takes the certificate's one SAN URI as the Permguard ID, as a CA that writes Permguard's identifiers does:
 

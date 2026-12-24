@@ -161,6 +161,9 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
     }
     closed
         .admits("203.0.113.7".parse().expect("an address"))
+        .expect_err("for documentation, never a public address");
+    closed
+        .admits("8.8.8.8".parse().expect("an address"))
         .expect("a public address");
     let allowed = Egress::new(vec!["10.1.0.0/16".parse().expect("a network")], false);
     allowed

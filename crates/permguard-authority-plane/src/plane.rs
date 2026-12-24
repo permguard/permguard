@@ -86,19 +86,21 @@ impl Composition {
     /// The facade under `context`, composed at the first call.
     pub fn authority(&self, context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         self.authority
-            .get_or_init(|| match served_kinds(self.kinds()) {
-                Ok(()) => compose(context, &self.refused, self.backends.as_ref()),
-                Err(refusal) => {
-                    tracing::error!(
-                        event.name = "authority.unserved",
-                        component = crate::COMPONENT,
-                        error = %refusal,
-                        "the Authority Plane serves nothing: its composition is refused"
-                    );
-                    let _ = self.refused.set(refusal);
-                    None
-                }
-            })
+            .get_or_init(
+                || match crate::identity_sources::kinds::served(self.kinds()) {
+                    Ok(_) => compose(context, &self.refused, self.backends.as_ref()),
+                    Err(refusal) => {
+                        tracing::error!(
+                            event.name = "authority.unserved",
+                            component = crate::COMPONENT,
+                            error = %refusal,
+                            "the Authority Plane serves nothing: its composition is refused"
+                        );
+                        let _ = self.refused.set(refusal);
+                        None
+                    }
+                },
+            )
             .clone()
     }
 
@@ -121,34 +123,16 @@ impl Composition {
     }
 }
 
-/// Refuses a composition that serves a kind twice, Community's included, or a kind whose
-/// name is not `[a-z0-9-]`: a source's `kind` names one kind, and discovery declares each once.
-fn served_kinds(added: &[Arc<dyn IdentitySourceKind>]) -> Result<(), String> {
-    let mut served: Vec<&str> = vec![
-        crate::identity_sources::X509,
-        crate::identity_sources::SPIFFE,
-    ];
-    for kind in added {
-        let name = kind.kind();
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        {
-            return Err(format!(
-                "the Identity Source kind `{name}` is not named `[a-z0-9-]`: a source names its \
-                 kind so"
-            ));
-        }
-        if served.contains(&name) {
-            return Err(format!(
-                "the Identity Source kind `{name}` is served twice: a composition serves each \
-                 kind once"
-            ));
-        }
-        served.push(name);
-    }
-    Ok(())
+/// The CA certificates of `platform.anchor` `config` names, DER: what the trust root's source
+/// `anchor` must hold; none when it names no Platform Plane.
+pub fn platform_anchor(config: &permguard_core::Config) -> Result<Option<Vec<Vec<u8>>>, String> {
+    config
+        .platform()
+        .map(|platform| {
+            permguard_host::authz::server::PlatformAnchor::read(&config.resolve(platform.anchor()))
+                .map(|anchor| anchor.certificates().to_vec())
+        })
+        .transpose()
 }
 
 /// The issuer the Authority Plane signs as: where its HTTP listener is reached, its `public_url`,
@@ -717,6 +701,14 @@ fn compose(
         dual_control: config
             .assurance()
             .requires(permguard_core::assurance::Control::OperationsDualControl),
+        // One that does not read is the Host's start's to refuse: `anchor` is then never written.
+        platform_anchor: platform_anchor(config).unwrap_or_else(|error| {
+            fail(
+                "platform.anchor does not read: the trust root's source is not written",
+                &error,
+            );
+            None
+        }),
     }) {
         Ok(authority) => {
             let mut authority = match &backend {

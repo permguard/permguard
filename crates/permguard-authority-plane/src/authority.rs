@@ -722,8 +722,8 @@ pub struct Parts {
     pub directory: Arc<dyn TenantDirectory>,
     pub policy: Arc<dyn PermissionPolicy>,
     pub admission: Arc<dyn Admission>,
-    /// The kinds of Identity Source served beside Community's `permguard`, `x509`, `spiffe` and
-    /// `oidc`, each composed in at build time: none in Community.
+    /// The kinds of Identity Source served beside Community's `x509`, `spiffe` and `oidc`, each
+    /// composed in at build time: none in Community.
     pub kinds: Vec<Arc<dyn IdentitySourceKind>>,
     /// The platform record the Authority Plane's Host holds: none on a Host that reads none, a
     /// test or an offline command, so no token toward an Audit or Inventory Plane.
@@ -740,6 +740,10 @@ pub struct Parts {
     pub max_clock_skew: u64,
     /// Whether `operations.dual_control` is in force: required by `regulated`, or added.
     pub dual_control: bool,
+    /// The CA certificates of `platform.anchor`, DER, as its Host's configuration names them:
+    /// what the trust root's source `anchor` must hold. None in an offline command given no
+    /// configuration, which then writes no `anchor`.
+    pub platform_anchor: Option<Vec<Vec<u8>>>,
 }
 
 /// The Authority Plane's facade: one per process, shared by both transports.
@@ -787,6 +791,8 @@ pub struct Authority {
     max_staleness: u64,
     max_clock_skew: u64,
     dual_control: bool,
+    /// The CA certificates of `platform.anchor`, DER: what `anchor` must hold.
+    platform_anchor: Option<Vec<Vec<u8>>>,
     limiter: Limiter,
     /// Whether the shared backend does not answer: no token is issued while it does not
     /// (BUG-0383). `None` on a volume.
@@ -831,20 +837,8 @@ impl Authority {
             .as_ref()
             .map(|store| store.held())
             .unwrap_or_default();
-        let mut kinds: Vec<Arc<dyn IdentitySourceKind>> = vec![
-            Arc::new(crate::identity_sources::kinds::X509Kind),
-            Arc::new(crate::identity_sources::kinds::SpiffeKind),
-            Arc::new(crate::identity_sources::kinds::OidcKind),
-        ];
-        for kind in parts.kinds {
-            if kinds.iter().any(|served| served.kind() == kind.kind()) {
-                return Err(TokenError::Invalid(format!(
-                    "the kind of Identity Source `{}` is served twice",
-                    kind.kind()
-                )));
-            }
-            kinds.push(kind);
-        }
+        let kinds =
+            crate::identity_sources::kinds::served(&parts.kinds).map_err(TokenError::Invalid)?;
         Ok(Self {
             kinds,
             inherited,
@@ -884,6 +878,7 @@ impl Authority {
             max_staleness: parts.max_staleness,
             max_clock_skew: parts.max_clock_skew,
             dual_control: parts.dual_control,
+            platform_anchor: parts.platform_anchor,
             signed: Mutex::default(),
             limiter: Limiter::default(),
             outage: None,

@@ -6,9 +6,9 @@
 //! (`req1-iam-community.md` Files on the volume, Tenants on the volume).
 //!
 //! ```text
-//! spaces/<plane_id>/data/lists/journal/                      list.open, list.draw, token.status, list.retire
-//! spaces/<plane_id>/data/tenants/<tenant>/tokens/journal/    token.issue: one frame per token of the tenant;
-//!                                                            assertion.spend: one per JWT's jti its sources spent
+//! spaces/<plane_id>/data/lists/journal/                      list.open, list.draw, token.status, list.retire;
+//!                                                            assertion.spend: one per JWT's jti spent
+//! spaces/<plane_id>/data/tenants/<tenant>/tokens/journal/    token.issue: one frame per token of the tenant
 //! ```
 //!
 //! A transition is a closed CBOR map with integer labels (`contracts/cbor/authority.json`):
@@ -28,20 +28,22 @@
 //! | 12    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`: when it is forgotten |
 //! | 13    | `status`       | uint          | `token.status`: 0 valid, 1 invalid, 2 suspended |
 //! | 14    | `audience`     | text          | `token.issue`: its `aud`                    |
-//! | 15    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it; `assertion.spend`: the JWT's source |
+//! | 15    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it |
 //! | 16    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT |
 //! | 17    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
 //! | 18    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
 //! | 19    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
 //! | 20    | `spiffe_id`    | text, optional | `token.issue`: the SPIFFE ID of the X.509-SVID it was obtained with, or the subject its source mapped |
 //! | 21    | `assertion`    | text, optional | `assertion.spend`: the JWT's `jti`           |
+//! | 22    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`           |
 //!
 //! A list is what every Plane reads a token's status in, so it is kept whole at the space's root:
 //! its entries drawn, each entry's status and its retirement, never under a tenant. An index is
 //! the next of the counter of one of the open lists (`list.draw`), and never drawn again in that
 //! list, whatever tenant's directory is removed later. A JWT's `jti` is spent (`assertion.spend`)
-//! in the journal of its source's tenant before the token it obtains is drawn: a crash between the
-//! two leaves the JWT spent and no token, and the caller presents a new one. Up to [`OPEN_LISTS`] lists are open, each
+//! by its issuer at the root, the space's own, whichever tenant's source admitted it, so removing
+//! a tenant forgets none, before the token it obtains is drawn: a crash between the two leaves
+//! the JWT spent and no token, and the caller presents a new one. Up to [`OPEN_LISTS`] lists are open, each
 //! until every entry is drawn; a list retires once every entry is drawn and every token it holds
 //! has expired, and its tokens are forgotten with it. `INVALID` is terminal. A token is drawn at
 //! the root first, then filed under its tenant: a crash between the two leaves an entry drawn and
@@ -70,11 +72,10 @@ use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::rand::SecureRandom as _;
 
 use super::{
-    IssuedToken, ListView, MAX_SPENT_PER_SOURCE, OPEN_LISTS, Spending, Spent, TokenDraft,
+    IssuedToken, ListView, MAX_SPENT_PER_ISSUER, OPEN_LISTS, Spending, Spent, TokenDraft,
     TokenError, TokenStore, status,
 };
 use crate::cbor::{self, RecordError};
-use crate::identity_sources::SourceRef;
 use crate::tenants::{TenantJournals, merge};
 
 /// The tokens' folder below `spaces/<plane_id>/data/tenants/<tenant>/`.
@@ -92,7 +93,7 @@ pub mod kinds {
     pub const LIST_RETIRE: &str = "list.retire";
     pub const TOKEN_ISSUE: &str = "token.issue";
     pub const TOKEN_STATUS: &str = "token.status";
-    /// A JWT's `jti` spent: in the journal of its source's tenant, before the token it obtains.
+    /// A JWT's `jti` spent, by its issuer: at the root, before the token it obtains.
     pub const ASSERTION_SPEND: &str = "assertion.spend";
 }
 
@@ -131,6 +132,7 @@ pub struct TokenTransition {
     pub serial: Option<String>,
     pub spiffe_id: Option<String>,
     pub assertion: Option<String>,
+    pub issuer: Option<String>,
 }
 
 fn scope_value(scope: &AuthorizationDetail) -> Value {
@@ -189,11 +191,12 @@ impl TokenTransition {
             (19, self.serial.clone().map(Value::Text)),
             (20, self.spiffe_id.clone().map(Value::Text)),
             (21, self.assertion.clone().map(Value::Text)),
+            (22, self.issuer.clone().map(Value::Text)),
         ]))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        let mut read = cbor::decode(bytes, 21)?;
+        let mut read = cbor::decode(bytes, 22)?;
         let transition = Self {
             kind: read.text(1)?,
             revision: read.uint(2)?,
@@ -218,6 +221,7 @@ impl TokenTransition {
             serial: read.optional_text(19)?,
             spiffe_id: read.optional_text(20)?,
             assertion: read.optional_text(21)?,
+            issuer: read.optional_text(22)?,
         };
         read.finish()?;
         Ok(transition)
@@ -260,11 +264,11 @@ struct State {
     tokens: BTreeMap<[u8; 16], IssuedToken>,
     /// The revision each operation produced and what it named.
     operations: BTreeMap<OperationId, (u64, String)>,
-    /// The JWTs' `jti`s spent, by source.
-    spent: BTreeMap<SourceRef, SpentOf>,
+    /// The JWTs' `jti`s spent, by issuer.
+    spent: BTreeMap<String, SpentOf>,
 }
 
-/// The `jti`s one source spent: each with when it is forgotten, and in that order.
+/// The `jti`s of one issuer spent: each with when it is forgotten, and in that order.
 #[derive(Clone, Default)]
 struct SpentOf {
     until: BTreeMap<String, u64>,
@@ -295,7 +299,7 @@ impl SpentOf {
     fn spending(&self, jti: &str, now: u64) -> Spending {
         if self.until.get(jti).is_some_and(|until| *until > now) {
             Spending::Spent
-        } else if self.unexpired(now) >= MAX_SPENT_PER_SOURCE {
+        } else if self.unexpired(now) >= MAX_SPENT_PER_ISSUER {
             Spending::Full
         } else {
             Spending::Unspent
@@ -381,9 +385,6 @@ impl FileTokens {
                     let tenant = filed_under(&transition)?;
                     issue_of(state, &BTreeSet::new(), &transition)?;
                     journals.tokens.append(tenant, FRAME_TRANSITION, &bytes)?;
-                } else if transition.kind == kinds::ASSERTION_SPEND {
-                    let tenant = spend_of(state, &transition)?;
-                    journals.tokens.append(tenant, FRAME_TRANSITION, &bytes)?;
                 } else {
                     on_lists(state, &mut BTreeSet::new(), &transition)?;
                     journals.lists.append(FRAME_TRANSITION, &bytes)?;
@@ -426,9 +427,9 @@ impl FileTokens {
             spent: state
                 .spent
                 .iter()
-                .flat_map(|(source, spent)| {
+                .flat_map(|(issuer, spent)| {
                     spent.until.iter().map(|(jti, until)| Spent {
-                        source: source.clone(),
+                        issuer: issuer.clone(),
                         jti: jti.clone(),
                         until: *until,
                     })
@@ -457,7 +458,7 @@ impl TokenStore for FileTokens {
         let mut transitions = Vec::new();
         let by = draft.subject.clone();
         if let Some(spent) = &draft.spent {
-            let held = state.spent.entry(spent.source.clone()).or_default();
+            let held = state.spent.entry(spent.issuer.clone()).or_default();
             held.expire(now);
             match held.spending(&spent.jti, now) {
                 Spending::Unspent => {}
@@ -467,7 +468,7 @@ impl TokenStore for FileTokens {
             let mut spend = TokenTransition::new(kinds::ASSERTION_SPEND);
             spend.at = now;
             spend.by.clone_from(&by);
-            spend.identity_source = Some(spent.source.key());
+            spend.issuer = Some(spent.issuer.clone());
             spend.assertion = Some(spent.jti.clone());
             spend.expires_at = Some(spent.until);
             transitions.push(spend);
@@ -525,11 +526,11 @@ impl TokenStore for FileTokens {
             .ok_or_else(|| TokenError::NotFound("the token just issued".to_owned()))
     }
 
-    fn spending(&self, source: &SourceRef, jti: &str, now: u64) -> Result<Spending, TokenError> {
+    fn spending(&self, issuer: &str, jti: &str, now: u64) -> Result<Spending, TokenError> {
         Ok(self
             .read()
             .spent
-            .get(source)
+            .get(issuer)
             .map_or(Spending::Unspent, |spent| spent.spending(jti, now)))
     }
 
@@ -647,7 +648,6 @@ impl TokenStore for FileTokens {
         for jti in &theirs {
             state.tokens.remove(jti);
         }
-        state.spent.retain(|source, _| source.tenant != tenant);
         journals.tokens.remove(tenant)?;
         Ok(theirs.len())
     }
@@ -726,11 +726,9 @@ fn rebuilt(journals: &Journals) -> Result<State, TokenError> {
                 issue_of(&mut state, &retired, &transition)?;
                 filed_under(&transition)?
             }
-            kinds::ASSERTION_SPEND => spend_of(&mut state, &transition)?,
             other => {
                 return Err(TokenError::Invalid(format!(
-                    "the tokens journal of `{tenant}` holds a `{other}`, which is not a token's \
-                     or a spent jti's"
+                    "the tokens journal of `{tenant}` holds a `{other}`, which is not a token's"
                 )));
             }
         };
@@ -775,6 +773,9 @@ fn on_lists(
     let corrupt = |detail: String| {
         TokenError::Invalid(format!("the lists' journal at revision {at}: {detail}"))
     };
+    if transition.kind == kinds::ASSERTION_SPEND {
+        return spend_of(state, transition);
+    }
     let list_id = transition
         .list_id
         .ok_or_else(|| corrupt(format!("a `{}` names no list", transition.kind)))?;
@@ -869,26 +870,18 @@ fn on_lists(
     Ok(())
 }
 
-/// Keeps the `jti` one `assertion.spend` names, and answers the tenant it is filed under: its
-/// source's.
-fn spend_of(state: &mut State, transition: &TokenTransition) -> Result<Tenant, TokenError> {
+/// Keeps the `jti` one `assertion.spend` names, by its issuer.
+fn spend_of(state: &mut State, transition: &TokenTransition) -> Result<(), TokenError> {
     let corrupt = |detail: &str| {
         TokenError::Invalid(format!(
-            "the tokens at revision {}: a spent jti {detail}",
+            "the lists' journal at revision {}: a spent jti {detail}",
             transition.revision
         ))
     };
-    let source = transition
-        .identity_source
-        .as_deref()
-        .and_then(|key| key.split_once('/'))
-        .and_then(|(tenant, name)| {
-            Some(SourceRef {
-                tenant: Tenant::parse(tenant)?,
-                name: name.to_owned(),
-            })
-        })
-        .ok_or_else(|| corrupt("names no Identity Source"))?;
+    let issuer = transition
+        .issuer
+        .clone()
+        .ok_or_else(|| corrupt("names no issuer"))?;
     let jti = transition
         .assertion
         .as_deref()
@@ -896,9 +889,8 @@ fn spend_of(state: &mut State, transition: &TokenTransition) -> Result<Tenant, T
     let until = transition
         .expires_at
         .ok_or_else(|| corrupt("names no end"))?;
-    let tenant = source.tenant;
-    state.spent.entry(source).or_default().insert(jti, until);
-    Ok(tenant)
+    state.spent.entry(issuer).or_default().insert(jti, until);
+    Ok(())
 }
 
 /// Files the token one `token.issue` names: its entry drawn before it, its status the entry's. A
@@ -994,65 +986,64 @@ mod tests {
         }
     }
 
-    /// SEC-064 on a volume: a JWT's `jti` spent is spent again after a restart, filed under its
-    /// source's tenant; a source holding as many unexpired `jti`s as it may is refused
-    /// `Saturated` with nothing written, while another source's are spent; once its entries
-    /// expire it spends again.
+    /// SEC-064 on a volume: a JWT's `jti` spent is spent again after a restart, filed by its
+    /// issuer at the space's root, so removing a tenant forgets none; an issuer holding as many
+    /// unexpired `jti`s as it may is refused `Saturated` with nothing written, while another
+    /// issuer's are spent; once its entries expire it spends again.
     #[test]
-    fn sec_064_a_spent_jti_survives_a_restart_and_a_full_source_is_refused() {
+    fn sec_064_a_spent_jti_survives_a_restart_and_a_full_issuer_is_refused() {
         let dir = scratch("spent");
-        let source = |tenant: Tenant, name: &str| SourceRef {
-            tenant,
-            name: name.to_owned(),
-        };
-        let asserted = |source: SourceRef, jti: &str, until: u64| TokenDraft {
+        let asserted = |issuer: &str, jti: &str, until: u64| TokenDraft {
             spent: Some(Spent {
-                source,
+                issuer: issuer.to_owned(),
                 jti: jti.to_owned(),
                 until,
             }),
             ..draft("lucia")
         };
-        let tenant_idp = source(Tenant::Application, "tenant-idp");
+        let tenant_idp = "https://idp.application.example";
         let (store, _) = FileTokens::open(&dir, Options::default()).expect("opened");
         store
-            .issue(asserted(tenant_idp.clone(), "j-1", NOW + 360), NOW)
+            .issue(asserted(tenant_idp, "j-1", NOW + 360), NOW)
             .expect("spent");
         drop(store);
         let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
         assert_eq!(
-            store.spending(&tenant_idp, "j-1", NOW).expect("read"),
+            store.spending(tenant_idp, "j-1", NOW).expect("read"),
             Spending::Spent
         );
-        assert!(
-            dir.path()
-                .join(permguard_host::spaces::tenants::TENANTS)
-                .join("application")
-                .join(DIRECTORY)
-                .is_dir(),
-            "filed under its source's tenant"
+        assert_eq!(
+            store
+                .remove_tenant(Tenant::Application, NOW + 7_200)
+                .expect("removed"),
+            0
         );
-        let corp = source(Tenant::Administration, "corp-idp");
+        assert_eq!(
+            store.spending(tenant_idp, "j-1", NOW).expect("read"),
+            Spending::Spent,
+            "the space's own: removing a tenant forgets none"
+        );
+        let corp = "https://idp.acme.com";
         {
             let mut state = store.state.write().unwrap_or_else(PoisonError::into_inner);
-            let held = state.spent.entry(corp.clone()).or_default();
-            for at in 0..MAX_SPENT_PER_SOURCE {
+            let held = state.spent.entry(corp.to_owned()).or_default();
+            for at in 0..MAX_SPENT_PER_ISSUER {
                 held.insert(&format!("seeded-{at}"), NOW + 600);
             }
         }
         assert_eq!(
-            store.spending(&corp, "j-2", NOW).expect("read"),
+            store.spending(corp, "j-2", NOW).expect("read"),
             Spending::Full
         );
         let revision = store.revision().expect("read");
         assert!(matches!(
-            store.issue(asserted(corp.clone(), "j-2", NOW + 360), NOW),
+            store.issue(asserted(corp, "j-2", NOW + 360), NOW),
             Err(TokenError::Saturated)
         ));
         assert_eq!(store.revision().expect("read"), revision, "nothing written");
         store
-            .issue(asserted(tenant_idp.clone(), "j-2", NOW + 360), NOW)
-            .expect("another source is served");
+            .issue(asserted(tenant_idp, "j-2", NOW + 360), NOW)
+            .expect("another issuer is served");
         store
             .issue(asserted(corp, "j-2", NOW + 1_200), NOW + 600)
             .expect("once its entries expire");

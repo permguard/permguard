@@ -41,9 +41,11 @@ use super::{
 };
 use crate::identities::check::administrators;
 use crate::identity_sources::check::{self, Invalid};
-use crate::identity_sources::settings::{self, Material, Profile, SpiffeSettings, pem_of};
+use crate::identity_sources::settings::{
+    self, Material, Profile, SpiffeSettings, X509Settings, pem_of,
+};
 use crate::identity_sources::{
-    DOMAIN, IdentitySource, SPIFFE, Settings, SourceRef, SourceState, actions,
+    ANCHOR, DOMAIN, IdentitySource, SPIFFE, Settings, SourceRef, SourceState, actions,
 };
 use crate::ports::SourcesChange;
 use crate::revocations::{Revocation, Revoked, Standing};
@@ -1162,6 +1164,7 @@ impl Authority {
         for source in written {
             if !(source.state == SourceState::Retired && source.settings.is_empty()) {
                 check::check(source, &self.own, &self.kinds).map_err(invalid_source)?;
+                self.anchor_is_the_platform_s(source)?;
             }
             let endpoint_held = source.kind != SPIFFE
                 || settings::read::<SpiffeSettings>(&source.settings)
@@ -1184,11 +1187,30 @@ impl Authority {
         }
         let after: Vec<IdentitySource> = after.into_values().collect();
         check::one_per_tenant(written, &after).map_err(invalid_source)?;
+        let held_by_tenant = after
+            .iter()
+            .filter(|source| source.tenant == tenant)
+            .count();
+        if held_by_tenant > settings::MAX_SOURCES_PER_TENANT
+            && held_by_tenant > held.iter().filter(|source| source.tenant == tenant).count()
+        {
+            return Err(coded(
+                ErrorClass::Validation,
+                codes::common::INVALID_ARGUMENT,
+                format!(
+                    "the tenant `{tenant}` would hold {held_by_tenant} Identity Sources, past \
+                     {}: delete a retired one first",
+                    settings::MAX_SOURCES_PER_TENANT
+                ),
+            ));
+        }
+        let identities = self
+            .identities
+            .all()
+            .map_err(|error| ChangeError::Unavailable(error.to_string()))?;
+        self.fits_published((held, &identities), (&after, &identities))
+            .map_err(|why| coded(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why))?;
         if lockout {
-            let identities = self
-                .identities
-                .all()
-                .map_err(|error| ChangeError::Unavailable(error.to_string()))?;
             let administrators =
                 |sources: &[IdentitySource]| administrators(&self.own, &identities, sources);
             if administrators(held) > 0 && administrators(&after) == 0 {
@@ -1205,6 +1227,42 @@ impl Authority {
             after,
             tenant_revision,
         })
+    }
+
+    /// Checks that `source`, when it is `anchor`, the trust root's, holds the CA certificates of
+    /// `platform.anchor` and no other: refused when they differ, or when this Authority Plane
+    /// knows no `platform.anchor`, so no other CA proves the trust root (SEC-050).
+    fn anchor_is_the_platform_s(&self, source: &IdentitySource) -> Result<(), ChangeError> {
+        if source.tenant != Tenant::Administration || source.name != ANCHOR {
+            return Ok(());
+        }
+        let refused = |why: &str| {
+            coded(
+                ErrorClass::Validation,
+                codes::iam::INFRASTRUCTURE_MISMATCH,
+                format!(
+                    "`{ANCHOR}` is the trust root's source, made from `platform.anchor`: {why}"
+                ),
+            )
+        };
+        let Some(platform) = &self.platform_anchor else {
+            return Err(refused(
+                "this Authority Plane knows no `platform.anchor`; give its configuration \
+                 (--server-config) to the command that writes it",
+            ));
+        };
+        let held = settings::read::<X509Settings>(&source.settings)
+            .and_then(|settings| settings.anchor.der())
+            .map_err(|why| refused(&why))?;
+        let as_set = |certificates: &[Vec<u8>]| -> std::collections::BTreeSet<Vec<u8>> {
+            certificates.iter().cloned().collect()
+        };
+        if as_set(&held) != as_set(platform) {
+            return Err(refused(
+                "it holds other CA certificates than `platform.anchor`",
+            ));
+        }
+        Ok(())
     }
 
     /// Writes the sources of `recorded`, each before and after, inside the change `applying`

@@ -381,6 +381,7 @@ fn still_mapped(source: &IdentitySource, token: &IssuedToken) -> bool {
         }],
         certificate: None,
         not_after: None,
+        asserted: None,
     };
     check::mapped(source, &verified).is_ok_and(|(_, mapped)| mapped.to_string() == token.subject)
 }

@@ -8,7 +8,7 @@
 //! | Step | Check                                                                              |
 //! | ---: | ---------------------------------------------------------------------------------- |
 //! | 1-4  | who: the credential, proved by the Identity Source that vouches for it, in the token's transaction, into [`Proved`]: its source, the Permguard ID its subject maps to, the method; a JWT of an `oidc` source by its own steps (`assertion`) |
-//! | 5    | admission (SEC-053): the identity of the longest match for that Permguard ID admits the source, both `active`, and, exact, names the subject proved; otherwise `invalid_client`, naming no source, said in the log, and no shorter identity tried |
+//! | 5    | admission (SEC-053): the identity of the longest match for that Permguard ID admits the source, both `active`, and, exact, names the subject proved; an SVID proves no person and not the trust root; a Host or a Plane only through the sources the platform record in force names, the trust root through `anchor` besides (SEC-050, SEC-054); otherwise `invalid_client`, naming no source, said in the log, and no shorter identity tried; only then the tenant's state |
 //! | 6-7  | what: `resource`, the Authority Plane when left out, is a destination of that identity, the longest destination applying alone; its permissions resolved, one element per selector; toward the Authority Plane, when its assignments give nothing there and the request asks nothing, the one element that reads the caller's own identity ([`AuthorizationDetail::own_identity`]); no destination, `invalid_target` |
 //! | 8    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential, by the caller's own key with a JWT, which always sends one; `cnf.x5t#S256` and `Bearer` for a certificate without one; a credential with neither gets no token (`invalid_dpop_proof`): no token is issued without `cnf` |
 //! | 9    | the tenant held by the directory, every element admitted by `PermissionPolicy` and inside the tenant; `permguard_identity_source` names the source, the method and the subject |
@@ -27,7 +27,7 @@ use permguard_authority_contract::status::StatusClaim;
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::authz::TenantClaim;
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
-use permguard_core::extension::{AdmissionRequest, Presented, TenantState, Unproved};
+use permguard_core::extension::{AdmissionRequest, Presented, TenantState};
 use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
 use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
@@ -44,15 +44,6 @@ use crate::tokens::{IssuedToken, Spent, TokenDraft, TokenError, status};
 pub const WORKLOAD_LIFETIME: u64 = 600;
 /// A person's or the CLI's token, as today.
 pub const DEFAULT_LIFETIME: u64 = 3_600;
-
-/// The refusal the first step's answer is.
-fn refusal(unproved: Unproved) -> TokenRefusal {
-    match unproved {
-        Unproved::InvalidClient => TokenRefusal::InvalidClient,
-        Unproved::InvalidRequest(detail) => TokenRefusal::InvalidRequest(detail),
-        Unproved::Unavailable(detail) => TokenRefusal::Unavailable(detail),
-    }
-}
 
 /// The resource a token is for: the Authority Plane itself when left out (RFC 8707).
 fn destination(own: &Identifier, resource: Option<&str>) -> Result<Identifier, TokenRefusal> {
@@ -217,8 +208,6 @@ impl Authority {
                  endpoint",
             )));
         }
-        // What costs is checked before the row is taken, once.
-        self.precheck(&presented, now).map_err(refusal)?;
         let requested_lifetime = match request.requested_lifetime {
             Some(0) => {
                 return Err(TokenRefusal::InvalidRequest(
@@ -249,16 +238,15 @@ impl Authority {
             .as_ref()
             .map(|proof| self.proved_key(proof, request, now))
             .transpose()?;
-        let assertion = by_assertion
-            .then(|| self.assertion_of(request))
-            .transpose()?;
+        if by_assertion {
+            self.assertion_type(request)?;
+        }
+        // What costs is checked before the row is taken, once.
+        self.precheck(&presented, now)?;
         let issued = self
             .issuing
             .share(|| {
-                let proved = match &assertion {
-                    Some(assertion) => self.prove_assertion(request, assertion, now)?,
-                    None => self.prove(&presented, now).map_err(refusal)?,
-                };
+                let proved = self.prove(&presented, now)?;
                 let (proved, identity, tenant) = self.admit(proved)?;
                 self.record_token(
                     &proved,
@@ -597,7 +585,7 @@ impl Authority {
                     spiffe_id: proved.subject.clone(),
                     expires_at,
                     spent: proved.asserted.as_ref().map(|asserted| Spent {
-                        source: proved.source.clone(),
+                        issuer: asserted.issuer.clone(),
                         jti: asserted.jti.clone(),
                         until: asserted.spent_until,
                     }),
@@ -631,17 +619,19 @@ impl Authority {
 
     /// Step 5 over what the first step proved: of the sources that proved the credential, its
     /// identity's tenant's own first, the first one the identity of its longest match admits
-    /// ([`Self::admitting`]), with the tenant the directory holds for it, which is checked first;
-    /// none, and it is `invalid_client`.
+    /// ([`Self::admitting`]); then the tenant the directory holds for it, so a caller learns
+    /// nothing of a tenant it cannot prove itself into; none admitted, and it is `invalid_client`.
     #[allow(clippy::type_complexity)]
     fn admit(
         &self,
         proved: Vec<Proved>,
     ) -> Result<(Proved, Identity, Option<TenantClaim>), TokenRefusal> {
         for candidate in proved {
-            let tenant = self.tenant_claim(&candidate.identifier)?;
             match self.admitting(&candidate) {
-                Ok(identity) => return Ok((candidate, identity, tenant)),
+                Ok(identity) => {
+                    let tenant = self.tenant_claim(&candidate.identifier)?;
+                    return Ok((candidate, identity, tenant));
+                }
                 Err(TokenRefusal::InvalidClient) => continue,
                 Err(other) => return Err(other),
             }
@@ -715,6 +705,33 @@ impl Authority {
                 == Some(permguard_core::identifier::Principal::Identity)
         {
             return Err(refused("an SVID never proves a person"));
+        }
+        // Nor the trust root, which proves itself by a certificate under `platform.anchor`
+        // (SEC-050).
+        if source.kind == SPIFFE && identities::check::trust_root(&identity) {
+            return Err(refused("an SVID never proves the trust root"));
+        }
+        // The infrastructure is proved only by the sources the platform record in force names,
+        // and the trust root by `anchor` besides, whenever its identity was written (SEC-054).
+        if identity.identifier.reaches_host_or_plane() {
+            let platform_s =
+                proved.source.tenant == permguard_core::identifier::Tenant::Administration;
+            let admitted = if platform_s && proved.source.name == crate::identity_sources::ANCHOR {
+                identities::check::trust_root(&identity)
+            } else {
+                self.platform_record().is_none_or(|record| {
+                    platform_s
+                        && record
+                            .infrastructure()
+                            .iter()
+                            .any(|named| named.name == proved.source.name)
+                })
+            };
+            if !admitted {
+                return Err(refused(
+                    "the source that proved a Host or a Plane is none of the infrastructure's",
+                ));
+            }
         }
         if !identity.is_prefix()
             && let Some(subject) = &identity.subject

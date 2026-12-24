@@ -169,6 +169,23 @@ impl Key {
         }
     }
 
+    /// Whether it names, or lies above, a person: one of `…/tenants/<t>/identity/`.
+    pub fn reaches_people(&self) -> bool {
+        match self {
+            Self::Identifier(identifier) => {
+                identifier.principal() == Some(permguard_core::identifier::Principal::Identity)
+            }
+            Self::Prefix(_) => match self.path().as_slice() {
+                [] | [_] => true,
+                [_, kind, rest @ ..] if kind == Kind::AuthorityPlane.as_str() => match rest {
+                    [] | [_] | [_, _] => true,
+                    [_, _, principal, ..] => principal == "identity",
+                },
+                _ => false,
+            },
+        }
+    }
+
     /// Whether it names, or lies above, a tenant's workload: one of `…/tenants/<t>/workload/`.
     pub fn reaches_workloads(&self) -> bool {
         match self {

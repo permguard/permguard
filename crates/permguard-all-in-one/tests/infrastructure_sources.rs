@@ -1138,6 +1138,9 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
 
     let mut cluster = Cluster::root("cluster-pki", &[("corp-pki", "x509")], true);
     std::fs::write(cluster.root.join("corp-root.pem"), root.pem()).expect("written");
+    // The issuing CA, which signs its CRL: the source verifies that CRL by it, never trusts it as
+    // an anchor.
+    std::fs::write(cluster.root.join("corp-issuing-1.pem"), issuing.pem()).expect("written");
     // Its rules: the Hosts' and the Planes' certificates carry the DNS names the PKI writes, the
     // applications' a URI of its own, and the people's, and the Hosts' it renews below, their
     // Permguard IDs.
@@ -1175,7 +1178,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
         "corp-pki",
         &format!(
             "name: corp-pki\nkind: x509\nanchor: {{ file: corp-root.pem }}\ncrl:\n  \
-             - {{ url: \"{base}/crl/root.crl\" }}\n  - {{ url: \"{base}/crl/issuing-1.crl\" }}\n\
+             - {{ url: \"{base}/crl/root.crl\" }}\n  - {{ url: \"{base}/crl/issuing-1.crl\", issuer: {{ file: corp-issuing-1.pem }} }}\n\
              map:\n{rules}"
         ),
     );
