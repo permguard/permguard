@@ -7,12 +7,12 @@
 #   scripts/verify-evidence.sh <directory> <repository> <tag>
 #
 # <directory> holds the release's files and its `evidence-manifest.json`, as
-# `gh release download <tag>` leaves them. The manifest's own attestation is verified first
+# `gh release download <tag>` leaves them. The manifest's own build attestation is verified first
 # (`gh attestation verify`, signed by <repository>'s `release-pipeline.yml` on a GitHub-hosted runner
 # for the ref `refs/tags/<tag>` and from the commit the manifest names), so the manifest is the one
 # the release pipeline signed for that release, built from that commit, and no other; the manifest
 # must name <tag> too, and a full commit id. Then every file the manifest names is
-# hashed again. It fails closed: a manifest of another shape, an attestation that does not verify,
+# hashed again. It fails closed: a manifest of another shape, a build attestation that does not verify,
 # a file missing, a digest or size that differs, a file the manifest does not name, or a gate the
 # manifest says is incomplete exits non-zero, and the report says which.
 set -euo pipefail
@@ -55,7 +55,7 @@ jq -e --arg tag "${tag}" '
 }
 
 # Signed by the release pipeline itself, the one workflow that writes the manifest, for this tag and
-# from the commit the manifest names: an attestation another workflow, another release or another
+# from the commit the manifest names: a build attestation another workflow, another release or another
 # commit made does not vouch for it, so the commit the report prints is the one that was attested
 # (BUG-0201).
 commit="$(jq -r .commit "${manifest}")"
@@ -64,7 +64,7 @@ gh attestation verify "${manifest}" --repo "${repository}" \
     --source-ref "refs/tags/${tag}" \
     --source-digest "${commit}" \
     --deny-self-hosted-runners >/dev/null || {
-    echo "FAIL: the manifest's attestation does not verify for ${repository} at ${tag} from commit ${commit}" >&2
+    echo "FAIL: the manifest's build attestation does not verify for ${repository} at ${tag} from commit ${commit}" >&2
     exit 1
 }
 

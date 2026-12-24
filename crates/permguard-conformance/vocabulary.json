@@ -166,7 +166,7 @@
         "crates/permguard-conformance/tests/release_scripts.rs",
         "crates/permguard-conformance/tests/exit_gate_evidence.rs"
       ],
-      "line": "(?i:gh attestation|\"?attestations\"?[:,]? \"?(read|write)|attestation API|artifact attestation|provenance|sigstore|slsa|manifest|image|digest|release|verif|sign|builder|commit|\\btag\\b|goreleaser|subject|served|registr|packaging|a job that compiles|GH_TOKEN|unattested|attested for another repository|no attestations?|missing attestation|attestation (below|first|found|does|not))",
+      "line": "(?i:gh attestation|attestation verify|\"?attestations\"?[:,]? \"?(read|write)|attestation API|artifact attestations?|build[ _]attestations?|provenance|sigstore|slsa|evidence manifest|goreleaser|unattested[ _](image|manifest)|no attestations (found|matched))",
       "reason": "the build attestations of the supply chain: the provenance a release is signed with and an image verified by, and an image without one (D25, D30)"
     },
     {

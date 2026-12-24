@@ -88,6 +88,22 @@ fn the_old_names_are_caught_by_what_the_line_says() {
             "# a Host proves itself by its attestation",
             "attestation",
         ),
+        // Words a supply-chain sentence uses too (signed, verifies, subject) admit no credential.
+        (
+            "charts/permguard/values.yaml",
+            "# a Host whose attestation is signed by the platform CA",
+            "attestation",
+        ),
+        (
+            "README.md",
+            "Every Host proves itself by its attestation, which the Authority Plane verifies.",
+            "attestation",
+        ),
+        (
+            "charts/permguard/templates/_helpers.tpl",
+            "the Host attestation names its subject",
+            "attestation",
+        ),
         (
             "crates/permguard-host/src/api/mod.rs",
             "/// The Host API facade: one instance per process, shared by both transports.",
@@ -99,7 +115,7 @@ fn the_old_names_are_caught_by_what_the_line_says() {
     for (path, line) in [
         (
             "scripts/chart-supply-chain.sh",
-            ": \"${GH_TOKEN:?a GitHub token, GH_TOKEN, to read the attestations with}\"",
+            ": \"${GH_TOKEN:?a GitHub token, GH_TOKEN, to read the build attestations with}\"",
         ),
         (
             "charts/permguard/values.yaml",

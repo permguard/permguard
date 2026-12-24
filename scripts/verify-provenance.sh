@@ -61,7 +61,7 @@ fi
 json="${dist}/provenance-${phase}.json"
 summary="${dist}/provenance-${phase}.txt"
 
-# An attestation is written a moment before it is verified, and the API that serves it may not
+# A build attestation is written a moment before it is verified, and the API that serves it may not
 # have it yet: three attempts, a little apart, before a missing one counts as a failure.
 attempts="${VERIFY_ATTEMPTS:-3}"
 pause="${VERIFY_PAUSE:-5}"
@@ -88,7 +88,7 @@ verify() {
     source="$(jq -r '[.[].verificationResult.signature.certificate | "\(.sourceRepositoryURI)@\(.sourceRepositoryRef) (\(.sourceRepositoryDigest))"] | unique | join(", ")' <<<"${result}")"
     # The policy flags above already enforce both; naming them is what makes the evidence readable.
     if [ -z "${builder}" ] || [ "${builder}" = "null" ] || [[ "${source}" == *null* ]]; then
-        printf 'error: the attestation of %s does not name its builder and source\n' "${subject}" >&2
+        printf 'error: the build attestation of %s does not name its builder and source\n' "${subject}" >&2
         exit 1
     fi
     printf '%s' "${result}" > "${out}.json"

@@ -9,7 +9,7 @@
 //! | `scripts/image-digests.sh` | every image and tag of the configuration, both registries, `latest` included, as `<hex>  <image>:<tag>` — the form `actions/attest` reads; a `sha256:` prefix never reaches it |
 //! | `scripts/extract-shipped.sh` | the 16 published Linux and Windows archives become the layout the build stages; a stray file fails |
 //! | `scripts/compare-rebuild.sh` | identical builds read `reproducible: yes`; one altered byte reads `reproducible: no` and exits 3 |
-//! | `scripts/evidence-manifest.sh`, `scripts/verify-evidence.sh` | a complete release pins every file and verifies, its attestation first; a changed, missing or unnamed file and an incomplete gate are refused |
+//! | `scripts/evidence-manifest.sh`, `scripts/verify-evidence.sh` | a complete release pins every file and verifies, its build attestation first; a changed, missing or unnamed file and an incomplete gate are refused |
 //!
 //! Each script runs under `bash`, whichever the machine has: the release runners carry bash 5, a
 //! Mac carries 3.2, and the scripts are written for both.
@@ -82,8 +82,8 @@ fn write_executable(path: &Path, text: &str) {
         .expect("the script is made executable");
 }
 
-/// A stand-in `gh`: it logs its arguments, fails its first `failures` calls as an attestation not
-/// yet served would, and then answers what `gh attestation verify --format json` answers.
+/// A stand-in `gh`: it logs its arguments, fails its first `failures` calls as a build attestation
+/// not yet served would, and then answers what `gh attestation verify --format json` answers.
 fn stand_in_gh(root: &Path, failures: u32) -> PathBuf {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).expect("the bin directory is created");
@@ -255,7 +255,7 @@ fn test_a_release_that_is_empty_malformed_or_short_is_not_verified() {
 }
 
 #[test]
-fn test_an_attestation_not_yet_served_is_retried_and_a_missing_one_fails() {
+fn test_a_build_attestation_not_yet_served_is_retried_and_a_missing_one_fails() {
     let root = scratch("retried");
     let bin = stand_in_gh(&root, 2);
     let dist = root.join("dist");
@@ -282,7 +282,10 @@ fn test_an_attestation_not_yet_served_is_retried_and_a_missing_one_fails() {
         &["files", dist.to_str().unwrap()],
         Some(&bin),
     );
-    assert!(!missing.status.success(), "a missing attestation passed");
+    assert!(
+        !missing.status.success(),
+        "a missing build attestation passed"
+    );
     assert!(
         text(&missing).contains("after 3 attempts"),
         "{}",
@@ -408,7 +411,7 @@ fn test_published_archives_round_trip_into_a_reproducibility_verdict() {
 /// The commit a test release is built from: a full commit id, as `GITHUB_SHA` is.
 const COMMIT: &str = "0123abcd0123abcd0123abcd0123abcd0123abcd";
 
-/// A stand-in `gh` whose attestation was made from `commit` only: it logs its arguments and
+/// A stand-in `gh` whose build attestation was made from `commit` only: it logs its arguments and
 /// answers as `gh attestation verify` does, refusing a `--source-digest` naming any other commit.
 fn attesting_gh(root: &Path, commit: &str) -> PathBuf {
     let bin = root.join("attesting-bin");
@@ -490,7 +493,7 @@ fn the_evidence_manifest_pins_the_release_and_its_verification_fails_closed() {
         12
     );
 
-    // The attestation of the manifest is checked first when a repository is named.
+    // The build attestation of the manifest is checked first when a repository is named.
     let gh = stand_in_gh(&root, 0);
     let verified = run(
         "verify-evidence.sh",
@@ -518,9 +521,9 @@ fn the_evidence_manifest_pins_the_release_and_its_verification_fails_closed() {
             && called.contains("--deny-self-hosted-runners"),
         "the manifest is the release pipeline's own: {called}"
     );
-    // An attestation that does not verify refuses the evidence before any digest is read.
+    // A build attestation that does not verify refuses the evidence before any digest is read.
     std::fs::remove_file(root.join("gh.count")).expect("reset");
-    let unattested = run(
+    let unattested_manifest = run(
         "verify-evidence.sh",
         &[
             release.to_str().expect("utf-8"),
@@ -529,11 +532,11 @@ fn the_evidence_manifest_pins_the_release_and_its_verification_fails_closed() {
         ],
         Some(&stand_in_gh(&root, 1)),
     );
-    assert!(!unattested.status.success());
+    assert!(!unattested_manifest.status.success());
     assert!(
-        text(&unattested).contains("attestation does not verify"),
+        text(&unattested_manifest).contains("attestation does not verify"),
         "{}",
-        text(&unattested)
+        text(&unattested_manifest)
     );
 
     let verify = || {
@@ -563,7 +566,7 @@ fn the_evidence_manifest_pins_the_release_and_its_verification_fails_closed() {
         "{}",
         text(&other)
     );
-    // The repository and the tag are required: nothing verifies unattested.
+    // The repository and the tag are required: nothing verifies an unattested manifest.
     let unnamed = run(
         "verify-evidence.sh",
         &[release.to_str().expect("utf-8")],
@@ -652,7 +655,7 @@ fn the_evidence_manifest_pins_the_release_and_its_verification_fails_closed() {
 
 /// BUG-0201: the manifest's `commit` is bound to the release. Its writer refuses anything but a
 /// full commit id; the verifier refuses a manifest whose `commit` is not one, and one naming a
-/// commit the attestation was not made from, so the commit it prints is the one attested.
+/// commit the build attestation was not made from, so the commit it prints is the one attested.
 #[test]
 fn the_evidence_manifest_is_bound_to_the_commit_it_names() {
     let root = scratch("evidence-commit");
@@ -695,7 +698,7 @@ fn the_evidence_manifest_is_bound_to_the_commit_it_names() {
 
     let held = std::fs::read(release.join("evidence-manifest.json")).expect("the manifest");
     let shape: serde_json::Value = serde_json::from_slice(&held).expect("JSON");
-    // Not a full commit id: refused by its shape, before any attestation is asked.
+    // Not a full commit id: refused by its shape, before any build attestation is asked.
     for commit in [
         "adf008fc0000000000000000000000000000000",
         "not-a-commit",
@@ -716,7 +719,7 @@ fn the_evidence_manifest_is_bound_to_the_commit_it_names() {
             text(&refused)
         );
     }
-    // A full commit id the attestation was not made from.
+    // A full commit id the build attestation was not made from.
     let other = "49885b5d49885b5d49885b5d49885b5d49885b5d";
     let mut edited = shape.clone();
     edited["commit"] = serde_json::json!(other);
@@ -811,10 +814,10 @@ fn an_incomplete_gate_is_named_in_the_manifest_and_refused_by_the_verifier() {
 
 /// `scripts/image-digests.sh` writes the file `actions/attest` reads as `subject-checksums`: the
 /// `sha256sum` form, a hex digest and the image reference, with no `sha256:` prefix — to the
-/// attestation the prefix is an invalid digest, and it failed a release at its last step. Every
+/// build attestation the prefix is an invalid digest, and it failed a release at its last step. Every
 /// image and tag of `.goreleaser.yaml`, in both registries, `latest` included.
 #[test]
-fn test_the_image_digests_are_written_the_way_the_attestation_reads_them() {
+fn test_the_image_digests_are_written_the_way_the_build_attestation_reads_them() {
     if Command::new("yq").arg("--version").output().is_err() {
         eprintln!("skipped: the script reads the configuration with yq, which this machine lacks");
         return;

@@ -22,7 +22,7 @@
 #                                                 above are the policy's)
 #
 # Permguard 0.1.5 is the image: its release attested every image, `release-pipeline.yml` the builder;
-# 0.1.6's images carry no attestation (status.md, TD-4), and no `release-build.yml` release exists.
+# 0.1.6's images carry no build attestation (status.md, TD-4), and no `release-build.yml` release exists.
 #
 # It needs docker, kind, kubectl, helm and jq, and the network: the images are pulled from their
 # registries and the attestations read from api.github.com. The cluster is deleted at the end
@@ -31,11 +31,11 @@ set -euo pipefail
 
 verifier="${1:-permguard/verifier:e2e}"
 cluster="${CLUSTER:-permguard-supply-chain}"
-: "${GH_TOKEN:?a GitHub token, GH_TOKEN, to read the attestations with}"
+: "${GH_TOKEN:?a GitHub token, GH_TOKEN, to read the build attestations with}"
 
 # Pinned by digest: what each case runs is exactly what it verifies.
-unattested="docker.io/library/busybox@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
-# Attested for another repository: GitHub attests this image for `actions/runner`.
+unattested_image="docker.io/library/busybox@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
+# With a build attestation for another repository: GitHub attests this image for `actions/runner`.
 foreign="ghcr.io/actions/actions-runner@sha256:e275409999c37162649aa050ca573f03eab2eabcb3a1e7fcc47548de6b4f9690"
 # Permguard 0.1.5's data plane, and the identity its release attested it under.
 release="ghcr.io/permguard/permguard/data-plane@sha256:3722087ba7da7ca655b8c247232536e6c6278f165c717766f4bdda501b404997"
@@ -178,11 +178,11 @@ never_ready() { # namespace
 }
 
 step "an unattested image never reaches Ready"
-install unattested "${unattested}"
-[ "$(verdict unattested)" = refused ] || fail "the verifier did not refuse ${unattested}"
-refused_for unattested "HTTP 404"
-never_ready unattested
-echo "${unattested}: refused, the Pod never Ready, no container started"
+install unattested_image "${unattested_image}"
+[ "$(verdict unattested_image)" = refused ] || fail "the verifier did not refuse ${unattested_image}"
+refused_for unattested_image "HTTP 404"
+never_ready unattested_image
+echo "${unattested_image}: refused, the Pod never Ready, no container started"
 
 step "a wrong-source image never reaches Ready"
 install wrong-source "${foreign}"
@@ -192,7 +192,7 @@ refused_for wrong-source "HTTP 404"
 never_ready wrong-source
 echo "${foreign}: attested for actions/runner, refused under permguard/permguard's"
 
-# The attestation found, and not the one the policy asks for: the identity checks themselves, not
+# The build attestation found, and not the one the policy asks for: the identity checks themselves, not
 # the repository the lookup is scoped to.
 step "a release image from another builder never reaches Ready"
 install wrong-builder "${release}" --set "imageVerification.sourceRef=${release_ref}"
