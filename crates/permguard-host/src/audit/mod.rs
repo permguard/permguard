@@ -1686,6 +1686,16 @@ impl Engine {
         self.inner.signer.get().is_some()
     }
 
+    /// Whether the registered signer's key set has never held a key: a Host's first start, before
+    /// the key service's startup pass gives the ring its first key. No seal can be made until it
+    /// does, and nothing has failed.
+    pub fn awaits_first_key(&self) -> bool {
+        self.inner
+            .signer
+            .get()
+            .is_some_and(|signer| signer.key_set_epoch() == 0)
+    }
+
     /// Checkpoints every trail on the volume now, as [`Engine::checkpoint`] does one (WP-4.9: the
     /// evidence an identity reset seals before its rings retire); answers the newest checkpoint
     /// of each trail holding records. Refused at the first trail that cannot be checkpointed, a

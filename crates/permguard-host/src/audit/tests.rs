@@ -1706,6 +1706,47 @@ impl checkpoint::CheckpointSigner for Refusing {
     }
 }
 
+/// A Host's first start: the `host.operations` ring is open and registered as the signer before
+/// the key service gives it its first key. Until then the engine awaits that key, which the sweep
+/// at start waits for rather than log a seal that could not be made; once the ring holds a key,
+/// the sweep seals what was recorded meanwhile.
+#[test]
+fn a_ring_without_its_first_key_is_awaited_not_failed() {
+    use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+    use permguard_core::KeyManager as _;
+    let root = scratch("first-key");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let engine = open_engine(&volume, Arc::clone(&time));
+    assert!(!engine.awaits_first_key(), "no signer, nothing awaited");
+    let ring = Arc::new(
+        Ring::open(
+            &volume,
+            HOST_OPERATIONS,
+            permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+            Policy {
+                publish_ahead: Duration::from_secs(600),
+                rotate_every: Duration::from_secs(3650 * 86_400),
+                retain: Duration::from_secs(3650 * 86_400),
+            },
+            time,
+        )
+        .expect("the ring opens"),
+    );
+    engine.seal_with(ring.clone());
+    start(&engine);
+    assert!(engine.awaits_first_key(), "the ring has no key yet");
+
+    ring.maintain().expect("the first key");
+    assert!(!engine.awaits_first_key(), "the ring holds its first key");
+    let written = engine.sweep().expect("swept");
+    assert!(
+        !written.is_empty(),
+        "what was recorded before the first key is sealed"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_trail_that_seals_does_not_clear_another_ones_failure() {
     let root = scratch("seal-degraded");
