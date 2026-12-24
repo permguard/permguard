@@ -53,7 +53,8 @@ struct AuthorityPlaneArgs {
     /// The intermediates sent after it, PEM.
     #[arg(long)]
     credential_chain: Option<PathBuf>,
-    /// The identity the credential proves; the certificate's one URI SAN when absent.
+    /// The Permguard ID the credential proves; the certificate's `permguard://` URI SAN when
+    /// absent, so a certificate an external PKI names by its own names needs it.
     #[arg(long)]
     client_id: Option<String>,
     /// The destination of that identity's assignment: the profile asks a token for it.

@@ -303,15 +303,15 @@ permguard-conformance authority-plane --url https://ap.acme.com:8443 \
   --tls-ca-file acme-ca.pem
 ```
 
-| Option              | What it is                                                                                     |
-| ------------------- | ---------------------------------------------------------------------------------------------- |
-| `--url`             | your Authority Plane's origin, `https://host[:port]`                                           |
-| `--credential-cert` | a certificate a source of your Authority Plane vouches for; `--credential-chain` for its chain |
-| `--credential-key`  | its private key, PEM                                                                           |
-| `--client-id`       | the identity it proves, when its one URI SAN does not name it                                  |
-| `--resource`        | the destination of that identity's assignment: the profile asks a token for it                 |
-| `--tls-ca-file`     | the CA your certificate is checked under, when it is not one of the system's                   |
-| `--tls-server-name` | the name your certificate is checked against, when it is not the URL's host                    |
+| Option              | What it is                                                                                                 |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--url`             | your Authority Plane's origin, `https://host[:port]`                                                       |
+| `--credential-cert` | a certificate a source of your Authority Plane vouches for; `--credential-chain` for its chain             |
+| `--credential-key`  | its private key, PEM                                                                                       |
+| `--client-id`       | the Permguard ID it proves, when no `permguard://` URI SAN names it, as for a certificate of your own PKI  |
+| `--resource`        | the destination of that identity's assignment: the profile asks a token for it                             |
+| `--tls-ca-file`     | the CA your certificate is checked under, when it is not one of the system's                               |
+| `--tls-server-name` | the name your certificate is checked against, when it is not the URL's host                                |
 
 Each check prints one line, `ok` or `FAILED`, with what it found or why:
 
@@ -322,12 +322,17 @@ Each check prints one line, `ok` or `FAILED`, with what it found or why:
 | token, the nonce               | a proof without a nonce refused `use_dpop_nonce`, with the nonce                                                |
 | token, bound to a proof        | a `DPoP` token for the destination, `cnf.jkt` the proof's key, signed by a key of `tokens`                      |
 | token, bound to a certificate  | without a proof, a `Bearer` token bound to the certificate, `cnf.x5t#S256`                                      |
+| token, without a `client_id`   | the certificate alone: a `DPoP` token whose `sub` is the Permguard ID it proves, the source's rules naming it   |
+| token, another `client_id`     | `invalid_client` for a prefix that covers that Permguard ID and for an identifier it covers                     |
 | status list, published sources | the token's status list and the published sources, verified as a Plane verifies them                            |
 | revocations                    | `/revocations`, `…/hosts` and `…/keys` served, `401` without a token                                            |
 | admission                      | `invalid_client` without a certificate, under another identity's name, with a client secret or a header         |
 | DPoP vector `<name>`           | each vector a token request can carry, sent now, answered as the vector says                                    |
 
-It exits `0` when every check passes, `1` when one fails, and `2` when it cannot run.
+At `/token` a certificate's `client_id` is optional: when sent, it is the Permguard ID the source's rules map the certificate to, else `invalid_client`.
+The profile knows that Permguard ID before it asks, from `--client-id` or the certificate's `permguard://` URI SAN, and never takes it from your Authority Plane's answer.
+
+It exits `0` when every check passes, `1` when one fails, and `2` when it cannot run, a certificate that names no Permguard ID without `--client-id` among them.
 
 ## Go deeper
 

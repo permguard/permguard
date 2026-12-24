@@ -8,8 +8,10 @@
 //! `permguard-conformance authority-plane` is then run as a command, from a directory outside the
 //! repository, with the development administrator's certificate, which the volume's `local`
 //! source vouches for, and the administrator's one destination, the Authority Plane. Every check
-//! passes, each DPoP vector the token endpoint can receive among them. Asked for a destination the
-//! identity is given nothing toward, the same command fails, naming the check and the refusal.
+//! passes, each DPoP vector the token endpoint can receive among them, and a token asked with no
+//! `client_id` is the administrator's (5. Exchange it for a token, step 4). Asked for a
+//! destination the identity is given nothing toward, the same command fails, naming the check and
+//! the refusal.
 
 #![allow(clippy::expect_used)]
 
@@ -21,6 +23,9 @@ use permguard_server::plane::{PlaneServer, addresses_for_plane, build_settings};
 
 /// The development Authority Plane, as its credential names it: the administrator's destination.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+
+/// The development administrator, the Permguard ID its certificate's URI SAN names.
+const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -192,6 +197,8 @@ async fn arch_014_the_external_profile_passes_against_the_managed_authority_plan
         "token, the nonce",
         "token, bound to a proof",
         "token, bound to a certificate",
+        "token, without a `client_id`",
+        "token, another `client_id`",
         "status list",
         "published sources",
         "revocations",
@@ -235,8 +242,23 @@ async fn arch_014_the_external_profile_passes_against_the_managed_authority_plan
         said.contains("ok      DPoP vector token_endpoint_no_nonce: `use_dpop_nonce`"),
         "{said}"
     );
+    // Step 4 of 5. Exchange it for a token: the certificate alone names the administrator, and a
+    // `client_id` sent is exactly the Permguard ID it proves.
     assert!(
-        said.contains(&format!("{} checks, 0 failed", 10 + sent.len())),
+        said.contains(&format!(
+            "ok      token, without a `client_id`: a `DPoP` token, `sub` {ADMINISTRATOR}\n"
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "ok      token, another `client_id`: `invalid_client` for a prefix that covers it, an \
+             identifier it covers\n"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("{} checks, 0 failed", 12 + sent.len())),
         "{said}"
     );
 
@@ -252,4 +274,51 @@ async fn arch_014_the_external_profile_passes_against_the_managed_authority_plan
         "{said}"
     );
     assert!(said.contains("ok      discovery: "), "{said}");
+}
+
+/// An external PKI, 5. Exchange it for a token (step 4): a certificate the PKI names by its own
+/// names alone proves a Permguard ID only its source's rules give, so the profile is given it as
+/// `--client-id` and never takes it from the Authority Plane's answer; without it the profile
+/// cannot run, exit `2`, before it asks anything.
+#[test]
+fn a_certificate_that_names_no_permguard_id_needs_its_client_id() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-authority-profile-pki-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let mut params =
+        rcgen::CertificateParams::new(vec!["orders.apps.eu-west-1.acme.internal".to_owned()])
+            .expect("parameters");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from("https://id.acme.internal/eu-west-1/app/orders")
+            .expect("a URI"),
+    ));
+    let certificate = params.self_signed(&key).expect("signed");
+    let (pem, key_path) = (dir.join("orders.pem"), dir.join("orders.key"));
+    std::fs::write(&pem, certificate.pem()).expect("the certificate writes");
+    std::fs::write(&key_path, key.serialize_pem()).expect("the key writes");
+
+    let ran = std::process::Command::new(env!("CARGO_BIN_EXE_permguard-conformance"))
+        .args(["authority-plane", "--url", "https://localhost:1"])
+        .arg("--credential-cert")
+        .arg(&pem)
+        .arg("--credential-key")
+        .arg(&key_path)
+        .args(["--resource", AUTHORITY_PLANE])
+        .output()
+        .expect("the command runs");
+    let _ = std::fs::remove_dir_all(&dir);
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert_eq!(ran.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(
+            "the certificate names no Permguard ID as a `permguard://` URI SAN: give the one it \
+             proves as `--client-id`"
+        ),
+        "{said}"
+    );
+    assert!(ran.stdout.is_empty(), "no check ran");
 }

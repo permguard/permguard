@@ -8,7 +8,10 @@
 //!
 //! It is given a credential the Authority Plane admits, a certificate and its key, and the
 //! destination of the one assignment of the identity that credential proves; it reads only what
-//! every Plane and client reads, the runtime level, never the management level.
+//! every Plane and client reads, the runtime level, never the management level. The Permguard ID
+//! the credential proves is given, or named by the certificate's `permguard://` URI SAN, never
+//! taken from the Authority Plane's answer: a certificate an external PKI names by its own names
+//! is given it (5. Exchange it for a token, step 4; An external PKI).
 //!
 //! | Check                      | What it asks, and what the answer must be                                                                  |
 //! | -------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -18,6 +21,8 @@
 //! | token, the nonce           | a proof without a nonce refused `use_dpop_nonce`, the nonce given in `DPoP-Nonce`                         |
 //! | token, bound to a proof    | a `DPoP` token for the destination: its `aud`, `authorization_details` of the scope type, `cnf.jkt` the proof key's, a status, the source that proved it, signed by a key of `/keys` |
 //! | token, bound to a certificate | without a proof, a `Bearer` token whose `cnf.x5t#S256` is the certificate's                            |
+//! | token, without a `client_id` | the certificate alone names the caller: a `DPoP` token whose `sub` is the Permguard ID it proves       |
+//! | token, another `client_id` | `invalid_client` for a prefix that covers the Permguard ID and an identifier it covers: a `client_id` sent is that Permguard ID |
 //! | status list                | the token's status list, as a Plane verifies it under `tokens`: its `uri` the token's, the token's entry valid, among `/status-lists` |
 //! | published sources          | `/authority/v1/identity-sources`, as a Host verifies it under `trust`, in force                            |
 //! | revocations                | `/authority/v1/revocations`, `…/hosts` and `…/keys` served, refusing a caller with no token `401`         |
@@ -84,8 +89,8 @@ pub struct Options {
     pub chain: Option<PathBuf>,
     /// Its private key, PEM.
     pub key: PathBuf,
-    /// The identity the credential proves, the `client_id`; the certificate's one URI SAN when
-    /// `None`.
+    /// The Permguard ID the credential proves, the `client_id`; when `None`, the one the
+    /// certificate's `permguard://` URI SAN names, as every client of the library sends it.
     pub client_id: Option<String>,
     /// The destination of that identity's assignment: a token is asked for it.
     pub resource: String,
@@ -142,7 +147,17 @@ pub fn run(options: &Options) -> Result<Vec<Checked>, String> {
     )?;
     let client_id = match &options.client_id {
         Some(client_id) => client_id.clone(),
-        None => permguard_host::x509::uri_of(&der)?,
+        None => {
+            use permguard_client::credentials::Certificate;
+            let named = Certificate::read(&options.certificate, &options.key)?.client_id;
+            named.ok_or_else(|| {
+                format!(
+                    "{}: the certificate names no Permguard ID as a `permguard://` URI SAN: give \
+                     the one it proves as `--client-id`",
+                    options.certificate.display()
+                )
+            })?
+        }
     };
     let mut profile = Profile {
         wire,
@@ -170,6 +185,8 @@ pub fn run(options: &Options) -> Result<Vec<Checked>, String> {
         "token, bound to a certificate",
         profile.bound_to_a_certificate(),
     );
+    check("token, without a `client_id`", profile.without_client_id());
+    check("token, another `client_id`", profile.another_client_id());
     check("status list", profile.status_list());
     check("published sources", profile.published_sources());
     check("revocations", profile.revocations());
@@ -247,6 +264,16 @@ fn form(pairs: &[(&str, &str)]) -> String {
         .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// The prefix that covers `identifier`, its path without the last segment and ended with `/`;
+/// `None` for one with a single segment.
+fn covering(identifier: &str) -> Option<String> {
+    let (scheme, after) = identifier.split_once("://")?;
+    let (located, _) = after.rsplit_once('/')?;
+    located
+        .contains('/')
+        .then(|| format!("{scheme}://{located}/"))
 }
 
 /// A URL in its parts: scheme, authority, path, and the query and fragment after it.
@@ -466,22 +493,22 @@ impl Profile {
         self.key.sign(&header, &claims, None)
     }
 
-    /// A token request for the destination, as `client_id`, beside `extra`, with `proof` and
-    /// `headers`, on a connection that shows the credential when `credential`; the nonce an
-    /// answer gives is kept.
+    /// A token request for the destination, as `client_id` when one is sent, beside `extra`,
+    /// with `proof` and `headers`, on a connection that shows the credential when `credential`;
+    /// the nonce an answer gives is kept.
     fn ask(
         &mut self,
-        client_id: &str,
+        client_id: Option<&str>,
         extra: &[(&str, &str)],
         proof: Option<String>,
         headers: Vec<(&'static str, String)>,
         credential: bool,
     ) -> Result<Answer, String> {
-        let mut pairs = vec![
-            ("grant_type", CLIENT_CREDENTIALS),
-            ("client_id", client_id),
-            ("resource", self.resource.as_str()),
-        ];
+        let mut pairs = vec![("grant_type", CLIENT_CREDENTIALS)];
+        if let Some(client_id) = client_id {
+            pairs.push(("client_id", client_id));
+        }
+        pairs.push(("resource", self.resource.as_str()));
         pairs.extend_from_slice(extra);
         let mut request = Request {
             method: "POST",
@@ -504,7 +531,7 @@ impl Profile {
         let proof = self.proof(&self.token_endpoint()?, None)?;
         let client_id = self.client_id.clone();
         self.learned.nonce = None;
-        let answer = self.ask(&client_id, &[], Some(proof), Vec::new(), true)?;
+        let answer = self.ask(Some(&client_id), &[], Some(proof), Vec::new(), true)?;
         refused(&answer, 400, codes::iam::USE_DPOP_NONCE)?;
         ensure(self.learned.nonce.is_some(), || {
             "the refusal gives no `DPoP-Nonce`".to_owned()
@@ -580,7 +607,7 @@ impl Profile {
         let nonce = self.learned.nonce.clone();
         let proof = self.proof(&self.token_endpoint()?, nonce.as_deref())?;
         let client_id = self.client_id.clone();
-        let answer = self.ask(&client_id, &[], Some(proof), Vec::new(), true)?;
+        let answer = self.ask(Some(&client_id), &[], Some(proof), Vec::new(), true)?;
         let claims = self.token_of(&answer, DPOP)?;
         let jkt = permguard_host::authz::dpop::thumbprint(self.key.jwk())
             .ok_or("the credential's key has no thumbprint")?;
@@ -600,7 +627,7 @@ impl Profile {
 
     fn bound_to_a_certificate(&mut self) -> Result<String, String> {
         let client_id = self.client_id.clone();
-        let answer = self.ask(&client_id, &[], None, Vec::new(), true)?;
+        let answer = self.ask(Some(&client_id), &[], None, Vec::new(), true)?;
         let claims = self.token_of(&answer, BEARER)?;
         ensure(claims["cnf"] == json!({ "x5t#S256": self.x5t }), || {
             format!(
@@ -609,6 +636,43 @@ impl Profile {
             )
         })?;
         Ok("bound to the certificate".to_owned())
+    }
+
+    /// Step 4: no `client_id`, the certificate's source's rules name the caller, and the token is
+    /// the Permguard ID's, bound to the proof's key.
+    fn without_client_id(&mut self) -> Result<String, String> {
+        let nonce = self.learned.nonce.clone();
+        let proof = self.proof(&self.token_endpoint()?, nonce.as_deref())?;
+        let answer = self.ask(None, &[], Some(proof), Vec::new(), true)?;
+        let claims = self.token_of(&answer, DPOP)?;
+        let jkt = permguard_host::authz::dpop::thumbprint(self.key.jwk())
+            .ok_or("the credential's key has no thumbprint")?;
+        ensure(claims["cnf"] == json!({ "jkt": jkt }), || {
+            format!("its `cnf` is {}, not the proof key's `jkt`", claims["cnf"])
+        })?;
+        Ok(format!("a `DPoP` token, `sub` {}", self.client_id))
+    }
+
+    /// Step 4: a `client_id` sent is the Permguard ID the certificate proves, never one that
+    /// covers it or one it covers, as the longest match would read them.
+    fn another_client_id(&mut self) -> Result<String, String> {
+        let endpoint = self.token_endpoint()?;
+        let covering = covering(&self.client_id)
+            .ok_or_else(|| format!("`{}` has no prefix that covers it", self.client_id))?;
+        let covered = format!("{}/another", self.client_id);
+        let mut asked = Vec::new();
+        for (case, client_id) in [
+            ("a prefix that covers it", covering.as_str()),
+            ("an identifier it covers", covered.as_str()),
+        ] {
+            let nonce = self.learned.nonce.clone();
+            let proof = self.proof(&endpoint, nonce.as_deref())?;
+            let answer = self.ask(Some(client_id), &[], Some(proof), Vec::new(), true)?;
+            refused(&answer, 401, codes::iam::INVALID_CLIENT)
+                .map_err(|why| format!("{case}, `{client_id}`: {why}"))?;
+            asked.push(case);
+        }
+        Ok(format!("`invalid_client` for {}", asked.join(", ")))
     }
 
     fn sets(&self) -> Result<&KeySets, String> {
@@ -739,7 +803,7 @@ impl Profile {
             let nonce = self.learned.nonce.clone();
             let proof = self.proof(&endpoint, nonce.as_deref())?;
             let extra: Vec<(&str, &str)> = extra.into_iter().collect();
-            let answer = self.ask(client, &extra, Some(proof), headers, credential)?;
+            let answer = self.ask(Some(client), &extra, Some(proof), headers, credential)?;
             refused(&answer, 401, codes::iam::INVALID_CLIENT)
                 .map_err(|why| format!("{case}: {why}"))?;
             asked.push(case);
@@ -848,7 +912,7 @@ impl Profile {
         let client_id = self.client_id.clone();
         let mut found = Vec::new();
         for outcome in outcomes {
-            let answer = self.ask(&client_id, &[], Some(proof.clone()), Vec::new(), true)?;
+            let answer = self.ask(Some(&client_id), &[], Some(proof.clone()), Vec::new(), true)?;
             if outcome["accepted"] == true {
                 let claims = self.token_of(&answer, DPOP)?;
                 let jkt = permguard_host::authz::dpop::thumbprint(self.key.jwk())
@@ -902,6 +966,18 @@ mod tests {
         ] {
             assert_eq!(rebased(named, asked, endpoint), live, "{named}");
         }
+    }
+
+    /// The prefix that covers an identifier is its parent, ended with `/`; an identifier of one
+    /// segment has none.
+    #[test]
+    fn the_prefix_that_covers_an_identifier_is_its_parent() {
+        assert_eq!(
+            covering("permguard://localhost/global/local/authority-plane").as_deref(),
+            Some("permguard://localhost/global/local/")
+        );
+        assert_eq!(covering("permguard://localhost/global").as_deref(), None);
+        assert_eq!(covering("permguard://localhost").as_deref(), None);
     }
 
     #[test]

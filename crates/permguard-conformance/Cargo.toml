@@ -69,5 +69,8 @@ permguard-events = { workspace = true, features = ["storage", "stream"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-notp.workspace = true
 permguard-objects.workspace = true
+# A certificate an external PKI names by its own names, which the profile is given no Permguard ID
+# for (`authority_plane`).
+rcgen.workspace = true
 # The legacy stream engines the structural check allows (WP-5.1).
 permguard-stream.workspace = true
