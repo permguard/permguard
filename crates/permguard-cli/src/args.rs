@@ -857,8 +857,10 @@ pub enum Command {
     /// Walk the discovery chain from one address: the process, each plane, each interface.
     ///
     /// The address is a process's telemetry listener or a plane's public one; every link is
-    /// followed over HTTP or HTTPS, the operator's token never sent. A link that does not answer
-    /// is shown and makes the exit 69; a retired interface is shown, not an error.
+    /// followed over HTTP or HTTPS, the operator's token never sent, and the credential shown to
+    /// every listener that asks for a client certificate. A link that does not answer is shown and
+    /// makes the exit 69; a listener that asks for a client certificate, with no credential given,
+    /// is shown asking for one and makes the exit 64; a retired interface is shown, not an error.
     #[command(
         after_help = "Examples:\n  permguard discover http://127.0.0.1:5443\n  permguard discover https://control.example:6443 -o json"
     )]

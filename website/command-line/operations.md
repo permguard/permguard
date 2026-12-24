@@ -62,6 +62,12 @@ permguard discover http://127.0.0.1:5443
 permguard discover https://control.example:6443 -o json
 ```
 
+Every link is followed over HTTP or HTTPS, or over gRPC for a Plane served over gRPC alone, under the same TLS flags as `inspect`, and no token is ever sent.
+The credential, `--credential-cert` and `--credential-key` or `PERMGUARD_CREDENTIAL_CERT` and `PERMGUARD_CREDENTIAL_KEY`, is shown to every listener that asks for a client certificate, `client_auth: credential`, whichever host a document names it on.
+A Plane or an interface whose listener asks for a client certificate, when none is given, answered: it is reported as asking for one, `asks_client_certificate`, never as unreachable.
+
+`discover` exits 0 when every link was read, 64 when the address is not one it walks or a listener asks for a client certificate and none is given, and 69 when a link did not answer.
+
 ## inspect
 
 Reports what each Permguard Plane is, and whether it is willing to be sent work.
@@ -79,6 +85,8 @@ permguard inspect [OPTIONS]
 ```sh
 permguard inspect
 ```
+
+The credential is shown to every Plane whose listener asks for a client certificate; one that asks and is shown none answered, and is reported `refused`, `tls_client_certificate_required`.
 
 `inspect` exits 0 when every Plane is ready, 2 when a Plane answered and is not ready, 64 when one refused this client or proved another identifier, and 69 when none answered.
 

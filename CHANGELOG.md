@@ -194,6 +194,9 @@ is cut.
 - No pod of the Helm chart takes Service links, `enableServiceLinks: false`: every Plane's, the all-in-one's, each Data Plane group's, the drain controller's and the drain Job's.
   Under a release named `permguard` Kubernetes handed each pod a `PERMGUARD_<SERVICE>_PORT` and `_SERVICE_HOST` for every Service of the release, and the server, which refuses at start a `PERMGUARD_*` variable that is not one of its settings, never started.
 - The Helm chart's all-in-one with persistence is replaced on an upgrade, `strategy: Recreate`, as a Plane over one claim already was: its new pod waited for ever on the volume's lock, held by the pod it was to replace.
+- `permguard discover` shows the credential, `--credential-cert` and `--credential-key` or `PERMGUARD_CREDENTIAL_CERT` and `PERMGUARD_CREDENTIAL_KEY`, to every listener of the walk that asks for a client certificate, over HTTPS and over gRPC.
+  It showed it to the start address's host and port alone, so a Plane the process document links to on a listener with `client_auth: credential`, a Data Plane as a cluster runs it, was reported unreachable and the walk exited `69` with the credential given.
+  Without a credential such a Plane or interface answered: it is reported `asks_client_certificate`, never unreachable, and the walk exits `64`, the operator's to fix, as every command does before such a listener.
 
 ## [0.1.40] - 2026-12-20
 

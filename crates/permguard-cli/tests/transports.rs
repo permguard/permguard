@@ -2893,6 +2893,258 @@ fn inspect_shows_the_configured_credential_to_a_listener_that_asks_one() {
     assert_eq!(with["planes"][0]["status"], "ready", "{with}");
 }
 
+/// `inspect` asks the Planes over `grpcs` as over `https`: a listener that asks a client
+/// certificate (`client_auth: credential`) and is shown none answered and refused, exit `64`,
+/// never unreachable; shown the configured credential, each answers ready.
+#[test]
+fn inspect_reports_a_data_plane_over_grpcs_that_asks_a_certificate() {
+    let dir = scratch("inspect-mutual-grpcs");
+    let pki = pki(&dir);
+    let key = dir.join("client.key");
+    std::fs::write(&key, &pki.client_key_pem).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mutual = serve_with(
+        rest().merge(grpc()),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Credential),
+        Seen::default(),
+        Arc::new(Bearers),
+    );
+    let control = format!("grpcs://localhost:{}", mutual.port());
+    let data = data_endpoint(&control);
+    let probe = |credential: &[&str]| -> (Option<i32>, Value) {
+        let mut args = vec![
+            "-o",
+            "json",
+            "--tls-ca-file",
+            pki.authority.to_str().unwrap(),
+        ];
+        args.extend_from_slice(credential);
+        args.extend_from_slice(&[
+            "inspect",
+            "--control-endpoint",
+            &control,
+            "--data-endpoint",
+            &data,
+        ]);
+        let output = cli(&dir, &args);
+        let report =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        (output.status.code(), report)
+    };
+    let (status, without) = probe(&[]);
+    for (at, plane) in [(0, "control"), (1, "data")] {
+        assert_eq!(without["planes"][at]["plane"], plane, "{without}");
+        assert_eq!(without["planes"][at]["status"], "refused", "{without}");
+        assert_eq!(
+            without["planes"][at]["reason"], "tls_client_certificate_required",
+            "{without}"
+        );
+    }
+    assert_eq!(without["reachable"], 2, "{without}");
+    assert_eq!(status, Some(64), "{without}");
+    let (status, with) = probe(&[
+        "--credential-cert",
+        pki.client_certificate.to_str().unwrap(),
+        "--credential-key",
+        key.to_str().unwrap(),
+    ]);
+    for at in [0, 1] {
+        assert_eq!(with["planes"][at]["status"], "ready", "{with}");
+    }
+    assert_eq!(
+        with["planes"][1]["proves"], "permguard://localhost/global/local/data-plane/local",
+        "{with}"
+    );
+    assert_eq!(status, Some(0), "{with}");
+}
+
+/// A walk toward Planes whose listeners ask for a client certificate (`client_auth: credential`),
+/// on ports of their own: the Control Plane's document over HTTPS, the Data Plane's over gRPC,
+/// both linked from a process document on a listener that asks for nothing.
+struct AskingWalk {
+    dir: PathBuf,
+    authority: String,
+    certificate: String,
+    key: String,
+    start: String,
+    /// Every `authorization` value the Planes received.
+    seen: Seen,
+}
+
+impl AskingWalk {
+    fn new(tag: &str) -> Self {
+        let dir = scratch(tag);
+        let pki = pki(&dir);
+        let key = dir.join("client.key");
+        std::fs::write(&key, &pki.client_key_pem).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let seen = Seen::default();
+        let asking = || {
+            TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Credential)
+        };
+        let control = serve_with(
+            rest().merge(grpc()),
+            asking(),
+            Arc::clone(&seen),
+            Arc::new(Bearers),
+        );
+        let mut routes = tonic::service::RoutesBuilder::default();
+        routes.add_service(pdp::data_plane_server::DataPlaneServer::new(DataOnly));
+        let data = serve_with(
+            routes.routes().into_axum_router(),
+            asking(),
+            Arc::clone(&seen),
+            Arc::new(Bearers),
+        );
+        let process_document = serde_json::json!({
+            "state": "serving",
+            "planes": {
+                "control-plane": {
+                    "state": "ready",
+                    "server_configuration": format!(
+                        "https://localhost:{}/.well-known/server-configuration",
+                        control.port()
+                    )
+                },
+                "data-plane": {
+                    "state": "ready",
+                    "grpc_endpoint": format!("https://localhost:{}", data.port())
+                }
+            }
+        })
+        .to_string();
+        let process = serve(
+            Router::new().route(
+                "/.well-known/server-configuration",
+                get(move || {
+                    let body = process_document.clone();
+                    async move { ([("content-type", "application/json")], body) }
+                }),
+            ),
+            &pki,
+            Seen::default(),
+        );
+        Self {
+            start: format!("https://localhost:{}", process.port()),
+            authority: pki.authority.display().to_string(),
+            certificate: pki.client_certificate.display().to_string(),
+            key: key.display().to_string(),
+            dir,
+            seen,
+        }
+    }
+
+    /// `discover` from the process document, with `credential` flags and `environment`.
+    fn run(&self, format: &str, credential: &[&str], environment: &[(&str, &str)]) -> Output {
+        let mut command = permguard();
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("PERMGUARD_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .current_dir(&self.dir)
+            .env("PERMGUARD_CONFIG", self.dir.join("cli-config.yml"))
+            .envs(environment.iter().copied())
+            .args(["-o", format, "--tls-ca-file", &self.authority])
+            .args(credential)
+            .args(["discover", &self.start])
+            .output()
+            .expect("the CLI runs")
+    }
+}
+
+fn report_of(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
+}
+
+/// Without a credential, a Plane whose listener asks for a client certificate answered: `discover`
+/// reports it asking for one, never unreachable, over HTTPS and over gRPC alike, and exits `64`,
+/// the operator's to fix, as every command does before such a listener (`req1-iam-community.md`
+/// CL CLI, `discover`; Configure a listener).
+#[test]
+fn discover_reports_a_linked_plane_that_asks_a_certificate_none_was_given_for() {
+    let walk = AskingWalk::new("discover-asked");
+    let without = walk.run("json", &[], &[]);
+    let answered = report_of(&without);
+    assert_eq!(without.status.code(), Some(64), "{answered}");
+    for (at, plane, over) in [(0, "control-plane", "http"), (1, "data-plane", "grpc")] {
+        let view = &answered["planes"][at];
+        assert_eq!(view["plane"], plane, "{answered}");
+        assert_eq!(view["over"], over, "{answered}");
+        assert_eq!(view["asks_client_certificate"], true, "{answered}");
+        assert!(view.get("unreachable").is_none(), "{answered}");
+    }
+    assert_eq!(answered["complete"], false, "{answered}");
+    let text = walk.run("terminal", &[], &[]);
+    assert_eq!(text.status.code(), Some(64), "{text:?}");
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert_eq!(
+        text.matches(
+            "  asks for a client certificate: its document is read with --credential-cert and \
+             --credential-key"
+        )
+        .count(),
+        2,
+        "{text}"
+    );
+    assert!(!text.contains("unreachable"), "{text}");
+    assert!(
+        text.contains(
+            "some listeners ask for a client certificate: show one with --credential-cert and \
+             --credential-key"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("some links did not answer"), "{text}");
+}
+
+/// `discover` shows the operator's credential, by its flags or by its variables, to every listener
+/// of the walk that asks for one, the Planes a process document links to included, over HTTPS and
+/// over gRPC alike: every document is read, and no token is sent (`req1-iam-community.md` CL CLI,
+/// `discover`).
+#[test]
+fn discover_shows_the_credential_to_a_linked_plane_that_asks_one() {
+    let walk = AskingWalk::new("discover-shown");
+    let (cert, key) = (walk.certificate.as_str(), walk.key.as_str());
+    for (credential, environment) in [
+        (
+            &["--credential-cert", cert, "--credential-key", key][..],
+            &[][..],
+        ),
+        (
+            &[][..],
+            &[
+                ("PERMGUARD_CREDENTIAL_CERT", cert),
+                ("PERMGUARD_CREDENTIAL_KEY", key),
+            ][..],
+        ),
+    ] {
+        let with = walk.run("json", credential, environment);
+        let read = report_of(&with);
+        assert_eq!(with.status.code(), Some(0), "{read}: {with:?}");
+        for (at, plane, over) in [(0, "control-plane", "http"), (1, "data-plane", "grpc")] {
+            let view = &read["planes"][at];
+            assert_eq!(view["plane"], plane, "{read}");
+            assert_eq!(view["over"], over, "{read}");
+            assert!(view.get("asks_client_certificate").is_none(), "{read}");
+            assert!(view.get("unreachable").is_none(), "{read}");
+        }
+        assert_eq!(read["complete"], true, "{read}");
+    }
+    let seen = walk.seen.lock().unwrap();
+    assert!(!seen.is_empty(), "the Planes were reached");
+    assert!(seen.iter().all(Option::is_none), "no token is sent");
+}
+
 #[test]
 fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_transport() {
     let dir = scratch("handshake");
