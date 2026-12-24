@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.5.0] - 2026-12-24
+
 ### Added
 
 - **The Authority Plane's runtime contract is a crate of its own, `permguard-authority-contract`, and its permissions a document, `contracts/permissions.json`.**
