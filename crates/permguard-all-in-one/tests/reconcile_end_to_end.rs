@@ -487,11 +487,20 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// Copies the tree `from` to `to` as it is found while another process writes it: `None` when a
-/// file goes away under the copy.
+/// file goes away under the copy. A temporary, `.tmp-…`, is a write under way, renamed or removed
+/// by its writer and swept at the next open: no part of what a volume holds, and left out as a
+/// snapshot's inventory leaves it out.
 fn copy_tree_as_found(from: &Path, to: &Path) -> Option<()> {
     std::fs::create_dir_all(to).ok()?;
     for entry in std::fs::read_dir(from).ok()? {
         let entry = entry.ok()?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(permguard_host::storage::dir::TEMP_PREFIX)
+        {
+            continue;
+        }
         let target = to.join(entry.file_name());
         if entry.file_type().ok()?.is_dir() {
             copy_tree_as_found(&entry.path(), &target)?;
@@ -500,6 +509,28 @@ fn copy_tree_as_found(from: &Path, to: &Path) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// Copies the `entries` of the running volume `volume` to `snapshot` inside a backup's barrier,
+/// as a storage snapshot is taken: at once. The barrier holds the mutations, not the writers
+/// outside the transaction, the audit trail and the stream engine among them, so a file one of
+/// them renames or removes under the copy tears it: the copy is then taken again, whole.
+fn snapshot_inside_barrier(volume: &Path, entries: &[String], snapshot: &Path) {
+    let copied = (0..20).any(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        entries.iter().all(|name| {
+            let (from, to) = (volume.join(name), snapshot.join(name));
+            if from.is_dir() {
+                let _ = std::fs::remove_dir_all(&to);
+                copy_tree_as_found(&from, &to).is_some()
+            } else {
+                std::fs::create_dir_all(snapshot).is_ok() && std::fs::copy(&from, &to).is_ok()
+            }
+        })
+    });
+    assert!(copied, "the volume copies whole inside the barrier");
 }
 
 /// What a restore brings back of a volume: everything but the configuration, the certificates the
@@ -849,15 +880,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     );
     let snapshot = world.control_dir.join("snapshot");
     let entries = volume_entries(&world.control_dir);
-    for name in &entries {
-        let from = world.control_dir.join(name);
-        if from.is_dir() {
-            copy_tree(&from, &snapshot.join(name));
-        } else {
-            std::fs::create_dir_all(&snapshot).expect("the snapshot");
-            std::fs::copy(&from, snapshot.join(name)).expect("copied");
-        }
-    }
+    snapshot_inside_barrier(&world.control_dir, &entries, &snapshot);
     ok(
         &world.shared_dir,
         ports,
@@ -1568,24 +1591,9 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         ],
     );
     // The Host's own Audit Plane takes batches inside the barrier, a writer the barrier does not
-    // pause, and may remove a file the copy is reaching: the copy is taken again, whole, as a
-    // storage snapshot is taken at once.
+    // pause, and may remove a file the copy is reaching.
     let entries = volume_entries(&whole_dir);
-    let copied = (0..20).any(|attempt| {
-        if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        entries.iter().all(|name| {
-            let (from, to) = (whole_dir.join(name), copy_dir.join(name));
-            if from.is_dir() {
-                let _ = std::fs::remove_dir_all(&to);
-                copy_tree_as_found(&from, &to).is_some()
-            } else {
-                std::fs::create_dir_all(&copy_dir).is_ok() && std::fs::copy(&from, &to).is_ok()
-            }
-        })
-    });
-    assert!(copied, "the volume copies whole inside the barrier");
+    snapshot_inside_barrier(&whole_dir, &entries, &copy_dir);
     ok(
         &whole_dir,
         ports,
