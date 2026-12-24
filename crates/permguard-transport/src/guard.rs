@@ -255,7 +255,9 @@ where
         );
 
         let accepting = self.inner.accept(stream, service);
-        let released = Released {
+        let admission = Admission {
+            permit: Some(permit),
+            peer,
             held: Arc::clone(&self.held),
             surface: self.surface,
             metrics: self.metrics.clone(),
@@ -268,8 +270,8 @@ where
         let first_byte = self.limits.header_timeout();
 
         Box::pin(async move {
-            // `?` here would drop `released` — and the peer guard with it — on a failed handshake,
-            // which is exactly right: a connection that never became one must not be counted as held.
+            // `?` here drops `admission` on a failed handshake, which is exactly right: a connection
+            // that never became one must not hold a slot, a share or a place in the count.
             let (stream, service) = accepting.await?;
 
             Ok((
@@ -280,9 +282,7 @@ where
                     first_byte: Some(Box::pin(tokio::time::sleep(first_byte))),
                     stall,
                     stalled: None,
-                    _permit: permit,
-                    _released: released,
-                    _peer: peer,
+                    _admission: admission,
                 },
                 service,
             ))
@@ -341,19 +341,30 @@ impl Drop for PeerReleased {
     }
 }
 
-/// Takes one off the held count when it is dropped, whenever and wherever that happens.
+/// What one admitted connection holds: its slot in the pool, its address's share, and its place in
+/// the count of held connections. Dropped, whenever and wherever that happens, it gives them back.
 ///
-/// A field rather than a `Drop` on [`Guarded`] itself, because a stream that failed its handshake is
-/// dropped before it ever becomes one — and the count has to come down either way.
+/// Its own value rather than a `Drop` on [`Guarded`] itself, because a stream that failed its
+/// handshake is dropped before it ever becomes one, and what it holds has to be given back either
+/// way.
 #[derive(Debug)]
-struct Released {
+struct Admission {
+    /// `None` only inside [`Drop::drop`], once given back.
+    permit: Option<OwnedSemaphorePermit>,
+    /// `None` for an address the per-address bound does not count, and once given back.
+    peer: Option<PeerReleased>,
     held: Arc<AtomicI64>,
     surface: &'static str,
     metrics: Metrics,
 }
 
-impl Drop for Released {
+impl Drop for Admission {
+    /// The slot and the share first, the count last (D-772): the count then reads a connection as
+    /// released only once everything it held is, so a gauge at zero means the pool and every
+    /// address's share are free.
     fn drop(&mut self) {
+        drop(self.permit.take());
+        drop(self.peer.take());
         let held = self.held.fetch_sub(1, Ordering::SeqCst) - 1;
         self.metrics.set(
             &CONNECTIONS,
@@ -365,9 +376,9 @@ impl Drop for Released {
 
 /// A stream that holds a connection permit for as long as it exists.
 ///
-/// Neither field is ever read. They are here so that dropping the stream returns the permit and takes
-/// the connection back off the count, which is the whole mechanism: there is no release path to
-/// forget, because there is no release path.
+/// Its [`Admission`] is never read. It is here so that dropping the stream returns the permit and
+/// takes the connection back off the count, which is the whole mechanism: there is no release path
+/// to forget, because there is no release path.
 pub struct Guarded<I> {
     inner: I,
     /// When this connection has lived long enough, whatever it is doing. `None` means unbounded.
@@ -380,12 +391,7 @@ pub struct Guarded<I> {
     /// it is a peer that stopped reading, and the connection ends instead of waiting for a TCP
     /// window that is never going to open.
     stalled: Option<Pin<Box<Sleep>>>,
-    // Dropped in this order: the pool's slot and the address's share are given back before the
-    // count of held connections comes down, so the count reads a connection as released only once
-    // everything it held is.
-    _permit: OwnedSemaphorePermit,
-    _peer: Option<PeerReleased>,
-    _released: Released,
+    _admission: Admission,
 }
 
 impl<I> Guarded<I> {
@@ -504,25 +510,36 @@ mod tests {
 
     use super::*;
 
+    /// One of `permits` and `peer`'s share, counted into `held` as the acceptor counts it.
+    fn admission(
+        permits: &Arc<Semaphore>,
+        held: &Arc<AtomicI64>,
+        peer: Option<PeerReleased>,
+        metrics: Metrics,
+    ) -> Admission {
+        held.fetch_add(1, Ordering::SeqCst);
+        Admission {
+            permit: Some(
+                Arc::clone(permits)
+                    .try_acquire_owned()
+                    .expect("a slot is free"),
+            ),
+            peer,
+            held: Arc::clone(held),
+            surface: "test",
+            metrics,
+        }
+    }
+
     /// A guarded stream holding one of `permits`, counted into `held`.
     fn guarded(permits: &Arc<Semaphore>, held: &Arc<AtomicI64>) -> Guarded<tokio::io::Empty> {
-        held.fetch_add(1, Ordering::SeqCst);
-
         Guarded {
             inner: tokio::io::empty(),
             deadline: None,
             first_byte: None,
             stall: Duration::from_secs(30),
             stalled: None,
-            _permit: Arc::clone(permits)
-                .try_acquire_owned()
-                .expect("a slot is free"),
-            _released: Released {
-                held: Arc::clone(held),
-                surface: "test",
-                metrics: Metrics::none(),
-            },
-            _peer: None,
+            _admission: admission(permits, held, None, Metrics::none()),
         }
     }
 
@@ -591,15 +608,7 @@ mod tests {
             first_byte: None,
             stall: Duration::from_secs(30),
             stalled: None,
-            _permit: Arc::clone(&permits)
-                .try_acquire_owned()
-                .expect("a slot is free"),
-            _released: Released {
-                held: Arc::clone(&held),
-                surface: "test",
-                metrics: Metrics::none(),
-            },
-            _peer: None,
+            _admission: admission(&permits, &held, None, Metrics::none()),
         };
 
         // Paused time: the thirty seconds pass instantly, and the write that made no progress fails
@@ -622,15 +631,7 @@ mod tests {
             first_byte: None,
             stall: Duration::from_secs(30),
             stalled: None,
-            _permit: Arc::clone(&permits)
-                .try_acquire_owned()
-                .expect("a slot is free"),
-            _released: Released {
-                held: Arc::clone(&held),
-                surface: "test",
-                metrics: Metrics::none(),
-            },
-            _peer: None,
+            _admission: admission(&permits, &held, None, Metrics::none()),
         };
 
         tokio::time::advance(Duration::from_secs(61)).await;
@@ -684,6 +685,74 @@ mod tests {
         assert!(acceptor.admit_peer(None).expect("admitted").is_none());
     }
 
+    /// What the pool and the address's shares hold each time the count of held connections is
+    /// recorded.
+    #[derive(Debug)]
+    struct Witness {
+        permits: Arc<Semaphore>,
+        peers: Arc<Mutex<HashMap<IpAddr, PeerHeld>>>,
+        seen: Mutex<Vec<(f64, usize, usize)>>,
+    }
+
+    impl permguard_core::metrics::Recorder for Witness {
+        fn record(
+            &self,
+            metric: &permguard_core::metrics::Metric,
+            _labels: &[permguard_core::metrics::Label<'_>],
+            value: f64,
+        ) {
+            if metric.name() == CONNECTIONS.name() {
+                let shares = self.peers.lock().expect("the map").len();
+                self.seen.lock().expect("the witness").push((
+                    value,
+                    self.permits.available_permits(),
+                    shares,
+                ));
+            }
+        }
+
+        fn snapshot(&self) -> Vec<permguard_core::metrics::Sample> {
+            Vec::new()
+        }
+    }
+
+    /// D-772: when the count of held connections reads zero, the pool's slot and the address's
+    /// share the connection held are already free.
+    #[test]
+    fn test_the_count_comes_down_after_the_slot_and_the_share() {
+        let acceptor = LimitedAcceptor::new(
+            (),
+            Limits::new()
+                .with_connections(1)
+                .with_connections_per_peer(1),
+        );
+        let witness = Arc::new(Witness {
+            permits: Arc::clone(&acceptor.permits),
+            peers: Arc::clone(&acceptor.peers),
+            seen: Mutex::new(Vec::new()),
+        });
+        let address: IpAddr = "203.0.113.7".parse().expect("an address");
+        let peer = acceptor.admit_peer(Some(address)).expect("under the bound");
+        assert!(peer.is_some(), "the address's share is counted");
+        let held = Arc::new(AtomicI64::new(0));
+        let admission = admission(
+            &acceptor.permits,
+            &held,
+            peer,
+            Metrics::new(Arc::clone(&witness) as Arc<dyn permguard_core::metrics::Recorder>),
+        );
+        assert_eq!(acceptor.permits.available_permits(), 0);
+
+        drop(admission);
+
+        assert_eq!(
+            *witness.seen.lock().expect("the witness"),
+            vec![(0.0, 1, 0)],
+            "the count read zero while the slot or the share was still held"
+        );
+        assert_eq!(held.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn test_the_held_count_comes_back_down() {
         // A gauge that only goes up reads as a leak that is not there, and hides the saturation that
@@ -712,15 +781,7 @@ mod tests {
             first_byte: Some(Box::pin(tokio::time::sleep(Duration::from_secs(10)))),
             stall: Duration::from_secs(30),
             stalled: None,
-            _permit: Arc::clone(&permits)
-                .try_acquire_owned()
-                .expect("a slot is free"),
-            _released: Released {
-                held: Arc::clone(&held),
-                surface: "test",
-                metrics: Metrics::none(),
-            },
-            _peer: None,
+            _admission: admission(&permits, &held, None, Metrics::none()),
         };
 
         let (silent, _silent_peer) = tokio::io::duplex(64);
