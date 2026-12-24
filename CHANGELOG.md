@@ -260,6 +260,9 @@ Nothing yet.
   `task check:literals`, in `task check`, fails on a Rust string literal of the workspace that holds a run of eight spaces or more between two words of prose.
 - The contracts, the error-code registry, the traceability index and map, and the Host's sources name the Host's contract by its blueprint path, `7-contracts/8-contract-operations-peer-apis.md`, and the identity and membership documents' `#operations-and-peer-apis` sections.
   They named the contract and the sections by their former Host API names, which the blueprint no longer has.
+- The Helm chart publishes a listener behind `tls.terminatedUpstream` at `https://`, as the all-in-one did: a split Control Plane and each Data Plane group published `http://`, which no client behind the terminator dials and a DPoP proof's `htu` does not name.
+  One helper says every listener's scheme, the published `public_url`, the Audit and Inventory Planes' addresses and the Authority Plane's.
+- The chart's bootstrap bundle gives `permguard authority bootstrap` no `--volume` for an Authority Plane on `postgresql-s3`, as `NOTES.txt` says: it has no volume.
 
 ## [0.1.40] - 2026-12-20
 

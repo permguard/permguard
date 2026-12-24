@@ -239,15 +239,23 @@ controls must not decide what this deployment publishes about itself.
 {{- if $plane.publicUrl -}}
 {{ $plane.publicUrl | trimSuffix "/" }}
 {{- else -}}
-{{- /*
-The Platform Plane's listener always serves its credential; any other serves its Secret's, or under
-`autogenerate` the development credential the Host writes, unless TLS is terminated in front of it.
-*/ -}}
-{{- $tls := $plane.tls | default dict -}}
-{{- $development := and $root.Values.autogenerate (not $tls.terminatedUpstream) -}}
-{{- $scheme := ternary "https" "http" (or (eq $component "platform-plane") (not (empty (dig "secretName" "" $tls))) $development (eq (toString (dig "public" "http" "tls" "enabled" false ($plane.extraConfig | default dict))) "true")) -}}
-{{ $scheme }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
+{{- /* The Platform Plane's listener serves its credential; any other the TLS its values render. */ -}}
+{{- $tls := include "permguard.listenerTls" (dict "root" $root "tls" $plane.tls "kind" $component) | fromYaml -}}
+{{ include "permguard.listenerScheme" (dict "tls" $tls "credential" (eq $component "platform-plane")) }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The scheme a listener is reached at, which its `public_url` and every URL naming it say
+(`req1-iam-community.md` What a Plane checks: `public_url` is `https://` and the listener's address;
+D-731). `https` when the listener serves TLS, its Plane's credential (`credential`) or the `cert` of
+its rendered TLS, and when TLS is terminated in front of it (`terminated_upstream`): a client dials
+TLS either way, and a DPoP proof's `htu` names the URL it dials. `http` only for a listener in the
+clear, which `checks.yaml` refuses for every Plane listener. Takes `(dict "tls" … "credential" …)`,
+`tls` the answer of `permguard.listenerTls`.
+*/}}
+{{- define "permguard.listenerScheme" -}}
+{{- if or .credential (not (empty .tls)) }}https{{ else }}http{{ end -}}
 {{- end -}}
 
 {{/*
@@ -389,7 +397,7 @@ or the all-in-one's, Service on its authority port, the URL the Platform Plane p
 {{- if .Values.allInOne.enabled -}}
 {{ include "permguard.serviceUrl" (dict "root" . "name" "all-in-one" "port" .Values.allInOne.ports.authority) }}
 {{- else -}}
-https://{{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.authority }}
+{{ include "permguard.serviceUrl" (dict "root" . "name" "control-plane" "port" .Values.controlPlane.ports.authority) }}
 {{- end -}}
 {{- end -}}
 
@@ -454,14 +462,17 @@ the Platform Plane names, `reclaim` unless stated, the one URI SAN of its certif
 {{- end -}}
 
 {{/*
-A Service of this release, `https://<fullname>-<name>:<port>`: how one Plane names another this
-release runs. Takes `(dict "root" $ "name" … "port" …)`.
+A Service of this release, `<scheme>://<fullname>-<name>:<port>`: how one Plane names another this
+release runs. Takes `(dict "root" $ "name" … "port" … "tls" …)`, `tls` the listener's rendered TLS
+(`permguard.listenerTls`), left out for a listener that serves its Plane's credential: the Peer API,
+the Platform Plane's and the Authority Plane's.
 */}}
 {{- define "permguard.serviceUrl" -}}
+{{- $scheme := include "permguard.listenerScheme" (dict "tls" .tls "credential" (not (hasKey . "tls"))) -}}
 {{- if include "permguard.developmentLocal" .root -}}
-https://{{ has .name (list "audit-plane" "inventory-plane") | ternary (printf "%s.localhost" .name) "localhost" }}:{{ int .port }}
+{{ $scheme }}://{{ has .name (list "audit-plane" "inventory-plane") | ternary (printf "%s.localhost" .name) "localhost" }}:{{ int .port }}
 {{- else -}}
-https://{{ include "permguard.fullname" .root }}-{{ .name }}:{{ int .port }}
+{{ $scheme }}://{{ include "permguard.fullname" .root }}-{{ .name }}:{{ int .port }}
 {{- end -}}
 {{- end -}}
 
@@ -491,6 +502,15 @@ names, of another release or of another product.
 */}}
 {{- define "permguard.runsAuthority" -}}
 {{- if and .Values.authorityPlane.enabled (or .Values.allInOne.enabled .Values.controlPlane.enabled) }}true{{ end -}}
+{{- end -}}
+
+{{/*
+Whether the Authority Plane this release runs keeps its state in the shared `postgresql-s3` store,
+beside a split Control Plane on that backend, rather than on its workload's volume: then
+`authority bootstrap` is given no `--volume`.
+*/}}
+{{- define "permguard.authorityShared" -}}
+{{- if and (not .Values.allInOne.enabled) (eq (toString (dig "backend" "files" (.Values.controlPlane.storage | default dict))) "postgresql-s3") }}true{{ end -}}
 {{- end -}}
 
 {{/*
@@ -562,10 +582,12 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- $url := "" -}}
 {{- $peer := "" -}}
 {{- if $aio -}}
-{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" (get $.Values.allInOne.ports $kind)) -}}
+{{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $.Values.allInOne.tls "kind" (printf "%s-plane" $kind)) | fromYaml -}}
+{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" (get $.Values.allInOne.ports $kind) "tls" $tls) -}}
 {{- $peer = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $.Values.allInOne.ports.peer) -}}
 {{- else if $values.enabled -}}
-{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $values.ports.http) -}}
+{{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $values.tls "kind" (printf "%s-plane" $kind)) | fromYaml -}}
+{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $values.ports.http "tls" $tls) -}}
 {{- $peer = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $values.ports.peer) -}}
 {{- end -}}
 {{- $_ := set $names $kind (dict

@@ -131,16 +131,16 @@ data:
     {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $port)) }}
     {{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $aio.tls "kind" (printf "%s-plane" (trimSuffix "Plane" $section))) | fromYaml }}
     {{- if eq $section "auditPlane" }}
-    {{- $_ := set $http "public_url" (include "permguard.serviceUrl" (dict "root" $ "name" "audit-plane" "port" $port)) }}
+    {{- $_ := set $http "public_url" (include "permguard.serviceUrl" (dict "root" $ "name" "audit-plane" "port" $port "tls" $tls)) }}
     {{- else if eq $section "inventoryPlane" }}
-    {{- $_ := set $http "public_url" (include "permguard.serviceUrl" (dict "root" $ "name" "inventory-plane" "port" $port)) }}
+    {{- $_ := set $http "public_url" (include "permguard.serviceUrl" (dict "root" $ "name" "inventory-plane" "port" $port "tls" $tls)) }}
     {{- else }}
     {{- /*
     The Control and Data Planes at the all-in-one's Service, `localhost` when reached by a
     port-forward: what a DPoP proof's `htu` names and discovery publishes, never `0.0.0.0`.
     */ -}}
     {{- $host := ternary "localhost" (printf "%s-all-in-one" (include "permguard.fullname" $)) (eq (include "permguard.developmentLocal" $) "true") }}
-    {{- $url := printf "%s://%s:%d" (ternary "https" "http" (not (empty $tls))) $host (int $port) }}
+    {{- $url := printf "%s://%s:%d" (include "permguard.listenerScheme" (dict "tls" $tls)) $host (int $port) }}
     {{- $_ := set $http "public_url" $url }}
     {{- $_ := set $grpc "public_url" $url }}
     {{- end }}

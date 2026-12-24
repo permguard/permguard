@@ -125,7 +125,7 @@ data:
     {{- if include "permguard.runsAuthority" . }}
     # Applied once, offline, every replica of the Authority Plane stopped, from a pod that mounts
     # what its server mounts:
-    #   permguard authority bootstrap --volume <volume> --server-config <configuration> --file bootstrap.yaml
+    #   permguard authority bootstrap {{ if not (include "permguard.authorityShared" .) }}--volume <volume> {{ end }}--server-config <configuration> --file bootstrap.yaml
     # and when the release changes, as an administrator:
     #   permguard authority identity-sources apply --file bootstrap.yaml --tenant administration
     #   permguard authority identities apply --file bootstrap.yaml --tenant administration

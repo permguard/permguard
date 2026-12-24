@@ -4171,6 +4171,17 @@ fn a_control_plane_on_postgresql_s3_keeps_no_volume() {
         rendered.config("permguard-data-plane-default")["storage"]["backend"].is_null(),
         "the Data Plane keeps its volume"
     );
+    // The Authority Plane beside it shares the store too: its bootstrap names no volume.
+    let script = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+        .as_str()
+        .expect("the bundle")
+        .to_owned();
+    assert!(
+        script.contains(
+            "#   permguard authority bootstrap --server-config <configuration> --file bootstrap.yaml"
+        ),
+        "{script}"
+    );
 }
 
 /// What the server refuses on `postgresql-s3` the chart refuses first: a volume it would not use,
@@ -4420,6 +4431,58 @@ fn an_upstream_termination_names_its_trusted_proxies() {
     );
     let control = rendered.config("permguard-control-plane");
     assert!(control.get("public").is_none(), "{control}");
+}
+
+/// `req1-iam-community.md` What a Plane checks (`public_url`: `https://` and the listener's
+/// address), D-731: behind a terminator the client still dials TLS, so a listener that serves in
+/// the clear behind it publishes `https`, split or all-in-one, and both name the same scheme for
+/// the same `tls` values.
+#[test]
+fn a_listener_terminated_upstream_is_published_over_https() {
+    let terminated =
+        "tls: { secretName: \"\", terminatedUpstream: true, trustedProxies: [10.0.0.0/8] }";
+    let split = render(&format!(
+        "controlPlane:\n  {terminated}\ndataPlane:\n  {terminated}\n"
+    ));
+    for (config, section, url) in [
+        (
+            "permguard-control-plane",
+            "controlPlane",
+            "https://permguard-control-plane:6443",
+        ),
+        (
+            "permguard-data-plane-default",
+            "dataPlane",
+            "https://permguard-data-plane-default:7443",
+        ),
+    ] {
+        let public = &split.config(config)[section]["public"]["http"];
+        assert_eq!(
+            public["tls"],
+            json!({ "terminated_upstream": true }),
+            "{config}"
+        );
+        assert_eq!(public["public_url"], url, "{config}");
+    }
+
+    let all_in_one = render(&format!(
+        "controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nallInOne:\n  enabled: true\n  {terminated}\n"
+    ));
+    let config = all_in_one.config("permguard-all-in-one");
+    for (section, url) in [
+        ("controlPlane", "https://permguard-all-in-one:6443"),
+        ("dataPlane", "https://permguard-all-in-one:7443"),
+        ("auditPlane", "https://permguard-audit-plane:9443"),
+        ("inventoryPlane", "https://permguard-inventory-plane:10443"),
+    ] {
+        let public = &config[section]["public"]["http"];
+        assert_eq!(
+            public["tls"],
+            json!({ "terminated_upstream": true }),
+            "{section}"
+        );
+        assert_eq!(public["public_url"], url, "{section}");
+    }
 }
 
 /// `req1-iam-community.md` Transport, D-WP16.clear-1: every Plane listener serves TLS, under

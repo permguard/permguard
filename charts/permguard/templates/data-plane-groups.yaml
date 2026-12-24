@@ -50,8 +50,7 @@ spec:
       "log" (dict "level" $.Values.logging.level "format" $.Values.logging.format)
       "host" (dict "addr" (printf "0.0.0.0:%d" (int $dp.ports.telemetry)))
 }}
-{{- $scheme := ternary "https" "http" (or (not (empty (dig "cert" "" $tls))) (eq (toString (dig "public" "http" "tls" "enabled" false $g.extraConfig)) "true")) }}
-{{- $publicUrl := $dp.publicUrl | default (printf "%s://%s:%d" $scheme $g.base (int $dp.ports.http)) | trimSuffix "/" }}
+{{- $publicUrl := $dp.publicUrl | default (printf "%s://%s:%d" (include "permguard.listenerScheme" (dict "tls" $tls)) $g.base (int $dp.ports.http)) | trimSuffix "/" }}
 {{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.http)) "public_url" $publicUrl }}
 {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.grpc)) }}
 {{- if $tls }}

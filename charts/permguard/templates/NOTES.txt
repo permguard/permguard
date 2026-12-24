@@ -52,7 +52,7 @@ once for every replica under the prefix.
 
 {{- if include "permguard.runsAuthority" . }}
 {{- $component := ternary "all-in-one" "control-plane" .Values.allInOne.enabled }}
-{{- $shared := and (not .Values.allInOne.enabled) (eq (toString (dig "backend" "files" (.Values.controlPlane.storage | default dict))) "postgresql-s3") }}
+{{- $shared := include "permguard.authorityShared" . }}
 
 The Authority Plane runs in the {{ $component }} workload and makes no identity at its first start{{ if .Values.autogenerate }}, but
 under `autogenerate`, where it makes the development CA's people, `administrator` and `developer`{{ end }}: until
