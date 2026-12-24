@@ -108,8 +108,6 @@ mod tests {
     /// [`processes_running_side_by_side_are_never_handed_the_same_port`].
     const HOLDING: &str = "PORTS_TEST_HOLDING";
 
-    /// A port handed out is reserved: no other handle takes its lock while this process runs, and
-    /// this process is never handed it again.
     /// One process of [`processes_running_side_by_side_are_never_handed_the_same_port`]: it takes
     /// its ports, prints them and holds them until its standard input closes. Run by the test
     /// runner, without [`HOLDING`], it does nothing.
@@ -193,6 +191,8 @@ mod tests {
         }
     }
 
+    /// A port handed out is reserved: no other handle takes its lock while this process runs, and
+    /// this process is never handed it again.
     #[test]
     fn a_port_handed_out_is_reserved_until_the_process_ends() {
         let ports: Vec<u16> = (0..64).map(|_| free_port().expect("a free port")).collect();
