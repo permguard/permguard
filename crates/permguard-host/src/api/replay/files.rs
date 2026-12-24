@@ -201,9 +201,10 @@ impl FileReplay {
         Ok(())
     }
 
-    /// Records the `result` of `(principal, request_id)`, durably: what the Operations API did
-    /// before WP-3.6, whose answers now live in the mutation journal's commits. Kept for the tests
-    /// of the results such a journal still holds, which answer until their window ends.
+    /// Records the `result` of `(principal, request_id)`, durably, as a result frame: the frame
+    /// [`ReplayStore::result`] answers until its window ends. No path of the Host writes one, a
+    /// retry being answered from the mutation journal's commits; the tests write them to prove a
+    /// journal holding them is read, compacted and pruned.
     #[cfg(test)]
     pub(crate) fn record<T: Serialize>(
         &self,
