@@ -3548,7 +3548,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     // A source is held and answered in the one form its certificates are written in, whatever
     // line ends the writer used: the test CA's, `\r\n` on Windows.
     let mut held = narrow.settings.clone();
-    permguard_authority_plane::identity_sources::armoured_again(&mut held);
+    permguard_authority_plane::identity_sources::armoured_again(&mut held).expect("PEM");
     assert_eq!(got.identity_source.settings["anchor"], held["anchor"]);
     let disabled = grpc
         .set_identity_source_enabled(

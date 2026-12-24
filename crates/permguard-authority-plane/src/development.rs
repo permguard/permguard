@@ -287,7 +287,7 @@ pub fn seed(
     .map_err(StateError::Invalid)?;
     // Held in the one form every source is, whatever line ends the provisioned PEM was written
     // with.
-    armoured_again(&mut settings);
+    armoured_again(&mut settings).map_err(StateError::Invalid)?;
     sources
         .change(
             None,
@@ -349,7 +349,7 @@ mod tests {
         let canonical = |pem: &str| {
             let mut settings = crate::identity_sources::Settings::new();
             settings.insert("pem".to_owned(), serde_json::json!(pem));
-            armoured_again(&mut settings);
+            armoured_again(&mut settings).expect("PEM");
             settings["pem"].as_str().expect("text").to_owned()
         };
 

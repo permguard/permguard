@@ -151,14 +151,17 @@ impl IdentitySource {
     pub fn same(&self, other: &IdentitySource) -> bool {
         let canonical = |settings: &Settings| {
             let mut settings = settings.clone();
-            armoured_again(&mut settings);
-            settings
+            armoured_again(&mut settings).map(|()| settings)
         };
         self.tenant == other.tenant
             && self.name == other.name
             && self.kind == other.kind
             && self.state == other.state
-            && canonical(&self.settings) == canonical(&other.settings)
+            && match (canonical(&self.settings), canonical(&other.settings)) {
+                (Ok(mine), Ok(theirs)) => mine == theirs,
+                // A text that is not PEM is compared as it was written.
+                _ => self.settings == other.settings,
+            }
     }
 }
 
@@ -178,8 +181,8 @@ pub fn recorded(source: &IdentitySource) -> Result<String, String> {
         }
     }
     armour_walk(&mut value, &|text| {
-        format!("{ARMOURLESS}{}", armourless(text))
-    });
+        Ok(format!("{ARMOURLESS}{}", armourless(text)))
+    })?;
     serde_json::to_string(&value).map_err(|error| error.to_string())
 }
 
@@ -306,31 +309,36 @@ pub fn rebuilt(
 pub fn from_recorded(text: &[u8]) -> Result<IdentitySource, String> {
     let mut value: serde_json::Value =
         serde_json::from_slice(text).map_err(|error| error.to_string())?;
-    armour_walk(&mut value, &armoured);
+    armour_walk(&mut value, &armoured)?;
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
 /// `settings` with the PEM of each of its texts written again from its blocks, as a replay of
-/// [`recorded`] writes it ([`from_recorded`]): each block's base64 in lines of 64 characters, every
-/// line ended by `\n`, whatever line ends and wrapping its writer sent and without the text around
-/// the blocks. The form a source is written in, so the source a replay rebuilds is the one held
+/// [`recorded`] writes it ([`from_recorded`]): each block decoded and written by
+/// [`settings::pem_block`], its base64 in lines of 64 characters, every line ended by `\n`,
+/// whatever line ends and wrapping its writer sent and without the text around the blocks. The
+/// form a source is written in, so the source a replay rebuilds is the one held
 /// (`req1-iam-community.md` Restore and clone), and the same certificates are the same settings
-/// on every platform.
-pub fn armoured_again(settings: &mut Settings) {
+/// on every platform. A text that holds no whole block, or a block whose body is not base64, is
+/// refused, naming the block.
+pub fn armoured_again(settings: &mut Settings) -> Result<(), String> {
     for value in settings.values_mut() {
-        armour_walk(value, &|text| armoured(&armourless(text)));
+        armour_walk(value, &|text| armoured(&armourless(text)))?;
     }
+    Ok(())
 }
 
 /// The PEM blocks of `text`, each `<label>:<base64>`, joined by `;`: their armour, their line
-/// ends and the text around them taken off.
+/// ends and the text around them taken off. A `-----BEGIN ` no `-----END ` follows is no block.
 fn armourless(text: &str) -> String {
-    let blocks: Vec<String> = text
-        .split("-----END ")
+    let ended: Vec<&str> = text.split("-----END ").collect();
+    let blocks: Vec<String> = ended[..ended.len() - 1]
+        .iter()
         .filter_map(|block| {
             let (head, body) = block.split_once("-----BEGIN ")?.1.split_once("-----")?;
             let der: String = body
                 .lines()
+                .map(str::trim)
                 .filter(|line| !line.starts_with("-----"))
                 .collect();
             Some(format!("{head}:{der}"))
@@ -339,50 +347,52 @@ fn armourless(text: &str) -> String {
     blocks.join(";")
 }
 
-/// The blocks [`armourless`] wrote, each armoured again, its base64 in lines of 64 characters.
-fn armoured(text: &str) -> String {
-    text.split(';')
-        .filter_map(|block| block.split_once(':'))
-        .map(|(label, der)| {
-            let lines: Vec<String> = der
-                .as_bytes()
-                .chunks(64)
-                .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-                .collect();
-            format!(
-                "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-                lines.join("\n")
-            )
-        })
-        .collect()
+/// The blocks [`armourless`] wrote, each decoded and armoured again by [`settings::pem_block`].
+fn armoured(text: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    let mut pem = String::new();
+    for block in text.split(';') {
+        let Some((label, body)) = block.split_once(':') else {
+            return Err("a PEM text holds no whole `-----BEGIN` to `-----END` block".to_owned());
+        };
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .map_err(|error| format!("a PEM block `{label}` is not base64: {error}"))?;
+        pem.push_str(&settings::pem_block(label, &der));
+    }
+    Ok(pem)
 }
 
 /// What marks a value [`recorded`] took the armour off.
 const ARMOURLESS: &str = "armourless:";
 
 /// Replaces each text of `value` that holds PEM, writing, or of the armourless form, reading, by
-/// what `change` makes of it.
-fn armour_walk(value: &mut serde_json::Value, change: &dyn Fn(&str) -> String) {
+/// what `change` makes of it; the first text `change` refuses stops the walk.
+fn armour_walk(
+    value: &mut serde_json::Value,
+    change: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<(), String> {
     match value {
         serde_json::Value::String(text) => {
             if let Some(rest) = text.strip_prefix(ARMOURLESS) {
-                *text = change(rest);
+                *text = change(rest)?;
             } else if text.contains("-----BEGIN ") {
-                *text = change(text);
+                *text = change(text)?;
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                armour_walk(item, change);
+                armour_walk(item, change)?;
             }
         }
         serde_json::Value::Object(members) => {
             for member in members.values_mut() {
-                armour_walk(member, change);
+                armour_walk(member, change)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 impl crate::state::Item for IdentitySource {
@@ -565,5 +575,57 @@ impl permguard_host::operations::mutation::Domain for Recovering<'_> {
                     target: Some(named),
                 },
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use base64::Engine as _;
+
+    use super::*;
+
+    fn settings_of(pem: &str) -> Settings {
+        let mut settings = Settings::new();
+        settings.insert("anchor".to_owned(), serde_json::json!({ "pem": pem }));
+        settings
+    }
+
+    /// D-639, N10: the one form of a PEM is the one [`settings::pem_block`] writes from the DER,
+    /// whatever line ends, wrapping and text around the block its writer sent.
+    #[test]
+    fn a_pem_is_written_again_from_its_der() {
+        let der: Vec<u8> = (0..=200).collect();
+        let base64 = base64::engine::general_purpose::STANDARD.encode(&der);
+        let (first, rest) = base64.split_at(76);
+        let sent = format!(
+            "subject=CN=acme\r\n-----BEGIN CERTIFICATE-----\r\n{first}\r\n  {rest}\r\n-----END CERTIFICATE-----\r\ntrailing words\r\n"
+        );
+        let mut settings = settings_of(&sent);
+        armoured_again(&mut settings).expect("the block decodes");
+        assert_eq!(
+            settings["anchor"]["pem"],
+            settings::pem_block("CERTIFICATE", &der)
+        );
+    }
+
+    /// N10: a block whose body is not base64, or a text with no whole block, is refused rather
+    /// than reflowed or emptied.
+    #[test]
+    fn a_pem_that_does_not_decode_is_refused() {
+        let mut settings =
+            settings_of("-----BEGIN CERTIFICATE-----\nnot*base64!\n-----END CERTIFICATE-----\n");
+        let refused = armoured_again(&mut settings).expect_err("not base64");
+        assert!(
+            refused.starts_with("a PEM block `CERTIFICATE` is not base64: "),
+            "{refused}"
+        );
+
+        let mut settings = settings_of("-----BEGIN CERTIFICATE-----\nAAAA\n");
+        assert_eq!(
+            armoured_again(&mut settings).expect_err("no END"),
+            "a PEM text holds no whole `-----BEGIN` to `-----END` block"
+        );
     }
 }

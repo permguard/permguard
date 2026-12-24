@@ -87,7 +87,8 @@ impl IdentitySourceBody {
     ) -> Result<IdentitySource, Refusal> {
         let name = self.name.trim().to_owned();
         let mut settings = self.settings.clone();
-        crate::identity_sources::armoured_again(&mut settings);
+        crate::identity_sources::armoured_again(&mut settings)
+            .map_err(|why| invalid(format!("the settings of `{name}`: {why}")))?;
         let mut material = None;
         let initial = settings
             .get_mut("bundle")
