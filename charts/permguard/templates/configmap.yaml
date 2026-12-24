@@ -54,10 +54,7 @@ data:
     {{- $section := get (dict "control-plane" "controlPlane" "audit-plane" "auditPlane" "inventory-plane" "inventoryPlane") $component }}
     {{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $plane.ports.http)) "public_url" $publicUrl }}
     {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $plane.ports.grpc)) }}
-    {{- $tls := include "permguard.publicTls" $plane.tls | fromYaml }}
-    {{- if ne $component "control-plane" }}
-    {{- $tls = include "permguard.listenerTls" (dict "root" $ "tls" $plane.tls "kind" $component) | fromYaml }}
-    {{- end }}
+    {{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $plane.tls "kind" $component) | fromYaml }}
     {{- with $tls }}
     {{- $_ := set $http "tls" . }}
     {{- $_ := set $grpc "tls" . }}
@@ -129,10 +126,10 @@ data:
     {{- $spaces = list "host" "platform" "authority" "audit" "inventory" "control" "data" }}
     {{- end }}
     {{- $_ := set $config "runtime" (dict "planes" $planes) }}
-    {{- $tls := include "permguard.publicTls" $aio.tls | fromYaml }}
     {{- range $section, $port := dict "controlPlane" $aio.ports.controlHttp "dataPlane" $aio.ports.dataHttp "auditPlane" $aio.ports.audit "inventoryPlane" $aio.ports.inventory }}
     {{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $port)) }}
     {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $port)) }}
+    {{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $aio.tls "kind" (printf "%s-plane" (trimSuffix "Plane" $section))) | fromYaml }}
     {{- if eq $section "auditPlane" }}
     {{- $_ := set $http "public_url" (include "permguard.serviceUrl" (dict "root" $ "name" "audit-plane" "port" $port)) }}
     {{- else if eq $section "inventoryPlane" }}
@@ -147,13 +144,9 @@ data:
     {{- $_ := set $http "public_url" $url }}
     {{- $_ := set $grpc "public_url" $url }}
     {{- end }}
-    {{- $listenerTls := $tls }}
-    {{- if has $section (list "auditPlane" "inventoryPlane") }}
-    {{- $listenerTls = include "permguard.listenerTls" (dict "root" $ "tls" $aio.tls "kind" (printf "%s-plane" (trimSuffix "Plane" $section))) | fromYaml }}
-    {{- end }}
-    {{- if $listenerTls }}
-    {{- $_ := set $http "tls" $listenerTls }}
-    {{- $_ := set $grpc "tls" $listenerTls }}
+    {{- with $tls }}
+    {{- $_ := set $http "tls" . }}
+    {{- $_ := set $grpc "tls" . }}
     {{- end }}
     {{- $_ := set $config $section (dict "public" (dict "http" $http "grpc" $grpc)) }}
     {{- end }}

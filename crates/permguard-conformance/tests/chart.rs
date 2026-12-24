@@ -4422,6 +4422,71 @@ fn an_upstream_termination_names_its_trusted_proxies() {
     assert!(control.get("public").is_none(), "{control}");
 }
 
+/// `req1-iam-community.md` Transport, D-WP16.clear-1: every Plane listener serves TLS, under
+/// `developmentMode` too. With `autogenerate` and no Secret, each serves the development credential
+/// the Host writes, `tls/<kind>.pem`, and publishes `https`; with neither, nor a terminator in front
+/// of it, the render is refused, naming what to state.
+#[test]
+fn under_development_mode_every_plane_listener_still_serves_tls() {
+    let development = "\
+developmentMode: true
+controlPlane:
+  tls: { secretName: \"\" }
+  assurance: { profile: development }
+dataPlane:
+  tls: { secretName: \"\" }
+  groupDefaults: { assurance: { profile: development } }
+";
+    refused(
+        development,
+        "controlPlane would serve its public listener in the clear: every Plane listener serves TLS, under developmentMode too",
+    );
+    // The Control Plane's Secret from the base values: the Data Plane alone is left in the clear.
+    refused(
+        "developmentMode: true\ncontrolPlane: { assurance: { profile: development } }\ndataPlane:\n  tls: { secretName: \"\" }\n  groupDefaults: { assurance: { profile: development } }\n",
+        "dataPlane would serve its public listener in the clear",
+    );
+
+    let rendered = render(&format!("autogenerate: true\n{development}"));
+    for (config, section, kind) in [
+        ("permguard-control-plane", "controlPlane", "control-plane"),
+        ("permguard-data-plane-default", "dataPlane", "data-plane"),
+    ] {
+        let public = &rendered.config(config)[section]["public"];
+        for protocol in ["http", "grpc"] {
+            assert_eq!(
+                public[protocol]["tls"],
+                json!({ "cert": format!("tls/{kind}.pem"), "key": format!("tls/{kind}.key") }),
+                "{config} {protocol}: {public}"
+            );
+        }
+        let url = public["http"]["public_url"].as_str().expect("a public URL");
+        assert!(url.starts_with("https://"), "{config}: {url}");
+    }
+
+    let all_in_one = render(
+        "developmentMode: true\nautogenerate: true\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, assurance: { profile: development } }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\n",
+    );
+    let config = all_in_one.config("permguard-all-in-one");
+    for (section, kind) in [
+        ("controlPlane", "control-plane"),
+        ("dataPlane", "data-plane"),
+        ("auditPlane", "audit-plane"),
+        ("inventoryPlane", "inventory-plane"),
+    ] {
+        let public = &config[section]["public"];
+        for protocol in ["http", "grpc"] {
+            assert_eq!(
+                public[protocol]["tls"]["cert"],
+                format!("tls/{kind}.pem"),
+                "{section} {protocol}: {public}"
+            );
+        }
+        let url = public["http"]["public_url"].as_str().expect("a public URL");
+        assert!(url.starts_with("https://"), "{section}: {url}");
+    }
+}
+
 /// CL Configuration, chart (`req1-iam-community.md`: "one `platform` value for every workload, no
 /// Authority, Audit or Inventory address of its own"; D-365, D-660): every Host the chart renders
 /// names the Platform Plane, its identifier and the anchor mounted from its Secret, and none writes

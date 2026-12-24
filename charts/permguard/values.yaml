@@ -185,9 +185,10 @@ controlPlane:
     # Control Plane join it, register their keys and run their task sessions, each connection
     # showing the Control Plane's credential.
     peer: 5445
-  # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
-  # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
-  # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
+  # How the public listener is secured (WP-2.11). Every Plane listener serves TLS, or the deployment
+  # says an ingress or a mesh sidecar terminates TLS in front of it; under `developmentMode` with
+  # `autogenerate`, a listener that states neither serves the development credential the Host
+  # writes. `templates/checks.yaml` refuses a values file that leaves it in the clear, or says both.
   #   secretName: a `kubernetes.io/tls` Secret, mounted at /etc/permguard-tls: HTTP and gRPC serve
   #     TLS with its `tls.crt` and `tls.key`, and the published URLs say `https`. A data plane the
   #     chart points at this control plane verifies it with its own Secret's `ca.crt`.
@@ -435,9 +436,10 @@ dataPlane:
     grpc: 7443
     # Pods have independent network namespaces, so every Server Host uses the canonical port.
     telemetry: 5443
-  # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
-  # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
-  # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
+  # How the public listener is secured (WP-2.11). Every Plane listener serves TLS, or the deployment
+  # says an ingress or a mesh sidecar terminates TLS in front of it; under `developmentMode` with
+  # `autogenerate`, a listener that states neither serves the development credential the Host
+  # writes. `templates/checks.yaml` refuses a values file that leaves it in the clear, or says both.
   #   secretName: a `kubernetes.io/tls` Secret, mounted at /etc/permguard-tls: HTTP and gRPC serve
   #     TLS with its `tls.crt` and `tls.key`, and the published URLs say `https`. A data plane the
   #     chart points at this control plane verifies it with its own Secret's `ca.crt`.
@@ -602,9 +604,10 @@ allInOne:
     # The Host's Peer API: Hosts of other releases ship to its Audit Plane, report to its Inventory
     # Plane and join its Control Plane there.
     peer: 5445
-  # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
-  # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
-  # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
+  # How the public listener is secured (WP-2.11). Every Plane listener serves TLS, or the deployment
+  # says an ingress or a mesh sidecar terminates TLS in front of it; under `developmentMode` with
+  # `autogenerate`, a listener that states neither serves the development credential the Host
+  # writes. `templates/checks.yaml` refuses a values file that leaves it in the clear, or says both.
   #   secretName: a `kubernetes.io/tls` Secret, mounted at /etc/permguard-tls: both Planes, HTTP and gRPC, serve
   #     TLS with its `tls.crt` and `tls.key`.
   #   terminatedUpstream: true renders `tls.terminated_upstream`: the listener serves in the clear

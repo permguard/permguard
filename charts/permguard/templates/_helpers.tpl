@@ -239,8 +239,13 @@ controls must not decide what this deployment publishes about itself.
 {{- if $plane.publicUrl -}}
 {{ $plane.publicUrl | trimSuffix "/" }}
 {{- else -}}
-{{- /* The Platform Plane's listener always serves its credential. */ -}}
-{{- $scheme := ternary "https" "http" (or (eq $component "platform-plane") (not (empty (dig "secretName" "" ($plane.tls | default dict)))) (eq (toString (dig "public" "http" "tls" "enabled" false ($plane.extraConfig | default dict))) "true")) -}}
+{{- /*
+The Platform Plane's listener always serves its credential; any other serves its Secret's, or under
+`autogenerate` the development credential the Host writes, unless TLS is terminated in front of it.
+*/ -}}
+{{- $tls := $plane.tls | default dict -}}
+{{- $development := and $root.Values.autogenerate (not $tls.terminatedUpstream) -}}
+{{- $scheme := ternary "https" "http" (or (eq $component "platform-plane") (not (empty (dig "secretName" "" $tls))) $development (eq (toString (dig "public" "http" "tls" "enabled" false ($plane.extraConfig | default dict))) "true")) -}}
 {{ $scheme }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
 {{- end -}}
 {{- end -}}

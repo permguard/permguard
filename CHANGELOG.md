@@ -220,7 +220,9 @@ is cut.
   A caller of one zone, or of another tenant, is still answered as for a zone it is not granted.
 - The SDK pages check the getting-started's Data Plane over TLS, `grpcs://localhost:7443`, under the local authority it wrote; they named `grpc://`, which that all-in-one does not serve.
   `authority identities create --help` names a source by its bare name, `--source acme-ca`, its tenant's or else `administration`'s, as the specification's example does; the getting-started says it is the first `checkout` that asks to pin the Control Plane's Host identity.
-
+- The Helm chart renders no Plane listener in the clear under `developmentMode`: a listener whose `tls` names no Secret and no upstream termination serves the development credential the Host writes under `autogenerate`, `tls/<kind>.pem`, and publishes `https://`, the Control and Data Planes' included.
+  Without `autogenerate`, `helm template` and `helm install` refuse such a values file, naming `<unit>.tls.secretName`, `<unit>.tls.terminatedUpstream` and `autogenerate`; a `tls` that names both a Secret and an upstream termination is refused under `developmentMode` too.
+  It rendered the Control Plane, the Data Plane and the all-in-one's Control and Data Planes in the clear, `http://`, which every token-bound call beyond the loopback was refused on.
 ## [0.1.40] - 2026-12-20
 
 **A first setup.**
