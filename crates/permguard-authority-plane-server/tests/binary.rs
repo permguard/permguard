@@ -29,11 +29,9 @@ fn binary() -> Command {
     command
 }
 
+/// A loopback port reserved for this test ([`permguard_conformance::ports`]).
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free port")
+    permguard_conformance::ports::free_port().expect("a free loopback port")
 }
 
 /// What a server says when an address it was configured with is taken: the operating system's

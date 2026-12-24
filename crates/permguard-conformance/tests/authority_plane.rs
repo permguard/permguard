@@ -27,11 +27,9 @@ const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plan
 /// The development administrator, the Permguard ID its certificate's URI SAN names.
 const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
 
+/// A loopback port reserved for this test ([`permguard_conformance::ports`]).
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free port")
+    permguard_conformance::ports::free_port().expect("a free loopback port")
 }
 
 /// A development Authority Plane alone in `dir`, its listener on `port`, beside the platform

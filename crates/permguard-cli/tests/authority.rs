@@ -2513,10 +2513,8 @@ fn whoami_fails_when_its_own_identity_cannot_be_read() {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("0600");
         }
     }
-    // An Authority Plane that does not answer: nothing listens on the port.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-    let closed = listener.local_addr().expect("its address").port();
-    drop(listener);
+    // An Authority Plane that does not answer: nothing listens on the port, reserved for this test.
+    let closed = permguard_conformance::ports::free_port().expect("a free loopback port");
     let (ca, certificate, key) = pki(&dir);
     let platform = serve_platform(&certificate, &key, closed);
     let output = cli(

@@ -101,6 +101,8 @@ permguard-transport.workspace = true
 # The server stubs of the contracts, for the tests that stand a fake server on them.
 permguard-contracts = { workspace = true, features = ["control-server", "data-server", "host-server", "authority-server"] }
 permguard-host = { workspace = true, features = ["test-support"] }
+# The loopback ports reserved for a test, which nothing else is handed while it runs (`ports`).
+permguard-conformance.workspace = true
 # The Authority Plane's module, composed by the Authority Plane test as a binary composes it.
 permguard-authority-plane-server = { workspace = true, features = ["bin"] }
 # The test server and bucket of the restore tests on `postgresql-s3`, and the stores they read.

@@ -1781,9 +1781,8 @@ fn a_remote_that_is_a_data_plane_is_refused_by_name_on_both_transports() {
 #[test]
 fn an_unreachable_single_target_exits_sixty_nine() {
     let dir = scratch("unreachable");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Nothing listens on it, and no test beside this one is handed it.
+    let port = permguard_conformance::ports::free_port().unwrap();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{port}");
         let output = cli(&dir, &["zones", "list", "--control-endpoint", &endpoint]);
@@ -3168,11 +3167,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         Seen::default(),
         Arc::new(Bearers),
     );
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let closed = permguard_conformance::ports::free_port().unwrap();
     // A listener that accepts every connection and closes it at once (BUG-0449).
     let closing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let dropping = closing.local_addr().unwrap().port();

@@ -101,6 +101,8 @@ permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-objects.workspace = true
+# The loopback port reserved for a test, which nothing listens on (`ports`).
+permguard-conformance.workspace = true
 rustls.workspace = true
 tokio = { workspace = true }
 zeroize.workspace = true

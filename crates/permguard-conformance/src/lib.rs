@@ -9,6 +9,7 @@
 //! | [`bench`]                  | the release benchmark: what a release measured, on what, and the capacity read off it (TS-3)                             |
 //! | [`parity`]                 | a request answered over REST and over gRPC gets the same `{class, code}` or the same canonical value                     |
 //! | [`fault`]                  | how a test asks for an fsync failure, a full disk or a clock jump                                                        |
+//! | [`ports`]                  | the loopback ports of the servers a test starts, never handed to two processes at once                                   |
 //! | [`contracts`]              | the checked-in schemas, CBOR registries and code ownership match the code                                                |
 //! | [`schema`]                 | a REST wire type and its OpenAPI schema agree both ways                                                                  |
 //! | [`boundaries`]             | every untrusted decoder is registered, bounded and fuzzed, and nothing registered is dangling                            |
@@ -33,5 +34,6 @@ pub mod durability;
 pub mod fault;
 pub mod mutations;
 pub mod parity;
+pub mod ports;
 pub mod schema;
 pub mod vocabulary;

@@ -512,11 +512,9 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
     }
 }
 
+/// A loopback port reserved for this test ([`permguard_conformance::ports`]).
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free port")
+    permguard_conformance::ports::free_port().expect("a free loopback port")
 }
 
 /// A development Authority Plane alone in `dir`, its listener on `port`, as the binary's tests

@@ -4129,11 +4129,11 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
             ),
             (
                 permguard_core::config::SETTING_PEER_ADDR.to_owned(),
-                // `peer.addr` names a port: one the system had free a moment ago.
-                std::net::TcpListener::bind("127.0.0.1:0")
-                    .and_then(|free| free.local_addr())
-                    .expect("a free port")
-                    .to_string(),
+                // `peer.addr` names a port: one free and reserved for this test.
+                format!(
+                    "127.0.0.1:{}",
+                    permguard_conformance::ports::free_port().expect("a free loopback port")
+                ),
             ),
         ]),
     )

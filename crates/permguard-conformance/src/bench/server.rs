@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -75,52 +74,6 @@ impl Server {
     }
 }
 
-/// The first port handed out, and how many there are: 10000 through 31999, below every platform's
-/// ephemeral range (Linux from 32768, macOS and Windows from 49152).
-const FIRST_PORT: u32 = 10_000;
-const PORT_SPAN: u32 = 22_000;
-/// The step between two candidates: a prime that divides no factor of [`PORT_SPAN`], so the walk
-/// visits every port of the span once.
-const PORT_STRIDE: u32 = 7_919;
-
-/// The ports this process handed out, never handed out again.
-static GIVEN_PORTS: std::sync::Mutex<std::collections::BTreeSet<u16>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-/// A free loopback port, outside the ephemeral range. A port the kernel hands out for `127.0.0.1:0`
-/// is an ephemeral one, which it also gives the client side of every connection: one the run's own
-/// connections, or a process beside it, took between the choice and the bind failed the start with
-/// "Address already in use". These come from a place of the range each process picks for itself,
-/// each checked free when handed out and never handed out twice, as the all-in-one tests' ports do.
-/// The port is still released before the server binds it; a process that takes it in between fails
-/// the start, which the run reports, rather than measuring the wrong thing.
-fn free_port() -> std::io::Result<u16> {
-    let mut given = GIVEN_PORTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.subsec_nanos());
-    let start = std::process::id().wrapping_mul(2_654_435_761) ^ nanos;
-    for step in 0..PORT_SPAN {
-        let offset = start.wrapping_add(step.wrapping_mul(PORT_STRIDE)) % PORT_SPAN;
-        let Ok(port) = u16::try_from(FIRST_PORT + offset) else {
-            continue;
-        };
-        if !given.contains(&port) && TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            given.insert(port);
-            return Ok(port);
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AddrInUse,
-        format!(
-            "no free loopback port from {FIRST_PORT} through {}",
-            FIRST_PORT + PORT_SPAN - 1
-        ),
-    ))
-}
-
 /// The ports the run's listeners bind on loopback.
 #[derive(Debug, Clone, Copy)]
 pub struct Ports {
@@ -134,7 +87,11 @@ pub struct Ports {
 }
 
 impl Ports {
+    /// Each reserved for this run ([`crate::ports`]): no other run or test is handed it. A process
+    /// that binds one anyway before the server does fails the start, which the run reports, rather
+    /// than measuring the wrong thing.
     fn free() -> std::io::Result<Self> {
+        use crate::ports::free_port;
         Ok(Self {
             host: free_port()?,
             platform: free_port()?,

@@ -1299,12 +1299,11 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
         None,
     )
     .await;
-    // Ports nothing listens on: instances that stopped.
+    // Ports nothing listens on, reserved for this test: instances that stopped.
     let stopped = || {
-        let bound = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         format!(
             "https://localhost:{}",
-            bound.local_addr().expect("its address").port()
+            permguard_conformance::ports::free_port().expect("a free loopback port")
         )
     };
     let (first, second) = (stopped(), stopped());
