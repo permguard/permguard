@@ -242,6 +242,8 @@ Nothing yet.
 - The Authority Plane's contract gives a token's `status` as `valid` or `invalid`, the values it writes: `contracts/openapi/authority.json` still allowed `suspended`, which nothing sets since a suspended identity's tokens are revoked.
 - The Audit and Inventory Planes' own `config.local.yml` bind the Peer API two ports above their Host, `5465` and `5475`, where the Platform Plane's local file publishes them.
   They bound none, so every other Host run from its local file, the Platform Plane's first, was refused `connection_refused` at each registration, trail shipment and report there.
+- The CLI's refusal of a JWT file that holds no JWT reads "…, of base64url": the message had lost its line continuation and showed fourteen spaces inside it.
+  `task check:literals`, in `task check`, fails on a Rust string literal of the workspace that holds a run of eight spaces or more between two words of prose.
 
 ## [0.1.40] - 2026-12-20
 

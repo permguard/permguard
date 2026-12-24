@@ -1167,6 +1167,7 @@ task check:headers
 task check:vocabulary
 task check:boundaries
 task check:metrics
+task check:literals
 ```
 
 Equivalent Make targets are available: `make check`, `make test`, `make lint`, `make coverage`.
@@ -1187,6 +1188,7 @@ The fuzz targets run for a short budget on every pull request and a long one nig
 `task check:vocabulary` fails on a tracked file that names one outside the CHANGELOG, and on an allowed entry that allows nothing any more.
 
 `task check:metrics` reads every crate's syntax tree for the metrics it declares and the code that records each one, and fails on a metric declared that nothing records, and on a metric the Helm chart's alerts, the lab's Prometheus rules or its Grafana dashboards read that the server never records.
+`task check:literals` reads every Rust string literal of the workspace as the compiler does and fails on one that holds a run of eight spaces or more between two words of prose, what a lost line continuation leaves; a row of columns and a label aligned with its value are no prose.
 
 </details>
 

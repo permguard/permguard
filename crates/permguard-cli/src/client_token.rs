@@ -377,7 +377,8 @@ fn read_jwt_file(path: &Path) -> Result<Zeroizing<String>, Failure> {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
     if !compact {
         return Err(Failure::usage(format!(
-            "the JWT file {} holds no JWT: one compact JWS, header.payload.signature, of              base64url",
+            "the JWT file {} holds no JWT: one compact JWS, header.payload.signature, of \
+             base64url",
             path.display()
         )));
     }
@@ -1088,7 +1089,9 @@ mod tests {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
             let refused = read_jwt_file(&file).expect_err(text);
             assert!(
-                refused.message.contains("holds no JWT"),
+                refused.message.ends_with(
+                    "holds no JWT: one compact JWS, header.payload.signature, of base64url"
+                ),
                 "{text}: {}",
                 refused.message
             );

@@ -21,7 +21,7 @@ REPO_DIR := $(patsubst %/,%,$(dir $(realpath $(firstword $(MAKEFILE_LIST)))))
 profile = $(if $(RELEASE),--release)
 scope = $(if $(PKG),-p $(PKG),--workspace)
 
-.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations check-metrics fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors check-vocabulary notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
+.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations check-metrics check-literals fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors check-vocabulary notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
 
 build: ## Build every Permguard crate.
 	cargo build $(scope) $(profile) $(ARGS)
@@ -39,6 +39,7 @@ check: ## Run lint, structural checks, and tests.
 	$(MAKE) check-dal
 	$(MAKE) check-mutations
 	$(MAKE) check-metrics
+	$(MAKE) check-literals
 	$(MAKE) test
 
 coverage: ## Measure test coverage and enforce the 60% per-crate line floor.
@@ -230,6 +231,9 @@ check-chart: ## Lint the Helm chart and run its rendering tests; `make test` run
 
 check-metrics: ## Check that every metric the chart's alerts and the lab's rules and dashboards read is one the server records, and that it declares none it never records.
 	cargo test -p permguard-conformance --test metrics --locked
+
+check-literals: ## Check that no Rust string literal holds a run of eight spaces between two words of prose, the trace of a lost line continuation.
+	cargo test -p permguard-conformance --test literals --locked
 
 check-durability: ## Check that every durability primitive lives in the storage library or is allow-listed.
 	cargo test -p permguard-conformance --test durability --locked
