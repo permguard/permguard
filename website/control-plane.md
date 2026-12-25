@@ -131,8 +131,8 @@ import { withBase } from 'vitepress'
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>From a workspace</b><span>Name the Control Plane once, by its identifier, pick the ledger by its reference, then apply each change with a message, as you would commit code.</span></div>
 
 ```bash
-permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
+permguard remote add origin permguard://acme.com/global/eu-west-1/platform/control-plane/billing
+permguard checkout origin/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline
 permguard apply -m "readers may read documents"
 ```
 
@@ -144,16 +144,16 @@ permguard apply -m "readers may read documents"
   <section class="pgx-section" id="tenants">
     <div class="pgx-section-head"><div><div class="pgx-kicker">Tenants and zones</div><h2>Every zone has a tenant.</h2></div><p>A zone belongs to one tenant, given when it is created and never changed. Everything the Control Plane holds is named, and kept, under it.</p></div>
     <div class="pgx-principles">
-      <article><span>Tenant</span><h3><code>application</code> by default.</h3><p>A zone is the tenant <code>application</code>'s unless created under another, a UUID. A zone is never <code>administration</code>'s: that tenant runs the platform.</p></article>
+      <article><span>Tenant</span><h3><code>platform</code> by default.</h3><p>A zone is the tenant <code>platform</code>'s unless created under another, named by an Account ID of 16 digits. <code>platform</code> also runs the Planes and the Hosts.</p></article>
       <article><span>Profile</span><h3>Always <code>native</code>.</h3><p>Below the tenant, every zone and ledger sits in the resource profile <code>profile/native</code>, the only one. Another profile, or none where a zone follows, is refused.</p></article>
-      <article><span>Reach</span><h3>Each sees its own.</h3><p>A principal of <code>application</code> lists and reaches its own tenant's zones only; <code>administration</code> reaches every tenant's.</p></article>
+      <article><span>Reach</span><h3>Each sees its own.</h3><p>A principal of type <code>application</code> lists and reaches its own tenant's zones only; one of type <code>administration</code> reaches every tenant's.</p></article>
     </div>
     <div class="vp-doc pgx-anatomy">
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Zones and ledgers</b><span>Creating a zone is <code>zones.write</code>, a platform operation of <code>zone-manager</code>; a ledger, <code>catalog.write</code> inside the zone.</span></div>
 
 ```bash
 permguard zones create delivery
-permguard zones list --tenant application
+permguard zones list --tenant platform
 permguard ledgers create --zone delivery release-pipeline
 ```
 
@@ -161,9 +161,9 @@ permguard ledgers create --zone delivery release-pipeline
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>How they are named</b><span>A reference names a ledger by the Control Plane that holds it; a selector names what a permission reaches, a zone by its id.</span></div>
 
 ```text
-permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
-plane/control/tenant/application/profile/native/zone/<zone id>/*
-plane/data/tenant/application/profile/native/zone/<zone id>/*
+permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline
+plane/control/tenant/platform/profile/native/zone/<zone id>/*
+plane/data/tenant/platform/profile/native/zone/<zone id>/*
 ```
 
 </div>
@@ -175,16 +175,16 @@ plane/data/tenant/application/profile/native/zone/<zone id>/*
     <div class="pgx-analogy" role="table" aria-label="The states of a tenant fence">
       <div class="pgx-analogy__head" role="row"><span role="columnheader">State</span><span role="columnheader">What the Control Plane and its Data Planes serve of the tenant</span><span role="columnheader">Then</span></div>
       <div role="row"><strong role="cell"><code>open</code></strong><span role="cell">What the tokens allow.</span><span role="cell">to <code>suspended</code> or <code>deleting</code></span></div>
-      <div role="row"><strong role="cell"><code>suspended</code></strong><span role="cell">Reads by <code>administration</code>, audit reads, garbage collection and the fence itself; anything else is refused <code>tenant_fenced</code>.</span><span role="cell">back to <code>open</code>, or <code>deleting</code></span></div>
+      <div role="row"><strong role="cell"><code>suspended</code></strong><span role="cell">Reads by a person or a workload of type <code>administration</code>, audit reads, garbage collection and the fence itself; anything else is refused <code>tenant_fenced</code>.</span><span role="cell">back to <code>open</code>, or <code>deleting</code></span></div>
       <div role="row"><strong role="cell"><code>deleting</code></strong><span role="cell">The deletion only: holds released, ledgers and zones deleted, each Data Plane cleaning up and acknowledging.</span><span role="cell">final, left only by <code>gc tenant run</code></span></div>
     </div>
     <div class="vp-doc pgx-anatomy">
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Fence, and watch it hold</b><span>Under <code>tenants.fence</code>, toward the Control Plane the CLI names. <code>status</code> lists every replica that has not acknowledged yet.</span></div>
 
 ```bash
-permguard tenants fence application --state suspended
-permguard tenants fence status application
-permguard tenants fence application --state open --expected-revision 3
+permguard tenants fence platform --state suspended
+permguard tenants fence status platform
+permguard tenants fence platform --state open --expected-revision 3
 ```
 
 </div>
@@ -203,15 +203,15 @@ permguard tenants fence application --state open --expected-revision 3
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Two grants per zone</b><span>One for each Plane tree: the Data Planes pull the zone's ledgers in one, and push their decision logs in the other. A grant asks <code>members.grant</code> toward the Control Plane's space.</span></div>
 
 ```bash
-permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing \
-  create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
-  --selector "plane/control/tenant/application/profile/native/zone/<zone id>/*" \
+permguard host members grants --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
+  create --prefix permguard://acme.com/global/eu-west-1/platform/data-plane/ \
+  --selector "plane/control/tenant/platform/profile/native/zone/<zone id>/*" \
   --tasks mirror.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
-permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing \
-  create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
-  --selector "plane/data/tenant/application/profile/native/zone/<zone id>/*" \
+permguard host members grants --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
+  create --prefix permguard://acme.com/global/eu-west-1/platform/data-plane/ \
+  --selector "plane/data/tenant/platform/profile/native/zone/<zone id>/*" \
   --tasks ship.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
-permguard host members list --space permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard host members list --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing
 ```
 
 </div>
@@ -225,7 +225,7 @@ permguard host members list --space permguard://acme.com/global/eu-west-1/contro
     "type": "policy.mirror",
     "provider_role": "coordinator",
     "consumer_role": "member",
-    "selector": "plane/control/tenant/application/profile/native/zone/<zone id>/*",
+    "selector": "plane/control/tenant/platform/profile/native/zone/<zone id>/*",
     "resource_types": ["policy"],
     "required": true,
     "limits": {
@@ -254,14 +254,14 @@ permguard host members list --space permguard://acme.com/global/eu-west-1/contro
     <div class="pgx-section-head"><div><div class="pgx-kicker">Moving a Data Plane</div><h2>Another cluster, the same identifier.</h2></div><p>No identifier names a cluster, so a Data Plane keeps its own when it moves. What moves is its permissions toward a Control Plane, its memberships and its mirrors, in this order.</p></div>
     <div class="vp-doc pgx-anatomy">
 
-| Step | Who                   | What                                                                                                                                                                  |
-| ---: | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|    1 | An operator           | Stops sending it decisions, waits until its Host has shipped everything to the old Control Plane, and stops it                                                        |
-|    2 | An administrator      | `authority identities permissions detach <data plane> --tenant administration --resource <old Control Plane>`: its tokens there are revoked, and the move recorded    |
-|    3 | The old cluster       | `host members revoke plan` and `run`, `--space <old Control Plane>`, for each membership naming the Data Plane itself                                                 |
-|    4 | An administrator      | `authority identities permissions attach <data plane> --tenant administration --resource <new Control Plane> --permission … --barrier stopped` or `--barrier expired` |
-|    5 | An operator           | Changes `control.url` and `control.identifier` of its space and starts it: it drops everything of the old cluster                                                     |
-|    6 | The Data Plane's Host | Joins the new Control Plane at start, inside a grant there                                                                                                            |
+| Step | Who                   | What                                                                                                                                          |
+| ---: | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+|    1 | An operator           | Stops sending it decisions, waits until its Host has shipped everything to the old Control Plane, and stops it                                |
+|    2 | An administrator      | `authority identities permissions detach <data plane> --resource <old Control Plane>`: its tokens there are revoked, and the move recorded    |
+|    3 | The old cluster       | `host members revoke plan` and `run`, `--space <old Control Plane>`, for each membership naming the Data Plane itself                         |
+|    4 | An administrator      | `authority identities permissions attach <data plane> --resource <new Control Plane> --permission … --barrier stopped` or `--barrier expired` |
+|    5 | An operator           | Changes `control.url` and `control.identifier` of its space and starts it: it drops everything of the old cluster                             |
+|    6 | The Data Plane's Host | Joins the new Control Plane at start, inside a grant there                                                                                    |
 
 </div>
     <p class="pgx-anatomy__note">The barrier comes before the new permissions, so the old and the new cluster are never served at once: <code>stopped</code>, every replica stopped, stated by the operator and recorded; or <code>expired</code>, once enough time has passed that no replica can still serve the old one. Without a barrier that holds the change is refused <code>barrier_unmet</code>. The Inventory Plane may show the Data Plane as <code>cluster_split</code> until it reports the new Control Plane only.</p>
@@ -294,7 +294,7 @@ permguard host members list --space permguard://acme.com/global/eu-west-1/contro
       <details><summary>What happens if it is down?</summary><p>New versions wait until it is back. Every Data Plane keeps deciding with the version it already mirrored and verified.</p></details>
       <details><summary>Can a published version be changed?</summary><p>No. A change is always a new version; the old one stays as it was, so the history cannot be rewritten.</p></details>
       <details><summary>Which Data Planes may follow it?</summary><p>Those of its own org and partition, from any region, that its grants admit and whose identities give them a token toward it. A Data Plane follows one Control Plane only.</p></details>
-      <details><summary>Can a tenant see another tenant's zones?</summary><p>No. A principal of the tenant <code>application</code> lists and reaches its own zones only, at the Control Plane and at every Data Plane.</p></details>
+      <details><summary>Can a tenant see another tenant's zones?</summary><p>No. A principal of type <code>application</code> lists and reaches its own tenant's zones only, at the Control Plane and at every Data Plane.</p></details>
       <details><summary>Which policy languages does it hold?</summary><p>Cedar and Rego, side by side in the same ledger. See <a :href="withBase('/how-it-works/policy-languages')">Policy as Code</a>.</p></details>
       <details><summary>Where does it run?</summary><p>On port <code>6443</code>, for HTTP and gRPC alike: in the all-in-one image beside the other planes, or on its own. See <a :href="withBase('/how-it-works/container-images')">Containers</a>.</p></details>
     </div>

@@ -82,17 +82,17 @@ How partitions and profiles work is in [Policy as Code](./policy-languages).
 ### Tenants
 
 Every zone belongs to one tenant, given when the zone is created and never changed.
-Community has two tenants, there from the first start: `administration`, whoever runs the platform, and `application`.
-A new zone is `application`'s unless `--tenant` names another, and no zone is ever `administration`'s.
-A person or an application of `application` reaches only the zones of `application`, and only inside them; `administration` reaches every tenant.
+Community has one tenant, there from the first start: `platform`.
+A new zone is `platform`'s unless `--tenant` names another, an Account ID of 16 digits.
+Each person, workload and application of `platform` has a type on its identity: one of type `application` reaches only the zones of its tenant, and only inside them; one of type `administration`, whoever runs the platform, reaches every tenant.
 
 Between the tenant and the zone sits the [resource profile](./glossary#resource-profile), `native`, the only one in Community.
 Every selector and every reference writes it, and one without it, or with another profile, is refused:
 
-| Where     | Example                                                                                                                         |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Selector  | `plane/control/tenant/application/profile/native/zone/<zone id>/*`                                                              |
-| Reference | `permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/acme/ledgers/main-ledger` |
+| Where     | Example                                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Selector  | `plane/control/tenant/platform/profile/native/zone/<zone id>/*`                                                                       |
+| Reference | `permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/acme/ledgers/main-ledger` |
 
 A selector is what a permission reaches, a reference is how a workspace names a ledger: the Control Plane's identifier, then the tenant, the profile, the zone and the ledger.
 
@@ -100,11 +100,11 @@ A selector is what a permission reaches, a reference is how a workspace names a 
 
 An administrator can fence a tenant on a Control Plane, and the Control Plane passes the fence to its Data Planes with the policies they mirror.
 
-| State       | What is served of the tenant                                         |
-| ----------- | -------------------------------------------------------------------- |
-| `open`      | what the tokens allow                                                |
-| `suspended` | reads by `administration`, audit reads, cleanup and the fence itself |
-| `deleting`  | the deletion of its ledgers and zones, and audit reads; final        |
+| State       | What is served of the tenant                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `open`      | what the tokens allow                                                                               |
+| `suspended` | reads by a person or a workload of type `administration`, audit reads, cleanup and the fence itself |
+| `deleting`  | the deletion of its ledgers and zones, and audit reads; final                                       |
 
 `permguard tenants fence status` lists every Data Plane that has not yet acknowledged the fence.
 
@@ -114,15 +114,15 @@ Create a zone and a ledger in it, on the Control Plane the CLI names, then bind 
 
 ```sh
 permguard config set control-plane.identifier \
-  permguard://acme.com/global/eu-west-1/control-plane/billing
+  permguard://acme.com/global/eu-west-1/platform/control-plane/billing
 
 permguard zones create acme
-permguard ledgers create main-ledger --zone acme --tenant application
-permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
+permguard ledgers create main-ledger --zone acme
+permguard remote add origin permguard://acme.com/global/eu-west-1/platform/control-plane/billing
+permguard checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 ```
 
-`--tenant` stands beside `--zone` wherever a zone is named, and is `application` when left out.
+`--tenant` stands beside `--zone` wherever a zone is named, and is `platform` when left out.
 Your application names the zone and the ledger in every check:
 
 <!--@include: ../snippets/sdk-check.md-->
@@ -130,16 +130,16 @@ Your application names the zone and the ledger in every check:
 Attach to a person's identity the permission to push into that zone only, at the Authority Plane:
 
 ```sh
-permguard authority identities permissions attach lucia --tenant application \
-  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
-  --permission "ledger-pusher@plane/control/tenant/application/profile/native/zone/<zone id>/*"
+permguard authority identities permissions attach lucia \
+  --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
+  --permission "ledger-pusher@plane/control/tenant/platform/profile/native/zone/<zone id>/*"
 ```
 
 Fence the tenant when it must stop:
 
 ```sh
-permguard tenants fence application --state suspended
-permguard tenants fence status application
+permguard tenants fence platform --state suspended
+permguard tenants fence status platform
 ```
 
 ## Why it matters

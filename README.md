@@ -76,7 +76,7 @@ A Host whose spaces open every connection themselves, as a Data Plane's do, need
 <details>
 <summary><b>What the Host owns, and why it matters</b></summary>
 
-- **Identity.** A stable `host_id`, named `permguard://<org>/<partition>/<region>/host/<host_id>`, with proof of possession, succession and rotation, kept in signed key rings.
+- **Identity.** A stable `host_id`, named `permguard://<org>/<partition>/<region>/platform/host/<host_id>`, with proof of possession, succession and rotation, kept in signed key rings.
 - **Spaces.** Every Plane runs in its own space, `spaces/<plane_id>/` on the volume: two Planes never share keys, streams or audit trails, even two of one kind.
 - **Authorization.** Every call decides by the caller's token for this destination: its `authorization_details`, operations on a selector; absence of an allow is deny.
 - **Keys and secrets.** Rings per purpose, published ahead of use, rotated and retained; custody in files, an HSM or a KMS.
@@ -93,18 +93,20 @@ The all-in-one mirrors its own Control Plane in-process, and ships its Data Plan
 
 ### Who may call it: the Authority Plane
 
-Every caller is named by an identifier, `permguard://<org>/<partition>/<region>/<kind>/<name>`: a Plane, a Host, an application, or a principal of a tenant, a person (`…/authority-plane/tenants/<tenant>/identity/<name>`) or a workload (`…/authority-plane/tenants/<tenant>/workload/<name>`).
+Every caller is named by an identifier, a Permguard ID, `permguard://<org>/<partition>/<region>/<tenant>/<kind>[/<name>]`: a Plane or a Host of the tenant `platform`, such as `…/platform/control-plane`, `…/platform/data-plane/<name>` or `…/platform/host/<host_id>`.
+A person, a workload or an application is an object of its tenant's identity pool `default`: `…/<tenant>/identity-pool/default/identity/<name>`, `…/workload/<name>` or `…/application/<name>`.
 It proves who it is at `POST /authority/v1/token` with what its own source issued it: a certificate, an X.509-SVID, or a JWT of an issuer presented as a client assertion with a DPoP proof.
-The Identity Sources that vouch for callers, CAs (`x509`), SPIFFE trust domains (`spiffe`) and issuers of JWTs (`oidc`), each of one tenant with the rules that map what it proves to a Permguard ID, are managed at runtime with `permguard authority identity-sources`.
+The Identity Sources that vouch for callers, CAs (`x509`), SPIFFE trust domains (`spiffe`) and issuers of JWTs (`oidc`), each of one tenant with the rules that map what it proves to a Permguard ID, and in `platform` of one type, are managed at runtime with `permguard authority identity-sources`.
 
 Who a caller is, and what it may do, is its identity, kept by the Authority Plane and managed at runtime with `permguard authority identities`: a Permguard ID or a prefix of them, the Identity Sources it admits, and the permissions of Permguard's read-only catalogue attached to it, each on a selector, for each destination it may ask a token for; the longest match applies alone.
 A token is for one destination, `aud`, and carries that destination's operations only; every token is bound to its caller's key, by its certificate on a mutual TLS listener or by a DPoP proof on a TLS one.
 Permguard keeps no secret of any identity, and no first start makes one: in `production` a token obtained with a JWT holds no administrative operation, which only a certificate or an SVID reaches.
 Every Plane checks the token itself, offline, against the keys and the status lists the Authority Plane publishes, so a revoked token reaches every Plane at its next refresh of those lists.
 
-Two tenants exist from the first start: `administration`, whoever runs the platform, and `application`, whose principals work only inside its zones.
-Every zone belongs to one tenant, `application` unless created under another, and a selector names a Plane, a tenant, then on the Control and Data Planes the resource profile `native` and a zone: `plane/control/tenant/application/profile/native/zone/<zone id>/*`.
-The development Authority Plane registers the volume's CA, `tls/ca.pem`, as the `x509` Identity Source `local`, the infrastructure's source under `autogenerate`, and makes two people's identities that admit it: `…/tenants/administration/identity/administrator`, given what `authority bootstrap` gives, `authority-admin@plane/authority`, and `…/tenants/application/identity/developer`, given every zone permission of `application`.
+One tenant exists from the first start, `platform`, and `--tenant` names it when left out; another tenant is named by an Account ID, 16 digits.
+Each person, workload and application of `platform` carries a `type` on its identity's record: `administration`, whoever runs the platform, or `application`, whose principals work only inside the tenant's zones.
+Every zone belongs to one tenant, `platform` unless created under another, and a selector names a Plane, a tenant, then on the Control and Data Planes the resource profile `native` and a zone: `plane/control/tenant/platform/profile/native/zone/<zone id>/*`.
+The development Authority Plane registers the volume's CA, `tls/ca.pem`, as the `x509` Identity Source `local` of type `administration`, the infrastructure's source under `autogenerate`, and makes two people's identities that admit it: `…/platform/identity-pool/default/identity/administrator`, of type `administration`, given what `authority bootstrap` gives, `authority-admin@plane/authority`, and `…/platform/identity-pool/default/identity/developer`, of type `application`, given every zone permission of `platform`.
 It also makes the identities every Host and Plane of the development partition needs at the Authority, Audit and Inventory Planes, with their permissions, so a development start takes no step of its own.
 A production Authority Plane starts with none of this: its first administrator comes from `permguard authority bootstrap --file <bundle>`, offline, a person proved by a certificate.
 
@@ -310,12 +312,12 @@ curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:11443/.well
 ```json
 {
   "version": 1,
-  "platform": "permguard://cluster.local/global/default/platform-plane",
+  "platform": "permguard://cluster.local/global/local-region/platform/platform-plane",
   "org": "cluster.local",
   "partition": "global",
-  "authority": { "identifier": "permguard://cluster.local/global/default/authority-plane", "url": "https://localhost:8443", "issuer": "https://localhost:8443" },
-  "audit": { "identifier": "permguard://cluster.local/global/default/audit-plane", "peer": "https://audit-plane.localhost:5445", "url": "https://audit-plane.localhost:9443", "history": [] },
-  "inventory": { "identifier": "permguard://cluster.local/global/default/inventory-plane", "peer": "https://inventory-plane.localhost:5445", "url": "https://inventory-plane.localhost:10443", "history": [] },
+  "authority": { "identifier": "permguard://cluster.local/global/local-region/platform/authority-plane", "url": "https://localhost:8443", "issuer": "https://localhost:8443" },
+  "audit": { "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane", "peer": "https://audit-plane.localhost:5445", "url": "https://audit-plane.localhost:9443", "history": [] },
+  "inventory": { "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane", "peer": "https://inventory-plane.localhost:5445", "url": "https://inventory-plane.localhost:10443", "history": [] },
   "digest": "sha256:…"
 }
 ```
@@ -584,12 +586,12 @@ In another terminal, from the checkout, tell the CLI where the partition starts 
 
 ```sh
 v=$PWD/.volume/all-in-one-tls
-id=permguard://cluster.local/global/default
+id=permguard://cluster.local/global/local-region/platform
 permguard config set auth.client.platform $id/platform-plane      # reached at https://localhost:11443
 permguard config set auth.client.platform_anchor $v/tls/ca.pem    # the CA the Platform and Authority Planes chain to
 permguard config set tls.ca_file $v/tls/ca.pem                    # what signed every Plane's certificate
-permguard config set control-plane.identifier $id/control-plane/local
-permguard config set data-plane.identifier $id/data-plane/local
+permguard config set control-plane.identifier $id/control-plane
+permguard config set data-plane.identifier $id/data-plane/default
 ```
 
 The CLI names every Plane by its identifier, never by its address: it asks each token for that identifier, and refuses a Plane whose certificate names another before it sends anything.
@@ -601,12 +603,12 @@ The administrator creates a zone, once it has attached the permission to its own
 ```sh
 permguard config set credential.cert $v/tls/administrator.pem
 permguard config set credential.key $v/tls/administrator.key
-permguard authority identities permissions attach administrator --tenant administration \
-  --resource $id/control-plane/local --permission "zone-manager@plane/control/*"
-permguard zones create acme              # a zone of the tenant `application`
+permguard authority identities permissions attach administrator \
+  --resource $id/control-plane --permission "zone-manager@plane/control/*"
+permguard zones create acme              # a zone of the tenant `platform`
 ```
 
-The developer, whose identity already holds every zone permission of `application`, does the rest:
+The developer, whose identity of type `application` already holds every zone permission of `platform`, does the rest:
 
 ```sh
 permguard config set credential.cert $v/tls/developer.pem
@@ -614,8 +616,8 @@ permguard config set credential.key $v/tls/developer.key
 permguard ledgers create main-ledger --zone acme
 
 permguard -w examples/basics init basics --language cedar,rego   # the example ships the sources; this tracks them
-permguard -w examples/basics remote add origin $id/control-plane/local
-permguard -w examples/basics checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
+permguard -w examples/basics remote add origin $id/control-plane
+permguard -w examples/basics checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 permguard -w examples/basics plan
 permguard -w examples/basics apply -m "lab policies"
 ```
@@ -667,7 +669,7 @@ An action's properties reach Rego at `input.action.properties`.
 Cedar cannot carry attributes on an action at all, so Permguard projects them into `context.action`, and refuses a caller who writes that key.
 One request, two readings, nothing for a caller to keep in step.
 
-The zone and the ledger travel beside it, and so does the zone's tenant, `tenant`, `application` when left out: a Data Plane looks the zone up among that tenant's alone.
+The zone and the ledger travel beside it, and so does the zone's tenant, `tenant`, `platform` when left out: a Data Plane looks the zone up among that tenant's alone.
 
 ### 5. Read the decisions back, and verify them
 
@@ -682,7 +684,7 @@ permguard decisions list --zone acme --ledger main-ledger --verify --keys data-p
 ```
 
 They are read at the Control Plane, which received them from the Data Plane over `decisions.ship`.
-A zone of a tenant other than `application` is read with `--tenant` beside `--zone`, as `check` asks it: only that tenant's decisions are read.
+A zone of a tenant other than `platform` is read with `--tenant` beside `--zone`, as `check` asks it: only that tenant's decisions are read.
 
 The `decision id` a caller gets back is the one the record carries: an answer and its evidence are joined by an identifier, not by a timestamp and a guess.
 Each line also names the data plane that answered, its member id and its name, resolved by the Control Plane from the Host id the record carries; the record itself is untouched, so what the data plane signed is what a reader verifies.
@@ -863,12 +865,12 @@ Readiness is held while a measured lag or headroom is past four fifths of its ob
 Name the partition and the Planes once, with the credential to act with: a certificate (`credential.cert`, `credential.key`, `credential.chain`), an SVID (`credential.spiffe.socket`), or a JWT of an `oidc` source in a file (`credential.jwt.file`), never two at once.
 
 ```sh
-permguard config set auth.client.platform permguard://cluster.local/global/default/platform-plane
+permguard config set auth.client.platform permguard://cluster.local/global/local-region/platform/platform-plane
 permguard config set auth.client.platform_anchor <ca.pem>
 permguard config set tls.ca_file <ca.pem>
-permguard config set control-plane.identifier permguard://cluster.local/global/default/control-plane/local
-permguard config set data-plane.identifier permguard://cluster.local/global/default/data-plane/local
-permguard config resolve add permguard://cluster.local/global/default/control-plane/local https://localhost:6443
+permguard config set control-plane.identifier permguard://cluster.local/global/local-region/platform/control-plane
+permguard config set data-plane.identifier permguard://cluster.local/global/local-region/platform/data-plane/default
+permguard config resolve add permguard://cluster.local/global/local-region/platform/control-plane https://localhost:6443
 permguard config resolve list
 permguard config show
 ```
@@ -879,11 +881,11 @@ Identity Sources, identities and permissions, at the Authority Plane the Platfor
 permguard authority whoami --resource <identifier>
 permguard authority bootstrap --volume <dir> --server-config <file> --file <bundle>   # offline, every replica stopped
 permguard authority identity-sources list
-permguard authority identity-sources create --file <source.yml> --tenant <tenant>
-permguard authority identities list --tenant <tenant>
-permguard authority identities create <name> --tenant <tenant> --source <source> --subject <subject>
-permguard authority identities permissions attach <name> --tenant <tenant> --resource <destination> --permission "<permission>@<selector>"
-permguard authority identities explain <name> --tenant <tenant> --resource <destination>
+permguard authority identity-sources create --file <source.yml> --type <type>       # administration or application, in the tenant platform
+permguard authority identities list
+permguard authority identities create <name> --type <type> --source <source> --subject <subject>
+permguard authority identities permissions attach <name> --resource <destination> --permission "<permission>@<selector>"
+permguard authority identities explain <name> --resource <destination>
 permguard authority permissions list
 ```
 
@@ -903,8 +905,8 @@ Author and publish policies:
 ```sh
 mkdir my-policies
 permguard -w my-policies init my-policies --language cedar
-permguard -w my-policies remote add origin permguard://cluster.local/global/default/control-plane/local
-permguard -w my-policies checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
+permguard -w my-policies remote add origin permguard://cluster.local/global/local-region/platform/control-plane
+permguard -w my-policies checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 permguard -w my-policies refresh
 permguard -w my-policies validate
 permguard -w my-policies plan
@@ -912,7 +914,7 @@ permguard -w my-policies apply -m "update policies"
 permguard -w my-policies status
 permguard -w my-policies history
 permguard -w my-policies verify
-permguard clone permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger
+permguard clone permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 ```
 
 Inspect local objects:
@@ -950,7 +952,7 @@ Look at the partition and a running Server:
 permguard platform show                    # the Authority, Audit and Inventory Plane the Platform Plane names
 permguard inspect                          # what each Plane proves, and whether it accepts work
 permguard discover https://localhost:5443  # walk the discovery chain: process, planes, interfaces
-permguard audit trails --tenant application
+permguard audit trails --tenant platform
 permguard audit hosts                      # each Host that ships, live, stale or dead
 permguard inventory show                   # the partition by region, cluster, Host and space
 permguard completion zsh                   # shell completions
@@ -985,7 +987,7 @@ permguard migrate import --help  # a stopped volume moved into PostgreSQL and S3
 permguard database --help        # the backend's tables against this build's versions: status, plan, migrate
 ```
 
-A tenant is deleted in steps, never by one call: fenced `deleting` on each Control Plane that holds its zones, its identities' permissions detached and its Identity Sources retired, its ledgers and zones deleted, each Data Plane replica cleaning up and acknowledging (`tenants fence status`), its grants revoked, then `gc tenant` on the Authority Plane's space and on each Control Plane's, which leaves a tombstone; its audit trails stay.
+A tenant named by an Account ID is deleted in steps, never by one call, and `platform` never is: fenced `deleting` on each Control Plane that holds its zones, its identities' permissions detached and its Identity Sources retired, its ledgers and zones deleted, each Data Plane replica cleaning up and acknowledging (`tenants fence status`), its grants revoked, then `gc tenant` on the Authority Plane's space and on each Control Plane's, which leaves a tombstone; its audit trails stay.
 A restored Authority or Control Plane serves only once `restore reconcile` has replayed, from the space's trails at the Audit Plane, every security mutation past the snapshot: identities, Identity Sources, grants, zones, fences.
 
 </details>

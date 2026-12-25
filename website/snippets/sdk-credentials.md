@@ -11,7 +11,7 @@
 from permguard import Action, Client, Credential, Entity, EvaluateRequest
 
 request = EvaluateRequest(
-    tenant="application",
+    tenant="platform",
     zone="quickstart",
     ledger="policies",
     subject=Entity(type="User", id="alice"),
@@ -21,7 +21,7 @@ request = EvaluateRequest(
 try:
     with Client(
         "grpcs://dp-01.billing.acme.internal:7443",
-        resource="permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        resource="permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         credential=Credential.from_env(),
     ) as pdp:
         permitted = pdp.evaluate(request).decision
@@ -35,12 +35,12 @@ import permguard "github.com/permguard/sdk-go"
 permitted := false // no answer is a no: fail closed
 if credential, err := permguard.CredentialFromEnv(); err == nil {
 	pdp, err := permguard.NewClient("grpcs://dp-01.billing.acme.internal:7443",
-		permguard.WithResource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"),
+		permguard.WithResource("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"),
 		permguard.WithCredential(credential))
 	if err == nil {
 		defer pdp.Close()
 		answer, err := pdp.Evaluate(ctx, &permguard.EvaluateRequest{
-			Tenant:   "application",
+			Tenant:   "platform",
 			Zone:     "quickstart",
 			Ledger:   "policies",
 			Subject:  &permguard.Entity{Type: "User", ID: "alice"},
@@ -58,7 +58,7 @@ import com.permguard.Credential;
 import com.permguard.Pdp;
 
 var request = Pdp.EvaluateRequest.builder("quickstart", "policies")
-        .tenant("application")
+        .tenant("platform")
         .subject(new Pdp.Entity("User", "alice"))
         .action(new Pdp.Action("read"))
         .resource(new Pdp.Entity("Document", "budget"))
@@ -66,7 +66,7 @@ var request = Pdp.EvaluateRequest.builder("quickstart", "policies")
 boolean permitted;
 try {
     var options = Client.Options.builder()
-            .resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
+            .resource("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01")
             .credential(Credential.fromEnv())
             .build();
     try (var pdp = new Client("grpcs://dp-01.billing.acme.internal:7443", options)) {
@@ -86,12 +86,12 @@ try
 {
     await using var pdp = new Client("grpcs://dp-01.billing.acme.internal:7443", new ClientOptions
     {
-        Resource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        Resource = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         Credential = Credential.FromEnv(),
     });
     var answer = await pdp.EvaluateAsync(new EvaluateRequest("quickstart", "policies")
     {
-        Tenant = "application",
+        Tenant = "platform",
         Subject = new Entity("User", "alice"),
         Action = new PdpAction("read"),
         Resource = new Entity("Document", "budget"),
@@ -111,11 +111,11 @@ let pdp: Client | undefined;
 let permitted: boolean;
 try {
   pdp = new Client("grpcs://dp-01.billing.acme.internal:7443", {
-    resource: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    resource: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
     credential: Credential.fromEnv(),
   });
   const answer = await pdp.evaluate({
-    tenant: "application",
+    tenant: "platform",
     zone: "quickstart",
     ledger: "policies",
     subject: { type: "User", id: "alice" },
@@ -134,7 +134,7 @@ try {
 use permguard::{Action, Client, ClientOptions, Entity, EvaluateRequest, credential};
 
 let mut request = EvaluateRequest::new("quickstart", "policies");
-request.tenant = Some("application".to_owned());
+request.tenant = Some("platform".to_owned());
 request.subject = Some(Entity::new("User", "alice"));
 request.action = Some(Action::new("read"));
 request.resource = Some(Entity::new("Document", "budget"));
@@ -144,7 +144,7 @@ let pdp = credential::from_env().and_then(|credential| {
     Client::with_options(
         "grpcs://dp-01.billing.acme.internal:7443",
         ClientOptions::default()
-            .with_resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
+            .with_resource("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01")
             .with_credential(credential),
     )
 });

@@ -145,7 +145,7 @@ The Python SDK checks it over `https://` only, since its gRPC library shows no c
 
 ## The tenant beside the zone
 
-Every zone belongs to a tenant, and a decision request names it beside the zone: `tenant`, `application` when left out, `administration` or a UUID otherwise.
+Every zone belongs to a tenant, and a decision request names it beside the zone: `tenant`, `platform` when left out, an Account ID of 16 digits otherwise.
 The Data Plane looks for the zone among that tenant's alone, and the token must give `decision.evaluate` on a selector that covers it, such as `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/*`.
 
 ## When the answer is no answer
@@ -166,7 +166,7 @@ Treat every refusal as a no, as the examples above do: fail closed.
 
 ## Identifiers and selectors
 
-Each SDK reads and writes Permguard's names in their one canonical form, with the shared vectors of the Permguard contracts: identifiers such as `permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01`, ledger references, and selectors such as `plane/data/tenant/application/profile/native/zone/<zone id>/*`.
+Each SDK reads and writes Permguard's names in their one canonical form, with the shared vectors of the Permguard contracts: identifiers such as `permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`, ledger references, and selectors such as `plane/data/tenant/platform/profile/native/zone/<zone id>/*`.
 Another spelling, another resource profile than `native`, none where a zone follows, or `profile/*` is refused, never normalised.
 
 ## Go deeper

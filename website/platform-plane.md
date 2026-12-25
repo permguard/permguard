@@ -115,7 +115,7 @@ import { withBase } from 'vitepress'
   <section class="pgx-section">
     <div class="pgx-section-head"><div><div class="pgx-kicker">The idea</div><h2>Discovery, and nothing more.</h2></div><p>It says where to go. It grants nothing, decides nothing, and no decision ever waits on it.</p></div>
     <div class="pgx-principles">
-      <article><span>Name</span><h3>One set for the partition.</h3><p>One Platform Plane per partition, such as <code>…/global/eu-west-1/platform-plane</code>, names one Authority, one Audit and one Inventory Plane, used by every cluster and every Host, in every region.</p></article>
+      <article><span>Name</span><h3>One set for the partition.</h3><p>One Platform Plane per partition, such as <code>…/global/eu-west-1/platform/platform-plane</code>, names one Authority, one Audit and one Inventory Plane, used by every cluster and every Host, in every region.</p></article>
       <article><span>Prove</span><h3>No token, still proved.</h3><p>It is read before anything holds a token, so it is served without one. Its listener shows its credential, and a reader checks it under the platform anchor, the one certificate it trusts.</p></article>
       <article><span>Stay light</span><h3>Configuration only.</h3><p>What it publishes is its configuration, read at start. It needs no other Plane, no storage and no membership, and offers no API that changes anything.</p></article>
     </div>
@@ -142,7 +142,7 @@ permguard --platform-endpoint https://platform.acme.com:11443 \
 ```yaml
 platform:
   url: "https://platform.acme.com:11443"
-  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
   # the CA certificate the Platform Plane's and the Authority Plane's credentials chain to
   anchor: /etc/permguard/credentials/chain.pem
 ```
@@ -159,13 +159,13 @@ platform:
 ```json
 {
   "version": 1,
-  "platform": "permguard://acme.com/global/eu-west-1/platform-plane",
+  "platform": "permguard://acme.com/global/eu-west-1/platform/platform-plane",
   "org": "acme.com",
   "partition": "global",
   "infrastructure": { "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] },
-  "authority": { "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
-  "audit": { "identifier": "permguard://acme.com/global/eu-west-1/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
-  "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
+  "authority": { "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
+  "audit": { "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
+  "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/platform/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
   "digest": "sha256:…"
 }
 ```
@@ -203,22 +203,22 @@ platformPlane:
       - { name: acme-spire, kind: spiffe }
   # the partition's Authority Plane, Permguard's or another product's, named the same way
   authority:
-    identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/authority-plane"
     url: "https://ap.acme.com:8443"
   audit:
-    identifier: "permguard://acme.com/global/eu-west-1/audit-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
     peer: "https://audit.acme.internal:5445"
     url: "https://audit.acme.com:9443"
     history: []
   inventory:
-    identifier: "permguard://acme.com/global/eu-west-1/inventory-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
     peer: "https://inventory.acme.internal:5445"
     url: "https://inventory.acme.com:10443"
     history: []
 ```
 
 </div>
-    <p class="pgx-anatomy__note">A change is a deployment: the process restarts with the new file. It starts alone, before anything else; on a Host that also runs the Authority, Audit or Inventory Plane it serves first, and the others read it there. In development the all-in-one runs it first of its Planes, at <code>https://localhost:11443</code>, as <code>permguard://cluster.local/global/default/platform-plane</code>.</p>
+    <p class="pgx-anatomy__note">A change is a deployment: the process restarts with the new file. It starts alone, before anything else; on a Host that also runs the Authority, Audit or Inventory Plane it serves first, and the others read it there. In development the all-in-one runs it first of its Planes, at <code>https://localhost:11443</code>, as <code>permguard://cluster.local/global/local-region/platform/platform-plane</code>.</p>
   </section>
 
   <section class="pgx-section" id="infrastructure-sources">
@@ -232,7 +232,7 @@ platformPlane:
 
 </div>
     <div class="pgx-principles">
-      <article><span>Required</span><h3>At least one.</h3><p>Each by its name at the Authority Plane, an Identity Source of <code>administration</code>, and its kind, <code>x509</code> or <code>spiffe</code>. Absent, the Platform Plane refuses to start; under <code>autogenerate</code> it is the development CA's, <code>{ name: local, kind: x509 }</code>.</p></article>
+      <article><span>Required</span><h3>At least one.</h3><p>Each by its name at the Authority Plane, an Identity Source of the tenant <code>platform</code> and of type <code>administration</code>, and its kind, <code>x509</code> or <code>spiffe</code>. Absent, the Platform Plane refuses to start; under <code>autogenerate</code> it is the development CA's, <code>{ name: local, kind: x509 }</code>.</p></article>
       <article><span>Admitted</span><h3>Only these prove the infrastructure.</h3><p>Every identity that covers a Host or a Plane admits only these sources, and the Authority Plane refuses one that admits another, <code>infrastructure_mismatch</code>. At <code>/token</code> a Host proved any other way gets no token.</p></article>
       <article><span>Checked</span><h3>A Host refuses the wrong kind.</h3><p>A Host whose credential, its own or a space's, is of a kind none of them has, a certificate where every one is <code>spiffe</code> or an SVID where every one is <code>x509</code>, refuses to start, naming the setting.</p></article>
     </div>
@@ -257,7 +257,7 @@ platformPlane:
 
 | Step | Who                 | What happens                                                                                                                                                   |
 | ---: | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|    1 | The operator        | Deploys the new Audit Plane with an identifier of its own, a name under its kind, such as `…/audit-plane/2027`                                                 |
+|    1 | The operator        | Deploys the new Audit Plane with an identifier of its own, a name under its kind, such as `…/platform/audit-plane/2027`                                        |
 |    2 | The operator        | Attaches the permissions toward it that the old one's identities hold, `audit-member` and `host-member`: they issue nothing yet                                |
 |    3 | The operator        | Deploys the Platform Plane's configuration naming the new one, the old one moved to the head of `audit.history`                                                |
 |    4 | The Authority Plane | Records the succession: no write token toward the old one from then, none toward the new one before a cutover barrier, a token's life and its clock tolerances |

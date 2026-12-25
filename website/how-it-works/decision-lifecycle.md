@@ -32,7 +32,7 @@ In the shipped configurations the answer leaves only once its record is durable.
 
 ## In practice
 
-Your application, the [PEP](./glossary#pep), asks through a Permguard SDK, naming the zone and the ledger, and the [tenant](./glossary#tenant) of the zone when it is not `application`:
+Your application, the [PEP](./glossary#pep), asks through a Permguard SDK, naming the zone and the ledger, and the [tenant](./glossary#tenant) of the zone when it is not `platform`:
 
 <!--@include: ../snippets/sdk-check.md-->
 

@@ -34,8 +34,8 @@ permguard -w ./policies test
 
 permguard zones create quickstart
 permguard ledgers create policies --zone quickstart
-permguard -w ./policies remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard -w ./policies checkout origin/tenants/application/profile/native/zones/quickstart/ledgers/policies
+permguard -w ./policies remote add origin permguard://acme.com/global/eu-west-1/platform/control-plane/billing
+permguard -w ./policies checkout origin/tenants/platform/profile/native/zones/quickstart/ledgers/policies
 permguard -w ./policies plan
 permguard -w ./policies apply -m "first policy"
 ```
@@ -82,15 +82,15 @@ permguard remote trust [OPTIONS] --identity <FINGERPRINT> <NAME>
 | `remote remove` | removes a remote by name                                                                       |
 | `remote trust`  | pins a remote again to its Host identity, after its operator reset that identity               |
 
-| Argument or flag           | Meaning                                                                                         |
-| -------------------------- | ----------------------------------------------------------------------------------------------- |
-| `<IDENTIFIER>`             | `add`: the Control Plane, `permguard://<org>/<partition>/<region>/control-plane/<name>`         |
-| `--url <URL>`              | `add`: where it is reached, `https://host[:port][/prefix]`, instead of resolving the identifier |
-| `--identity <FINGERPRINT>` | `add`, `trust`: the Host identity to pin, as `permguard host identity provision` printed it     |
+| Argument or flag           | Meaning                                                                                            |
+| -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `<IDENTIFIER>`             | `add`: the Control Plane, `permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]` |
+| `--url <URL>`              | `add`: where it is reached, `https://host[:port][/prefix]`, instead of resolving the identifier    |
+| `--identity <FINGERPRINT>` | `add`, `trust`: the Host identity to pin, as `permguard host identity provision` printed it        |
 
 ```sh
-permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing \
+permguard remote add origin permguard://acme.com/global/eu-west-1/platform/control-plane/billing
+permguard remote add origin permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
   --url https://gw.acme.com/billing-cp --identity sha256:21fe…
 permguard remote list -o json | jq '.remotes[].name'
 ```
@@ -99,7 +99,7 @@ The remote is reached at its `--url`, else where its identifier resolves (see [C
 What it prints, from a run against an all-in-one whose Control Plane listens on port 26443:
 
 ```text
-Remote added. `origin` -> permguard://cluster.local/global/default/control-plane/local at https://localhost:26443 (its proof verified)
+Remote added. `origin` -> permguard://cluster.local/global/local-region/platform/control-plane at https://localhost:26443 (its proof verified)
   pinned to sha256:5b594ec2e7feacba3095bd642fb1fd3cbe4888391161da15edbdab2ac48255e6
 ```
 
@@ -122,7 +122,7 @@ The Host rotating its keys, or its identity, needs no question.
 An identity reset starts a new chain: the remote is refused `identity_mismatch` until `remote trust` pins the fingerprint its operator gives.
 
 ```sh
-permguard --accept-identity sha256:21fe… clone permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
+permguard --accept-identity sha256:21fe… clone permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline
 permguard remote trust origin --identity sha256:9c04…
 ```
 
@@ -139,29 +139,29 @@ permguard clone [OPTIONS] <REFERENCE> [DIRECTORY]
 permguard checkout [OPTIONS] <REFERENCE>
 ```
 
-| Argument or flag | Meaning                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `<REFERENCE>`    | `clone`: `permguard://…/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]` |
-| `<REFERENCE>`    | `checkout`: `<remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`, or the full reference |
-| `[DIRECTORY]`    | `clone`: where to clone; the ledger name by default                                                                 |
-| `--url <URL>`    | `clone`: where the Control Plane is reached, instead of resolving its identifier; kept as `origin`'s                |
+| Argument or flag | Meaning                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `<REFERENCE>`    | `clone`: `permguard://…/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]` |
+| `<REFERENCE>`    | `checkout`: `<remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`, or the full reference            |
+| `[DIRECTORY]`    | `clone`: where to clone; the ledger name by default                                                                            |
+| `--url <URL>`    | `clone`: where the Control Plane is reached, instead of resolving its identifier; kept as `origin`'s                           |
 
-| Part               | Meaning                                                                       | Example                                                       |
-| ------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Control Plane      | the identifier of the Control Plane that holds the ledger, or a remote's name | `permguard://acme.com/global/eu-west-1/control-plane/billing` |
-| `tenants/<tenant>` | the tenant the zone belongs to: `application` unless created under another    | `tenants/application`                                         |
-| `profile/native`   | the resource profile, always `native`                                         | `profile/native`                                              |
-| `zones/<zone>`     | the zone, by name or id                                                       | `zones/delivery`                                              |
-| `ledgers/<ledger>` | the ledger, by name or id                                                     | `ledgers/release-pipeline`                                    |
-| `@<ref>`           | the ref, optional                                                             | `@main`                                                       |
+| Part               | Meaning                                                                                | Example                                                                |
+| ------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Control Plane      | the identifier of the Control Plane that holds the ledger, or a remote's name          | `permguard://acme.com/global/eu-west-1/platform/control-plane/billing` |
+| `tenants/<tenant>` | the tenant the zone belongs to: `platform` unless created under another, an Account ID | `tenants/platform`                                                     |
+| `profile/native`   | the resource profile, always `native`                                                  | `profile/native`                                                       |
+| `zones/<zone>`     | the zone, by name or id                                                                | `zones/delivery`                                                       |
+| `ledgers/<ledger>` | the ledger, by name or id                                                              | `ledgers/release-pipeline`                                             |
+| `@<ref>`           | the ref, optional                                                                      | `@main`                                                                |
 
 ```sh
-permguard clone permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline ./release-pipeline
-permguard checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main
+permguard clone permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline ./release-pipeline
+permguard checkout origin/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline@main
 ```
 
 A reference is not an identifier: the token's `resource` is its identifier part alone, the Control Plane's, and `clone` and `checkout` refuse a reference to any other kind of Plane.
-`origin/…` stands for the identifier `origin` was added with, so the full reference and `origin/tenants/application/…` name the same ledger.
+`origin/…` stands for the identifier `origin` was added with, so the full reference and `origin/tenants/platform/…` name the same ledger.
 `clone` refuses a destination that exists and is not empty.
 A clone stopped before it finished, by Ctrl-C or a signal, leaves its destination marked: the next clone into it says so, and the way out is to remove the folder and clone again.
 
@@ -196,7 +196,7 @@ permguard test [OPTIONS] [PATH]...
 | `--profile <PROFILE>` | asks every case under this profile, whatever its request names              |
 | `--list`              | lists the cases and what they expect, and decides nothing                   |
 | `--remote`            | asks the tracked Data Plane instead of deciding here                        |
-| `--tenant <TENANT>`   | the tenant of the zone `--zone` names: `application` when left out          |
+| `--tenant <TENANT>`   | the tenant of the zone `--zone` names: `platform` when left out             |
 | `--zone <ZONE>`       | the zone to ask, overriding the workspace                                   |
 | `--ledger <LEDGER>`   | the ledger to ask, overriding the workspace                                 |
 
@@ -204,7 +204,7 @@ permguard test [OPTIONS] [PATH]...
 permguard test
 permguard test tests/release.yml
 permguard test --name separation -v
-permguard test --remote --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline
+permguard test --remote --tenant 1048293746102938 --zone delivery --ledger release-pipeline
 permguard test -o json | jq '.failed'
 ```
 

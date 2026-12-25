@@ -35,7 +35,7 @@ docker run -d --name permguard \
 ```
 
 One process runs all six Planes: the Platform Plane on `:11443`, the Authority Plane on `:8443`, the Control Plane on `:6443`, the Data Plane on `:7443`, and the Audit and Inventory Planes inside it.
-At its first start it writes a local certificate authority, a certificate for each Plane, and the certificates of two people its Authority Plane trusts: an administrator of the tenant `administration` and a developer of the tenant `application`.
+At its first start it writes a local certificate authority, a certificate for each Plane, and the certificates of two people its Authority Plane trusts: an administrator of type `administration` and a developer of type `application`, both of the tenant `platform`.
 The configuration runs under the `development` profile: never expose it.
 The same image is on Docker Hub as `permguard/all-in-one`; see [Containers](./container-images).
 
@@ -54,7 +54,7 @@ chmod 600 /tmp/permguard-tls/administrator.key
 Point the CLI at the Platform Plane, under that authority, and name the Control and Data Plane it talks to:
 
 ```sh
-L=permguard://cluster.local/global/default
+L=permguard://cluster.local/global/local-region/platform
 T=/tmp/permguard-tls
 
 permguard config set auth.client.platform "$L/platform-plane"
@@ -63,8 +63,8 @@ permguard config set auth.client.platform_anchor "$T/ca.pem"
 permguard config set tls.ca_file "$T/ca.pem"
 permguard config set credential.cert "$T/administrator.pem"
 permguard config set credential.key "$T/administrator.key"
-permguard config set control-plane.identifier "$L/control-plane/local"
-permguard config set data-plane.identifier "$L/data-plane/local"
+permguard config set control-plane.identifier "$L/control-plane"
+permguard config set data-plane.identifier "$L/data-plane/default"
 ```
 
 Every Plane is named by its [identifier](./glossary#identifier), and the CLI checks that the server it reaches proves it before it sends anything:
@@ -75,20 +75,20 @@ permguard authority whoami
 ```
 
 `inspect` lists the Platform, Control and Data Planes, each ready and proving its identifier.
-`whoami` shows the administrator, an identity of the tenant `administration` proved by the volume's CA, the Identity Source `local`, with the permission the first start gave it: `authority-admin@plane/authority`, toward the Authority Plane only.
+`whoami` shows the administrator, an identity of the tenant `platform` and of type `administration`, proved by the volume's CA, the Identity Source `local`, with the permission the first start gave it: `authority-admin@plane/authority`, toward the Authority Plane only.
 Attach the [permissions](./glossary#permission) this quickstart needs, on the Control and Data Plane:
 
 ```sh
-permguard authority identities permissions attach administrator --tenant administration \
-  --resource "$L/control-plane/local" \
+permguard authority identities permissions attach administrator \
+  --resource "$L/control-plane" \
   --permission "zone-manager@plane/control/*" \
-  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
-  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" \
-  --permission "evidence-reader@plane/control/tenant/application/profile/native/*"
+  --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*" \
+  --permission "evidence-reader@plane/control/tenant/platform/profile/native/*"
 
-permguard authority identities permissions attach administrator --tenant administration \
-  --resource "$L/data-plane/local" \
-  --permission "evaluator@plane/data/tenant/application/profile/native/*"
+permguard authority identities permissions attach administrator \
+  --resource "$L/data-plane/default" \
+  --permission "evaluator@plane/data/tenant/platform/profile/native/*"
 ```
 
 ## 3. Create a workspace
@@ -148,15 +148,15 @@ The test uses the same Cedar engine and decision algebra as the Data Plane. No s
 
 ## 5. Publish it
 
-Create a zone of the tenant `application`, a ledger in it, and bind the workspace to that ledger:
+Create a zone of the tenant `platform`, a ledger in it, and bind the workspace to that ledger:
 
 ```sh
 permguard zones create quickstart
-permguard ledgers create policies --zone quickstart --tenant application
+permguard ledgers create policies --zone quickstart
 
-permguard -w /tmp/permguard-quickstart remote add origin "$L/control-plane/local"
+permguard -w /tmp/permguard-quickstart remote add origin "$L/control-plane"
 permguard -w /tmp/permguard-quickstart checkout \
-  origin/tenants/application/profile/native/zones/quickstart/ledgers/policies
+  origin/tenants/platform/profile/native/zones/quickstart/ledgers/policies
 permguard -w /tmp/permguard-quickstart plan
 permguard -w /tmp/permguard-quickstart apply -m "first policy"
 ```
@@ -177,7 +177,7 @@ permguard -w /tmp/permguard-quickstart check \
 Or call the HTTP endpoint directly, naming the tenant beside the zone:
 
 ```sh
-jq '. + {tenant: "application", zone: "quickstart", ledger: "policies"}' \
+jq '. + {tenant: "platform", zone: "quickstart", ledger: "policies"}' \
   /tmp/permguard-quickstart/requests/permit.json |
 curl -sS --cacert /tmp/permguard-tls/ca.pem \
   -X POST https://localhost:7443/access/v1/evaluation \

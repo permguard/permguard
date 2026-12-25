@@ -76,7 +76,9 @@ See [Server, Host & Planes](./architecture#spaces).
 
 ### Identifier {#identifier}
 
-The name every Permguard workload and principal proves, as `permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01`: organization, partition, region, kind and name.
+The name every Permguard workload and principal proves, a Permguard ID, as `permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`: organization, partition, region, tenant, kind and name.
+A tenant's first Control Plane has no name, `…/platform/control-plane`; each further one has its own, `…/platform/control-plane/billing`.
+A person, a workload or an application is an object of an identity pool, `…/platform/identity-pool/default/identity/lucia`.
 It is the URI in its certificate, and it never changes.
 
 ### Partition {#partition}
@@ -156,6 +158,7 @@ Permguard keeps no secret of any identity: every credential is its source's.
 ### Identity Source {#identity-source}
 
 What vouches for a caller: a certificate authority (`x509`), a SPIFFE trust domain (`spiffe`) or an issuer of JWTs (`oidc`), of one tenant, with the rules that map what it proves to a Permguard ID.
+A source of `platform` has a type too: one of type `administration` vouches for any identity, one of type `application` only for an identity of type `application`.
 Identity Sources change at runtime, with `permguard authority identity-sources`.
 
 ### Identity {#identity}
@@ -164,10 +167,20 @@ Who a caller is at the Authority Plane: a Permguard ID, or a prefix of them endi
 The identity with the longest matching identifier applies, alone.
 Identities change at runtime, with `permguard authority identities`, never in a file.
 
+### Identity pool {#identity-pool}
+
+Where a tenant's people, workloads and applications live, as objects: `…/<tenant>/identity-pool/default/<object kind>/<name>`.
+Community has one pool per tenant, `default`.
+
+### Principal type {#principal-type}
+
+What a person, a workload or an application of a pool is, kept on its identity's record: `administration`, whoever runs the platform, or `application`, who works only inside the tenant's zones.
+It is given when the identity is created, `--type`, and never changes; a Host's or a Plane's identity has none.
+
 ### Workload {#workload}
 
-A tenant's automation run by no person, such as a pipeline: `…/authority-plane/tenants/<tenant>/workload/<name>`, beside the tenant's people, `…/identity/<name>`.
-Its token carries its tenant.
+A tenant's automation run by no person, such as a pipeline: `…/<tenant>/identity-pool/default/workload/<name>`, beside the tenant's people, `…/identity/<name>`.
+Its token carries its tenant and its type.
 
 ### Permission {#permission}
 
@@ -178,7 +191,7 @@ See [Authority Plane](../authority-plane#permissions).
 
 ### Selector {#selector}
 
-What a permission reaches: a Plane, a tenant, the resource profile, then a zone, as `plane/control/tenant/application/profile/native/zone/<zone id>/*`.
+What a permission reaches: a Plane, a tenant, the resource profile, then a zone, as `plane/control/tenant/platform/profile/native/zone/<zone id>/*`.
 
 ### Destination {#destination}
 
@@ -199,14 +212,15 @@ Over mutual TLS the certificate proves the key instead.
 
 ### Tenant {#tenant}
 
-Who uses the infrastructure.
-Community has two: `administration`, whoever runs the platform, and `application`, the tenant whose zones hold the policies.
+Who uses the infrastructure, the fourth part of every identifier.
+Community has one, `platform`: it runs the Planes and Hosts, holds the zones and the policies, and every command takes it when `--tenant` is left out.
+Another tenant is named by an Account ID, 16 digits.
 See [Zones & Ledgers](./zones-and-ledgers#tenants).
 
 ### Resource profile {#resource-profile}
 
 How a Control or Data Plane resource is addressed, between the tenant and the zone.
-Community has one, `native`, written in every selector and reference: `plane/data/tenant/application/profile/native/zone/<zone id>/*`.
+Community has one, `native`, written in every selector and reference: `plane/data/tenant/platform/profile/native/zone/<zone id>/*`.
 See [Zones & Ledgers](./zones-and-ledgers#tenants).
 
 ### Fence {#fence}
