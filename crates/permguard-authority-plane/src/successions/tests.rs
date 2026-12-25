@@ -162,6 +162,24 @@ fn sec_047_a_document_several_successions_on_records_one_row() {
     assert!(refused.contains("does not list"), "{refused}");
 }
 
+/// A first record and its succession followed within one second: the active Plane is the one the
+/// succession leads to, whichever name sorts first.
+#[test]
+fn a_succession_in_the_second_of_the_first_record_is_the_active_one() {
+    for (first, next) in [
+        ("audit-plane/default", "audit-plane/2027"),
+        ("audit-plane/2027", "audit-plane/default"),
+    ] {
+        let mut held = plan(&[], &record(first, &[]), T).expect("the first rows");
+        let succession = record(next, &[first]);
+        held.extend(plan(&held, &succession, T).expect("the succession"));
+        held.sort_by_key(Item::key);
+        let (active, before, _) = active(&held, Kind::AuditPlane).expect("an active Plane");
+        assert_eq!(*active, id(next), "{first} then {next}");
+        assert_eq!(before, Some(&id(first)));
+    }
+}
+
 /// D-367: a record whose `history` does not list the active Plane the state holds is no succession
 /// of it: the state records nothing and keeps its active Plane, and no write token toward that
 /// kind is issued, toward the active Plane, the named one or any other, while reads toward the
