@@ -510,7 +510,7 @@ fn launch_host(
             .authenticator(Some(Arc::new(MutualTlsAdmin)))
             .start()
             .await
-            .expect("the Host listener binds");
+            .expect("the Operations API binds");
             // The Peer API, apart from the Operations API (`req1-iam-community.md` APIs): the
             // Control Plane's credential shown, every call under its caller's token.
             let peer = members::peer_api(
@@ -549,7 +549,7 @@ fn launch_host(
             drop(volume);
         });
     });
-    started.recv().expect("the Host listener starts")
+    started.recv().expect("the Operations API starts")
 }
 
 /// A Host that follows no Control Plane, under a test Authority Plane of its own.
@@ -2050,7 +2050,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
 }
 
 /// TC-5: `evidence anchors <zone> <ledger>` reads the retained prefix anchors of the ledger's
-/// decision and event streams through the Host listener, alike over REST and gRPC, says which
+/// decision and event streams through the Operations API, alike over REST and gRPC, says which
 /// stream the Host does not keep, and refuses an id that is not one.
 #[test]
 fn the_evidence_anchors_answer_over_both_transports() {

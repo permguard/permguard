@@ -42,10 +42,11 @@
 //! the next of the counter of one of the open lists (`list.draw`), and never drawn again in that
 //! list, whatever tenant's directory is removed later. A JWT's `jti` is spent (`assertion.spend`)
 //! by its issuer at the root, the space's own, whichever tenant's source admitted it, so removing
-//! a tenant forgets none, and counted in the bound of that source, before the token it obtains is drawn: a crash between the two leaves
-//! the JWT spent and no token, and the caller presents a new one. Up to [`OPEN_LISTS`] lists are open, each
-//! until every entry is drawn; a list retires once every entry is drawn and every token it holds
-//! has expired, and its tokens are forgotten with it. `INVALID` is terminal. A token is drawn at
+//! a tenant forgets none. It counts in the bound of that source. It is spent before the token it
+//! obtains is drawn: a crash between the two leaves the JWT spent and no token, and the caller
+//! presents a new one. Up to [`OPEN_LISTS`] lists are open, each until every entry is drawn; a
+//! list retires once every entry is drawn and every token it holds has expired, and its tokens
+//! are forgotten with it. `INVALID` is terminal. A token is drawn at
 //! the root first, then filed under its tenant: a crash between the two leaves an entry drawn and
 //! no token, which no token ever takes again.
 //!

@@ -211,7 +211,8 @@ impl PlaneModule for AuditPlaneModule {
                  record: name the Platform Plane (`platform`)"
             );
         }
-        Ok(())
+        permguard_host::credential::check_at_start(config, &permguard_host::credential::AUDIT_PLANE)
+            .map_err(anyhow::Error::msg)
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {

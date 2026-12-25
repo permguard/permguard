@@ -188,7 +188,7 @@
     "endpoints": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "admin", "type": "text", "occurs": "optional", "note": "the Host listener: an `http` or `https` URL of at most 512 bytes" },
+        { "label": 1, "name": "admin", "type": "text", "occurs": "optional", "note": "the Operations API (`admin`): an `http` or `https` URL of at most 512 bytes" },
         { "label": 2, "name": "telemetry", "type": "text", "occurs": "optional", "note": "the Server Host: an `http` or `https` URL of at most 512 bytes" }
       ]
     },

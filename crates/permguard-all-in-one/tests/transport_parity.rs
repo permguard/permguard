@@ -123,7 +123,7 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
         ),
     };
     let platform = support::platform(free_port(), &authority_url, &support::SHARED);
-    // The Host listener over TLS names the material `autogenerate` writes, the authority and the
+    // The Operations API over TLS names the material `autogenerate` writes, the authority and the
     // server's certificate, which the planes' gRPC listeners then serve with.
     let admin = match served {
         Served::GrpcOnly => format!(
@@ -200,19 +200,14 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
 
 /// Whether the Host answers ready on its listener.
 fn ready(running: &Running) -> bool {
-    Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "5",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-        ])
-        .arg(format!("http://127.0.0.1:{}/readyz", running.host))
-        .output()
-        .is_ok_and(|output| output.stdout == b"200")
+    support::http::exchange(
+        "GET",
+        &format!("http://127.0.0.1:{}/readyz", running.host),
+        &[],
+        None,
+        None,
+    )
+    .is_ok_and(|answer| answer.status == 200)
 }
 
 /// The authority the runtime generated its certificates and credentials under.
@@ -225,20 +220,19 @@ fn verified(running: &Running) -> TlsOptions {
 
 /// The process registry: REST on the Server Host listener.
 fn registry(running: &Running) -> Value {
-    let output = Command::new("curl")
-        .args(["-sS", "--max-time", "10"])
-        .arg(format!(
+    let answer = support::http::exchange(
+        "GET",
+        &format!(
             "http://127.0.0.1:{}/.well-known/server-configuration",
             running.host
-        ))
-        .output()
-        .expect("curl runs");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "the registry is not JSON: {error}: {}",
-            String::from_utf8_lossy(&output.stdout)
-        )
-    })
+        ),
+        &[],
+        None,
+        None,
+    )
+    .unwrap_or_else(|why| panic!("no registry: {why}"));
+    serde_json::from_str(&answer.body)
+        .unwrap_or_else(|error| panic!("the registry is not JSON: {error}: {}", answer.body))
 }
 
 /// The planes of the registry serving both transports: each one's REST base and gRPC URL, when it

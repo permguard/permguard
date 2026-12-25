@@ -460,7 +460,7 @@
           },
           "peer_sessions": {
             "$ref": "#/components/schemas/PeerSessions",
-            "description": "Whether the Host listener serves peer Host sessions, and why not (WP-2.3)."
+            "description": "Whether the Peer API (`peer`) serves peer Host sessions, and why not (WP-2.3)."
           },
           "listeners": {
             "type": "array",

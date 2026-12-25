@@ -4,7 +4,7 @@
   "info": {
     "title": "Permguard Operations API",
     "version": "1",
-    "description": "The Host listener (WP-2.5): `/host/v1` over TLS on `admin.addr`, and `permguard.host.v1` on the same port, one facade behind both. Every route authorizes with the Host's grants; every mutation may carry an idempotency key (`Idempotency-Key`, `idempotency_key` over gRPC), may state the revision it expects, and answers a receipt. Identity, membership, evidence and the key and configuration mutations arrive with their packages; this document describes what this build serves."
+    "description": "The Operations API (`admin`, WP-2.5): `/host/v1` over TLS on `admin.addr`, and `permguard.host.v1` on the same port, one facade behind both. Every route authorizes with the Host's grants; every mutation may carry an idempotency key (`Idempotency-Key`, `idempotency_key` over gRPC), may state the revision it expects, and answers a receipt. Identity, membership, evidence and the key and configuration mutations arrive with their packages; this document describes what this build serves."
   },
   "paths": {
     "/host/v1/backup/prepare": {
@@ -1641,7 +1641,7 @@
       "get": {
         "operationId": "getKeyRing",
         "summary": "One ring's public set",
-        "description": "Public: public keys need no grant (owner decision, 2026-10-06). The telemetry listener's `/server-host/v1/keys` redirects here with `308` once a Host listener over plain TLS is configured, at `admin.public_url` when the deployment states one, and keeps publishing the ring behind mutual TLS; without one the legacy route stays served.",
+        "description": "Public: public keys need no grant (owner decision, 2026-10-06). The telemetry listener's `/server-host/v1/keys` redirects here with `308` once an Operations API (`admin`) over plain TLS is configured, at `admin.public_url` when the deployment states one, and keeps publishing the ring behind mutual TLS; without one the legacy route stays served.",
         "parameters": [
           {
             "name": "ring",
@@ -9828,7 +9828,7 @@
               "string",
               "null"
             ],
-            "description": "Its Host listener; `null` when it reports none.",
+            "description": "Its Operations API; `null` when it reports none.",
             "x-grpc-field": "admin"
           },
           "telemetry": {

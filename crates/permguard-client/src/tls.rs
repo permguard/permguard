@@ -34,7 +34,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme
 /// A secret the client carries: a bearer token, or a private key read through a reference
 /// (TC-1). It never prints itself: `Debug` and `Display` render [`Secret::MASK`], the same
 /// width whatever the secret's length, so neither a report nor `-v` nor an error says how long it
-/// is.
+/// is. Its bytes are wiped when the last clone of it is dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(Arc<[u8]>);
 
@@ -42,14 +42,23 @@ impl Secret {
     /// What a masked secret prints as: fixed width.
     pub const MASK: &'static str = "********";
 
-    /// Holds `bytes`.
+    /// Holds `bytes`, copied into the secret's own buffer and wiped where they were.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
-        Self(Arc::from(bytes.into()))
+        let bytes = zeroize::Zeroizing::new(bytes.into());
+        Self(Arc::from(bytes.as_slice()))
     }
 
     /// The secret itself, for the one place that sends or parses it.
     pub fn expose(&self) -> &[u8] {
         &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        if let Some(bytes) = Arc::get_mut(&mut self.0) {
+            zeroize::Zeroize::zeroize(bytes);
+        }
     }
 }
 

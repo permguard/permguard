@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard host …`: a Server Host, through its Host listener, and offline its volume.
+//! `permguard host …`: a Server Host, through its Operations API, and offline its volume.
 //!
 //! Offline, the server stopped (the process lock refuses a volume another process holds),
 //! `grants bootstrap` writes the Host's one recovery principal's commitment, once: an operation of
@@ -1138,7 +1138,7 @@ pub(super) fn online_host(
     online_host_with_store(globals, trace, &url, &store, None)
 }
 
-/// The Host listener, its token asked for `resource`, the Host or a space a call is about
+/// The Operations API, its token asked for `resource`, the Host or a space a call is about
 /// (`req1-iam-community.md` APIs: a call to the Operations API carries a token for what it is
 /// about).
 pub(super) fn online_host_toward(
@@ -1156,7 +1156,7 @@ pub(super) fn online_host_toward(
     online_host_with_store(globals, trace, &url, &store, Some(resource))
 }
 
-/// The Host listener, its token asked for `space` when one is named, else for the Host: a
+/// The Operations API, its token asked for `space` when one is named, else for the Host: a
 /// membership call is answered by the side of the space its token is for.
 pub(super) fn online_host_about(
     globals: &Globals,

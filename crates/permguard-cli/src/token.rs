@@ -144,10 +144,11 @@ pub fn write(path: &Path, token: &str) -> Result<(), String> {
     })
 }
 
-/// Reads the JWT of a `credential.jwt.file` from `path` exactly as the CLI's `--credential-jwt-file`
-/// does: the reader's own file that nobody else reads, or root's that its group may only read, a
-/// symbolic link refused, and what it holds one compact JWS; the refusal says why, never what the
-/// file holds.
+/// Reads the JWT of a `credential.jwt.file` from `path` exactly as the CLI's
+/// `--credential-jwt-file` does: the reader's own file that nobody else reads, or root's that its
+/// group may only read, a symbolic link refused, and what it holds one compact JWS. The refusal
+/// says why, never what the file holds. Every copy the reading makes of the JWT is wiped when it
+/// is dropped.
 pub fn read_jwt(path: &Path) -> Result<zeroize::Zeroizing<String>, String> {
     crate::client_token::read_jwt_file(path).map_err(|failure| failure.message)
 }

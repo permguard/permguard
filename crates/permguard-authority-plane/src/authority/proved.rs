@@ -11,7 +11,7 @@
 //! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind it names, its anchors, CRLs, bundle or JWKS in force; a JWT that names none, `issuer_unknown` |
 //! | 3    | a JWT's `jti` unspent for its issuer, whichever source admits it, the source that admits it not full ([`crate::tokens::TokenStore::spending`]) |
 //! | 4    | the source's rules map exactly one subject to a Permguard ID, in the Authority Plane's namespace and, for a tenant's source, inside its tenant |
-//! | 5    | `client_id`, when sent, is the Permguard ID the credential maps to, for a kind whose `client_id` is [`ClientId::PermguardId`] and whenever it names a Permguard ID; otherwise, for a kind whose `client_id` is [`ClientId::Verified`], the name its `verify` held the credential to, as an SVID's SPIFFE ID; naming no Permguard ID, the credential's sources map it to one Permguard ID alone, `administration`'s alone counting for an identifier outside every tenant |
+//! | 5    | `client_id`, when sent, is the Permguard ID the credential maps to, for a kind whose `client_id` is [`ClientId::PermguardId`] and whenever it names a Permguard ID; otherwise, for a kind whose `client_id` is [`ClientId::Verified`], the name its `verify` held the credential to, as an SVID's SPIFFE ID; naming no Permguard ID, the credential's sources map it to one Permguard ID alone, `administration`'s alone counting for an identifier outside every tenant, and beside it only the tenant's it maps one into |
 //!
 //! It answers every [`Proved`] the credential gives, one a source that verified and mapped it, its
 //! tenant's own first: the identity of the longest match for each Permguard ID decides which
@@ -193,13 +193,19 @@ impl Authority {
             ));
         }
         // `administration`'s alone speaks for an identifier outside every tenant, a Host's, a
-        // Plane's or a platform application's: a tenant's candidate never sets it aside, nor is
-        // named in its place by `client_id`, nor refuses it (SEC-046, SEC-054).
-        if proved.iter().any(|(_, candidate)| {
-            candidate.source.tenant == Tenant::Administration
-                && candidate.identifier.tenant().is_none()
-        }) {
-            proved.retain(|(_, candidate)| candidate.source.tenant == Tenant::Administration);
+        // Plane's or a platform application's, and beside it only the tenant it maps the
+        // credential into: a tenant's candidate never sets it aside, nor is named in its place by
+        // `client_id`, nor refuses it (SEC-046, SEC-054).
+        let administration_s: Vec<Option<Tenant>> = proved
+            .iter()
+            .filter(|(_, candidate)| candidate.source.tenant == Tenant::Administration)
+            .map(|(_, candidate)| candidate.identifier.tenant())
+            .collect();
+        if !administration_s.is_empty() {
+            proved.retain(|(_, candidate)| {
+                candidate.source.tenant == Tenant::Administration
+                    || administration_s.contains(&Some(candidate.source.tenant))
+            });
         }
         if proved.iter().any(|(misnamed, _)| *misnamed) {
             first.get_or_insert(refused(

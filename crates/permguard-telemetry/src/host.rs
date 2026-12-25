@@ -115,7 +115,7 @@ pub fn keys_route(keys: Arc<dyn KeyManager>) -> Router {
         .with_state(keys)
 }
 
-/// The `/server-host/v1/keys` route once the Host listener serves the ring: `308 Permanent
+/// The `/server-host/v1/keys` route once the Operations API serves the ring: `308 Permanent
 /// Redirect` to `location`, the one the registry's `jwks_uri` names, with `Deprecation: true`
 /// (the HTTP Deprecation header field in the boolean form of its draft; RFC 9745 later made the
 /// value a date) so a client reading the headers learns the route is legacy. `308` keeps the method;
@@ -132,12 +132,12 @@ pub fn keys_moved_route(location: String) -> Router {
                         header::HeaderValue::from_static("true"),
                     ),
                 ],
-                "the operations key ring moved to the Host listener\n",
+                "the operations key ring moved to the Operations API (`admin`)\n",
             )
                 .into_response(),
             Err(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "the Host listener's address is not a valid Location\n",
+                "the Operations API's address is not a valid Location\n",
             )
                 .into_response(),
         }

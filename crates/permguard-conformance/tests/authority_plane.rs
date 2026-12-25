@@ -88,33 +88,36 @@ async fn serve(path: &Path, stop: tokio::sync::oneshot::Receiver<()>) {
     .expect("the Authority Plane serves and stops cleanly");
 }
 
+/// The discovery document of the listener on `port`, read under the authority `ca` as a client
+/// reads it; `None` when it does not answer one yet.
+fn discovered(ca: PathBuf, port: u16) -> Option<serde_json::Value> {
+    let client = permguard_client::http::Client::new(
+        std::time::Duration::from_secs(5),
+        permguard_client::tls::TlsOptions {
+            ca_file: Some(ca),
+            ..permguard_client::tls::TlsOptions::default()
+        },
+        true,
+    )
+    .ok()?;
+    let endpoint =
+        permguard_client::endpoint::Endpoint::parse(&format!("https://localhost:{port}")).ok()?;
+    let answer = client
+        .get(&endpoint, "/.well-known/server-configuration")
+        .ok()?;
+    serde_json::from_str(&answer.body).ok()
+}
+
 /// Waits until the listener on `port` answers its discovery document `serving`, over the TLS of
 /// the volume in `dir`.
 async fn serving(dir: &Path, port: u16) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < deadline {
         let ca = dir.join("tls").join("ca.pem");
-        let answered = tokio::task::spawn_blocking(move || {
-            std::process::Command::new("curl")
-                .args([
-                    "-sS",
-                    "--max-time",
-                    "5",
-                    "--ssl-revoke-best-effort",
-                    "--cacert",
-                ])
-                .arg(ca)
-                .arg(format!(
-                    "https://localhost:{port}/.well-known/server-configuration"
-                ))
-                .output()
-                .expect("curl runs")
-        })
-        .await
-        .expect("curl's task");
-        if serde_json::from_slice::<serde_json::Value>(&answered.stdout)
-            .is_ok_and(|document| document["state"] == "serving")
-        {
+        let answered = tokio::task::spawn_blocking(move || discovered(ca, port))
+            .await
+            .expect("the discovery read's task");
+        if answered.is_some_and(|document| document["state"] == "serving") {
             return true;
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;

@@ -245,8 +245,8 @@ async fn http_get(address: std::net::SocketAddr, path: &str) -> String {
     String::from_utf8_lossy(&said).into_owned()
 }
 
-/// The keys route on a running surface: the ring itself without a Host listener, a `308` to the
-/// Host listener once the composition names where the keys moved (WP-2.5).
+/// The keys route on a running surface: the ring itself without an Operations API, a `308` to the
+/// Operations API once the composition names where the keys moved (WP-2.5).
 #[tokio::test]
 async fn test_the_keys_route_redirects_to_the_host_listener_once_one_is_named() {
     let config = Config::from_layers(
@@ -269,7 +269,7 @@ async fn test_the_keys_route_redirects_to_the_host_listener_once_one_is_named() 
     )
     .with_keys(std::sync::Arc::clone(&ring));
 
-    // Without a Host listener the legacy route publishes the ring.
+    // Without an Operations API the legacy route publishes the ring.
     let legacy = TelemetryService::new();
     legacy.start(&context).await.expect("the surface starts");
     let answered = http_get(legacy.bound().expect("bound"), "/server-host/v1/keys").await;
@@ -277,7 +277,7 @@ async fn test_the_keys_route_redirects_to_the_host_listener_once_one_is_named() 
     assert!(answered.contains("\"kid\":\"k1\""), "{answered}");
     legacy.stop(&context).await.expect("the surface stops");
 
-    // With one, the route is a permanent redirect to the Host listener, marked deprecated.
+    // With one, the route is a permanent redirect to the Operations API, marked deprecated.
     let moved = TelemetryService::new().with_keys_location(|_| {
         Some("https://127.0.0.1:5444/host/v1/keys/host.operations".to_owned())
     });

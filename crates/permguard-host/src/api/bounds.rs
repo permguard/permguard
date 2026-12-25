@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Per-principal rate and concurrency (the envelope's *bounds*): one principal cannot hold the
-//! Host listener for everybody else. The transport bounds the body, the request count and the
+//! Operations API for everybody else. The transport bounds the body, the request count and the
 //! time per surface; this bounds each principal, after it is authenticated, so an anonymous
 //! flood is the transport's problem and never fills these tables.
 //!

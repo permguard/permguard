@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener's key rings, audit trails, configuration and plans, as a client sees them
+//! The Operations API's key rings, audit trails, configuration and plans, as a client sees them
 //! (TC-2): what the `host keys`, `host audit`, `host config` and `host plans` commands reach,
 //! over REST and gRPC alike. The answers are the Operations API's own views; bytes the views spell
 //! base64url travel raw on gRPC and are spelled back here.

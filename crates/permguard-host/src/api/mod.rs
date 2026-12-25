@@ -592,6 +592,17 @@ impl HostApi {
         resource: &Resource,
     ) -> Result<Admitted<'_>, Refusal> {
         self.authorization.authorize(actor, operation, resource)?;
+        self.admitted(actor, operation, resource)
+    }
+
+    /// A caller already authorized for `operation` on `resource`, admitted: held to its
+    /// principal's bounds, the token it presented recorded.
+    fn admitted(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        resource: &Resource,
+    ) -> Result<Admitted<'_>, Refusal> {
         let principal = actor.principal()?;
         let permit = self.bounds.admit(&principal)?;
         if let Actor::Authenticated(context) = actor

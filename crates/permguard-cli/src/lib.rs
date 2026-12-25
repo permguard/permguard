@@ -31,7 +31,6 @@ mod narrator;
 mod output;
 mod owner_only;
 mod platform;
-mod proof;
 mod reference;
 mod resolve;
 mod session;
@@ -49,6 +48,7 @@ pub mod events;
 pub mod export_file;
 pub mod host_proof;
 pub mod key_documents;
+pub mod proof;
 pub mod shell;
 
 pub use crate::failure::{

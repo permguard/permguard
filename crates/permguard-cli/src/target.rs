@@ -690,7 +690,7 @@ pub enum Class {
     Control,
     /// The Data Plane public API.
     Data,
-    /// The Host listener.
+    /// The Operations API.
     Host,
     /// A Server Host's volume, offline.
     Volume,
@@ -704,7 +704,7 @@ impl Class {
             Self::Local => "the workspace alone",
             Self::Control => "the control plane",
             Self::Data => "the data plane",
-            Self::Host => "the Host listener",
+            Self::Host => "the Operations API (`admin`)",
             Self::Volume => "a Server Host's volume",
             Self::Planes => "both planes",
         }

@@ -461,6 +461,68 @@ fn sec_021_a_remote_is_remembered_once_it_proves_the_identifier_named() {
     );
 }
 
+/// SEC-021, for a program that embeds the CLI: `permguard_cli::proof::first_contact` proves a
+/// Control Plane under the Platform Plane's record and anchor, and answers the Host identity a
+/// caller pins; a proof of another identifier is refused saying so, before the Platform Plane is
+/// asked for anything.
+#[test]
+fn a_program_proves_a_control_plane_by_the_cli_s_first_contact() {
+    use permguard_cli::proof::{Platform, Unproved, first_contact};
+    use permguard_client::narrate::Silent;
+    use permguard_client::tls::TlsOptions;
+    use permguard_core::identifier::Identifier;
+
+    let lab = Lab::new("library");
+    let anchor = Arc::new(
+        permguard_host::authz::server::PlatformAnchor::read(&lab.anchor).expect("the anchor"),
+    );
+    let record = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(permguard_client::authority_refresh::fetch_platform(
+            &lab.platform,
+            &Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+            Arc::clone(&anchor),
+        ))
+        .expect("the platform record");
+    let platform = || {
+        Ok::<_, String>(Platform {
+            record: record.clone(),
+            anchor: Arc::clone(&anchor),
+        })
+    };
+    let tls = TlsOptions {
+        ca_file: Some(lab.anchor.clone()),
+        ..TlsOptions::default()
+    };
+    let billing = Identifier::parse(BILLING).expect("an identifier");
+
+    let (url, fingerprint) = control_plane(&lab.ca, &lab.ca, &lab.dir, BILLING);
+    let proved = first_contact(&url, &tls, &billing, Box::new(Silent), platform).expect("proved");
+    assert_eq!(proved.identifier, billing);
+    assert_eq!(proved.host_identity.first_fingerprint, fingerprint);
+
+    let elsewhere = lab.dir.join("payments");
+    std::fs::create_dir_all(&elsewhere).expect("created");
+    let (url, _) = control_plane(&lab.ca, &lab.ca, &elsewhere, PAYMENTS);
+    let mut asked = false;
+    let refused = first_contact(&url, &tls, &billing, Box::new(Silent), || {
+        asked = true;
+        platform()
+    })
+    .expect_err("another Control Plane");
+    assert!(matches!(refused, Unproved::Refused(_)), "{refused:?}");
+    assert_eq!(
+        refused.to_string(),
+        format!("the proof names `{PAYMENTS}`: whatever answered is another Control Plane")
+    );
+    assert!(
+        !asked,
+        "the Platform Plane is asked nothing for a proof that fails by itself"
+    );
+}
+
 /// SEC-021: a CLI never accepts a Plane other than the identifier it named: a remote whose proof
 /// names another identifier is refused, `identity_mismatch`, whatever answered at its address,
 /// and nothing is remembered.

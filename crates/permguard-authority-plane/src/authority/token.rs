@@ -728,7 +728,8 @@ impl Authority {
                 let Some(record) = self.platform_record() else {
                     return Err(TokenRefusal::Unavailable(
                         "the Authority Plane holds no platform record yet: only `anchor` proves \
-                         the trust root, and no source another Host or Plane"
+                         the trust root, and no source proves another Host or Plane yet: retry \
+                         once the platform record is written"
                             .to_owned(),
                     ));
                 };

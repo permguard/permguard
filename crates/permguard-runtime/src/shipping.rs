@@ -475,7 +475,7 @@ fn judge_freshness(observing: &Observing, freshness: &Freshness, before: bool) -
 /// required subscriptions before the deadline, and a stream left behind makes the drain
 /// incomplete, marked `unshipped` and resumed at the next start.
 ///
-/// A served Host does this in its Host listener's service, after its requests. A Host embedded in
+/// A served Host does this in its Operations API's service, after its requests. A Host embedded in
 /// an application has no such service, and would otherwise stop with decisions it owes a
 /// coordinator and say nothing: a composition that makes it a member registers this.
 #[derive(Debug, Default)]

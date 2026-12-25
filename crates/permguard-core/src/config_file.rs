@@ -437,7 +437,7 @@ struct TlsSection {
     #[serde(default)]
     min_version: Option<String>,
     /// An ingress or a mesh sidecar terminates TLS in front of the surface (WP-2.11): read on the
-    /// public surface only; the Host listener never serves behind one.
+    /// public surface only; the Operations API never serves behind one.
     #[serde(default)]
     terminated_upstream: Option<String>,
 }
@@ -749,7 +749,7 @@ struct OtelSection {
 struct AdminSection {
     #[serde(default)]
     addr: Option<String>,
-    /// Where the Host listener is reachable from outside, when that is not where it binds.
+    /// Where the Operations API is reachable from outside, when that is not where it binds.
     #[serde(default)]
     public_url: Option<String>,
     #[serde(default)]
@@ -1124,8 +1124,8 @@ impl ConfigFile {
         if self.admin.tls.terminated_upstream.is_some() {
             anyhow::bail!(
                 "`admin.tls.terminated_upstream` is refused: a peer session signs the exporter of \
-                 this process's own TLS connection, so the Host listener never serves behind a \
-                 proxy or sidecar that terminates TLS"
+                 this process's own TLS connection, so the Operations API (`admin`) never serves \
+                 behind a proxy or sidecar that terminates TLS"
             );
         }
         // Each of these travels as one word of a line of words (BUG-0357): a value holding a space

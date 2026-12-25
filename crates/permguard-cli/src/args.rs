@@ -601,7 +601,7 @@ pub enum Command {
     },
     /// Read a ledger's evidence as the Host keeps it.
     ///
-    /// The retained prefix anchors of its decision and event streams, through the Host listener.
+    /// The retained prefix anchors of its decision and event streams, through the Operations API.
     Evidence {
         /// The server's configuration file, for what is done offline on the `postgresql-s3`
         /// backend: where the database is, and how it is reached.
@@ -616,7 +616,7 @@ pub enum Command {
     },
     /// Run garbage collection on demand: planned, then run from the plan.
     ///
-    /// Planned, then run from the plan, through the Host listener; each run prints what it
+    /// Planned, then run from the plan, through the Operations API; each run prints what it
     /// removed, what it kept and why, and its receipt.
     Gc {
         /// The Control Plane's space collected, by its identifier: the token's resource at the
@@ -1177,7 +1177,7 @@ pub struct DecisionsQuery {
     ///
     /// The most powerful read in the system — every tenant's decisions, which is who accessed
     /// what — and the only one from which a producer chain can be verified end to end. Named
-    /// alone, its only instance the Host listener lists is read.
+    /// alone, its only instance the Operations API lists is read.
     #[arg(long, value_name = "PDP_ID")]
     pub pdp: Option<String>,
 
@@ -1798,17 +1798,17 @@ pub enum HostAction {
         #[command(subcommand)]
         action: HoldsAction,
     },
-    /// Membership enrollment, approval and lifecycle operations on the Host listener.
+    /// Membership enrollment, approval and lifecycle operations on the Operations API.
     Members {
         #[command(subcommand)]
         action: MembersAction,
     },
-    /// The streams the Host produces and consumes, read through the Host listener.
+    /// The streams the Host produces and consumes, read through the Operations API.
     Streams {
         #[command(subcommand)]
         action: StreamsAction,
     },
-    /// The Host's key rings, through the Host listener.
+    /// The Host's key rings, through the Operations API.
     #[command(
         after_help = "Their keys, epochs and bindings, rotation, revocation and the verification bundle."
     )]
@@ -2295,7 +2295,7 @@ Examples:\n  permguard host streams runs data decisions --resource plane/data/te
     Anchors(StreamArgs),
 }
 
-/// `permguard host identity …`: the Host identity locally and through the Host listener.
+/// `permguard host identity …`: the Host identity locally and through the Operations API.
 #[derive(Debug, Subcommand)]
 pub enum IdentityAction {
     /// Provision the Host identity, required before the first start from the `production` profile up.
@@ -2908,7 +2908,7 @@ pub enum ReclaimAction {
     /// Creates the drain Job of each retained claim above the replicas, and deletes a claim only
     /// when its Job printed a drain receipt that verifies under the member's pin the coordinator
     /// holds and the coordinator's frontier acknowledges every stream it names. Prints one JSON
-    /// line per claim; `--host-endpoint` names the coordinator's Host listener, `--space` the
+    /// line per claim; `--host-endpoint` names the coordinator's Operations API, `--space` the
     /// Control Plane whose side coordinates the group.
     #[command(
         after_help = "Examples:\n  permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing --job-template /etc/permguard-reclaim/job.json\n  permguard --host-endpoint https://coordinator.example:5444 --tls-ca-file ca.crt --credential-cert operator.crt --credential-key operator.key reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run --namespace permguard --kube-api https://127.0.0.1:6443 --kube-token-file token --kube-ca kube-ca.crt --selector permguard.com/group=billing --job-template job.json"
@@ -3022,7 +3022,7 @@ Examples:\n  permguard gc objects run --confirm-file gc.plan\n  permguard gc obj
     },
 }
 
-/// `permguard host backup …` (TC-3), through the Host listener.
+/// `permguard host backup …` (TC-3), through the Operations API.
 #[derive(Debug, Subcommand)]
 pub enum HostBackupAction {
     /// Prepare an application-consistent backup and print its signed manifest.

@@ -203,7 +203,9 @@ controlPlane:
     secretName: ""
     terminatedUpstream: false
     trustedProxies: []
-  # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # The Operations API (`admin`, WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # Its values key is `hostListener`, a name the chart keeps: the listener it configures is the
+  # Operations API, never the `host` listener.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
   # listener presents. Every caller proves its certificate's key (`client_auth: credential`), with
@@ -456,7 +458,9 @@ dataPlane:
     secretName: ""
     terminatedUpstream: false
     trustedProxies: []
-  # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # The Operations API (`admin`, WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # Its values key is `hostListener`, a name the chart keeps: the listener it configures is the
+  # Operations API, never the `host` listener.
   # Off by default, and shared by every group; a Host without it holds no membership, ships no
   # evidence and issues no drain receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose
   # `tls.crt` and `tls.key` the listener presents. Every caller proves its certificate's key
@@ -472,8 +476,8 @@ dataPlane:
   # gets a fenced drain Job on its own claim; the claim is deleted only when that Job prints a drain
   # receipt that verifies under the member's pin the coordinator holds and the coordinator's
   # frontier acknowledges every stream it names. A Job that fails or reaches `jobDeadlineSeconds`
-  # (a forced timeout) never authorizes it. Needs the data plane's Host listener, the coordinator's
-  # (`coordinator`, or this release's control plane Host listener when empty), and:
+  # (a forced timeout) never authorizes it. Needs the data plane's Operations API, the coordinator's
+  # (`coordinator`, or this release's control plane Operations API when empty), and:
   #   credential.secretName: a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` are the
   #     certificate of an automated operator, a workload of `administration`
   #     (`…/authority-plane/tenants/administration/workload/<name>`) proved by an `x509` Identity
@@ -487,7 +491,7 @@ dataPlane:
   #     `…/authority-plane/tenants/administration/workload/reclaim` of the partition. The
   #     bootstrap bundle, `<release>-bootstrap`, carries its identity and its assignments toward
   #     each group's Control Plane.
-  #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener; the
+  #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Operations API; the
   #     Platform and Authority Planes are proved under `platform.anchor`.
   # A record no required subscription acknowledges keeps the claim: decisions recorded before the
   # replica enrolled, and events of a group whose memberships have no `events.ship` task, whose
@@ -629,7 +633,9 @@ allInOne:
     secretName: ""
     terminatedUpstream: false
     trustedProxies: []
-  # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # The Operations API (`admin`, WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # Its values key is `hostListener`, a name the chart keeps: the listener it configures is the
+  # Operations API, never the `host` listener.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
   # listener presents. Every caller proves its certificate's key (`client_auth: credential`), with
@@ -1076,7 +1082,7 @@ networkPolicy:
     from: []
   telemetry:
     from: []
-  # The Host listener's peers: operators and the drain controller.
+  # The Operations API's peers, under the key `host`: operators and the drain controller.
   host:
     from: []
   # The Peer API's: the Hosts of the partition, which join the Control Plane, ship to the Audit

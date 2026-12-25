@@ -80,7 +80,7 @@ its environment (`permguard.groupPodSpec`).
 {{- $merged := mergeOverwrite $config (deepCopy $g.extraConfig) }}
 {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
 {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" $g.assurance | fromYaml) }}
-{{- /* The Host listener (TD-2): memberships, shipping and the drain receipt need it. */ -}}
+{{- /* The Operations API (TD-2): memberships, shipping and the drain receipt need it. */ -}}
 {{- with (include "permguard.hostListenerConfig" (dict "listener" $dp.hostListener) | fromYaml) }}
 {{- $merged = mergeOverwrite $merged . }}
 {{- end }}
@@ -274,7 +274,7 @@ spec:
       targetPort: telemetry
       protocol: TCP
     {{- if $dp.hostListener.enabled }}
-    # Each replica's Host listener, its Operations API.
+    # Each replica's Operations API.
     - name: host
       port: {{ $dp.hostListener.port }}
       targetPort: host

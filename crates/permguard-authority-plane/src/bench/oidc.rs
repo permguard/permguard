@@ -247,9 +247,9 @@ fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_postgresql() {
 
 /// WP-16 security, finding 2; `req1-iam-community.md` Present the JWT at `/token` (steps 3, 8
 /// and 9), One CA, one source: one issuer registered by two tenants never lets one capture the
-/// other's JWTs, since a JWT its sources map to two Permguard IDs and no `client_id` names one is
-/// refused, as a certificate is; and a JWT is admitted once its issuer's, whichever source admits
-/// it, so two sources of one issuer an identity admits never spend one `jti` twice.
+/// other's JWTs, since a tenant's source neither takes nor refuses a JWT `administration`'s maps
+/// into another tenant; and a JWT is admitted once its issuer's, whichever source admits it, so
+/// two sources of one issuer an identity admits never spend one `jti` twice.
 fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
     let key = IssuerKey::new("k-2026-12", "ES256");
     let other = "0198f2aa-0000-7000-8000-0000000000e1";
@@ -277,14 +277,17 @@ fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
     capturing.sources = vec![theirs.reference()];
     bench.seed(capturing);
     let prover = Prover::new();
-    let refused = present(
+    // `corp-idp` maps the claim into `application`: the other tenant's source is set aside, and
+    // the JWT is Lucia's with no `client_id`.
+    let (unnamed, _) = present(
         &bench,
         &prover,
         &key.jwt("user/lucia", "j-captured", now(), 300),
         DP,
     )
-    .expect_err("two Permguard IDs and no client_id");
-    assert_eq!(refused, TokenRefusal::InvalidClient);
+    .expect("`administration`'s mapping alone");
+    assert_eq!(unnamed["sub"], LUCIA);
+    assert_eq!(unnamed["permguard_identity_source"]["name"], "corp-idp");
     let named = bench
         .authority
         .issue_token(

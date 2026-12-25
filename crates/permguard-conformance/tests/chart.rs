@@ -2598,9 +2598,9 @@ dataPlane:
     assert!(people[0].get("from").is_none() && people[1].get("from").is_none());
 }
 
-/// The values the drain controller needs (TD-2): the Host listeners, the controller's key file and
-/// the authority it verifies the coordinator's Host listener against; the Authority Plane is the one
-/// the Platform Plane names (`platform`, in the base values).
+/// The values the drain controller needs (TD-2): the Operations APIs, the controller's key file
+/// and the authority it verifies the coordinator's Operations API against; the Authority Plane is
+/// the one the Platform Plane names (`platform`, in the base values).
 const CONTROLLER: &str = "\
 controlPlane:
   hostListener: { enabled: true, tls: { secretName: control-plane-host } }
@@ -2774,7 +2774,7 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     );
     let env = pod["containers"][0]["env"].as_array().unwrap();
     assert!(env.contains(&json!({ "name": "PERMGUARD_SHUTDOWN_RECOVER_DRAIN", "value": "true" })));
-    // The same group configuration, Host listener included.
+    // The same group configuration, Operations API included.
     let volumes: Vec<&Value> = pod["volumes"].as_array().unwrap().iter().collect();
     assert!(
         volumes
@@ -3070,7 +3070,7 @@ controlPlane:
   hostListener: { enabled: true, tls: { secretName: h } }
   extraConfig: { admin: { addr: 0.0.0.0:1 } }
 ",
-        "two sources of the Host listener",
+        "two sources of the Operations API",
     );
     refused(
         "controlPlane:\n  extraConfig: { telemetry: { addr: 0.0.0.0:1 } }\n",

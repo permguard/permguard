@@ -475,7 +475,7 @@ pub struct TaskLeaseView {
 /// decision C8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberEndpointsView {
-    /// Its Host listener; `null` when it reports none.
+    /// Its Operations API; `null` when it reports none.
     #[serde(default)]
     pub admin: Option<String>,
     /// Its Server Host; `null` when it reports none.
@@ -2836,8 +2836,8 @@ impl HostApi {
             Refusal::new(
                 ErrorClass::Unavailable,
                 codes::host::PEER_CLIENT_UNCONFIGURED,
-                "this Host cannot reach a coordinator: its Host listener has no TLS certificate \
-                 or demands no client certificate (`client_auth: credential`)",
+                "this Host cannot reach a coordinator: its Operations API has no TLS \
+                 certificate or demands no client certificate (`client_auth: credential`)",
             )
         })
     }
@@ -3807,8 +3807,8 @@ impl HostApi {
                 Refusal::new(
                     ErrorClass::Unavailable,
                     codes::host::PEER_CLIENT_UNCONFIGURED,
-                    "this Host cannot reach a coordinator: its Host listener has no TLS certificate \
-                     or demands no client certificate (`client_auth: credential`)",
+                    "this Host cannot reach a coordinator: its Operations API has no TLS \
+                     certificate or demands no client certificate (`client_auth: credential`)",
                 )
             })?;
             let held = self

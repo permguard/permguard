@@ -222,6 +222,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::composition::Published;
 
     const DAY: u64 = 86_400;
 
@@ -352,13 +353,7 @@ mod tests {
             _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
             _record: Option<&permguard_core::platform::PlatformRecord>,
             _now: u64,
-        ) -> Result<
-            (
-                permguard_host::authz::published::PublishedDocument,
-                permguard_core::platform::PlatformRecord,
-            ),
-            String,
-        > {
+        ) -> Result<Published, String> {
             Err("not read here".to_owned())
         }
     }

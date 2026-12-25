@@ -162,7 +162,7 @@ fn the_identity_is_provisioned_sealed_and_online_operations_refuse_the_volume() 
         let refused = run(&dir, KEK, &args);
         assert!(!refused.status.success());
         assert!(
-            stderr(&refused).contains("Host listener"),
+            stderr(&refused).contains("Operations API"),
             "{}",
             stderr(&refused)
         );

@@ -118,7 +118,7 @@ pki_anchor "${namespace}" platform-anchor "${work}"
 # The public listeners' certificates, by the DNS names the callers reach them by.
 pki_issue "${work}" public "DNS:${release}-permguard-control-plane,DNS:${release}-permguard-control-plane-host,DNS:${release}-permguard-audit-plane,DNS:${release}-permguard-inventory-plane,DNS:${release}-permguard-data-plane-eu,DNS:${release}-permguard-data-plane-us,DNS:localhost,IP:127.0.0.1" serverAuth
 pki_secret "${namespace}" public "${work}" public
-# The groups' Host listener, which a member needs to join and follow its tasks, by each replica's
+# The groups' Operations API, which a member needs to join and follow its tasks, by each replica's
 # name under its group's headless Service.
 dp_names=""
 for group in eu us; do

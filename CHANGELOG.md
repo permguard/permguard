@@ -65,6 +65,7 @@ Nothing yet.
 - The operation `frontier.read`, of class read on a Plane's tree: it reads where each run of a stream stands, `GET /host/v1/streams/{plane}/{stream_type}/frontier` and `EvidenceService/GetStreamFrontier`, and no record, signer, subscription, gap or anchor, which `streams.read` alone reads.
   The drain controller's assignments, the Helm chart's included, name `frontier.read` toward its group's Control Plane in place of `streams.read`.
 - `permguard_cli::token::read_jwt`: a program that embeds the CLI reads a `credential.jwt.file` the one way `--credential-jwt-file` reads it, and refuses the same files.
+- `permguard_cli::proof::first_contact(address, tls, expected, narrator, platform)`: a program that embeds the CLI proves a Control Plane at its first contact as a workspace remote is proved, under the Platform Plane's record and anchor `platform` gives, asked only once the proof checks out by itself; it answers the identifier and the Host identity to pin, `Proved`, or `Unproved` saying why, never a secret.
 
 ### Changed
 
@@ -175,6 +176,7 @@ Nothing yet.
   `/host/v1` and `permguard.host.v1` are unchanged; `task check:vocabulary` refuses `Host API` outside this file.
   What names that listener alone is renamed with it: the listener reported in discovery and `GET /host/v1/status` is `operations-api`, of class `operations` (were `host-api` and `host`), the `component` of its records is `operations-api`, and its log events are `operations_api.listening`, `operations_api.disabled`, `operations_api.stopped_listening` and `operations_api.replay_opened` (were `host_api.*`): a dashboard or an alert that matched the old values matches the new ones.
   A Host started with `admin.addr` or `peer.addr` and no Operations API composed says `the composition built no Operations API` or `no Peer API`.
+  The start's refusals, the command line's help and errors, the contracts' descriptions and the documentation call it the Operations API (`admin`) where they said the Host listener, a name left to the `host` listener alone; the Helm chart's values keep the key `hostListener` for it.
 
 ### Removed
 
@@ -214,8 +216,16 @@ Nothing yet.
   Any source of `administration` proved a Host or a Plane while no record was held.
 - A Host proves a peer server, and maps its own SVID or external PKI's names, only by a source the platform record it holds names among `infrastructure.sources`, or by `anchor`: a source the platform drops vouches for no server from the record that drops it, as `/token` already refused it.
 - **One CA, one trust domain, and one issuer with its audience belong to one source of one tenant.**
-  Registering, updating or applying a source that holds a CA certificate, a trust domain, or an `oidc` issuer with its audience another source holds, of any tenant, `administration` included, is refused `conflict`, naming the setting and never the other tenant or what it holds; two tenants still share an issuer with different audiences.
-  At `/token`, a source of a tenant never takes nor refuses an SVID or certificate that `administration`'s maps outside every tenant, to a Host, a Plane or a platform application, and the two-IDs refusal applies to every credential whose `client_id` is not a Permguard ID, an SVID's SPIFFE ID included.
+  Registering, updating or applying a source that holds a CA certificate, a trust domain, or an `oidc` issuer with its audience another source holds, of any tenant, `administration` included, is refused `conflict`, naming the setting; two tenants still share an issuer with different audiences.
+  A CA certificate that issued, or was issued by, a CA a source of another tenant holds is refused the same way, a root of a `spiffe` source's bundle included: the CAs of one chain belong to the sources of one tenant.
+  `administration`'s sources come first: a tenant's source never holds what one of them holds, and once disabled holds nothing against them.
+  A write of `administration`'s source that a tenant's source stands in the way of is refused naming that source and its tenant to a caller that may read that tenant's sources, `identity-sources.read`, and another source to any other caller; the operator disables the tenant's source, and nothing changes it on its own.
+  Any other refusal names the source of the writer's own tenant, never another tenant or what it holds.
+  At `/token`, a source of a tenant never takes nor refuses an SVID or certificate that `administration`'s maps outside every tenant, to a Host, a Plane or a platform application, or into another tenant; the two-IDs refusal applies to every credential whose `client_id` is not a Permguard ID, an SVID's SPIFFE ID included.
+- The JWT the command line reads from `credential.jwt.file` is wiped from memory once used, and so is every secret a `permguard_client::tls::Secret` holds once its last clone is dropped.
+  The file was read into a buffer that grew as it read, leaving copies of the JWT behind, and the text taken from it was copied again before it was wiped.
+- The Audit Plane refuses to start on a credential whose certificate names the identifier of another kind, as the Inventory Plane does; an SVID, or a certificate an external PKI names by its own names, is mapped at start by its Host.
+- `/token` before a platform record is held answers that "no source proves another Host or Plane yet: retry once the platform record is written"; the sentence had lost its verb.
 - The bound of 100 000 unexpired `jti`s is counted per Identity Source, as SEC-064 states, on a volume and on `postgresql-s3`: one tenant's source of a shared issuer no longer fills the issuer for every other tenant; a `jti` is still spent once per issuer.
   A JWT a full source verifies is refused `rate_limited`, whatever another source of its issuer that does not verify it says.
   `permguard_authority_assertions` gains `source`, and its index is `(plane_id, source, until)`; the journal's `assertion.spend` names the source in label 14.

@@ -4616,7 +4616,7 @@ fn the_default_configuration_is_in_the_command_lines_own_folder() {
     );
 }
 
-/// BUG-0354: `--pdp` alone with no Host listener configured names the routes `decisions` reads
+/// BUG-0354: `--pdp` alone with no Operations API configured names the routes `decisions` reads
 /// (it refuses --host-endpoint), and with one configured but unusable carries why.
 #[test]
 fn a_producer_named_alone_says_how_its_instances_are_listed() {

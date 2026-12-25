@@ -11,7 +11,7 @@
 //! | [`endpoint`], [`tls`] | where a server is and what it takes to trust it — one URL, and the scheme decides the transport |
 //! | [`http`], [`grpc`] | the two transports, behaving identically: same framing, same negotiated compression, same discovery check, same error taxonomy |
 //! | [`remote`], [`catalog`] | what can be asked: the six NOTP verbs, and the zone/ledger catalog |
-//! | [`host`] | the Host listener over REST and gRPC: status and identity today (TC-1) |
+//! | [`host`] | the Operations API over REST and gRPC: status and identity today (TC-1) |
 //! | [`credentials`], [`dpop`], `token_source` | what a connection shows and a request carries: the client's credential, its key's DPoP proofs, and the tokens it gets per destination and listener profile |
 //! | `registration` | a Host's Key registration at the Control Plane a space follows, on its Peer API, its server proved under the published Identity Sources |
 //! | [`store`], [`objects`], [`checkpoint`] | where the local half lives, and what it holds |

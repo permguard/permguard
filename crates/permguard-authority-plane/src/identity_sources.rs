@@ -159,7 +159,7 @@ impl IdentitySource {
             && self.state == other.state
             && match (canonical(&self.settings), canonical(&other.settings)) {
                 (Ok(mine), Ok(theirs)) => mine == theirs,
-                // A text that is not PEM is compared as it was written.
+                // A PEM that does not decode is compared as it was written.
                 _ => self.settings == other.settings,
             }
     }
@@ -471,11 +471,17 @@ pub trait IdentitySourceKind: Send + Sync {
     /// no root: its tokens record none, and stand on their source and their subject alone.
     fn roots(&self, source: &IdentitySource) -> Option<BTreeSet<String>>;
 
-    /// What `source` holds that no other source may, of any tenant, each `<setting>:<value>`: a CA
-    /// certificate of `anchor` by its SHA-256, a `trust_domain`, an `issuer` with its `audience`
-    /// (One CA, one source); a second source holding one is refused `conflict`. None for a kind
-    /// whose sources hold nothing a credential is found by.
+    /// What `source` holds beside its CA certificates that no other source may, of any tenant,
+    /// each `<setting>:<value>`: a `trust_domain`, an `issuer` with its `audience` (One CA, one
+    /// source); a second source holding one is refused `conflict`. None for a kind whose sources
+    /// hold nothing else a credential is found by.
     fn terms(&self, source: &IdentitySource) -> Vec<String>;
+
+    /// The CA certificates of `source` a credential of it chains to, DER: an `x509` source's
+    /// anchor, a `spiffe` source's fixed root or the roots of the bundle it holds. No other source
+    /// holds one of them, and no source of another tenant a CA that issued one or that one issued
+    /// (One CA, one source). None for a kind whose credentials chain to no CA its sources hold.
+    fn anchors(&self, source: &IdentitySource) -> Vec<Vec<u8>>;
 
     /// Checks a source's settings before they are written, what its schema states and what it
     /// cannot, such as a certificate that does not read: the refusal, `invalid_argument`, names

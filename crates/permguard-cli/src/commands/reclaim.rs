@@ -399,7 +399,7 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
     )
 }
 
-/// The coordinator, through its Host listener.
+/// The coordinator, through its Operations API.
 pub struct HostCoordinator(pub Box<dyn permguard_client::host::Host>);
 
 impl Coordinator for HostCoordinator {

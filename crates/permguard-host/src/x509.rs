@@ -866,6 +866,55 @@ pub fn check_issuer_chain(chain: &[Vec<u8>], anchors: &[Vec<u8>]) -> Result<(), 
     Ok(())
 }
 
+/// Whether a CA certificate of `one` issued a certificate of `other`, or one of `other` a
+/// certificate of `one`, each DER: what two Identity Sources share when one is anchored at a CA and
+/// the other at a CA it issued, a certificate under the lower verifying under both
+/// (`req1-iam-community.md` Register the CA as an Identity Source, One CA, one source). One issued
+/// another when its issuer is the other's subject, its authority key identifier the other's
+/// subject key identifier when both state one, and its signature verifies by the other's key. A
+/// certificate that does not read issues nothing, and is issued by nothing.
+pub fn chained(one: &[Vec<u8>], other: &[Vec<u8>]) -> bool {
+    fn read(der: &[Vec<u8>]) -> Vec<(&[u8], X509Certificate<'_>)> {
+        der.iter()
+            .filter_map(|der| {
+                X509Certificate::from_der(der)
+                    .ok()
+                    .map(|(_, certificate)| (der.as_slice(), certificate))
+            })
+            .collect()
+    }
+    fn key_identifiers<'a>(
+        certificate: &'a X509Certificate<'_>,
+    ) -> (Option<&'a [u8]>, Option<&'a [u8]>) {
+        let mut subject = None;
+        let mut authority = None;
+        for extension in certificate.extensions() {
+            match extension.parsed_extension() {
+                ParsedExtension::SubjectKeyIdentifier(id) => subject = Some(id.0),
+                ParsedExtension::AuthorityKeyIdentifier(id) => {
+                    authority = id.key_identifier.as_ref().map(|id| id.0);
+                }
+                _ => {}
+            }
+        }
+        (subject, authority)
+    }
+    fn issued(issuer: &X509Certificate<'_>, below: &X509Certificate<'_>) -> bool {
+        let named = issuer.subject().as_raw() == below.issuer().as_raw();
+        let identified = match (key_identifiers(issuer).0, key_identifiers(below).1) {
+            (Some(subject), Some(authority)) => subject == authority,
+            _ => true,
+        };
+        named && identified && below.verify_signature(Some(issuer.public_key())).is_ok()
+    }
+    let (one, other) = (read(one), read(other));
+    one.iter().any(|(a_der, a)| {
+        other
+            .iter()
+            .any(|(b_der, b)| a_der != b_der && (issued(a, b) || issued(b, a)))
+    })
+}
+
 /// Whether the CRL `crl` names the certificate `ca` as its issuer.
 pub fn crl_names_issuer(crl: &[u8], ca: &[u8]) -> bool {
     let (Ok((_, list)), Ok((_, ca))) = (
@@ -1516,5 +1565,29 @@ mod tests {
         assert!(check_anchor(&leaf).is_err(), "a credential is no anchor");
         assert!(pem_certificates("nothing").is_err());
         assert_eq!(uri_of(&leaf).expect("one URI"), DP);
+    }
+
+    /// `req1-iam-community.md` One CA, one source: a root and the intermediate it issued are
+    /// chained, whichever side holds which; a root of the same name and another key, a CA of
+    /// another chain and the same certificate on both sides are not.
+    #[test]
+    fn a_ca_and_the_ca_it_issued_are_chained() {
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing");
+        let below = issuing.intermediate("corp team");
+        assert!(chained(&[root.der()], &[issuing.der()]));
+        assert!(chained(&[issuing.der()], &[root.der()]));
+        assert!(chained(
+            &[Ca::new("other", None).der(), below.der()],
+            &[issuing.der()]
+        ));
+        assert!(
+            !chained(&[root.der()], &[below.der()]),
+            "two levels apart, with nothing between them held"
+        );
+        assert!(!chained(&[Ca::root("corp root").der()], &[issuing.der()]));
+        assert!(!chained(&[root.der()], &[Ca::root("another root").der()]));
+        assert!(!chained(&[root.der()], &[root.der()]));
+        assert!(!chained(&[b"not a certificate".to_vec()], &[issuing.der()]));
     }
 }

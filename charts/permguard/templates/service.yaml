@@ -186,7 +186,7 @@ spec:
       targetPort: telemetry
 {{- end }}
 {{- /*
-The Host listener's Service (TD-2), for the control plane and the all-in-one: where operators,
+The Operations API's Service (TD-2), for the control plane and the all-in-one: where operators,
 member Hosts and the drain controller reach the coordinator. TCP passes through: the peer proof
 stays on one end-to-end TLS connection, which nothing in between terminates.
 */ -}}

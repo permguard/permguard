@@ -31,7 +31,7 @@ pub struct TelemetryService {
     /// Operator material on the operator's port: a plane's public port
     /// describes itself, never its neighbours.
     configuration: Option<ConfigurationDocument>,
-    /// Where the operations ring's public set is served once the Host listener serves it
+    /// Where the operations ring's public set is served once the Operations API serves it
     /// (WP-2.5): `/server-host/v1/keys` then redirects there instead of publishing the ring.
     keys_location: Option<KeysLocation>,
 }
@@ -60,7 +60,7 @@ impl TelemetryService {
         self
     }
 
-    /// Names where the operations ring's public set is served once a Host listener serves it:
+    /// Names where the operations ring's public set is served once an Operations API serves it:
     /// `/server-host/v1/keys` answers `308 Permanent Redirect` there, as the legacy route it is.
     pub fn with_keys_location<F>(mut self, location: F) -> Self
     where
@@ -142,7 +142,7 @@ impl Service for TelemetryService {
                 )));
                 // The operations ring as a JWKS, when this process composes one. Absent ring,
                 // absent route: a deployment that keeps no keys has nothing to publish, and a
-                // `404` says so better than an empty set would. With a Host listener a verifier
+                // `404` says so better than an empty set would. With an Operations API a verifier
                 // can reach — one that demands no client certificate — the ring is served
                 // there, and this route is the legacy one: a redirect, so a verifier configured
                 // against it follows, and the telemetry listener publishes nothing

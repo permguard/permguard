@@ -2068,13 +2068,13 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             .authenticator(Some(Arc::new(Bearers)))
             .start()
             .await
-            .expect("the Host listener binds");
+            .expect("the Operations API binds");
             bound.send(surface.address()).expect("the test waits");
             std::future::pending::<()>().await;
             drop(surface);
         });
     });
-    address.recv().expect("the Host listener started")
+    address.recv().expect("the Operations API started")
 }
 
 /// TC-1: a decision read asked to verify, whose records no inclusion path accounts for, ran and

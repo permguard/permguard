@@ -122,15 +122,6 @@ fn digests(der: &[Vec<u8>]) -> BTreeSet<String> {
     der.iter().map(|der| x509::sha256_hex(der)).collect()
 }
 
-/// The term of each CA certificate of `anchor`, `anchor:<SHA-256>`, its DER's: one source holds
-/// it, whatever armour it was sent in.
-fn anchor_terms(anchor: &Anchor) -> Vec<String> {
-    digests(&anchor.der().unwrap_or_default())
-        .into_iter()
-        .map(|digest| format!("anchor:{digest}"))
-        .collect()
-}
-
 /// Checks the address of trust material the fetcher reads: `https://`, or `http://`, which it
 /// reads in `development` only, with a host.
 fn check_fetched_url(url: &str, what: &str) -> Result<(), String> {
@@ -210,20 +201,21 @@ impl IdentitySourceKind for X509Kind {
         ClientId::PermguardId
     }
 
-    /// Its anchor's CA certificates.
+    /// Its anchor's CA certificates, by their SHA-256.
     fn roots(&self, source: &IdentitySource) -> Option<BTreeSet<String>> {
-        let held = settings::read::<X509Settings>(&source.settings).ok();
-        Some(digests(
-            &held
-                .and_then(|held| held.anchor.der().ok())
-                .unwrap_or_default(),
-        ))
+        Some(digests(&self.anchors(source)))
+    }
+
+    /// None: its CA certificates are its [`Self::anchors`].
+    fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+        Vec::new()
     }
 
     /// Its anchor's CA certificates.
-    fn terms(&self, source: &IdentitySource) -> Vec<String> {
+    fn anchors(&self, source: &IdentitySource) -> Vec<Vec<u8>> {
         settings::read::<X509Settings>(&source.settings)
-            .map(|held| anchor_terms(&held.anchor))
+            .ok()
+            .and_then(|held| held.anchor.der().ok())
             .unwrap_or_default()
     }
 
@@ -366,28 +358,28 @@ impl IdentitySourceKind for SpiffeKind {
         ClientId::Verified
     }
 
-    /// The roots of the bundle it holds, whatever its age, or its fixed root.
+    /// The roots of the bundle it holds, whatever its age, or its fixed root, by their SHA-256.
     fn roots(&self, source: &IdentitySource) -> Option<BTreeSet<String>> {
-        let der = settings::read::<SpiffeSettings>(&source.settings)
+        Some(digests(&self.anchors(source)))
+    }
+
+    /// Its trust domain.
+    fn terms(&self, source: &IdentitySource) -> Vec<String> {
+        settings::read::<SpiffeSettings>(&source.settings)
+            .map(|held| vec![format!("trust_domain:{}", held.trust_domain)])
+            .unwrap_or_default()
+    }
+
+    /// The roots of the bundle it holds, whatever its age, or its fixed root.
+    fn anchors(&self, source: &IdentitySource) -> Vec<Vec<u8>> {
+        settings::read::<SpiffeSettings>(&source.settings)
             .ok()
             .and_then(|held| match (held.bundle, held.anchor) {
                 (Some(_), _) => Material::of(source).ok()?.roots_der().ok(),
                 (None, Some(anchor)) => anchor.der().ok(),
                 (None, None) => None,
-            });
-        Some(digests(&der.unwrap_or_default()))
-    }
-
-    /// Its trust domain, and its fixed root's certificates.
-    fn terms(&self, source: &IdentitySource) -> Vec<String> {
-        let Ok(held) = settings::read::<SpiffeSettings>(&source.settings) else {
-            return Vec::new();
-        };
-        let mut terms = vec![format!("trust_domain:{}", held.trust_domain)];
-        if let Some(anchor) = &held.anchor {
-            terms.extend(anchor_terms(anchor));
-        }
-        terms
+            })
+            .unwrap_or_default()
     }
 
     /// Its trust domain; its bundle endpoint, `https`, trusted by a public certificate or by an
@@ -559,6 +551,11 @@ impl IdentitySourceKind for OidcKind {
             .unwrap_or_default()
     }
 
+    /// None: a JWT chains to no CA, its keys are the JWKS's.
+    fn anchors(&self, _source: &IdentitySource) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
     /// Its issuer and JWKS URL `https`, its algorithms, durations and 1 to 64 rules, checked by
     /// the Authority Plane with the rest of its `map`.
     fn check(&self, settings: &Settings) -> Result<(), String> {
@@ -652,6 +649,10 @@ mod tests {
         }
 
         fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn anchors(&self, _source: &IdentitySource) -> Vec<Vec<u8>> {
             Vec::new()
         }
 

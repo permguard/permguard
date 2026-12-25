@@ -21,16 +21,13 @@ mod support;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read as _;
+use std::path::Path;
 use std::process::{Child, Command};
 
 use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::dpop::ProofKey;
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use serde_json::{Value, json};
-
-// `--ssl-revoke-best-effort`: curl on Windows (Schannel) refuses a certificate whose revocation
-// it cannot check, and the test's own authority publishes no list a client could fetch; the
-// option is ignored by every other TLS backend.
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -42,79 +39,72 @@ fn binary() -> Command {
     command
 }
 
-/// The status and body of one request with curl, its extra arguments before the URL.
-fn curl(method: &str, url: &str, extra: &[&str]) -> (u16, String) {
-    let (status, body, _) = curl_seen(method, url, extra);
+/// One request of the walk: its method, URL, headers and body, verified under the volume's CA.
+struct Request<'a> {
+    method: &'a str,
+    url: &'a str,
+    headers: Vec<(&'a str, &'a str)>,
+    body: Option<&'a str>,
+    ca: &'a Path,
+}
+
+/// The status and body `request` is answered; `0` and why when nothing answered.
+fn send(request: &Request<'_>) -> (u16, String) {
+    let (status, body, _) = send_seen(request);
     (status, body)
 }
 
-/// [`curl`], and the response's `DPoP-Nonce`, when it gives one.
-fn curl_seen(method: &str, url: &str, extra: &[&str]) -> (u16, String, Option<String>) {
-    static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let headers = std::env::temp_dir().join(format!(
-        "permguard-every-route-{}-{}.headers",
-        std::process::id(),
-        SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let output = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "10",
-            "-X",
-            method,
-            "-w",
-            "\n%{http_code}",
-            "-D",
-        ])
-        .arg(&headers)
-        .args(extra)
-        .arg(url)
-        .output()
-        .expect("curl runs");
-    let nonce = std::fs::read_to_string(&headers).ok().and_then(|said| {
-        said.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.trim()
-                .eq_ignore_ascii_case(permguard_core::api::DPOP_NONCE_HEADER)
-                .then(|| value.trim().to_owned())
-        })
-    });
-    let _ = std::fs::remove_file(&headers);
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
-    (status.trim().parse().unwrap_or(0), body.to_owned(), nonce)
+/// [`send`], and the response's `DPoP-Nonce`, when it gives one.
+fn send_seen(request: &Request<'_>) -> (u16, String, Option<String>) {
+    match support::http::exchange(
+        request.method,
+        request.url,
+        &request.headers,
+        request.body,
+        Some(request.ca),
+    ) {
+        Ok(answer) => {
+            let nonce = answer
+                .header(permguard_core::api::DPOP_NONCE_HEADER)
+                .map(str::to_owned);
+            (answer.status, answer.body, nonce)
+        }
+        Err(why) => (0, why, None),
+    }
 }
 
-/// The administrator's request: its token, `authorization: DPoP`, with a proof of `method` and
-/// `url` by the key it is bound to, the nonce `nonces` keeps for the listener at `base`, signed
+/// The administrator's `request`: its token, `authorization: DPoP`, with a proof of its method
+/// and URL by the key it is bound to, the nonce `nonces` keeps for the listener at `base`, signed
 /// again once with the one a `use_dpop_nonce` refusal gives, which is kept for the next request
 /// there (RFC 9449, section 8).
 fn as_administrator(
     proving: &ProofKey,
     nonces: &RefCell<HashMap<String, String>>,
     (base, token): (&str, &str),
-    method: &str,
-    url: &str,
-    extra: &[&str],
+    request: &Request<'_>,
 ) -> (u16, String) {
     let mut answered = (0, String::new());
     for _ in 0..2 {
         let nonce = nonces.borrow().get(base).cloned();
         let proof = proving
             .proof(
-                method,
-                url,
+                request.method,
+                request.url,
                 Some(token),
                 nonce.as_deref(),
                 permguard_core::time::unix_now(),
             )
             .expect("a proof");
-        let authorization = format!("authorization: DPoP {token}");
-        let proof = format!("dpop: {proof}");
-        let mut args = vec!["-H", authorization.as_str(), "-H", proof.as_str()];
-        args.extend_from_slice(extra);
-        let (status, body, given) = curl_seen(method, url, &args);
+        let authorization = format!("DPoP {token}");
+        let mut headers = vec![
+            ("authorization", authorization.as_str()),
+            ("dpop", proof.as_str()),
+        ];
+        headers.extend_from_slice(&request.headers);
+        let (status, body, given) = send_seen(&Request {
+            headers,
+            ..*request
+        });
         answered = (status, body);
         match given {
             Some(given) if status == 401 && answered.1.contains("use_dpop_nonce") => {
@@ -146,7 +136,7 @@ const AUTHORITY_READABLE: &[&str] = &[
 ];
 
 /// Starts the runtime on `dir` and reads its log until it serves.
-fn start(dir: &std::path::Path) -> (Child, String) {
+fn start(dir: &Path) -> (Child, String) {
     let mut child = binary()
         .arg(dir.join("config.yml"))
         .env("PERMGUARD_WORKING_DIR", dir)
@@ -393,11 +383,8 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
             return Err(format!("the runtime did not start: {seen}"));
         }
         // The Authority Plane serves its credential, under the volume's local authority.
-        let ca = dir
-            .join("tls")
-            .join("ca.pem")
-            .to_string_lossy()
-            .into_owned();
+        let ca = dir.join("tls").join("ca.pem");
+        let ca_text = ca.to_string_lossy().into_owned();
         let tls = dir.join("tls");
         let (certificate, key) = (tls.join("administrator.pem"), tls.join("administrator.key"));
         // The development administrator holds `authority-admin` alone: it attaches itself
@@ -422,7 +409,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "--config",
                 &dir.join("cli/config.yml").to_string_lossy(),
                 "--tls-ca-file",
-                &ca,
+                &ca_text,
                 "--credential-cert",
                 &certificate.to_string_lossy(),
                 "--credential-key",
@@ -430,7 +417,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "--platform-endpoint",
                 &format!("https://localhost:{platform}"),
                 "--platform-anchor",
-                &ca,
+                &ca_text,
                 "--platform",
                 support::PLATFORM_PLANE,
                 "authority",
@@ -537,8 +524,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 None,
             ),
         ];
-        let contracts =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/openapi");
+        let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/openapi");
         let nonces = RefCell::new(HashMap::new());
         let mut offences = Vec::new();
         let mut walked = 0;
@@ -562,44 +548,40 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                     walked += 1;
                     let url = format!("{base}{}", route.path);
                     let name = format!("{} {} on {base}", route.method, route.path);
-                    let content_type = route
-                        .content_type
-                        .as_ref()
-                        .map(|kind| format!("content-type: {kind}"));
-                    let with = |extra: &[&str], body: Option<&str>| {
-                        let mut args: Vec<&str> = vec!["--ssl-revoke-best-effort", "--cacert", &ca];
-                        args.extend_from_slice(extra);
+                    let content_type = route.content_type.clone();
+                    let with = |headers: &[(&'static str, &str)], body: Option<&str>| {
+                        let mut headers = headers.to_vec();
                         if let Some(content_type) = &content_type {
-                            args.extend(["-H", content_type]);
+                            headers.push(("content-type", content_type.as_str()));
                         }
-                        if let Some(body) = body {
-                            args.extend(["--data-binary", body]);
-                        }
-                        curl(&route.method, &url, &args)
+                        send(&Request {
+                            method: &route.method,
+                            url: &url,
+                            headers,
+                            body,
+                            ca: &ca,
+                        })
                     };
                     let (nobody, _) = with(&[], route.body.as_deref());
                     let (forged, _) = with(
-                        &["-H", "authorization: Bearer not.a.token"],
+                        &[("authorization", "Bearer not.a.token")],
                         route.body.as_deref(),
                     );
-                    let (administrator, answered) = {
-                        let mut extra: Vec<&str> =
-                            vec!["--ssl-revoke-best-effort", "--cacert", &ca];
-                        if let Some(content_type) = &content_type {
-                            extra.extend(["-H", content_type]);
-                        }
-                        if let Some(body) = route.body.as_deref() {
-                            extra.extend(["--data-binary", body]);
-                        }
-                        as_administrator(
-                            &proving,
-                            &nonces,
-                            (base, admin),
-                            &route.method,
-                            &url,
-                            &extra,
-                        )
-                    };
+                    let (administrator, answered) = as_administrator(
+                        &proving,
+                        &nonces,
+                        (base, admin),
+                        &Request {
+                            method: &route.method,
+                            url: &url,
+                            headers: content_type
+                                .iter()
+                                .map(|content_type| ("content-type", content_type.as_str()))
+                                .collect(),
+                            body: route.body.as_deref(),
+                            ca: &ca,
+                        },
+                    );
                     if forged != 401 {
                         offences.push(format!("{name}: a forged token answered {forged}"));
                     }

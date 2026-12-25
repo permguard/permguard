@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `permguard host keys`, `host audit`, `host config`, `host status` and `host plans` (TC-2):
-//! the Host listener's key rings, audit trails, configuration, lifecycle and plans, each one
+//! the Operations API's key rings, audit trails, configuration, lifecycle and plans, each one
 //! call of the Host facade over REST or gRPC, printed as the Host answers it.
 //!
 //! A two-step change writes its plan to a new owner-only file and runs from it, as
@@ -362,7 +362,7 @@ pub(super) fn audit(
         // Offline, on the backend's own stores: `host` dispatches it before any listener opens.
         AuditAction::Copy { .. } => {
             return Err(Failure::usage(
-                "`host audit copy` reads the backend offline, through no Host listener",
+                "`host audit copy` reads the backend offline, through no Operations API (`admin`)",
             ));
         }
     }
@@ -1053,7 +1053,8 @@ pub fn evidence_command(
     } = action
     else {
         return Err(Failure::usage(
-            "`evidence rotate-cursor-root` reads the backend offline, through no Host listener",
+            "`evidence rotate-cursor-root` reads the backend offline, through no Operations API \
+             (`admin`)",
         ));
     };
     // The Host keys its streams by id: a name would read as a ledger it does not hold (BUG-0297).

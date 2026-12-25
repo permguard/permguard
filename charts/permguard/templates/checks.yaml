@@ -748,11 +748,11 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 
 
 {{- /*
-The Host listener (TD-2): mutual TLS from a Secret, and one source for it.
+The Operations API (`admin`, TD-2): mutual TLS from a Secret, and one source for it.
 */ -}}
 {{- range $label, $plane := dict "controlPlane" .Values.controlPlane "dataPlane" .Values.dataPlane "allInOne" .Values.allInOne }}
 {{- if and $plane.enabled $plane.hostListener $plane.hostListener.enabled (not $plane.hostListener.tls.secretName) }}
-{{- fail (printf "%s.hostListener is enabled and names no tls.secretName: the Host listener serves mutual TLS only, from a kubernetes.io/tls Secret with ca.crt." $label) }}
+{{- fail (printf "%s.hostListener is enabled and names no tls.secretName: the Operations API (`admin`) serves mutual TLS only, from a kubernetes.io/tls Secret with ca.crt." $label) }}
 {{- end }}
 {{- end }}
 {{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
@@ -761,12 +761,12 @@ The Host listener (TD-2): mutual TLS from a Secret, and one source for it.
 {{- fail (printf "%s: extraConfig states `telemetry`, the older spelling of the `host` section the chart renders: write it as `host`, or the server sees the section twice." $unit.label) }}
 {{- end }}
 {{- if and $listener.enabled (hasKey ($unit.extraConfig | default dict) "admin") }}
-{{- fail (printf "%s: extraConfig states `admin` and hostListener is enabled, two sources of the Host listener: state it in hostListener." $unit.label) }}
+{{- fail (printf "%s: extraConfig states `admin` and hostListener is enabled, two sources of the Operations API (`admin`): state it in hostListener." $unit.label) }}
 {{- end }}
 {{- end }}
 
 {{- /*
-A Host listener names no operators' certificates any more: callers present the Authority Plane's
+An Operations API (`admin`) names no operators' certificates any more: callers present the Authority Plane's
 tokens, peer Hosts their membership's certificates.
 */ -}}
 {{- range $unit := list "controlPlane" "dataPlane" "allInOne" }}
@@ -781,19 +781,19 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- if and .Values.dataPlane.enabled .Values.dataPlane.drainController.enabled }}
 {{- $dc := .Values.dataPlane.drainController }}
 {{- if not .Values.dataPlane.hostListener.enabled }}
-{{- fail "dataPlane.drainController needs dataPlane.hostListener: a replica without its Host listener holds no membership and issues no drain receipt, so no claim of it could ever be reclaimed." }}
+{{- fail "dataPlane.drainController needs dataPlane.hostListener: a replica without its Operations API holds no membership and issues no drain receipt, so no claim of it could ever be reclaimed." }}
 {{- end }}
 {{- if not $dc.credential.secretName }}
 {{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as an automated operator, a workload of administration proved by the certificate and key of a kubernetes.io/tls Secret (tls.crt, tls.key)." }}
 {{- end }}
 {{- if not $dc.tls.secretName }}
-{{- fail "dataPlane.drainController.tls.secretName names no Secret: the controller verifies the coordinator's Host listener against the Secret's ca.crt." }}
+{{- fail "dataPlane.drainController.tls.secretName names no Secret: the controller verifies the coordinator's Operations API against the Secret's ca.crt." }}
 {{- end }}
 {{- if and (not $dc.coordinator) (not (and .Values.controlPlane.enabled .Values.controlPlane.hostListener.enabled)) }}
-{{- fail "dataPlane.drainController names no coordinator and this release's control plane serves no Host listener: set dataPlane.drainController.coordinator to the coordinator's Host listener, or enable controlPlane.hostListener." }}
+{{- fail "dataPlane.drainController names no coordinator and this release's control plane serves no Operations API (`admin`): set dataPlane.drainController.coordinator to the coordinator's Operations API, or enable controlPlane.hostListener." }}
 {{- end }}
 {{- if and $dc.coordinator (not (hasPrefix "https://" $dc.coordinator)) }}
-{{- fail (printf "dataPlane.drainController.coordinator is %q: the coordinator's Host listener is reached over https only." $dc.coordinator) }}
+{{- fail (printf "dataPlane.drainController.coordinator is %q: the coordinator's Operations API is reached over https only." $dc.coordinator) }}
 {{- end }}
 {{- $reclaim := include "permguard.drainControllerIdentifier" . }}
 {{- if not (regexMatch "^permguard://[^/]+/[^/]+/[^/]+/authority-plane/tenants/administration/workload/[^/]+$" $reclaim) }}

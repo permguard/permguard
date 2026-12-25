@@ -30,6 +30,9 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use permguard_client::documents::{self, Plane};
+use permguard_client::narrate::Silent;
+use permguard_client::tls::TlsOptions;
 use support::hosts::{self, Cli, Scratch};
 
 const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
@@ -106,25 +109,26 @@ fn second_config(platform: u16, second: &Second<'_>) -> String {
     )
 }
 
-/// The identifier the discovery document of the Plane listening on `port` names, read under the
+/// The identifier the discovery document of `plane`, listening on `port`, names, read under the
 /// volume `dir`'s authority.
-fn discovered(dir: &Path, port: u16) -> String {
-    let output = std::process::Command::new("curl")
-        .args(["-sS", "--max-time", "10", "--cacert"])
-        .arg(dir.join("tls/ca.pem"))
-        .arg(format!(
-            "https://localhost:{port}/.well-known/server-configuration"
-        ))
-        .output()
-        .expect("curl runs");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-            panic!(
-                "no discovery document on {port}: {error}: {}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                hosts::logged(dir)
-            )
-        });
+fn discovered(dir: &Path, plane: Plane, port: u16) -> String {
+    let tls = TlsOptions {
+        ca_file: Some(dir.join("tls/ca.pem")),
+        ..TlsOptions::default()
+    };
+    let document = documents::client(
+        &format!("https://localhost:{port}"),
+        plane,
+        &tls,
+        Box::new(Silent),
+    )
+    .and_then(|client| client.configuration().map_err(|failure| failure.detail))
+    .unwrap_or_else(|why| {
+        panic!(
+            "no discovery document on {port}: {why}\n{}",
+            hosts::logged(dir)
+        )
+    });
     document["identifier"]
         .as_str()
         .unwrap_or_else(|| panic!("{document}"))
@@ -300,8 +304,11 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         inventory_asked.load(Ordering::SeqCst) > 0,
         "the Inventory Plane's SVID"
     );
-    assert_eq!(discovered(&second, audit_port), AUDIT);
-    assert_eq!(discovered(&second, inventory_port), INVENTORY);
+    assert_eq!(discovered(&second, Plane::Audit, audit_port), AUDIT);
+    assert_eq!(
+        discovered(&second, Plane::Inventory, inventory_port),
+        INVENTORY
+    );
     let said = hosts::logged(&second);
     assert!(
         !said.contains("audit.unserved") && !said.contains("inventory.unserved"),

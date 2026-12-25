@@ -70,7 +70,7 @@ fn test_generating_material_is_refused_to_a_deployment_that_has_not_said_it_is_a
     .expect("a development deployment may generate what it is missing");
 }
 
-/// The Host listener's TLS material, as real files: validation checks the material before it
+/// The Operations API's TLS material, as real files: validation checks the material before it
 /// checks the policy, and these tests are about the policy.
 fn host_listener_tls(tag: &str, credential: bool) -> Vec<(&'static str, String)> {
     let volume = std::env::temp_dir().join(format!(
@@ -156,7 +156,7 @@ fn test_the_host_listener_public_url_is_optional_and_https() {
 
 #[test]
 fn test_a_deployment_with_only_the_host_listener_is_legal() {
-    // Nothing public, the Server Host surface off: the Host listener alone can be reached.
+    // Nothing public, the Server Host surface off: the Operations API alone can be reached.
     let tls = host_listener_tls("alone", false);
     let mut settings: Vec<(&str, &str)> = tls
         .iter()
@@ -168,7 +168,7 @@ fn test_a_deployment_with_only_the_host_listener_is_legal() {
     settings.push((SETTING_ASSURANCE_PROFILE, "development"));
     config(&settings)
         .validate()
-        .expect("the Host listener is a listener");
+        .expect("the Operations API is a listener");
     assert!(config(&settings).admin_plain_tls_allowed());
 }
 
@@ -673,7 +673,7 @@ fn test_the_host_listener_takes_no_upstream_termination() {
     let refused = permguard_core::ConfigFile::parse(
         "admin:\n  addr: 127.0.0.1:5444\n  tls:\n    terminated_upstream: true\n",
     )
-    .expect_err("the Host listener never serves behind one");
+    .expect_err("the Operations API never serves behind one");
     assert!(
         format!("{refused:#}").contains("admin.tls.terminated_upstream"),
         "{refused:#}"

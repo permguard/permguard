@@ -107,6 +107,9 @@ A kind verifies a credential into a subject; the Authority Plane maps the subjec
 | `methods`         | the client authentications its credentials come in by at `/token`, `tls_client_auth` or `private_key_jwt`, as the metadata lists them                    |
 | `rule_forms`      | the forms of subject its credentials prove, `Spiffe`, `Uri`, `Dns` or `Subject`, and so the rules a source of it maps by; a rule of another is refused   |
 | `client_id`       | what a `client_id` sent beside its credential names: `PermguardId`, the Permguard ID its subject maps to, or `Verified`, a name its `verify` holds       |
+| `roots`           | the roots a token it proved records, by their SHA-256 or a key's thumbprint, so a root taken out revokes it; `None` for credentials chained to no root   |
+| `terms`           | what a source of it holds beside its CA certificates that no other source may, `<setting>:<value>`, such as an issuer with its audience                  |
+| `anchors`         | the CA certificates, DER, a credential of a source chains to: no other source holds one, nor a source of another tenant a CA of their chain             |
 | `check`           | refuses settings the schema cannot, before they are written, naming what is wrong and never a secret                                                     |
 | `reads`           | whether a credential presented at `/token` is of the form it verifies                                                                                    |
 | `names`           | whether a credential names a source before it is verified, as a JWT's `iss` names its issuer's; every source of the kind unless the kind says otherwise  |
@@ -116,6 +119,8 @@ A kind verifies a credential into a subject; the Authority Plane maps the subjec
 The test's kind, `example`, trusts the CA of an issuer named in a source's settings, and proves a client `example:<name>` that shows a certificate the CA signed for `example://idp/<name>`:
 
 ```rust
+use std::collections::BTreeSet;
+
 use permguard_authority_contract::published::RuleForm;
 use permguard_authority_plane::identity_sources::{
     ClientId, IdentitySource, IdentitySourceKind, Settings, SourceState, Subject, Verified,
@@ -141,6 +146,18 @@ impl IdentitySourceKind for Example {
 
     fn client_id(&self) -> ClientId {
         ClientId::Verified // `example:<name>`, which `verify` holds the certificate to
+    }
+
+    fn roots(&self, _source: &IdentitySource) -> Option<BTreeSet<String>> {
+        Some(BTreeSet::from([permguard_host::x509::sha256_hex(&self.anchor)])) // the root its tokens record
+    }
+
+    fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+        Vec::new() // its sources hold nothing but their issuer and rules
+    }
+
+    fn anchors(&self, _source: &IdentitySource) -> Vec<Vec<u8>> {
+        Vec::new() // its CA is the kind's, not a source's
     }
 
     fn check(&self, settings: &Settings) -> Result<(), String> {

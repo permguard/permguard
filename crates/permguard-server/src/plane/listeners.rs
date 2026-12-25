@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Plane public listeners of a process: refused at Bootstrap where they fall below their
-//! class, and published with the Host listener and telemetry (WP-2.11, owner decisions of
+//! class, and published with the Operations API and telemetry (WP-2.11, owner decisions of
 //! 2026-10-10).
 //!
 //! From `production` up, a Plane public listener serving in the clear on a bind that is not
@@ -153,7 +153,7 @@ fn unused_public_addresses(
     Ok(())
 }
 
-/// Every listener of the process, sorted by name: the Host listener and telemetry from the
+/// Every listener of the process, sorted by name: the Operations API and telemetry from the
 /// configuration, and each registered Plane's, derived from the configuration as discovery
 /// derives its planes. A Plane whose endpoints do not resolve is left out, the others kept; the
 /// start refuses it anyway.

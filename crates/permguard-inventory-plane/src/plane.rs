@@ -16,7 +16,6 @@ use permguard_host::membership::registration::store::SharedRegistrations;
 use std::sync::{Arc, OnceLock};
 
 use permguard_core::PlaneContext;
-use permguard_core::identifier::Identifier;
 use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_host::composition::{Declaration, Registration};
 use permguard_host::credential::{self, INVENTORY_PLANE};
@@ -56,12 +55,6 @@ impl Composition {
     }
 }
 
-/// The Inventory Plane's own identifier: the one URI SAN of its credential's certificate, of the
-/// kind `inventory-plane`.
-pub fn own_identifier(config: &permguard_core::Config) -> Result<Identifier, String> {
-    credential::own_identifier(config, &INVENTORY_PLANE)
-}
-
 /// Whether it has a listener of its own: without one it is dormant, as every Plane is that is
 /// given no address, and keeps and serves nothing.
 fn listening(config: &permguard_core::Config) -> bool {
@@ -86,20 +79,13 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
     Declaration::new(crate::PLANE).mutates(registrar::INVENTORY_DOMAIN)
 }
 
-/// What the Inventory Plane requires before the process starts: its own credential, unless
-/// `autogenerate` writes the development one: an SVID, or a certificate an external PKI names by
-/// its own names, whose identifier its Host maps at start, or a certificate naming its
-/// identifier.
+/// What the Inventory Plane requires before the process starts, when it listens: a credential
+/// that can prove it ([`credential::check_at_start`]).
 pub fn startup_check(config: &permguard_core::Config) -> Result<(), String> {
-    if dormant(config) || config.autogenerate() {
+    if dormant(config) {
         return Ok(());
     }
-    if credential::svid_of(config, &INVENTORY_PLANE)?.is_some()
-        || credential::unnamed_chain(config, &INVENTORY_PLANE)?.is_some()
-    {
-        return Ok(());
-    }
-    own_identifier(config).map(|_| ())
+    credential::check_at_start(config, &INVENTORY_PLANE)
 }
 
 /// Composed only for a Plane its Host registered: whether it is dormant is the composition root's

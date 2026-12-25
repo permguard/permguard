@@ -842,7 +842,7 @@ impl PlaneServer {
                     .with_keys_location(discovery::host_keys_location),
             ))
             .with_service(Box::new(KeyService::new()))
-            // The Host listener (WP-2.5): the `admin` section, serving `/host/v1` and
+            // The Operations API (WP-2.5): the `admin` section, serving `/host/v1` and
             // `permguard.host.v1` when `admin.addr` is set, and nothing otherwise.
             .with_service(Box::new(crate::host_api::OperationsApiService::new()))
             .with_service(Box::new(crate::host_api::PeerApiService::new()));

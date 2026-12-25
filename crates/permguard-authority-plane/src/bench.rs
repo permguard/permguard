@@ -1869,6 +1869,121 @@ fn sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant() {
     ));
 }
 
+/// WP-20 final security review 2, `req1-iam-community.md` One CA, one source: `administration`'s
+/// terms take precedence. A tenant that registers a CA first makes `administration`'s source of
+/// it refused `conflict`, the refusal naming the tenant's source to a platform administrator who
+/// may read it and to no other; the platform administrator disables it, never `administration`'s
+/// write, and then writes the CA; the tenant may not enable its source again.
+#[test]
+fn administration_s_terms_take_precedence_over_what_a_tenant_registered_first() {
+    let bench = bench_with(
+        "precedence",
+        AssuranceProfile::Development,
+        Authorization::closed(),
+    );
+    let tenant_admin = bearer(
+        LUCIA,
+        &[(
+            &["identity-sources.read", "identity-sources.write"],
+            "plane/authority/tenant/application",
+        )],
+    );
+    let writer = bearer(MARIO, &[(&["identity-sources.write"], "plane/authority")]);
+    let platform_admin = bearer(
+        MARIO,
+        &[(
+            &["identity-sources.read", "identity-sources.write"],
+            "plane/authority",
+        )],
+    );
+    let rotated = Ca::new("corp root, next", None);
+    let anchor = serde_json::json!({ "anchor": { "pem": rotated.pem() } });
+    bench
+        .authority
+        .create_identity_source(
+            &tenant_admin,
+            "application",
+            write(source_body("corp-next", "x509", anchor.clone())),
+        )
+        .expect("first");
+    let refused = |actor: &Actor| match bench.authority.create_identity_source(
+        actor,
+        "administration",
+        write(source_body("corp-pki-next", "x509", anchor.clone())),
+    ) {
+        Err(Refusal::Api(error)) => {
+            assert_eq!(error.code(), codes::common::CONFLICT);
+            error.message().to_owned()
+        }
+        other => panic!("a conflict, not {other:?}"),
+    };
+    assert_eq!(
+        refused(&platform_admin),
+        "`corp-pki-next`: the source `corp-next` of the tenant `application` already holds its \
+         `anchor`: a CA certificate, a trust domain and an issuer with its audience each belong \
+         to one source of one tenant"
+    );
+    assert_eq!(
+        refused(&writer),
+        "`corp-pki-next`: another source already holds its `anchor`: a CA certificate, a trust \
+         domain and an issuer with its audience each belong to one source of one tenant"
+    );
+    let held = |tenant: &str, name: &str| {
+        bench
+            .authority
+            .get_identity_source(&platform_admin, tenant, name)
+            .expect("held")
+            .identity_source
+            .state
+    };
+    assert_eq!(
+        held("application", "corp-next").as_deref(),
+        Some("active"),
+        "never changed by administration's write"
+    );
+    bench
+        .authority
+        .set_identity_source_state(
+            &platform_admin,
+            "application",
+            "corp-next",
+            false,
+            IdentitySourceAction::default(),
+        )
+        .expect("disabled by the platform administrator");
+    bench
+        .authority
+        .create_identity_source(
+            &platform_admin,
+            "administration",
+            write(source_body("corp-pki-next", "x509", anchor)),
+        )
+        .expect("administration's, once the tenant's is disabled");
+    let enabled = bench
+        .authority
+        .set_identity_source_state(
+            &tenant_admin,
+            "application",
+            "corp-next",
+            true,
+            IdentitySourceAction::default(),
+        )
+        .expect_err("administration's holds it");
+    let Refusal::Api(error) = enabled else {
+        panic!("a conflict, not {enabled:?}");
+    };
+    assert_eq!(error.code(), codes::common::CONFLICT);
+    assert_eq!(
+        error.message(),
+        "`corp-next`: another source already holds its `anchor`: a CA certificate, a trust domain \
+         and an issuer with its audience each belong to one source of one tenant"
+    );
+    assert_eq!(
+        held("application", "corp-next").as_deref(),
+        Some("disabled")
+    );
+}
+
 /// SEC-046: an element outside the caller's tenant refuses the token, never narrows it, and the
 /// tenant directory holds the tenant or the token is refused `tenant_unknown`.
 #[test]
@@ -2916,6 +3031,11 @@ impl crate::identity_sources::IdentitySourceKind for Federated {
 
     /// Its sources hold nothing a credential is found by: each is its rules alone.
     fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// None: the provider's CA is no source's.
+    fn anchors(&self, _source: &IdentitySource) -> Vec<Vec<u8>> {
         Vec::new()
     }
 

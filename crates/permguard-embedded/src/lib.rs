@@ -30,7 +30,7 @@
 //! | the volume      | claimed by `serve`, held until it returns                                      |
 //! | the runtime     | the caller's: `serve` is a future the application drives, and none is created  |
 //! | signals         | none installed: the application's `shutdown` future ends the Host              |
-//! | listeners       | none: no Plane listener, no Host listener, no telemetry endpoint               |
+//! | listeners       | none: no Plane listener, no Operations API, no telemetry endpoint              |
 //! | configuration   | the server's file and contract; `runtime.planes` is `data` and the shared Planes composed, whatever it says |
 //! | authorization   | the Host's: access tokens, and the public grants the configuration declares    |
 //! | synchronization | a verified local mirror; with `membership`, the tasks of a coordinator it joins |

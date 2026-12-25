@@ -23,7 +23,7 @@ anyhow.workspace = true
 axum.workspace = true
 clap = { workspace = true, optional = true }
 # The Authority surface's refresh of the key set and status lists a Host verifies tokens with.
-# The PeerChannel's frames, which the Host listener and a member's sessions share.
+# The PeerChannel's frames, which the Peer API and a member's sessions share.
 # `authority` and `http`: the tokens a coordinator in this process asks for the Host and its spaces
 # at the Authority Plane (`plane::in_process`).
 permguard-client = { workspace = true, features = ["peer", "authority", "http"] }
@@ -49,7 +49,7 @@ permguard-events = { workspace = true, features = ["storage", "stream"] }
 permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "provision", "storage"] }
 permguard-telemetry.workspace = true
 permguard-transport.workspace = true
-# The Host listener's gRPC half, `permguard.host.v1`, compiled by `build.rs` from `contracts/proto`.
+# The Operations API's gRPC half, `permguard.host.v1`, compiled by `build.rs` from `contracts/proto`.
 # The contracts this package speaks, generated once for the workspace.
 permguard-contracts = { workspace = true, features = ["host-client", "host-server", "health-client", "health-server"] }
 prost.workspace = true

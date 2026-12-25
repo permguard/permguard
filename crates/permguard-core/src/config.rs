@@ -147,7 +147,7 @@ pub const SETTING_OTEL_SAMPLE_RATE: &str = "PERMGUARD_OTEL_SAMPLE_RATE";
 
 /// Runtime setting key for the admin listen address.
 pub const SETTING_ADMIN_ADDR: &str = "PERMGUARD_ADMIN_ADDR";
-/// Where the Host listener is reached from outside, when that is not where it binds: what the
+/// Where the Operations API is reached from outside, when that is not where it binds: what the
 /// registry's `jwks_uri` and the telemetry listener's redirect name (WP-2.5).
 pub const SETTING_ADMIN_PUBLIC_URL: &str = "PERMGUARD_ADMIN_PUBLIC_URL";
 
@@ -193,7 +193,7 @@ pub const SETTING_PUBLIC_ERROR_DETAIL: &str = "PERMGUARD_PUBLIC_ERROR_DETAIL";
 pub const SETTING_ADMIN_TLS_CERT: &str = "PERMGUARD_ADMIN_TLS_CERT";
 /// Private key of [`SETTING_ADMIN_TLS_CERT`].
 pub const SETTING_ADMIN_TLS_KEY: &str = "PERMGUARD_ADMIN_TLS_KEY";
-/// `none` (TLS, the default) or `credential` (mTLS), for the Host listener.
+/// `none` (TLS, the default) or `credential` (mTLS), for the Operations API.
 pub const SETTING_ADMIN_TLS_CLIENT_AUTH: &str = "PERMGUARD_ADMIN_TLS_CLIENT_AUTH";
 /// Lowest protocol version the administrative surface accepts.
 pub const SETTING_ADMIN_TLS_MIN_VERSION: &str = "PERMGUARD_ADMIN_TLS_MIN_VERSION";
@@ -2368,7 +2368,7 @@ impl Config {
 
         let declared_addresses = self.declared_addresses()?;
 
-        // A process serving only the Server Host operations surface, or only the Host listener
+        // A process serving only the Server Host operations surface, or only the Operations API
         // (WP-2.5), is a legal deployment — it answers its operational contract and authorizes
         // nothing a plane would. What is refused is a process with no listener at all: nothing
         // could ever reach it, so starting it can only be a mistake.
@@ -2386,7 +2386,7 @@ impl Config {
                 "the configuration defines no listen address at all: set `public.http.addr` or \
                  `public.grpc.addr`, configure a plane public address, pass --public-http-addr, \
                  keep the Server Host surface (`host.addr`, default {DEFAULT_TELEMETRY_ADDR}), or \
-                 bind the Host listener (`admin.addr`)"
+                 bind the Operations API (`admin.addr`)"
             );
         }
 
@@ -2630,7 +2630,7 @@ impl Config {
         Ok(())
     }
 
-    /// The listeners this configuration states alone, the Host listener and telemetry, as
+    /// The listeners this configuration states alone, the Operations API and telemetry, as
     /// discovery and `GET /host/v1/status` publish them (WP-2.11); the server adds each Plane's.
     pub fn core_listeners(&self) -> Vec<crate::listener::ListenerReport> {
         use crate::listener::{
@@ -2664,10 +2664,10 @@ impl Config {
     /// administration to every client that authority ever signed — which, for the authority that
     /// also issues ordinary service certificates, is usually all of them.
     ///
-    /// The surface is the Host listener (WP-2.5, owner decision of 2026-10-06): TLS is required,
-    /// and mutual TLS with it, `client_auth: credential`, unless the deployment is in development
-    /// *and* the bind is a loopback address — both, because either alone is a laptop convention
-    /// that a cluster copies.
+    /// The surface is the Operations API (`admin`, WP-2.5, owner decision of 2026-10-06): TLS is
+    /// required, and mutual TLS with it, `client_auth: credential`, unless the deployment is in
+    /// development *and* the bind is a loopback address — both, because either alone is a laptop
+    /// convention that a cluster copies.
     fn validate_admin_access(&self) -> Result<()> {
         let Some(address) = self.admin_addr() else {
             return Ok(());
@@ -2675,9 +2675,9 @@ impl Config {
 
         let Some(tls) = self.admin_tls.as_ref() else {
             bail!(
-                "the Host listener is bound to {address} without TLS: set `admin.tls.cert` and \
-                 `admin.tls.key`, because grants and keys are administered over it and nothing \
-                 administrative travels in the clear"
+                "the Operations API (`admin`) is bound to {address} without TLS: set \
+                 `admin.tls.cert` and `admin.tls.key`, because grants and keys are administered \
+                 over it and nothing administrative travels in the clear"
             );
         };
 
@@ -2687,8 +2687,8 @@ impl Config {
             }
 
             bail!(
-                "the Host listener is bound to {address} and demands no client certificate: set \
-                 `admin.tls.client_auth: credential`; only a loopback bind under \
+                "the Operations API (`admin`) is bound to {address} and demands no client \
+                 certificate: set `admin.tls.client_auth: credential`; only a loopback bind under \
                  `development_mode: true` may serve it over plain TLS"
             );
         }
@@ -2738,7 +2738,7 @@ impl Config {
         Ok(())
     }
 
-    /// Where the Host listener says it is reached, when the deployment states it: the URL the
+    /// Where the Operations API says it is reached, when the deployment states it: the URL the
     /// keys redirect and the registry's `jwks_uri` name while the listener serves plain TLS, and
     /// what the Host's documents will name once it has an identity (WP-2.2). Reached over TLS,
     /// so `https`. Not required: behind mutual TLS nothing names the listener to a stranger yet,
@@ -2748,8 +2748,8 @@ impl Config {
             && !url.starts_with("https://")
         {
             bail!(
-                "`admin.public_url` is `{url}`: the Host listener is reached over TLS, so it \
-                 is an https URL"
+                "`admin.public_url` is `{url}`: the Operations API (`admin`) is reached over TLS, so \
+                 it is an https URL"
             );
         }
 
@@ -3348,7 +3348,7 @@ impl Config {
         }
     }
 
-    /// Where the Host listener is reached from outside, trimmed of a trailing slash, when stated.
+    /// Where the Operations API is reached from outside, trimmed of a trailing slash, when stated.
     pub fn admin_public_url(&self) -> Option<&str> {
         self.admin_public_url
             .as_deref()
@@ -3357,7 +3357,7 @@ impl Config {
             .map(|url| url.trim_end_matches('/'))
     }
 
-    /// Whether the Host listener may serve plain TLS, demanding no client certificate: only a
+    /// Whether the Operations API may serve plain TLS, demanding no client certificate: only a
     /// loopback bind
     /// under `development_mode` (owner decision, 2026-10-06). The listener re-checks this where
     /// it binds, so a composition that skipped validation decides the same.

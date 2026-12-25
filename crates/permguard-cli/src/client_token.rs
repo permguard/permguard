@@ -361,15 +361,14 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
 
 /// The JWT a `credential.jwt.file` holds, read as a secret key file is (D-334): the reader's own
 /// file, named, which nobody else reads, or root's that its group may only read; what is read must
-/// be a compact JWS, else refused saying why.
+/// be a compact JWS, else refused saying why. The file's bytes are read into the one buffer
+/// [`read_checked`] sizes and wipes, borrowed as text, and copied once, trimmed, into the wiped
+/// buffer answered: no copy of the JWT is left unwiped in memory.
 pub(crate) fn read_jwt_file(path: &Path) -> Result<Zeroizing<String>, Failure> {
     let held = read_checked(path, "the JWT file", secret_file_refusal)?;
-    let text = Zeroizing::new(
-        String::from_utf8(held.expose().to_vec())
-            .map_err(|_| Failure::usage(format!("the JWT file {} is not text", path.display())))?
-            .trim()
-            .to_owned(),
-    );
+    let text = std::str::from_utf8(held.expose())
+        .map_err(|_| Failure::usage(format!("the JWT file {} is not text", path.display())))?;
+    let text = Zeroizing::new(text.trim().to_owned());
     let compact = text.split('.').count() == 3
         && text.split('.').take(2).all(|part| !part.is_empty())
         && text
@@ -779,11 +778,15 @@ fn read_checked(path: &Path, what: &str, allowed: Refusal) -> Result<Secret, Fai
     if !opened.is_file() || opened.len() > FILE_MAX {
         return Err(refused("is not a file of at most 64 KiB".to_owned()));
     }
-    let mut bytes = Vec::new();
+    // Sized once for the whole file and one byte more, so reading to its end never moves the
+    // bytes read and leaves no copy of them behind; wiped once they are the secret's.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(
+        usize::try_from(opened.len().saturating_add(1)).unwrap_or(usize::MAX),
+    ));
     file.take(FILE_MAX + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| refused(error.to_string()))?;
-    Ok(Secret::new(bytes))
+    Ok(Secret::new(bytes.as_slice()))
 }
 
 /// A file only its owner reads, named, never linked to: the token cache's.

@@ -163,14 +163,14 @@ impl PlaneTask for MirrorService {
                     as Arc<dyn permguard_host::composition::MirrorTasks>
             });
             if config.mirrors_enabled() && tasks.is_none() {
-                // Mirroring is on, and this Host can hold no task: no Host listener, so no
+                // Mirroring is on, and this Host can hold no task: no Operations API, so no
                 // membership, and not both Planes, so no local task. Nothing will ever be
                 // mirrored, and a configured URL is no longer a source (WP-7.7).
                 warn!(
                     event.name = "sync.no_source",
                     component = COMPONENT,
                     "mirrors are on and this Host can follow no `policy.mirror` task: give it a \
-                     Host listener and enroll it, or turn mirroring off"
+                     Operations API (`admin`) and enroll it, or turn mirroring off"
                 );
             }
             // The mirrors live in this Plane's space, by tenant: a Host that gives it no space on a

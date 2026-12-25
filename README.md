@@ -976,7 +976,7 @@ permguard host backup --help     # application-consistent backups: prepare, fina
 permguard tenants fence --help   # fence a tenant on a Control Plane: open, suspended, deleting
 permguard gc tenant --help       # a deleted tenant's data on a Control Plane, leaving its tombstone
 permguard gc objects --help      # the Control Plane's object sweep on demand: plan, then run
-permguard evidence --help        # a ledger's retained evidence anchors, through the Host listener
+permguard evidence --help        # a ledger's retained evidence anchors, through the Operations API (`admin`)
 permguard backup verify --help   # a snapshot checked offline against its signed manifest
 permguard restore plan --help    # restore a stopped Host's volume from a snapshot: plan, then run
 permguard restore reconcile --help     # replay the security mutations past a dr snapshot from the Audit Plane

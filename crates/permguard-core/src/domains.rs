@@ -380,7 +380,7 @@ pub mod grpc {
     pub const POLICY_DECISION_POINT: &str = "permguard.data.v1.PolicyDecisionPoint";
     pub const TEMPORAL_POLICY_DECISION_POINT: &str =
         "permguard.data.v1.TemporalPolicyDecisionPoint";
-    /// The Operations API services the Host listener serves (WP-2.5); membership and evidence
+    /// The services the Operations API serves (WP-2.5); membership and evidence
     /// arrive with their packages.
     pub const HOST_IDENTITY_SERVICE: &str = "permguard.host.v1.IdentityService";
     pub const HOST_KEY_SERVICE: &str = "permguard.host.v1.KeyService";

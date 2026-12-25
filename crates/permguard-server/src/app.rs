@@ -9,7 +9,7 @@
 //!
 //! What it composes is `permguard-runtime`'s [`Composition`] (the crate boundaries refactoring,
 //! RD-15), headless. [`App::kit`] is that composition with the adapters every server has, the
-//! listeners it publishes and the peer sessions over the Host listener's certificate; what a
+//! listeners it publishes and the peer sessions of the Peer API; what a
 //! program owns beside them is a feature it selects: the command line that drives it (`cli`), the
 //! process's signals (`signals`), the Authority Plane's client (`authority-refresh`).
 

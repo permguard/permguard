@@ -28,27 +28,6 @@ fn binary() -> Command {
     command
 }
 
-/// The status and body of one request with curl, its extra arguments before the URL.
-fn curl(method: &str, url: &str, extra: &[&str]) -> (u16, String) {
-    let output = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "10",
-            "-X",
-            method,
-            "-w",
-            "\n%{http_code}",
-        ])
-        .args(extra)
-        .arg(url)
-        .output()
-        .expect("curl runs");
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
-    (status.trim().parse().unwrap_or(0), body.to_owned())
-}
-
 /// A loopback port nothing listens on now.
 fn free_port() -> u16 {
     support::ports::free_port()
@@ -164,11 +143,14 @@ fn a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administer
         // The Server Host verifies a token as every Plane does: one that does not verify is
         // refused at discovery too.
         let discovery = format!("http://127.0.0.1:{host_port}/.well-known/server-configuration");
-        let forged = curl(
+        let forged = support::http::exchange(
             "GET",
             &discovery,
-            &["-H", "authorization: Bearer not.a.token"],
-        );
+            &[("authorization", "Bearer not.a.token")],
+            None,
+            None,
+        )
+        .map(|answer| (answer.status, answer.body))?;
         Ok::<_, String>((issued, basic, post, token, forged))
     })();
     stop(child);

@@ -232,7 +232,7 @@ experimental:
     enabled: "false"
 
 # Server Host operations surface: process discovery, health, readiness, version, metrics — and
-# the operations ring published as a JWKS at /server-host/v1/keys (a redirect to a Host listener
+# the operations ring published as a JWKS at /server-host/v1/keys (a redirect to an Operations API
 # that serves plain TLS; behind `client_auth: credential` the ring stays here). This surface is what every
 # Permguard deployment exposes identically, so it defaults to 0.0.0.0:5443 even when this
 # section is absent; `addr: off` is the explicit opt-out for a process that must expose nothing.

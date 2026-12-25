@@ -342,26 +342,33 @@ impl HostApi {
             .ok_or_else(|| unavailable("no stream engine is open on this process"))
     }
 
-    /// The resource of a stream read, one of `admitting` admitted on it first, then what the
-    /// transport could not read refused. A caller holding none is refused as the first denies it.
+    /// The resource of a stream read, admitted on it under `operation`, or else under
+    /// `alternative` when one is named, then what the transport could not read refused. A caller
+    /// holding neither is refused as `operation` denies it.
     fn stream_resource(
         &self,
         actor: &Actor,
-        admitting: &[&str],
+        operation: &str,
+        alternative: Option<&str>,
         query: &StreamQuery,
     ) -> Result<(String, super::Admitted<'_>), Refusal> {
         let resource = Resource::parse(&query.resource)
             .map_err(|error| invalid(format!("`resource`: {error}")))?;
-        let operation = admitting
-            .iter()
-            .copied()
-            .find(|operation| {
-                self.authorization
-                    .authorize(actor, operation, &resource)
-                    .is_ok()
-            })
-            .unwrap_or(operations::STREAMS_READ);
-        let admitted = self.admit_on(actor, operation, &resource)?;
+        let granted = match self.authorization.authorize(actor, operation, &resource) {
+            Ok(()) => operation,
+            Err(denied) => match alternative {
+                Some(alternative)
+                    if self
+                        .authorization
+                        .authorize(actor, alternative, &resource)
+                        .is_ok() =>
+                {
+                    alternative
+                }
+                _ => return Err(denied.into()),
+            },
+        };
+        let admitted = self.admitted(actor, granted, &resource)?;
         if let Some(malformed) = &query.malformed {
             return Err(invalid(malformed.clone()));
         }
@@ -420,7 +427,8 @@ impl HostApi {
     ) -> Result<Frontier, Refusal> {
         let (resource, _admitted) = self.stream_resource(
             actor,
-            &[operations::STREAMS_READ, operations::FRONTIER_READ],
+            operations::STREAMS_READ,
+            Some(operations::FRONTIER_READ),
             query,
         )?;
         let read = self.stream_reads()?.frontier(plane, stream_type, &resource);
@@ -437,7 +445,7 @@ impl HostApi {
         query: &StreamQuery,
     ) -> Result<RecordPage, Refusal> {
         let (resource, _admitted) =
-            self.stream_resource(actor, &[operations::STREAMS_READ], query)?;
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         let run = match (&query.producer, &query.run) {
             (Some(producer), Some(run)) => Some((hex16("producer", producer)?, hex16("run", run)?)),
             (None, None) => None,
@@ -475,7 +483,7 @@ impl HostApi {
         query: &StreamQuery,
     ) -> Result<SignerList, Refusal> {
         let (resource, _admitted) =
-            self.stream_resource(actor, &[operations::STREAMS_READ], query)?;
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(SignerList {
             runs: {
                 let read = self.stream_reads()?.signers(plane, stream_type, &resource);
@@ -493,7 +501,7 @@ impl HostApi {
         query: &StreamQuery,
     ) -> Result<SubscriptionList, Refusal> {
         let (resource, _admitted) =
-            self.stream_resource(actor, &[operations::STREAMS_READ], query)?;
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(SubscriptionList {
             subscriptions: {
                 let read = self
@@ -513,7 +521,7 @@ impl HostApi {
         query: &StreamQuery,
     ) -> Result<GapList, Refusal> {
         let (resource, _admitted) =
-            self.stream_resource(actor, &[operations::STREAMS_READ], query)?;
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(GapList {
             gaps: {
                 let read = self.stream_reads()?.gaps(plane, stream_type, &resource);
@@ -531,7 +539,7 @@ impl HostApi {
         query: &StreamQuery,
     ) -> Result<AnchorList, Refusal> {
         let (resource, _admitted) =
-            self.stream_resource(actor, &[operations::STREAMS_READ], query)?;
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(AnchorList {
             anchors: {
                 let read = self.stream_reads()?.anchors(plane, stream_type, &resource);
@@ -822,6 +830,17 @@ mod tests {
                 .expect_err("no anchor"),
         );
         denied(api.streams_list(&drain).expect_err("no list"));
+
+        // A caller holding neither is refused the frontier as `streams.read` refuses its records.
+        let stranger = actor("spiffe://acme/operators/stranger");
+        let refused = api
+            .stream_frontier(&stranger, "data", "decisions", &query(ledger))
+            .expect_err("neither grant");
+        let records = api
+            .stream_records(&stranger, "data", "decisions", &query(ledger))
+            .expect_err("no grant");
+        assert_eq!(format!("{refused:?}"), format!("{records:?}"));
+        denied(refused);
     }
 
     /// WP-5.7a: a records read names a consumer run by both its producer and run, in hex, or

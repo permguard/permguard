@@ -329,7 +329,7 @@ fn verify_file(globals: &Globals, file: &str, keys: &[String]) -> Result<ExitCod
 /// Whether every record belongs to the scope the archive binds them to, and if not, the binding
 /// and the first record or batch outside it (after the review; BUG-0142).
 ///
-/// The only instance of `pdp_id` the Host listener's decision consumer holds, or a usage
+/// The only instance of `pdp_id` the Operations API's decision consumer holds, or a usage
 /// refusal naming the instances it holds, or why none can be listed (BUG-0040).
 fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<String, Failure> {
     use permguard_client::host::StreamName;
@@ -341,12 +341,12 @@ fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<Strin
         ))
     };
     // `decisions` refuses --host-endpoint, so the refusal names the routes it does read, and a
-    // Host listener configured but unusable is refused with its own cause (BUG-0354).
+    // Operations API configured but unusable is refused with its own cause (BUG-0354).
     let store = crate::session::open_store(globals, trace)?;
     if crate::target::setting_value("host.endpoint", &store).is_none() {
         return Err(unnamed(
-            "no Host listener is configured to list them: set PERMGUARD_HOST_ENDPOINT or run \
-             `permguard config set host.endpoint <URL>`, or list them with `permguard host \
+            "no Operations API (`admin`) is configured to list them: set PERMGUARD_HOST_ENDPOINT \
+             or run `permguard config set host.endpoint <URL>`, or list them with `permguard host \
              streams runs data decisions --resource <ledger>`"
                 .to_owned(),
         ));
@@ -1019,7 +1019,7 @@ fn connect(
 ) -> Result<(Box<dyn DecisionLog>, ReadScope), Failure> {
     let store = open_store(globals, trace)?;
 
-    // A producer named alone (BUG-0040): the only instance the Host listener lists of it is
+    // A producer named alone (BUG-0040): the only instance the Operations API lists of it is
     // read; with several, or none, the refusal names what there is.
     let instance = match (&query.pdp, &query.instance) {
         (Some(pdp_id), None) => Some(only_instance(globals, pdp_id, trace)?),

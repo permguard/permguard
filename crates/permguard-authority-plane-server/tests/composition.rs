@@ -356,8 +356,13 @@ impl IdentitySourceKind for Example {
         )]))
     }
 
-    /// None: its CA is the kind's, not a source's.
+    /// None: its sources hold nothing but their issuer and rules.
     fn terms(&self, _source: &IdentitySource) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// None: its CA is the kind's, not a source's.
+    fn anchors(&self, _source: &IdentitySource) -> Vec<Vec<u8>> {
         Vec::new()
     }
 
@@ -590,30 +595,35 @@ async fn serve(
     .await
 }
 
+/// The discovery document of the listener on `port`, read under the authority `ca` as a client
+/// reads it; `None` when it does not answer one yet.
+fn discovered(ca: std::path::PathBuf, port: u16) -> Option<serde_json::Value> {
+    let client = permguard_client::http::Client::new(
+        std::time::Duration::from_secs(5),
+        permguard_client::tls::TlsOptions {
+            ca_file: Some(ca),
+            ..permguard_client::tls::TlsOptions::default()
+        },
+        true,
+    )
+    .ok()?;
+    let endpoint =
+        permguard_client::endpoint::Endpoint::parse(&format!("https://localhost:{port}")).ok()?;
+    let answer = client
+        .get(&endpoint, "/.well-known/server-configuration")
+        .ok()?;
+    serde_json::from_str(&answer.body).ok()
+}
+
 /// The discovery document the listener on `port` answers, over the TLS of the volume in `dir`.
 async fn discovery(dir: &std::path::Path, port: u16) -> Option<serde_json::Value> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         let ca = dir.join("tls").join("ca.pem");
-        let answered = tokio::task::spawn_blocking(move || {
-            std::process::Command::new("curl")
-                .args([
-                    "-sS",
-                    "--max-time",
-                    "5",
-                    "--ssl-revoke-best-effort",
-                    "--cacert",
-                ])
-                .arg(ca)
-                .arg(format!(
-                    "https://localhost:{port}/.well-known/server-configuration"
-                ))
-                .output()
-                .expect("curl runs")
-        })
-        .await
-        .expect("curl's task");
-        if let Ok(document) = serde_json::from_slice::<serde_json::Value>(&answered.stdout)
+        let answered = tokio::task::spawn_blocking(move || discovered(ca, port))
+            .await
+            .expect("the discovery read's task");
+        if let Some(document) = answered
             && document["state"] == "serving"
         {
             return Some(document);

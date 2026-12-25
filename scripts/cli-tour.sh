@@ -53,7 +53,7 @@ trap cleanup EXIT
 step "1. the all-in-one, every Plane of the partition, in Docker"
 mkdir -p "${WORK}/config"
 # The shipped development configuration with TLS on every listener, bound on every interface of
-# the container and keeping its volume at its mount. Off the loopback the Host listener asks for
+# the container and keeping its volume at its mount. Off the loopback the Operations API asks for
 # a certificate, `client_auth: credential`, which the administrator's commands show.
 sed -e 's/127\.0\.0\.1:/0.0.0.0:/' -e 's|^working_dir: .*|working_dir: /var/lib/permguard|' \
     "${ROOT}/crates/permguard-all-in-one/config.local-tls.yml" |

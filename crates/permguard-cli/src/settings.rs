@@ -129,7 +129,7 @@ pub const SETTINGS: &[Setting] = &[
         read: |file| file.data_plane.endpoint.as_deref(),
         write: |file, value| file.data_plane.endpoint = value,
     },
-    // TC-1: the Host listener, and the operator's material. None of these has a compiled
+    // TC-1: the Operations API, and the operator's material. None of these has a compiled
     // default: an unset one is absent, never a guess.
     Setting {
         key: "host.endpoint",

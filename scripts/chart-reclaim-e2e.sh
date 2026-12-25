@@ -10,7 +10,7 @@
 # repository's Dockerfile with PACKAGE and BIN, and the operator's shell, `permguard/lab:local`
 # (`lab/compose/Dockerfile`). The partition's Platform Plane, a control plane running the Authority
 # Plane, its credential signed by an authority this script mints (`scripts/chart-pki.sh`), and one
-# group of two replicas that keep evidence, each with its Host listener and its public listener
+# group of two replicas that keep evidence, each with its Operations API and its public listener
 # over TLS from Secrets this script mints, and the drain controller's CronJob every minute, acting
 # as the workload `reclaim` of `administration`. Every CLI call starts at the Platform Plane, from a
 # pod of the cluster: the address it publishes for the Authority Plane is the control plane's

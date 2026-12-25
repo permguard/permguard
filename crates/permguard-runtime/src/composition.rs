@@ -97,10 +97,10 @@ pub trait SvidClient: permguard_host::first_contact::SvidKeys {
     /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
     fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String>;
 
-    /// The Authority Plane's published Identity Sources, verified at `now`, and the platform
-    /// record they were read by: from the Authority Plane `record` names, or, with no record held,
-    /// the one the record the Platform Plane at `url`, proved as `platform`, answers names; each
-    /// server proved under `anchor`, `platform.anchor`.
+    /// The Authority Plane's published Identity Sources, verified at `now`, with the platform
+    /// record that names that Authority Plane: `record` when the Host holds one, else the record
+    /// the Platform Plane at `url`, proved as `platform`, answers. Each server is proved under
+    /// `anchor`, `platform.anchor`.
     fn published(
         &self,
         url: &str,
@@ -108,13 +108,14 @@ pub trait SvidClient: permguard_host::first_contact::SvidKeys {
         anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
         record: Option<&permguard_core::platform::PlatformRecord>,
         now: u64,
-    ) -> Result<
-        (
-            permguard_host::authz::published::PublishedDocument,
-            permguard_core::platform::PlatformRecord,
-        ),
-        String,
-    >;
+    ) -> Result<Published, String>;
+}
+
+/// The published Identity Sources a Host reads, and the platform record that names the Authority
+/// Plane publishing them, whose infrastructure's sources the Host checks its spaces against.
+pub struct Published {
+    pub document: permguard_host::authz::published::PublishedDocument,
+    pub record: permguard_core::platform::PlatformRecord,
 }
 
 /// Where the standing of what was fetched is reported.
@@ -3477,12 +3478,12 @@ impl Composition {
                 ));
         }
 
-        // The Operations API facade (WP-2.5), when the deployment has a Host listener: the replay
+        // The Operations API facade (WP-2.5), when the deployment has an Operations API: the replay
         // journal on the volume, the grant store, every ring this process composes and the
         // lifecycle, built once and served by both transports. Without `admin.addr` nothing is
         // opened: a volume without a listener keeps no replay window.
         // Who serves a ledger under this Host's memberships, for the Plane that provides
-        // `policy.mirror` (WP-4.4); none without a Host listener.
+        // `policy.mirror` (WP-4.4); none without an Operations API.
         let mut serving: Option<Arc<permguard_host::api::HostApi>> = None;
         // The handler of `policy.mirror` is the Control Plane's, which is composed after the task
         // sessions: they route to a slot it fills (WP-7.12). The watches' hub is shared the same
@@ -3741,7 +3742,7 @@ impl Composition {
                     handlers,
                     hub: Arc::clone(&watch_hub),
                     // A member restarted while a cut path kept its old sessions open is refused
-                    // until the Host listener drops them, not taken for a clone (BUG-0411).
+                    // until the Operations API drops them, not taken for a clone (BUG-0411).
                     clone_grace: config.limits().dead_peer_noticed_within(),
                     ..permguard_host::membership::task::Tasks::default()
                 });
@@ -4958,15 +4959,7 @@ struct MappedIdentifiers<'a> {
     volume: Option<&'a permguard_host::storage::volume::Volume>,
     shared: Option<&'a permguard_host::backend::Shared>,
     now: u64,
-    read: std::sync::OnceLock<
-        Result<
-            (
-                permguard_host::authz::published::PublishedDocument,
-                permguard_core::platform::PlatformRecord,
-            ),
-            String,
-        >,
-    >,
+    read: std::sync::OnceLock<Result<Published, String>>,
 }
 
 impl MappedIdentifiers<'_> {
@@ -5006,7 +4999,7 @@ impl MappedIdentifiers<'_> {
         )?;
         let chain = off_the_runtime(|| client.svid(socket, id))
             .map_err(|why| anyhow::anyhow!("reading {}'s SVID {id}: {why}", space.what))?;
-        let document = self
+        let read = self
             .read
             .get_or_init(|| self.published())
             .as_ref()
@@ -5018,8 +5011,8 @@ impl MappedIdentifiers<'_> {
                 )
             })?;
         permguard_host::authz::server::mapped_space(
-            &document.0,
-            document.1.infrastructure(),
+            &read.document,
+            read.record.infrastructure(),
             &chain,
             space.kind,
             permguard_core::platform::SourceKind::Spiffe,
@@ -5055,7 +5048,7 @@ impl MappedIdentifiers<'_> {
             )
             .map_err(anyhow::Error::msg)?;
         }
-        let document = self
+        let read = self
             .read
             .get_or_init(|| self.published())
             .as_ref()
@@ -5068,8 +5061,8 @@ impl MappedIdentifiers<'_> {
                 )
             })?;
         permguard_host::authz::server::mapped_space(
-            &document.0,
-            document.1.infrastructure(),
+            &read.document,
+            read.record.infrastructure(),
             chain,
             space.kind,
             permguard_core::platform::SourceKind::X509,
@@ -5100,15 +5093,7 @@ impl MappedIdentifiers<'_> {
 
     /// The published Identity Sources in force and the platform record that names the
     /// infrastructure's sources among them: the ones the Host holds, else read now.
-    fn published(
-        &self,
-    ) -> Result<
-        (
-            permguard_host::authz::published::PublishedDocument,
-            permguard_core::platform::PlatformRecord,
-        ),
-        String,
-    > {
+    fn published(&self) -> Result<Published, String> {
         let store: Arc<dyn permguard_host::authz::held::HeldStore> =
             match (self.volume, self.shared) {
                 (Some(volume), _) => Arc::new(
@@ -5121,8 +5106,11 @@ impl MappedIdentifiers<'_> {
         let held = permguard_host::authz::AuthorityTrust::kept_in(store, None, self.now)
             .identity_sources(self.now);
         let record = self.record()?;
-        if let (Some(held), Some(record)) = (held, &record) {
-            return Ok((held, record.clone()));
+        if let (Some(document), Some(record)) = (held, &record) {
+            return Ok(Published {
+                document,
+                record: record.clone(),
+            });
         }
         let named = self
             .config
@@ -6202,13 +6190,7 @@ mod tests {
             _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
             _record: Option<&permguard_core::platform::PlatformRecord>,
             _now: u64,
-        ) -> Result<
-            (
-                permguard_host::authz::published::PublishedDocument,
-                permguard_core::platform::PlatformRecord,
-            ),
-            String,
-        > {
+        ) -> Result<Published, String> {
             Err("the Identity Sources the Host holds are in force: nothing is read".to_owned())
         }
     }

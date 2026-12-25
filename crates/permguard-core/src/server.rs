@@ -530,7 +530,7 @@ impl<'a> ServerContext<'a> {
             .and_then(|handles| Arc::clone(handles).downcast::<T>().ok())
     }
 
-    /// Returns what the Host listener serves with, as the type the composition stored it as;
+    /// Returns what the Operations API serves with, as the type the composition stored it as;
     /// `None` when the composition built none or the type does not match.
     /// The handle of type `T` the composition handed with [`ServerContext::with_extension`].
     pub fn extension<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
@@ -640,7 +640,7 @@ pub trait Service: Send + Sync {
 
     /// Finishes the work in flight before `deadline`, the drain deadline: in-flight requests
     /// complete, and work cut at the deadline is reported [`Drained::Incomplete`]. Called after
-    /// every service's intake stopped, in reverse order. The Host listener's service ships the
+    /// every service's intake stopped, in reverse order. The Operations API's service ships the
     /// stream producers to their required subscriptions here and reports `unshipped` when they
     /// cannot (WP-5.8).
     fn drain<'a>(

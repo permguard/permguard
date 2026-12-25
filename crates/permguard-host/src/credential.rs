@@ -246,6 +246,21 @@ pub fn own_identifier_if_any(config: &Config, space: &Space) -> Result<Option<Id
     }
 }
 
+/// Whether `space`'s credential can prove it, checked before the process starts. An SVID, and a
+/// certificate an external PKI names by its own names, are admitted: its Host maps them to the
+/// space's identifier at start, from the published Identity Sources. A certificate naming a
+/// Permguard ID must name one of the space's kind, with no tenant ([`own_identifier`]). Nothing
+/// is checked under `autogenerate`, which writes the development credential.
+pub fn check_at_start(config: &Config, space: &Space) -> Result<(), String> {
+    if config.autogenerate()
+        || svid_of(config, space)?.is_some()
+        || unnamed_chain(config, space)?.is_some()
+    {
+        return Ok(());
+    }
+    own_identifier(config, space).map(|_| ())
+}
+
 /// The Workload API socket and the SPIFFE ID `space`'s credential names, when it is an X.509-SVID:
 /// the one SVID the space takes (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
 /// space).
@@ -931,6 +946,40 @@ mod tests {
             },
         )
         .expect("the test configuration builds")
+    }
+
+    /// Before the start, a certificate an external PKI names by its own names is admitted, its
+    /// identifier mapped later by its Host; one naming a Permguard ID must name the space's kind.
+    #[test]
+    fn a_credential_proves_its_space_s_kind_or_is_mapped_at_start() {
+        let unnamed = certificate(&scratch("start-unnamed"), &[]);
+        check_at_start(
+            &config_with(INVENTORY_PLANE.keys, &unnamed),
+            &INVENTORY_PLANE,
+        )
+        .expect("an external PKI's certificate is mapped at start");
+
+        let own = certificate(
+            &scratch("start-own"),
+            &["permguard://acme.com/global/eu-west-1/inventory-plane"],
+        );
+        check_at_start(&config_with(INVENTORY_PLANE.keys, &own), &INVENTORY_PLANE)
+            .expect("its own kind's");
+
+        let other = certificate(
+            &scratch("start-other"),
+            &["permguard://acme.com/global/eu-west-1/audit-plane"],
+        );
+        let refused = check_at_start(&config_with(INVENTORY_PLANE.keys, &other), &INVENTORY_PLANE)
+            .expect_err("another kind's");
+        assert_eq!(
+            refused,
+            format!(
+                "{}: its URI SAN `permguard://acme.com/global/eu-west-1/audit-plane` is not the \
+                 identifier of the Inventory Plane",
+                other.display()
+            )
+        );
     }
 
     #[test]

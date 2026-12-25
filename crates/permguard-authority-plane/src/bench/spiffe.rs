@@ -820,7 +820,8 @@ fn a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names() {
     assert!(
         matches!(&unheld, TokenRefusal::Unavailable(reason)
             if reason == "the Authority Plane holds no platform record yet: only `anchor` proves \
-                          the trust root, and no source another Host or Plane"),
+                          the trust root, and no source proves another Host or Plane yet: retry \
+                          once the platform record is written"),
         "{unheld:?}"
     );
     bench

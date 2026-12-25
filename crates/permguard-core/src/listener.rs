@@ -80,7 +80,7 @@ impl ListenerAuthentication {
 /// One listener as discovery and the Host status publish it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListenerReport {
-    /// The surface: `host-api`, `telemetry`, or a Plane's `<plane>-<protocol>`.
+    /// The surface: `operations-api`, `telemetry`, or a Plane's `<plane>-<protocol>`.
     pub name: String,
     pub class: ListenerClass,
     pub authentication: ListenerAuthentication,

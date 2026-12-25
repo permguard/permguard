@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use permguard_client::workload_api::WorkloadApi;
 use permguard_core::identifier::Identifier;
 use permguard_core::platform::PlatformRecord;
-use permguard_host::authz::published::PublishedDocument;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
+use permguard_runtime::composition::Published;
 
 /// The client library's reads of SVIDs and published Identity Sources, each Workload API kept once
 /// per socket and SPIFFE ID, so an SVID is read again only when it is due.
@@ -63,7 +63,7 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
         anchor: Arc<PlatformAnchor>,
         record: Option<&PlatformRecord>,
         now: u64,
-    ) -> Result<(PublishedDocument, PlatformRecord), String> {
+    ) -> Result<Published, String> {
         let record = match record {
             Some(record) => record.clone(),
             None => tokio::runtime::Builder::new_current_thread()
@@ -82,6 +82,6 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
             Arc::new(UnderAnchor::new(anchor, authority.identifier.clone())),
             now,
         )?;
-        Ok((document, record))
+        Ok(Published { document, record })
     }
 }

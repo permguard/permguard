@@ -610,6 +610,94 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
     ));
 }
 
+/// WP-20 final security review 1, `req1-iam-community.md` One CA, one source: a tenant's source
+/// anchored at an intermediate of a root `administration` anchors is refused `conflict`; held
+/// anyway, a certificate named by DNS alone under the intermediate, which `administration`'s source
+/// maps into a tenant, is proved by `administration`'s source alone: the other tenant's candidate
+/// is dropped, never refusing it as a second Permguard ID.
+#[test]
+fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuses() {
+    const AMY: &str =
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/amy";
+    const PEOPLE: &str = "{name}.people.acme.internal";
+    let bench = bench("identities-chain");
+    let root = Ca::root("corp root");
+    let issuing = root.intermediate("corp issuing");
+    bench.trust(&IdentitySource {
+        settings: settings(serde_json::json!({
+            "anchor": { "pem": root.pem() },
+            "map": [{
+                "dns": PEOPLE,
+                "permguard": format!("{AP}/tenants/administration/identity/{{name}}"),
+            }],
+        })),
+        ..x509_source(Tenant::Administration, "corp-pki", &root)
+    });
+    let mut amy = identity_admitting(
+        AMY,
+        "corp-pki",
+        &[(
+            "permguard://acme.com/global/",
+            &["platform-admin@plane/control/*"],
+        )],
+    );
+    amy.subject = Some("amy.people.acme.internal".to_owned());
+    bench.seed(amy);
+    let theirs_settings = serde_json::json!({
+        "anchor": { "pem": issuing.pem() },
+        "map": [{
+            "dns": PEOPLE,
+            "permguard": "permguard://acme.com/global/eu-west-1/application/tenants/application/{name}",
+        }],
+    });
+    let refused = bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "application",
+            write(source_body("team-ca", "x509", theirs_settings.clone())),
+        )
+        .expect_err("an intermediate of administration's root");
+    let Refusal::Api(error) = refused else {
+        panic!("a conflict, not {refused:?}");
+    };
+    assert_eq!(error.code(), codes::common::CONFLICT);
+    assert_eq!(
+        error.message(),
+        "`team-ca`: another source holds a CA that issued, or was issued by, a CA of its \
+         `anchor`: the CAs of one chain belong to the sources of one tenant"
+    );
+    bench.trust(&IdentitySource {
+        settings: settings(theirs_settings),
+        ..x509_source(Tenant::Application, "team-ca", &issuing)
+    });
+    let mut theirs = identity_admitting(
+        "permguard://acme.com/global/eu-west-1/application/tenants/application/amy",
+        "team-ca",
+        &[(DP, &[ZONE_EVALUATOR])],
+    );
+    theirs.sources = vec![SourceRef {
+        tenant: Tenant::Application,
+        name: "team-ca".to_owned(),
+    }];
+    theirs.subject = Some("amy.people.acme.internal".to_owned());
+    bench.seed(theirs);
+    let (certificate, _) = issuing.issue_dns(&["amy.people.acme.internal"]);
+    let token = bench
+        .issue(&TokenRequest {
+            grant_type: CLIENT_CREDENTIALS.to_owned(),
+            resource: Some(CP.to_owned()),
+            chain: vec![certificate, issuing.der()],
+            ..TokenRequest::default()
+        })
+        .expect("administration's mapping alone");
+    assert_eq!(token["sub"], AMY, "{token}");
+    assert_eq!(
+        token["permguard_identity_source"]["name"], "corp-pki",
+        "{token}"
+    );
+}
+
 /// Longest match and one destination: of the identities that cover an identifier, the longest
 /// applies alone with its assignments; of its destinations, the longest that covers the resource.
 #[test]

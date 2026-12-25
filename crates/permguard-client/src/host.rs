@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener, as a client sees it (TC-1): one facade over REST and gRPC, the scheme of
+//! The Operations API, as a client sees it (TC-1): one facade over REST and gRPC, the scheme of
 //! one URL deciding which (`https` or `grpcs`).
 //!
 //! The answers are the Operations API's own views (`permguard_host::api`), read from JSON over REST
@@ -84,7 +84,7 @@ impl Change {
     }
 }
 
-/// What the Host listener answers, whichever transport asked.
+/// What the Operations API answers, whichever transport asked.
 pub trait Host: Operations {
     /// `GET /host/v1/status`, `OperationsService.GetStatus`.
     fn status(&self) -> Result<StatusView, Failure>;
@@ -266,7 +266,7 @@ fn json(body: &impl serde::Serialize) -> Result<String, Failure> {
     serde_json::to_string(body).map_err(|error| usage(error.to_string()))
 }
 
-/// Connects to a Host listener: `https`/`http` ride REST, `grpcs`/`grpc` gRPC.
+/// Connects to an Operations API: `https`/`http` ride REST, `grpcs`/`grpc` gRPC.
 pub fn client(
     url: &str,
     tls: &TlsOptions,

@@ -6,6 +6,7 @@
 //! processes of their own ([`hosts`]).
 
 pub mod hosts;
+pub mod http;
 pub mod identities;
 pub mod ports;
 

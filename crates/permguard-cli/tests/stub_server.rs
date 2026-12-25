@@ -2677,7 +2677,7 @@ fn host_members_name_the_space_their_call_is_about() {
     assert_eq!(host.status.code(), Some(64), "{}", stderr(&host));
     assert!(stderr(&host).contains("--space"), "{}", stderr(&host));
     assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
-    // `--space` after the subcommand reaches the Host listener, whose side of that space answers.
+    // `--space` after the subcommand reaches the Operations API, whose side of that space answers.
     let listed = run(
         &dir,
         &[
@@ -2802,7 +2802,7 @@ fn the_scopes_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
 /// token its credential obtains, the Authority Plane's included, to whatever answers at
 /// `--host-endpoint`. An SVID is refused naming `--host` and `--space`; two
 /// credentials are refused as one configuration; a call that names its Host with no Platform
-/// Plane to ask the token of is refused naming it. The Host listener and the Platform Plane
+/// Plane to ask the token of is refused naming it. The Operations API and the Platform Plane
 /// receive nothing.
 #[test]
 fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
@@ -2884,7 +2884,7 @@ fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
     assert!(message.contains("--platform-endpoint"), "{message}");
     assert!(
         host.requests.lock().unwrap().is_empty(),
-        "the Host listener receives nothing: {:?}",
+        "the Operations API receives nothing: {:?}",
         host.requests.lock().unwrap()
     );
     assert!(

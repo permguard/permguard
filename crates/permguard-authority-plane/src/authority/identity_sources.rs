@@ -360,6 +360,17 @@ impl Authority {
         }
     }
 
+    /// Whether `actor` may read the sources of `tenant`: what a refusal may name of them.
+    fn reads_sources(&self, actor: &Actor, tenant: Tenant) -> bool {
+        self.authorization
+            .authorize(
+                actor,
+                operations::IDENTITY_SOURCES_READ,
+                &Self::sources_resource(tenant),
+            )
+            .is_ok()
+    }
+
     /// The tenant a call names, which every call on the sources but `list` names.
     fn sources_tenant(&self, tenant: &str) -> Result<Tenant, Refusal> {
         if tenant.trim().is_empty() {
@@ -826,6 +837,7 @@ impl Authority {
                         &held,
                         std::slice::from_ref(&after),
                         true,
+                        &|holder| self.reads_sources(actor, holder),
                     )
                     .map_err(failure)?;
                 // A source that holds already what is asked is no change (Management APIs,
@@ -975,7 +987,14 @@ impl Authority {
         let (written, changes) = plan(&held).map_err(super::refusal_of)?;
         if apply.dry_run {
             let judged = self
-                .judge_sources(tenant, apply.document.revision, &held, &written, true)
+                .judge_sources(
+                    tenant,
+                    apply.document.revision,
+                    &held,
+                    &written,
+                    true,
+                    &|holder| self.reads_sources(actor, holder),
+                )
                 .map_err(super::refusal_of)?;
             return Ok(ApplyAnswer {
                 answer: self.answer(
@@ -1033,7 +1052,14 @@ impl Authority {
                     self.consume_plan(applying, approved, &principal, now)?;
                 }
                 let judged = self
-                    .judge_sources(tenant, apply.document.revision, &held, &written, true)
+                    .judge_sources(
+                        tenant,
+                        apply.document.revision,
+                        &held,
+                        &written,
+                        true,
+                        &|holder| self.reads_sources(actor, holder),
+                    )
                     .map_err(failure)?;
                 let recorded: Vec<(Option<&IdentitySource>, &IdentitySource)> = written
                     .iter()
@@ -1116,8 +1142,10 @@ impl Authority {
         if written.is_empty() {
             return Ok(Vec::new());
         }
+        // Offline, by whoever holds the volume or the server's configuration: every source may be
+        // named.
         let judged = self
-            .judge_sources(tenant, None, &held, &written, false)
+            .judge_sources(tenant, None, &held, &written, false, &|_| true)
             .map_err(failure)?;
         let recorded: Vec<(Option<&IdentitySource>, &IdentitySource)> = written
             .iter()
@@ -1133,12 +1161,15 @@ impl Authority {
         Ok(written.iter().map(IdentitySource::reference).collect())
     }
 
-    /// Judges `written`, the sources a change writes, against `held`, the sources as they stand:
-    /// the tenant's revision the one expected; each source well formed, of a kind served, its
-    /// rules inside its tenant, the one source of any tenant holding its CA certificates, its trust
-    /// domain or its issuer with its audience, an endpoint trusted by an SVID handed its first bundle; and, with `lockout`, an
-    /// administrator still proved by an `active` source when one was. `lockout` is false only for
-    /// the offline bootstrap, which is the way back.
+    /// Judges `written`, the sources a change writes, against `held`, the sources as they stand.
+    /// The tenant's revision is the one expected. Each source is well formed, of a kind served,
+    /// its rules inside its tenant. Each is the one source of any tenant holding its CA
+    /// certificates, its trust domain or its issuer with its audience, and no source of another
+    /// tenant holds a CA of their chain ([`check::one_source_each`]); a refusal names another
+    /// tenant's holder only to a writer of `administration`'s sources that may read that tenant,
+    /// as `readable` says. An endpoint trusted by an SVID is handed its first bundle. With
+    /// `lockout`, an administrator is still proved by an `active` source when one was; `lockout`
+    /// is false only for the offline bootstrap, which is the way back.
     pub(super) fn judge_sources(
         &self,
         tenant: Tenant,
@@ -1146,6 +1177,7 @@ impl Authority {
         held: &[IdentitySource],
         written: &[IdentitySource],
         lockout: bool,
+        readable: &dyn Fn(Tenant) -> bool,
     ) -> Result<Judged, ChangeError> {
         let tenant_revision = self
             .identity_sources
@@ -1191,7 +1223,7 @@ impl Authority {
             after.insert(source.reference().key(), source.clone());
         }
         let after: Vec<IdentitySource> = after.into_values().collect();
-        check::one_source_each(written, &after, &self.kinds).map_err(invalid_source)?;
+        check::one_source_each(written, &after, &self.kinds, readable).map_err(invalid_source)?;
         let held_by_tenant = after
             .iter()
             .filter(|source| source.tenant == tenant)

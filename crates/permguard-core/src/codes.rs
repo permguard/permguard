@@ -574,7 +574,7 @@ pub mod host {
     pub const MANIFEST_EQUIVOCATION: &str = "manifest_equivocation";
     /// A membership manifest that is not the exact successor of the one held (WP-4.1).
     pub const MANIFEST_NOT_SUCCESSOR: &str = "manifest_not_successor";
-    /// This Host cannot reach a coordinator: its Host listener has no TLS certificate or demands no client certificate, `client_auth: credential` (WP-4.1).
+    /// This Host cannot reach a coordinator: its Operations API has no TLS certificate or demands no client certificate, `client_auth: credential` (WP-4.1).
     pub const PEER_CLIENT_UNCONFIGURED: &str = "peer_client_unconfigured";
     /// A coordinator did not acknowledge the revocation: a normal identity reset does not complete; an emergency one marks those memberships orphaned (WP-4.1).
     pub const IDENTITY_RESET_INCOMPLETE: &str = "identity_reset_incomplete";

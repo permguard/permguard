@@ -44,7 +44,7 @@ fn test_the_authority_api_declares_its_services() {
     assert_eq!(services.len(), 7);
 }
 
-/// The messages whose operations the Host listener serves (WP-2.5): the only ones with fields.
+/// The messages whose operations the Operations API serves (WP-2.5): the only ones with fields.
 /// A package that serves another operation adds its messages here with its OpenAPI mapping.
 const SHAPED: &[&str] = &[
     "Receipt",

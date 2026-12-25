@@ -260,15 +260,15 @@ fn a_zero_plane_deployment_serves_the_host_surface_and_nothing_else() {
         });
 
     let body = address.as_ref().and_then(|address| {
-        let output = Command::new("curl")
-            .args(["-sS", "--max-time", "5"])
-            .arg(format!("http://{address}/.well-known/server-configuration"))
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        let answer = support::http::exchange(
+            "GET",
+            &format!("http://{address}/.well-known/server-configuration"),
+            &[],
+            None,
+            None,
+        )
+        .ok()?;
+        (answer.status == 200).then_some(answer.body)
     });
 
     let _ = child.kill();
