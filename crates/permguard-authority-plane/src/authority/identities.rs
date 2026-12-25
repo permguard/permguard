@@ -484,6 +484,7 @@ fn source_names(own: &PermguardId, identity: &Identity) -> Vec<String> {
                 source.name.clone()
             } else {
                 identity_sources::identifier_of(own, source)
+                    .map_or_else(|_| source.to_string(), |identifier| identifier.to_string())
             }
         })
         .collect()

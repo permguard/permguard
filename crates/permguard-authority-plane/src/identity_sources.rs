@@ -39,7 +39,7 @@ use std::collections::BTreeSet;
 
 use permguard_authority_contract::published::RuleForm;
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
-use permguard_core::identifier::{PermguardId, Tenant, TenantType};
+use permguard_core::identifier::{Name, ObjectKind, PermguardId, Tenant, TenantType};
 use serde::{Deserialize, Serialize};
 
 pub mod check;
@@ -113,16 +113,19 @@ pub const POOL: &str = "default";
 
 /// The identifier of the source `reference` names, in the namespace of the Authority Plane `own`:
 /// `…/<tenant>/identity-pool/default/identity-source/<name>`, its region the Authority Plane's.
-pub fn identifier_of(own: &PermguardId, reference: &SourceRef) -> String {
-    format!(
-        "{}{}/{}/{}/{}/identity-pool/{POOL}/identity-source/{}",
-        permguard_core::identifier::SCHEME,
-        own.org(),
-        own.partition(),
-        own.region(),
+/// Every source held passed [`check::check_name`], so its name is a Permguard ID's `{id}`; one
+/// that is not, which no change writes, names the source by its tenant and name instead.
+pub fn identifier_of(own: &PermguardId, reference: &SourceRef) -> Result<PermguardId, String> {
+    let pool = Name::parse(POOL).map_err(|why| why.to_string())?;
+    let id = Name::parse(&reference.name)
+        .map_err(|why| format!("the Identity Source {reference}: {why}"))?;
+    Ok(PermguardId::pool_object(
+        own.scope(),
         reference.tenant,
-        reference.name
-    )
+        &pool,
+        ObjectKind::IdentitySource,
+        &id,
+    ))
 }
 
 /// The source the identifier `text` names, `…/<tenant>/identity-pool/default/identity-source/
@@ -134,7 +137,7 @@ pub fn named_by_identifier(own: &PermguardId, text: &str) -> Option<SourceRef> {
         && identifier.partition() == own.partition()
         && identifier.region() == own.region()
         && identifier.pool().map(|pool| pool.as_str()) == Some(POOL)
-        && identifier.object_kind() == Some(permguard_core::identifier::ObjectKind::IdentitySource))
+        && identifier.object_kind() == Some(ObjectKind::IdentitySource))
     .then(|| SourceRef {
         tenant: identifier.tenant(),
         name: identifier
@@ -203,7 +206,10 @@ impl IdentitySource {
     /// Its identifier, `…/<tenant>/identity-pool/default/identity-source/<name>`, in the namespace
     /// of the Authority Plane `own`.
     pub fn identifier(&self, own: &PermguardId) -> String {
-        identifier_of(own, &self.reference())
+        identifier_of(own, &self.reference()).map_or_else(
+            |_| self.reference().to_string(),
+            |identifier| identifier.to_string(),
+        )
     }
 
     /// The source, by its tenant and its name.
