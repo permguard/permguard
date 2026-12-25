@@ -315,7 +315,8 @@
       "paths": [
         "contracts/vectors/identifiers.py",
         "contracts/vectors/identifiers.json",
-        "crates/permguard-core/src/identifier/tests.rs"
+        "crates/permguard-core/src/identifier/tests.rs",
+        "crates/permguard-id/src/tests.rs"
       ],
       "line": "/service-account/billing|`service-account` is not a principal|`service-account` is not an object kind",
       "reason": "SEC-066: the identifier vectors and the parser's test refuse the segment `service-account`, so they name it"
@@ -608,6 +609,7 @@
         "crates/permguard-core/src/authz/claims.rs",
         "crates/permguard-core/src/extension.rs",
         "crates/permguard-core/src/identifier/tests.rs",
+        "crates/permguard-id/src/tests.rs",
         "crates/permguard-core/tests/iam_core.rs",
         "crates/permguard-inventory-plane/src/tests.rs"
       ],
@@ -626,7 +628,8 @@
       "paths": [
         "contracts/vectors/identifiers.py",
         "contracts/vectors/identifiers.json",
-        "crates/permguard-core/src/identifier/tests.rs"
+        "crates/permguard-core/src/identifier/tests.rs",
+        "crates/permguard-id/src/tests.rs"
       ],
       "reason": "iteration 3 (WP-02): the identifier vectors and the parser's tests refuse every form of before, so they name it"
     },
