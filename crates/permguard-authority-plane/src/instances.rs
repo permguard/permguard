@@ -341,8 +341,10 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
     let now = permguard_core::time::unix_now();
     let draft = || TokenDraft {
-        subject: "billing".to_owned(),
-        audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+        subject: crate::tokens::test_id("billing"),
+        audience: crate::tokens::test_id(
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+        ),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -422,8 +424,10 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
     let issued = registry
         .issue(
             TokenDraft {
-                subject: "billing".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+                subject: crate::tokens::test_id("billing"),
+                audience: crate::tokens::test_id(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+                ),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -473,8 +477,10 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     let issued = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database))
         .issue(
             TokenDraft {
-                subject: "billing".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+                subject: crate::tokens::test_id("billing"),
+                audience: crate::tokens::test_id(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+                ),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -982,8 +988,10 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     let tokens = PostgresTokens::new(database.clone(), one);
     let now = permguard_core::time::unix_now();
     let draft = |subject: &str| TokenDraft {
-        subject: subject.to_owned(),
-        audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+        subject: crate::tokens::test_id(subject),
+        audience: crate::tokens::test_id(
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+        ),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -1370,7 +1378,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
             .live_tokens(0)
             .expect("the tokens read")
             .into_iter()
-            .filter(|token| token.subject == BILLING)
+            .filter(|token| token.subject.to_string() == BILLING)
             .collect()
     };
 

@@ -1117,8 +1117,7 @@ impl Authority {
     fn explained(&self, identity: &Identity, resource: &str) -> Result<Explained, Refusal> {
         let toward = PermguardId::parse(resource.trim())
             .map_err(|why| invalid(format!("`{resource}` is not an identifier: {why}")))?;
-        permguard_core::identifier::community_serves(toward.object_kind())
-            .map_err(Refusal::Api)?;
+        permguard_core::identifier::community_serves(toward.object_kind()).map_err(Refusal::Api)?;
         let Some((destination, assignments)) = identity.destination(&toward) else {
             return Ok(Explained {
                 identity: identity.name.clone(),
@@ -2714,9 +2713,7 @@ impl Authority {
         now: u64,
     ) -> Result<RevokedTokens, Failure<ChangeError>> {
         let taken = |token: &crate::tokens::IssuedToken| {
-            let Ok(subject) = PermguardId::parse(&token.subject) else {
-                return false;
-            };
+            let subject = &token.subject;
             let admits = |identity: &Identity| {
                 token.identity_source.as_ref().is_some_and(|source| {
                     identity

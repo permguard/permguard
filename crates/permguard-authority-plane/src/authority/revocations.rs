@@ -274,7 +274,7 @@ impl Authority {
             at: now,
         };
         let key = item.key();
-        let subject = identifier.to_string();
+        let subject = identifier.clone();
         let (answer, _) = self.transact(
             &principal,
             revocations::DOMAIN,

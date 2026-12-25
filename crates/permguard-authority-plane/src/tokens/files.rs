@@ -61,7 +61,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use permguard_host::operations::journal::OperationId;
@@ -490,7 +490,7 @@ impl TokenStore for FileTokens {
         let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let mut transitions = Vec::new();
-        let by = draft.subject.clone();
+        let by = draft.subject.to_string();
         if let Some(spent) = &draft.spent {
             state.spent.expire(&spent.source, now);
             match state
@@ -544,8 +544,8 @@ impl TokenStore for FileTokens {
         issued.list_id = Some(list_id);
         issued.index = Some(index as u64);
         issued.jti = Some(jti);
-        issued.subject = Some(draft.subject);
-        issued.audience = Some(draft.audience);
+        issued.subject = Some(draft.subject.to_string());
+        issued.audience = Some(draft.audience.to_string());
         issued.details = Some(draft.details);
         issued.identity_source = draft.identity_source;
         issued.anchor = draft.anchor;
@@ -666,7 +666,7 @@ impl TokenStore for FileTokens {
         let theirs: Vec<&IssuedToken> = state
             .tokens
             .values()
-            .filter(|token| super::tenant_of(&token.subject) == tenant)
+            .filter(|token| token.subject.tenant() == tenant)
             .collect();
         if theirs.iter().any(|token| super::usable(token, now)) {
             return Err(TokenError::Invalid(format!(
@@ -723,11 +723,13 @@ impl TokenStore for FileTokens {
 
 /// The tenant a `token.issue` is filed under: the one its `sub` names.
 fn filed_under(transition: &TokenTransition) -> Result<Tenant, TokenError> {
-    transition
+    let subject = transition
         .subject
         .as_deref()
-        .map(super::tenant_of)
-        .ok_or_else(|| TokenError::Invalid("an issued token names no subject".to_owned()))
+        .ok_or_else(|| TokenError::Invalid("an issued token names no subject".to_owned()))?;
+    PermguardId::parse(subject)
+        .map(|subject| subject.tenant())
+        .map_err(|why| TokenError::Invalid(format!("an issued token's subject: {why}")))
 }
 
 /// The state the journals hold: the lists replayed from their first frame, then every tenant's
@@ -944,6 +946,10 @@ fn issue_of(
     let corrupt =
         |detail: String| TokenError::Invalid(format!("the tokens at revision {at}: {detail}"));
     let missing = |what: &str| corrupt(format!("an issued token names no {what}"));
+    let identifier = |text: Option<&str>, what: &str| {
+        let text = text.ok_or_else(|| missing(what))?;
+        PermguardId::parse(text).map_err(|why| corrupt(format!("an issued token's {what}: {why}")))
+    };
     let list_id = transition.list_id.ok_or_else(|| missing("list"))?;
     let jti = transition.jti.ok_or_else(|| missing("jti"))?;
     let index = transition.index.ok_or_else(|| missing("index"))?;
@@ -969,14 +975,8 @@ fn issue_of(
         .get(position)
         .map_err(|error| corrupt(error.to_string()))?;
     let draft = TokenDraft {
-        subject: transition
-            .subject
-            .clone()
-            .ok_or_else(|| missing("subject"))?,
-        audience: transition
-            .audience
-            .clone()
-            .ok_or_else(|| missing("audience"))?,
+        subject: identifier(transition.subject.as_deref(), "subject")?,
+        audience: identifier(transition.audience.as_deref(), "audience")?,
         details: transition
             .details
             .clone()
@@ -1014,9 +1014,10 @@ mod tests {
 
     fn draft(subject: &str) -> TokenDraft {
         TokenDraft {
-            subject: subject.to_owned(),
-            audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
-                .to_owned(),
+            subject: crate::tokens::test_id(subject),
+            audience: crate::tokens::test_id(
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+            ),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -1167,13 +1168,23 @@ mod tests {
         assert_eq!(registry.list_ids().expect("read").len(), 2);
         assert_eq!(
             registry
-                .invalidate(None, &|token| token.subject == "billing", "t", NOW)
+                .invalidate(
+                    None,
+                    &|token| token.subject == crate::tokens::test_id("billing"),
+                    "t",
+                    NOW
+                )
                 .expect("invalidated"),
             1
         );
         assert_eq!(
             registry
-                .invalidate(None, &|token| token.subject == "billing", "t", NOW)
+                .invalidate(
+                    None,
+                    &|token| token.subject == crate::tokens::test_id("billing"),
+                    "t",
+                    NOW
+                )
                 .expect("nothing"),
             0,
             "INVALID is terminal"
@@ -1222,7 +1233,12 @@ mod tests {
         let platform = registry.issue(draft(workload), NOW).expect("issued");
         assert_eq!(
             registry
-                .invalidate(None, &|token| token.subject == principal, "t", NOW)
+                .invalidate(
+                    None,
+                    &|token| token.subject.to_string() == principal,
+                    "t",
+                    NOW
+                )
                 .expect("revoked"),
             OPEN_LISTS
         );

@@ -99,9 +99,14 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
     PostgresTokens::new(database.clone(), AUTHORITY)
         .issue(
             TokenDraft {
-                subject: "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
-                    .to_owned(),
+                subject: permguard_core::identifier::PermguardId::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
+                )
+                .expect("an identifier"),
+                audience: permguard_core::identifier::PermguardId::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+                )
+                .expect("an identifier"),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse(&selector).expect("a selector"),

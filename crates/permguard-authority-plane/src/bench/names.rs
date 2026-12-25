@@ -309,7 +309,10 @@ fn deleted_holds_nothing(object_kind: &str, name: &str) {
             exact(name, &identifier, "created again"),
         )
         .expect("created again, the name free");
-    assert_eq!(again.identity.identifier, identifier, "the same Permguard ID");
+    assert_eq!(
+        again.identity.identifier, identifier,
+        "the same Permguard ID"
+    );
     assert!(again.identity.permissions.is_empty(), "{again:?}");
     let held = bench
         .identities
@@ -354,7 +357,11 @@ fn sec_067_a_deleted_identity_source_leaves_nothing_bound_and_its_name_taken() {
     let partner = Ca::new("partner CA", None);
     bench
         .authority
-        .create_identity_source(&operator(), "platform", write(x509_body("partner-ca", &partner)))
+        .create_identity_source(
+            &operator(),
+            "platform",
+            write(x509_body("partner-ca", &partner)),
+        )
         .expect("created");
     let workload = format!("{POOL}/workload/partner");
     bench
@@ -410,14 +417,20 @@ fn sec_067_a_deleted_identity_source_leaves_nothing_bound_and_its_name_taken() {
             .all()
             .expect("read")
             .iter()
-            .all(|identity| !identity.sources.iter().any(|source| source.name == "partner-ca")),
+            .all(|identity| !identity
+                .sources
+                .iter()
+                .any(|source| source.name == "partner-ca")),
         "no identity admits it"
     );
     assert_eq!(
         code(bench.authority.create_identity_source(
             &operator(),
             "platform",
-            write(x509_body("partner-ca", &Ca::new("another partner CA", None))),
+            write(x509_body(
+                "partner-ca",
+                &Ca::new("another partner CA", None)
+            )),
         )),
         codes::common::CONFLICT,
         "its name stays taken"

@@ -116,7 +116,7 @@ impl Authority {
             .live_tokens(self.now())
             .map_err(|error| unavailable(error.to_string()))?
             .iter()
-            .filter(|token| tokens::tenant_of(&token.subject) == tenant)
+            .filter(|token| token.subject.tenant() == tenant)
             .count();
         Ok((identities, tokens))
     }
@@ -150,12 +150,7 @@ impl Authority {
             || Ok::<(), ChangeError>(()),
             |applying| {
                 let (_, mut revoked) = self.remove_identities_of(applying, by, tenant, now)?;
-                let rest = self.revoke(
-                    None,
-                    &|token| tokens::tenant_of(&token.subject) == tenant,
-                    by,
-                    now,
-                )?;
+                let rest = self.revoke(None, &|token| token.subject.tenant() == tenant, by, now)?;
                 revoked.count += rest.count;
                 let revision = self
                     .identities

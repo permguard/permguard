@@ -25,7 +25,7 @@
 //! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
 
 use permguard_core::authz::AuthorizationDetail;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
@@ -75,14 +75,6 @@ pub mod status {
             _ => None,
         }
     }
-}
-
-/// The tenant a token is filed under (`req1-iam-community.md` Tenants on the volume, The
-/// platform's): the one its `sub` names, every identifier names one; `platform` for a Host or a
-/// Plane, and for a subject that does not parse.
-pub fn tenant_of(subject: &str) -> Tenant {
-    permguard_core::identifier::PermguardId::parse(subject)
-        .map_or(Tenant::Platform, |identifier| identifier.tenant())
 }
 
 /// Whether `token` still works at `now`: `VALID`, and not expired.
@@ -137,12 +129,12 @@ impl std::error::Error for TokenError {}
 
 /// What a token is issued for, and what it is kept with: what lets one event mark every token
 /// issued under it (`req1-iam-community.md` Revocation).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenDraft {
     /// Its `sub`: the identifier it was issued to.
-    pub subject: String,
+    pub subject: PermguardId,
     /// Its `aud`: the one destination it is for.
-    pub audience: String,
+    pub audience: PermguardId,
     /// Its `authorization_details`.
     pub details: Vec<AuthorizationDetail>,
     /// The Identity Source that proved its credential, `<tenant>/<name>`.
@@ -162,6 +154,50 @@ pub struct TokenDraft {
     pub expires_at: u64,
     /// The `jti` of the JWT it was obtained with, spent with it; none for any other credential.
     pub spent: Option<Spent>,
+}
+
+impl TokenDraft {
+    /// A token issued to `subject` for `audience`, carrying nothing else yet.
+    pub fn to(subject: PermguardId, audience: PermguardId) -> Self {
+        Self {
+            subject,
+            audience,
+            details: Vec::new(),
+            identity_source: None,
+            anchor: None,
+            certificate: None,
+            key: None,
+            serial: None,
+            source_subject: None,
+            expires_at: 0,
+            spent: None,
+        }
+    }
+}
+
+/// A test's draft: issued to the workload `billing` for a Data Plane, the rest set by the test.
+#[cfg(test)]
+impl Default for TokenDraft {
+    fn default() -> Self {
+        Self::to(
+            test_id("billing"),
+            test_id("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"),
+        )
+    }
+}
+
+/// The identifier a test names: `name` itself when it is one, else the workload of `platform`'s
+/// pool named `name`.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::expect_used)]
+pub fn test_id(name: &str) -> PermguardId {
+    if permguard_core::identifier::has_scheme(name) {
+        return PermguardId::parse(name).expect("an identifier");
+    }
+    PermguardId::parse(&format!(
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/{name}"
+    ))
+    .expect("an identifier")
 }
 
 /// A JWT's `jti`, spent with the token it obtained (`req1-iam-community.md` The `jti` replay
@@ -195,8 +231,8 @@ pub struct IssuedToken {
     pub jti: [u8; 16],
     pub list_id: [u8; 16],
     pub index: u64,
-    pub subject: String,
-    pub audience: String,
+    pub subject: PermguardId,
+    pub audience: PermguardId,
     pub details: Vec<AuthorizationDetail>,
     pub identity_source: Option<String>,
     pub anchor: Option<String>,

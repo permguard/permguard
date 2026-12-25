@@ -1135,7 +1135,7 @@ fn valid_tokens(bench: &Bench, subject: &str) -> usize {
         .live_tokens(0)
         .expect("the tokens read")
         .iter()
-        .filter(|token| token.subject == subject && token.status == status::VALID)
+        .filter(|token| token.subject.to_string() == subject && token.status == status::VALID)
         .count()
 }
 
@@ -3891,13 +3891,13 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed() {
     );
     bench.seed(identity(&payroll, &[]));
     let draft = |subject: &str| crate::tokens::TokenDraft {
-        subject: subject.to_owned(),
-        audience: CP.to_owned(),
+        subject: crate::tokens::test_id(subject),
+        audience: crate::tokens::test_id(CP),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("catalog.read".to_owned()).collect(),
             selector: Selector::parse(&format!(
                 "plane/control/tenant/{}/profile/native/*",
-                tokens::tenant_of(subject)
+                tokens::test_id(subject).tenant()
             ))
             .expect("a selector"),
         }],
