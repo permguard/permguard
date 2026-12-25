@@ -767,7 +767,7 @@ pub enum Reason {
     Shape,
     /// A component is empty, too long, or holds a character outside `A-Z a-z 0-9 - _ . :`.
     Component,
-    /// A tenant that is not `administration`, `application` or a UUID in lower case.
+    /// A tenant that is not `platform` or an Account ID.
     Tenant,
     /// Today's `plane/<plane>/zone/…`: a zone names its tenant and the resource profile first.
     TenantRequired,
@@ -795,7 +795,7 @@ impl Reason {
             }
             Self::Component => "a component is 1 to 128 characters of `A-Z a-z 0-9 - _ . :`",
             Self::Tenant => {
-                "a tenant is `administration`, `application` or a UUID in lower case with hyphens"
+                "a tenant is `platform` or an Account ID, exactly 16 decimal digits, the first not `0`"
             }
             Self::TenantRequired => {
                 "a zone names its tenant and the resource profile first: \
