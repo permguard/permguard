@@ -696,7 +696,33 @@ fn jti_of(token: &str) -> String {
 fn printed_a_secret(output: &Output) -> bool {
     let printed = String::from_utf8_lossy(&output.stdout).into_owned()
         + String::from_utf8_lossy(&output.stderr).as_ref();
-    printed.contains("PRIVATE KEY") || printed.contains("eyJ")
+    printed.contains("PRIVATE KEY") || printed_a_jwt(&printed)
+}
+
+/// Whether `printed` holds a JWT: three base64url segments joined by dots, the first a JSON
+/// object's (`eyJ`). A bare `eyJ` is not enough: a certificate's base64 holds it by chance.
+fn printed_a_jwt(printed: &str) -> bool {
+    let url_safe = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    printed.match_indices("eyJ").any(|(at, _)| {
+        let run: String = printed[at..]
+            .chars()
+            .take_while(|&c| url_safe(c) || c == '.')
+            .collect();
+        let segments: Vec<&str> = run.split('.').collect();
+        segments.len() >= 3 && segments[..2].iter().all(|segment| segment.len() >= 4)
+    })
+}
+
+#[test]
+fn a_jwt_is_found_and_a_certificate_s_chance_ey_j_is_not() {
+    assert!(printed_a_jwt(
+        "token: eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl\n"
+    ));
+    assert!(printed_a_jwt("eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0."));
+    assert!(!printed_a_jwt(
+        "MIIBszCCAVmgAwIBAgIUeyJ+q/9z...\n-----END CERTIFICATE-----"
+    ));
+    assert!(!printed_a_jwt("a sentence with eyJ in it."));
 }
 
 /// The CLI under `-o json` with `issued` as its credential, finding the Authority Plane through
