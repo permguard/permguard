@@ -254,8 +254,9 @@ fn the_whole_developer_flow() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -408,8 +409,9 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -508,8 +510,9 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -583,8 +586,9 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     config_b.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -617,8 +621,9 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -1174,8 +1179,9 @@ fn bind(store: &FsStore) -> Workspace<'_> {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -1971,8 +1977,9 @@ fn nested_folders_and_schemas() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2039,8 +2046,9 @@ fn nested_folders_and_schemas() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2117,8 +2125,9 @@ fn a_dogwood_bundle_the_cli_builds_is_accepted_by_the_control_plane() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2189,8 +2198,9 @@ fn a_plane_that_has_not_enabled_dogwood_refuses_the_push() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2239,8 +2249,9 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -3053,8 +3064,9 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -3101,8 +3113,9 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -3275,8 +3288,9 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
         config.remotes.insert(
             "origin".into(),
             permguard_cli::engine::workspace::config::RemoteConfig {
-                identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                    .into(),
+                identifier:
+                    "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                        .into(),
                 url: Some("test://".into()),
                 tls_ca_file: None,
                 identity: None,
@@ -3408,7 +3422,8 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
 /// The remote a clone records as `origin`: the development Control Plane, at the test's remote.
 fn test_origin() -> permguard_cli::engine::workspace::config::RemoteConfig {
     permguard_cli::engine::workspace::config::RemoteConfig {
-        identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default".into(),
+        identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
+            .into(),
         url: Some("test://".into()),
         tls_ca_file: None,
         identity: None,

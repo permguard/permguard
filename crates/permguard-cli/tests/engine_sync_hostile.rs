@@ -330,8 +330,9 @@ fn seeded(tag: &str, remote: &EngineRemote) -> (FsStore, u64) {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
-                .into(),
+            identifier:
+                "permguard://cluster.local/global/local-region/platform/control-plane/default"
+                    .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
