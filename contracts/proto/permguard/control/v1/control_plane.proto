@@ -116,8 +116,8 @@ message Zone {
   uint64 updated_at = 4;
   // 1 at creation, one more at each change: what a change's `expected_revision` names (WP-7.3a).
   uint64 revision = 5;
-  // The tenant the zone belongs to, given at its creation and never changed: `application`, or a
-  // UUID in lower case; never `administration`.
+  // The tenant the zone belongs to, given at its creation and never changed: `platform` or an
+  // Account ID.
   string tenant = 6;
 }
 
@@ -217,10 +217,10 @@ message ServingProgress {
 // for 24 hours (`idempotency_conflict`), and a change of a record the `expected_revision` it read
 // the record at, 0 being none (WP-7.3a).
 //
-// Every call that names a zone names its `tenant` too, `application` when left empty: the call's
+// Every call that names a zone names its `tenant` too, `platform` when left empty: the call's
 // resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>`, is built from it and
 // checked before the zone is read, and a zone of another tenant answers as one that does not
-// exist. A zone is created under its tenant, never `administration` (`tenant_forbidden`).
+// exist. A zone is created under its tenant, `platform` or an Account ID.
 message CreateZoneRequest { string name = 1; string idempotency_key = 2; string tenant = 3; }
 // One page of the listing, in the order of the zones' ids: at most `page_size`, 100 when 0 and
 // 1 000 at most, the zones after `page_token`, the `next_page_token` of the page before.
@@ -429,7 +429,7 @@ message ManagementAnswer {
 
 // A tenant's fence on this Control Plane.
 message Fence {
-  // `administration`, `application` or a UUID in lower case.
+  // `platform` or an Account ID.
   string tenant = 1;
   // `open`, `suspended` or `deleting`.
   string state = 2;
@@ -473,7 +473,7 @@ message FencePlanApproval {
 
 // One replica of a Data Plane: one Host's space of it.
 message FenceParticipant {
-  // The Data Plane's identifier, `permguard://{org}/{partition}/{region}/data-plane/{name}`.
+  // The Data Plane's identifier, `permguard://{org}/{partition}/{region}/platform/data-plane/{name}`.
   string data_plane = 1;
   string host_id = 2;
   string plane_id = 3;

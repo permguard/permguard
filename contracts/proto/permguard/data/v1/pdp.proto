@@ -148,8 +148,8 @@ message EvaluateRequest {
   // (DEC-0019, BUG-0209). A plane that cannot sign refuses rather than answer
   // unsigned.
   optional string request_nonce = 14;
-  // The tenant the zone belongs to: `administration`, `application` or a UUID
-  // in lower case; `application` when empty. The zone and the ledger are
+  // The tenant the zone belongs to: `platform` or an Account ID, 16 decimal
+  // digits; `platform` when empty. The zone and the ledger are
   // looked for among that tenant's alone: one of another tenant is, to this
   // request, one the plane does not serve.
   string tenant = 15;
@@ -303,8 +303,8 @@ message EventStore {
   // Which of the ledger's profiles. `default` when empty, and it must be a
   // profile of this interface's type.
   string profile = 3;
-  // The tenant the zone belongs to: `administration`, `application` or a UUID
-  // in lower case; `application` when empty. The zone and the ledger are
+  // The tenant the zone belongs to: `platform` or an Account ID, 16 decimal
+  // digits; `platform` when empty. The zone and the ledger are
   // looked for among that tenant's alone: one of another tenant is, to this
   // submission, one the plane does not serve.
   string tenant = 4;

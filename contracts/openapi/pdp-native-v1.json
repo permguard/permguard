@@ -299,7 +299,8 @@
               "string",
               "null"
             ],
-            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. The zone and the ledger are looked for among that tenant's alone.",
+            "pattern": "^(platform|[1-9][0-9]{15})$",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent or null. The zone and the ledger are looked for among that tenant's alone.",
             "x-grpc-field": "tenant"
           },
           "zone": {

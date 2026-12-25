@@ -18,7 +18,7 @@
           "name": "host",
           "type": "text",
           "occurs": "required",
-          "note": "`permguard://{org}/{partition}/{region}/host/{host_id}`: the token's `sub`, or the report is refused"
+          "note": "`permguard://{org}/{partition}/{region}/platform/host/{host_id}`: the token's `sub`, or the report is refused"
         },
         {
           "label": 3,
@@ -139,7 +139,7 @@
           "name": "tenant",
           "type": "text",
           "occurs": "required",
-          "note": "`administration`, `application` or a UUID in lower case"
+          "note": "`platform` or an Account ID, 16 decimal digits, the first not `0`"
         },
         {
           "label": 2,

@@ -566,8 +566,18 @@
       "item": "Tenant::parse",
       "entry": "permguard_core::identifier::Tenant::parse",
       "max_input_bytes": 8388608,
-      "limit": "no length check at the decoder: a path segment, a query member or a field of the API, under the request line and body limits; matched against the tenants Community defines",
+      "limit": "no length check at the decoder: a path segment, a query member or a field of the API, under the request line and body limits; `platform`, or an Account ID read by `AccountId::parse`",
       "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/identifier/parts.rs",
+      "item": "AccountId::parse",
+      "entry": "permguard_core::identifier::AccountId::parse",
+      "max_input_bytes": 16,
+      "limit": "exactly 16 bytes, checked before a digit is read: a tenant segment, a path segment, a query member or a field of the API",
+      "enforced_at_decoder": true,
       "fuzz": "text_tokens"
     },
     {
@@ -1487,6 +1497,16 @@
       "entry": "permguard_authority_contract::published::SourceState::parse",
       "max_input_bytes": 8388608,
       "limit": "no length check at the decoder: a source's `state` in a body `apply` reads, under the API's body limits; matched against three words",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-authority-contract",
+      "source": "crates/permguard-authority-contract/src/published.rs",
+      "item": "SourceType::parse",
+      "entry": "permguard_authority_contract::published::SourceType::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a published source's `type`, inside the signed `identity-sources+jwt` a Host reads under its size limit; matched against two words",
       "enforced_at_decoder": false,
       "fuzz": "text_tokens"
     },

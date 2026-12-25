@@ -112,7 +112,7 @@ fn admin_grant() -> permguard_core::authz::TokenGrant {
         expires_at: u64::MAX,
         degraded: false,
         audience:
-            "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+            "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                 .to_owned(),
         confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
         details: [
@@ -148,7 +148,7 @@ impl Authenticator for Bearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
+                        "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -160,7 +160,7 @@ impl Authenticator for Bearers {
                         tenant: None,
                         expires_at: u64::MAX,
                         degraded: false,
-                        audience: "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                        audience: "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                         confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                         details: Vec::new(),
                         ..admin_grant()
@@ -420,7 +420,7 @@ fn fixed_report(
     }
 }
 
-/// A stream engine answering one decision stream on `plane/data/tenant/application/profile/native/zone/z/ledger/l`, its producer's
+/// A stream engine answering one decision stream on `plane/data/tenant/platform/profile/native/zone/z/ledger/l`, its producer's
 /// prefix through 4 deleted (WP-5.7a).
 struct FixedStreams;
 
@@ -451,7 +451,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             ring: "data.attest".to_owned(),
             task: Some("decisions.ship".to_owned()),
             resources: vec![permguard_host::api::streams::ResourceState {
-                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned(),
                 state: "open".to_owned(),
             }],
         }])
@@ -1075,7 +1075,7 @@ impl Transport {
                     who,
                     request_id,
                     Some(json!({
-                        "prefix": "permguard://cluster.local/global/default/data-plane/",
+                        "prefix": "permguard://cluster.local/global/local-region/platform/data-plane/",
                         "selector": "plane/data/*",
                         "tasks": [rest],
                         "approval": "manual",
@@ -1090,7 +1090,7 @@ impl Transport {
                         who,
                         host_v1::CreateGrantRequest {
                             idempotency_key: request_id.to_owned(),
-                            prefix: "permguard://cluster.local/global/default/data-plane/"
+                            prefix: "permguard://cluster.local/global/local-region/platform/data-plane/"
                                 .to_owned(),
                             selector: "plane/data/*".to_owned(),
                             tasks: vec![grpc],
@@ -1970,7 +1970,7 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         transport.audit_export(admin, "operations").await,
     ));
     // The stream reads (WP-5.7a), over a fixed engine.
-    let ledger = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
+    let ledger = "plane/data/tenant/platform/profile/native/zone/z/ledger/l";
     for (case, what) in [
         ("list the streams", "list"),
         ("read a stream's frontier", "frontier"),
@@ -3687,7 +3687,7 @@ impl Authenticator for TokenBearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
+                        "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -3696,7 +3696,7 @@ impl Authenticator for TokenBearers {
                     tenant: None,
                     expires_at: u64::MAX,
                     degraded: false,
-                    audience: "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    audience: "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: vec![permguard_core::authz::AuthorizationDetail {
                         actions: std::iter::once(operations::LIFECYCLE_READ.to_owned()).collect(),
@@ -4151,7 +4151,7 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         "{refused:#}"
     );
 
-    let billing = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let billing = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
     let space = |names: Vec<String>, stem: &str| {
         let mut params = rcgen::CertificateParams::new(names).expect("params");
         params.subject_alt_names.push(rcgen::SanType::URI(

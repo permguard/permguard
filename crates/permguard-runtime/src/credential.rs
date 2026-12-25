@@ -363,7 +363,7 @@ mod tests {
     /// third of its validity left, once, then recorded once expired, named by its SPIFFE ID.
     #[test]
     fn an_svid_near_its_end_is_warned_of_and_recorded_as_a_certificate_is() {
-        let id = "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01";
+        let id = "spiffe://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01";
         let start = 1_800_000_000;
         let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
         params.subject_alt_names = vec![rcgen::SanType::URI(

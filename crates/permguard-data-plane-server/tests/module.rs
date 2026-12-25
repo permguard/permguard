@@ -577,7 +577,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
     // The Data Plane's space on the volume, where its mirrors are.
     let (space, root) = permguard_host::spaces::testing::registered(
         &volume,
-        "permguard://cluster.local/global/default/data-plane/aliases",
+        "permguard://cluster.local/global/local-region/platform/data-plane/aliases",
     )
     .expect("the Data Plane's space");
     for authority in ["a", "b"] {
@@ -585,7 +585,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
         // Each coordinator's zone of the same name has its own id.
         let zone_id = format!("zone-{authority}");
         let path = permguard_mirror::layout::Mirror {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone_id: zone_id.clone(),
             ledger_id: "ledger-id".to_owned(),
         }
@@ -594,7 +594,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
         permguard_data_plane::authz::store::record(
             &path,
             &permguard_data_plane::authz::store::Identity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone_id,
                 zone_name: "acme".to_owned(),
                 ledger_id: "ledger-id".to_owned(),

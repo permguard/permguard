@@ -936,12 +936,12 @@ mod tests {
             query(&[
                 (
                     "resource",
-                    Some("plane/control/tenant/application/profile/native/zone/z&1".to_owned())
+                    Some("plane/control/tenant/platform/profile/native/zone/z&1".to_owned())
                 ),
                 ("from", None),
                 ("limit", Some("5".to_owned())),
             ]),
-            "?resource=plane%2Fcontrol%2Ftenant%2Fapplication%2Fprofile%2Fnative%2Fzone%2Fz%261&limit=5"
+            "?resource=plane%2Fcontrol%2Ftenant%2Fplatform%2Fprofile%2Fnative%2Fzone%2Fz%261&limit=5"
         );
     }
 }

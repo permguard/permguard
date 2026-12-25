@@ -635,7 +635,7 @@
           "name": "tenant",
           "type": "text",
           "occurs": "required",
-          "note": "the tenant of the ledger's zone: `administration`, `application` or a UUID in lower case"
+          "note": "the tenant of the ledger's zone: `platform` or an Account ID, 16 decimal digits, the first not `0`"
         }
       ],
       "grpc_message": null,

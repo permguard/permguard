@@ -265,7 +265,7 @@
     },
     {
       "id": "SEC-066",
-      "invariant": "A token of `…/authority-plane/tenants/<t>/workload/<name>` carries `permguard_tenant` `<t>`, and the tenant's fence and suspension stop it as they stop the tenant's people, its assignments inside the tenant: a test proves each, and that the parser and each SDK's accept `workload` and refuse every other principal segment but `identity`, by the contract vectors"
+      "invariant": "A token of `…/<t>/identity-pool/default/workload/<name>` carries `permguard_tenant` with `id` `<t>`, and the tenant's fence and suspension stop it as they stop the tenant's people, its assignments inside the tenant: a test proves each, and that the parser and each SDK's accept `workload` and refuse every other principal segment but `identity`, by the contract vectors"
     },
     {
       "id": "ARCH-001",

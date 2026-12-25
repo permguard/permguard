@@ -40,8 +40,8 @@ message GetDecisionSignersRequest {
   // Inclusive offset range; leave both zero for the whole history.
   uint64 from_seq = 3;
   uint64 until_seq = 4;
-  // The tenant whose runs alone are looked in: `administration`,
-  // `application` or a UUID in lower case; `application` when empty.
+  // The tenant whose runs alone are looked in: `platform` or an Account ID;
+  // `platform` when empty.
   string tenant = 5;
 }
 
@@ -94,8 +94,8 @@ message ReadRequest {
   // beside `until`, since an export never waits.
   uint64 wait_ms = 11;
   // The tenant the zone belongs to, or the producer stream's records are of:
-  // `administration`, `application` or a UUID in lower case; `application`
-  // when empty. Only that tenant's records are read.
+  // `platform` or an Account ID; `platform` when empty. Only that tenant's
+  // records are read.
   string tenant = 12;
 }
 

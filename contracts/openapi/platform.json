@@ -96,7 +96,7 @@
           },
           "platform": {
             "type": "string",
-            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. The Platform Plane, `…/platform-plane`, from its credential."
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/platform/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. The Platform Plane, `…/platform-plane`, from its credential."
           },
           "org": {
             "type": "string",
@@ -148,7 +148,7 @@
             "items": {
               "$ref": "#/components/schemas/PlatformInfrastructureSource"
             },
-            "description": "One or more, each named once: the Identity Sources of `administration` that prove the partition's Hosts and Planes (`req1-iam-community.md` The infrastructure's sources). A Host whose credential is of a kind none of them has refuses to start."
+            "description": "One or more, each named once: the Identity Sources of `platform`, of type `administration`, that prove the partition's Hosts and Planes (`req1-iam-community.md` The infrastructure's sources). A Host whose credential is of a kind none of them has refuses to start."
           }
         },
         "required": [
@@ -164,7 +164,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The Identity Source's name at the Authority Plane, of the tenant `administration`."
+            "description": "The Identity Source's name at the Authority Plane, of the tenant `platform` and of type `administration`."
           },
           "kind": {
             "type": "string",
@@ -189,7 +189,7 @@
         "properties": {
           "identifier": {
             "type": "string",
-            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. `…/authority-plane`, without a name."
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/platform/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. `…/authority-plane`, without a name."
           },
           "url": {
             "type": "string",
@@ -215,7 +215,7 @@
         "properties": {
           "identifier": {
             "type": "string",
-            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Without a name, or with one only as a successor: `…/audit-plane/<name>`."
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/platform/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Without a name, or with one only as a successor: `…/audit-plane/<name>`."
           },
           "peer": {
             "type": "string",
@@ -249,7 +249,7 @@
         "properties": {
           "identifier": {
             "type": "string",
-            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Of the same kind as the active one."
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/platform/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Of the same kind as the active one."
           },
           "url": {
             "type": "string",

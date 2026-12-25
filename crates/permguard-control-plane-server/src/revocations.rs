@@ -164,9 +164,9 @@ mod tests {
         let parse = |text: &str| Identifier::parse(text).expect("an identifier");
         let ids = host_ids(&[
             parse(
-                "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             ),
-            parse("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"),
+            parse("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"),
         ]);
         assert_eq!(
             ids,

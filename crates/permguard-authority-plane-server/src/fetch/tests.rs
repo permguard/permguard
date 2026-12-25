@@ -343,8 +343,9 @@ async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
             unreachable!("an object")
         };
         IdentitySource {
-            tenant: permguard_core::identifier::Tenant::Administration,
+            tenant: permguard_core::identifier::Tenant::Platform,
             name: name.to_owned(),
+            r#type: Some(permguard_core::identifier::TenantType::Administration),
             kind: SPIFFE.to_owned(),
             state: SourceState::Active,
             settings,
@@ -400,8 +401,9 @@ async fn a_jwks_is_fetched_with_its_max_age() {
         unreachable!("an object")
     };
     let source = IdentitySource {
-        tenant: permguard_core::identifier::Tenant::Administration,
+        tenant: permguard_core::identifier::Tenant::Platform,
         name: "corp-idp".to_owned(),
+        r#type: Some(permguard_core::identifier::TenantType::Administration),
         kind: OIDC.to_owned(),
         state: SourceState::Active,
         settings,

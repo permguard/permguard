@@ -1,15 +1,18 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The identifier vectors (`contracts/vectors/identifiers.json`, iteration 1, WP-01), computed by
-//! an independent generator and read here by `permguard_core::identifier`: every accepted text
-//! with its parts and written back unchanged, every refused one refused `invalid_argument`. The
-//! SDKs read the same file.
+//! The identifier vectors (`contracts/vectors/identifiers.json`, iteration 1, WP-01; Permguard IDs,
+//! iteration 3), computed by an independent generator and read here by `permguard_core::identifier`:
+//! every accepted text with its parts, its tenant, pool and object, and written back unchanged,
+//! every refused one, an identifier of before included, refused `invalid_argument`. The SDKs read
+//! the same file.
 
 #![allow(clippy::expect_used)]
 
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind, Naming, ParseError, Prefix, Reference};
+use permguard_core::identifier::{
+    Identifier, Kind, Naming, ObjectKind, ParseError, Prefix, Reference,
+};
 use serde_json::Value;
 
 fn vectors() -> Value {
@@ -64,18 +67,28 @@ fn the_accepted_identifiers_read_as_the_generator_reads_them_and_write_back_unch
         assert_eq!(parsed.region().as_str(), text(&entry["region"]), "{input}");
         assert_eq!(parsed.kind().as_str(), text(&entry["kind"]), "{input}");
         assert_eq!(
-            parsed.tenant().map(|tenant| tenant.to_string()),
-            part(entry, "tenant"),
-            "{input}"
-        );
-        assert_eq!(
-            parsed.principal().map(|principal| principal.to_string()),
-            part(entry, "principal"),
+            parsed.tenant().to_string(),
+            text(&entry["tenant"]),
             "{input}"
         );
         assert_eq!(
             parsed.name().map(|name| name.to_string()),
             part(entry, "name"),
+            "{input}"
+        );
+        assert_eq!(
+            parsed.pool().map(|pool| pool.to_string()),
+            part(entry, "pool"),
+            "{input}"
+        );
+        assert_eq!(
+            parsed.object_kind().map(|kind| kind.as_str().to_owned()),
+            part(entry, "object_kind"),
+            "{input}"
+        );
+        assert_eq!(
+            parsed.object_id().map(|id| id.to_string()),
+            part(entry, "object_id"),
             "{input}"
         );
         assert_eq!(parsed.to_string(), input);
@@ -216,7 +229,23 @@ fn each_kind_owns_the_port_and_naming_of_the_vectors() {
             Naming::Successor => "successor",
         };
         assert_eq!(naming, text(&entry["naming"]), "{name}");
+        assert_eq!(
+            Some(kind.platform_only()),
+            entry["platform_only"].as_bool(),
+            "{name}"
+        );
     }
+    let object_kinds: Vec<&str> = vectors["object_kinds"]
+        .as_array()
+        .expect("object kinds")
+        .iter()
+        .map(text)
+        .collect();
+    assert_eq!(
+        object_kinds,
+        ObjectKind::ALL.map(ObjectKind::as_str).to_vec(),
+        "the object kinds the parser knows"
+    );
     assert_eq!(
         vectors["max_bytes"].as_u64(),
         u64::try_from(permguard_core::identifier::MAX_BYTES).ok()

@@ -795,7 +795,8 @@ mod tests {
 
     /// The lab's Control Plane: its credential names its identifier as its one URI SAN beside
     /// the DNS name its listener answers to (`req1-iam-community.md` Who the server is).
-    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const CONTROL_PLANE: &str =
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
     /// A listener serving `ca`'s credential for `uri` and `dns`, and its key.
     fn served(
@@ -926,7 +927,7 @@ mod tests {
             "{outside}"
         );
         let other = handshake(
-            client("permguard://acme.com/global/eu-west-1/control-plane/payments"),
+            client("permguard://acme.com/global/eu-west-1/platform/control-plane/payments"),
             "cp.billing.acme.com",
             served(&ca, CONTROL_PLANE, "cp.billing.acme.com"),
         )

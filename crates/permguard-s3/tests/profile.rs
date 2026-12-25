@@ -32,7 +32,7 @@ const SPACE: PlaneId = PlaneId::from_bytes([0x5c; 16]);
 const AUTHORITY: PlaneId = PlaneId::from_bytes([0x4a; 16]);
 
 fn ledger() -> String {
-    format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}")
+    format!("plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}")
 }
 
 fn hold(resource: String) -> NewHold {
@@ -73,7 +73,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
                 &[
                     &SPACE.as_bytes().as_slice(),
                     &"control-plane",
-                    &"permguard://acme.com/global/eu-west-1/control-plane/billing",
+                    &"permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
                 ],
             )
         })
@@ -95,12 +95,12 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
     // A token whose element names the zone, as `/token` signs it.
     permguard_authority_plane::state::postgres::open_space(&database, &AUTHORITY)
         .expect("the space's rows");
-    let selector = format!("plane/data/tenant/application/profile/native/zone/{ZONE}/*");
+    let selector = format!("plane/data/tenant/platform/profile/native/zone/{ZONE}/*");
     PostgresTokens::new(database.clone(), AUTHORITY)
         .issue(
             TokenDraft {
-                subject: "permguard://acme.com/global/eu-west-1/application/orders".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+                subject: "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders".to_owned(),
+                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
                     .to_owned(),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
@@ -122,7 +122,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
     // A consumer's run of the ledger: its rows by the tenant, its batch in the bucket.
     let runs = PostgresRuns::new(database.clone(), bucket.clone(), SPACE, "decisions/1");
     let component = format!(
-        "tenants/application/{}",
+        "tenants/platform/{}",
         permguard_host::x509::sha256_hex(ledger().as_bytes())
     );
     let mut run = runs
@@ -199,7 +199,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
         recorded(ledger()) > 0,
         "the hold's audit record keeps it whole"
     );
-    assert_eq!(recorded(format!("tenant/application/zone/{ZONE}")), 0);
+    assert_eq!(recorded(format!("tenant/platform/zone/{ZONE}")), 0);
 
     // No table, column, key or prefix is a profile.
     assert!(
@@ -232,9 +232,9 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
         })
         .expect("read");
     for refused in [
-        format!("plane/control/tenant/application/zone/{ZONE}/ledger/{LEDGER}"),
-        format!("plane/control/tenant/application/profile/iam/zone/{ZONE}/ledger/{LEDGER}"),
-        "plane/control/tenant/application/profile/*".to_owned(),
+        format!("plane/control/tenant/platform/zone/{ZONE}/ledger/{LEDGER}"),
+        format!("plane/control/tenant/platform/profile/iam/zone/{ZONE}/ledger/{LEDGER}"),
+        "plane/control/tenant/platform/profile/*".to_owned(),
     ] {
         let answer = holds::add(
             &mutations,

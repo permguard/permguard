@@ -44,7 +44,7 @@ use permguard_server::host_api::peer::PeerConnector;
 use permguard_transport::{Served, ServedCredential, ServedKey, Surface};
 
 /// The partition every test workload is named under.
-pub const PARTITION: &str = "permguard://cluster.local/global/default";
+pub const PARTITION: &str = "permguard://cluster.local/global/local-region/platform";
 /// How long a token the test Authority Plane gives stands: past any lease a test signs.
 pub const TOKEN_LIFETIME: u64 = 24 * 3600;
 /// How long a test coordinator goes without reading the Authority Plane's revocations before it

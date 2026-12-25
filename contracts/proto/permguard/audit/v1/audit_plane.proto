@@ -61,7 +61,7 @@ message Trail {
   // The resource it covers, which names one tenant: `plane/<plane>/tenant/<tenant>[/…]`, a
   // Control or Data Plane resource below the tenant in the native form,
   // `…/profile/native/zone/<zone id>[/ledger/<ledger id>]`, or `host` and `plane/<plane>`, which
-  // are `administration`'s.
+  // are `platform`'s.
   string resource = 5;
   // The last sequence kept.
   uint64 last_seq = 6;
@@ -95,7 +95,7 @@ message AuditRecord {
   string host_id = 3;
   // Absent for the Host's own trail.
   optional string plane_id = 4;
-  // `administration` when nothing else names one.
+  // `platform` when nothing else names one, else an Account ID.
   string tenant = 5;
   // Only when the event touched a zone.
   optional string zone = 6;

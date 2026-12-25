@@ -718,21 +718,22 @@ struct StateBody {
     expected_revision: Option<u64>,
 }
 
-/// `GET …/tenants/{tenant}/identity-sources[?page_size=…&page_token=…]`, `{tenant}` `-` for
-/// every tenant the caller manages.
+/// `GET …/tenants/{tenant}/identity-sources[?type=…&page_size=…&page_token=…]`, `{tenant}` `-`
+/// for every tenant the caller manages, `type` one type of `platform`'s sources.
 async fn list_identity_sources(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(tenant): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let found = query_members(query.as_deref(), &["type", "page_size", "page_token"]);
     let result = listed(&tenant).and_then(|tenant| {
         served.authority.list_identity_sources(
             &actor,
             tenant,
-            page_size(found[0].as_deref())?,
-            found[1].as_deref(),
+            found[0].as_deref(),
+            page_size(found[1].as_deref())?,
+            found[2].as_deref(),
         )
     });
     answer(&served, StatusCode::OK, result)
@@ -867,16 +868,20 @@ async fn identity_source_action(
     answer(&served, StatusCode::OK, result)
 }
 
-/// `GET …/tenants/{tenant}/identity-sources:export`.
+/// `GET …/tenants/{tenant}/identity-sources:export[?type=…]`, `type` required for `platform`.
 async fn export_identity_sources(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(tenant): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Response {
+    let found = query_members(query.as_deref(), &["type"]);
     answer(
         &served,
         StatusCode::OK,
-        served.authority.export_identity_sources(&actor, &tenant),
+        served
+            .authority
+            .export_identity_sources(&actor, &tenant, found[0].as_deref()),
     )
 }
 
@@ -1381,23 +1386,23 @@ mod tests {
             ("grant_type", "client_credentials"),
             (
                 "client_id",
-                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
             ),
             (
                 "resource",
-                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
             ),
             ("scope", "decision.evaluate"),
         ]))
         .unwrap_or_else(|_| unreachable!("read"));
         assert_eq!(
             certified.client_id,
-            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
         );
         assert_eq!(certified.scope.as_deref(), Some("decision.evaluate"));
         assert_eq!(
             certified.resource.as_deref(),
-            Some("permguard://acme.com/global/eu-west-1/control-plane/billing")
+            Some("permguard://acme.com/global/eu-west-1/platform/control-plane/billing")
         );
         assert!(token_request(pairs(&[("scope", "a"), ("scope", "b")])).is_err());
         for secret in [
@@ -1405,7 +1410,7 @@ mod tests {
             pairs(&[
                 (
                     "client_id",
-                    "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
                 ),
                 ("client_secret", "y"),
             ]),
@@ -1504,7 +1509,7 @@ mod tests {
     /// nothing and is refused `invalid_argument`, never read as every tenant.
     #[test]
     fn a_list_names_a_tenant_or_every_one_with_a_dash() {
-        assert_eq!(listed("application").ok(), Some(Some("application")));
+        assert_eq!(listed("platform").ok(), Some(Some("platform")));
         assert_eq!(listed("-").ok(), Some(None));
         for empty in ["", "  "] {
             let Err(Refusal::Api(refused)) = listed(empty) else {

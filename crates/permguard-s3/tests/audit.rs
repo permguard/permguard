@@ -239,7 +239,7 @@ fn a_space_s_trails_are_kept_and_settled_under_its_plane_id() {
                 &[
                     &space.as_slice(),
                     &"authority-plane",
-                    &"permguard://acme.com/global/eu-west-1/authority-plane",
+                    &"permguard://acme.com/global/eu-west-1/platform/authority-plane",
                 ],
             )
         })
@@ -357,11 +357,11 @@ fn sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3() {
     for (space, identifier) in [
         (
             billing,
-            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
         ),
         (
             payments,
-            "permguard://acme.com/global/eu-west-1/control-plane/payments",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/payments",
         ),
     ] {
         database
@@ -382,7 +382,7 @@ fn sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3() {
         [billing, payments],
         "each Control Plane's trails apart"
     );
-    let resource = "plane/control/tenant/application";
+    let resource = "plane/control/tenant/platform";
     assert_eq!(
         trails.space_of(resource),
         None,

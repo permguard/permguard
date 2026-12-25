@@ -494,7 +494,7 @@ mod tests {
 
     use super::*;
 
-    const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
+    const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
     const BOOT: [u8; 16] = [0xb1; 16];
     const SPACE: [u8; 16] = [0x0c; 16];
 
@@ -603,7 +603,7 @@ mod tests {
             trail: "operations:host".to_owned(),
             host_id: [1; 16],
             plane_id: Some(SPACE),
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             zone: None,
             records: Vec::new(),
             seals: Vec::new(),

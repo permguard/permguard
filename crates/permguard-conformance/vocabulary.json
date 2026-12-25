@@ -76,6 +76,36 @@
       "name": "Host API",
       "pattern": "\\bHost APIs?\\b",
       "now": "the Operations API, `admin`, `/host/v1` and `permguard.host.v1`; the Peer API, `peer`, for what other Hosts reach (`req1-iam-community.md` APIs)"
+    },
+    {
+      "name": "old tenants",
+      "pattern": "\\btenants?/(administration|application)\\b|Tenant::(Administration|Application)\\b|--tenant[ =](administration|application)\\b|[?&]tenant=(administration|application)\\b|\\\"tenant\\\":\\s*\\\"(administration|application)\\\"|\\btenant: (administration|application)\\b",
+      "now": "the tenant `platform`, the type of a principal `administration` or `application` on its identity record, an Account ID for any other tenant (iteration 3, D-001, D-008)"
+    },
+    {
+      "name": "authority-plane/tenants/",
+      "pattern": "authority-plane/tenants/",
+      "now": "an object of an identity pool, `…/{region}/platform/identity-pool/default/{identity|workload|application}/{name}` (iteration 3)"
+    },
+    {
+      "name": "application/tenants/",
+      "pattern": "\\bapplication/tenants/",
+      "now": "an application of an identity pool, `…/{region}/{tenant}/identity-pool/default/application/{name}` (iteration 3)"
+    },
+    {
+      "name": "/global/default/",
+      "pattern": "/global/default(/|\\b)",
+      "now": "the region `local-region` and the tenant `platform`, `…/global/local-region/platform/{kind}` (iteration 3)"
+    },
+    {
+      "name": "localhost/global/local",
+      "pattern": "localhost/global/local\\b",
+      "now": "`cluster.local/global/local-region/platform/…`, Community's defaults (iteration 3)"
+    },
+    {
+      "name": "UUID tenants",
+      "pattern": "\\btenants?[/=:]\\s*\\\"?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\\\"tenant\\\":\\s*\\\"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\"",
+      "now": "an Account ID, 16 decimal digits, the first not `0` (iteration 3)"
     }
   ],
   "allowed": [
@@ -94,7 +124,13 @@
         "SDK TLS variables",
         "authority_forbidden",
         "attested credential",
-        "Host API"
+        "Host API",
+        "old tenants",
+        "authority-plane/tenants/",
+        "application/tenants/",
+        "/global/default/",
+        "localhost/global/local",
+        "UUID tenants"
       ],
       "paths": [
         "crates/permguard-conformance/vocabulary.json",
@@ -280,19 +316,20 @@
         "contracts/vectors/identifiers.json",
         "crates/permguard-core/src/identifier/tests.rs"
       ],
-      "line": "/service-account/billing|`service-account` is not a principal",
-      "reason": "SEC-066: the identifier vectors and the parser's test refuse the principal segment `service-account`, so they name it"
+      "line": "/service-account/billing|`service-account` is not a principal|`service-account` is not an object kind",
+      "reason": "SEC-066: the identifier vectors and the parser's test refuse the segment `service-account`, so they name it"
     },
     {
       "names": [
         "rights",
-        "account"
+        "account",
+        "old tenants"
       ],
       "paths": [
         "crates/permguard-authority-plane/src/layout.rs"
       ],
       "line": "\"rights|\"accounts\"|accounts/journal|rights/journal",
-      "reason": "SEC-055: the test that a store another release laid out is refused at start writes that store's directories, as a store of before held them"
+      "reason": "SEC-055: the test that a store another release laid out is refused at start writes that store's directories, as a store of before held them; that store's tenants are the tenants of before"
     },
     {
       "names": [
@@ -546,6 +583,62 @@
       ],
       "line": "EvidenceClass::Attested|Self::Attested|^\\s*Attested,$",
       "reason": "a membership's remote attestation: `EvidenceClass::Attested`, the class of evidence a verifier appraised for a control (D-155)"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "line": "Account IDs?\\b|\\bAccountId\\b|Tenant::Account\\b|Self::Account\\(|\\bACCOUNT(_[A-Z]+)?\\b|\\{ACCOUNT\\}|test_account\\(\\)|\\ban_account_id\\b|account_id\\b",
+      "reason": "an Account ID, the tenant other than `platform`: 16 decimal digits, the first not `0` (`req2` Permguard IDs, iteration 3), `AccountId` and `Tenant::Account` in the code; never an identity of before"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "paths": [
+        "crates/permguard-audit-plane/src/store/suite.rs",
+        "crates/permguard-authority-plane/src/authority.rs",
+        "crates/permguard-authority-plane/src/bench.rs",
+        "crates/permguard-authority-plane/src/bench/",
+        "crates/permguard-authority-plane/src/identities/check.rs",
+        "crates/permguard-authority-plane/src/key.rs",
+        "crates/permguard-authority-plane/src/state/suite.rs",
+        "crates/permguard-core/src/authz.rs",
+        "crates/permguard-core/src/authz/claims.rs",
+        "crates/permguard-core/src/extension.rs",
+        "crates/permguard-core/src/identifier/tests.rs",
+        "crates/permguard-core/tests/iam_core.rs",
+        "crates/permguard-inventory-plane/src/tests.rs"
+      ],
+      "line": "\\b(mut )?account\\b(\\(\\)|[,;).]|\\s*=|$)|\\baccount(_zone|_body)\\b|\\b(with|of)_account\\b|\\bfn account\\(|an_account_|\\b(an|by an|a tenant named by an) Account$|^\\s*/// Account's tenant",
+      "reason": "the tests and benches of iteration 3 name an Account ID tenant `account`, its source `account_body`, a bench holding one `with_account`; a doc line that wraps before `ID`"
+    },
+    {
+      "names": [
+        "old tenants",
+        "authority-plane/tenants/",
+        "application/tenants/",
+        "/global/default/",
+        "localhost/global/local",
+        "UUID tenants"
+      ],
+      "paths": [
+        "contracts/vectors/identifiers.py",
+        "contracts/vectors/identifiers.json",
+        "crates/permguard-core/src/identifier/tests.rs"
+      ],
+      "reason": "iteration 3 (WP-02): the identifier vectors and the parser's tests refuse every form of before, so they name it"
+    },
+    {
+      "names": [
+        "old tenants",
+        "UUID tenants"
+      ],
+      "paths": [
+        "contracts/vectors/selectors.py",
+        "contracts/vectors/selectors.json"
+      ],
+      "reason": "iteration 3: the selector vectors refuse the tenants of before, `administration`, `application` and a UUID, so they name them"
     }
   ]
 }

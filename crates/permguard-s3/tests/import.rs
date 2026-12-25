@@ -102,15 +102,11 @@ fn a_ledger_is_imported_as_it_was() {
         bucket,
         permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
     );
-    let target = ledgers.ledger(
-        permguard_core::identifier::Tenant::Application,
-        ZONE,
-        LEDGER,
-    );
+    let target = ledgers.ledger(permguard_core::identifier::Tenant::Platform, ZONE, LEDGER);
     assert_eq!(copy_objects(&files, target.as_ref()).expect("copied"), 3);
     ledgers
         .import(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
             &files.export().expect("exported"),
@@ -214,7 +210,7 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
         assert_eq!(
             files
                 .keep(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     ZONE,
                     format!("archive {n}").as_bytes(),
                     &asked,
@@ -231,13 +227,13 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
         permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
     );
     for (record, asked, archive) in files
-        .export(permguard_core::identifier::Tenant::Application, ZONE)
+        .export(permguard_core::identifier::Tenant::Platform, ZONE)
         .expect("exported")
     {
         assert_eq!(
             target
                 .keep(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     ZONE,
                     &archive,
                     &asked,
@@ -250,7 +246,7 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
             bucket
                 .get(
                     &format!(
-                        "{}/tenants/application/zones/{ZONE}/archives/{}",
+                        "{}/tenants/platform/zones/{ZONE}/archives/{}",
                         permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
                         record.id
                     ),
@@ -261,25 +257,25 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
         );
     }
     let mut held = target
-        .archived(permguard_core::identifier::Tenant::Application, ZONE)
+        .archived(permguard_core::identifier::Tenant::Platform, ZONE)
         .expect("read");
     held.sort_by(|left, right| left.id.cmp(&right.id));
     let mut kept = files
-        .archived(permguard_core::identifier::Tenant::Application, ZONE)
+        .archived(permguard_core::identifier::Tenant::Platform, ZONE)
         .expect("read");
     kept.sort_by(|left, right| left.id.cmp(&right.id));
     assert_eq!(held, kept);
     assert_eq!(
         target
             .kept_by(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 ZONE,
                 "request-2"
             )
             .expect("read"),
         files
             .kept_by(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 ZONE,
                 "request-2"
             )
@@ -299,7 +295,7 @@ fn a_consumers_runs_are_imported_as_they_were() {
     let root = temporary("runs");
     let files = FileRuns::new(Dir::create_root(&root).expect("a directory"), 1, 64);
     let (component, producer) = (
-        format!("tenants/application/{}", "a1".repeat(32)),
+        format!("tenants/platform/{}", "a1".repeat(32)),
         "b2".repeat(16),
     );
     for run in ["c3".repeat(16), "d4".repeat(16)] {

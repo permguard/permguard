@@ -876,17 +876,19 @@ mod tests {
         use permguard_core::platform::{AuthorityPlane as Named, Predecessor, SharedPlane};
         let id = |text: &str| Identifier::parse(text).expect("an identifier");
         let shared = |kind: &str| SharedPlane {
-            identifier: id(&format!("permguard://acme.com/global/eu-west-1/{kind}")),
+            identifier: id(&format!(
+                "permguard://acme.com/global/eu-west-1/platform/{kind}"
+            )),
             peer: format!("https://{kind}.acme.internal:5445"),
             url: format!("https://{kind}.acme.com"),
             history: Vec::<Predecessor>::new(),
         };
         let record = PlatformRecord::new(
             PlatformRecord::VERSION,
-            id("permguard://acme.com/global/eu-west-1/platform-plane"),
+            id("permguard://acme.com/global/eu-west-1/platform/platform-plane"),
             permguard_core::platform::development_infrastructure(),
             Named {
-                identifier: id("permguard://acme.com/global/eu-west-1/authority-plane"),
+                identifier: id("permguard://acme.com/global/eu-west-1/platform/authority-plane"),
                 url: "https://ap.acme.com:8443".to_owned(),
                 issuer: "https://issuer.acme.com".to_owned(),
             },

@@ -176,7 +176,7 @@ async fn verify_with_independent_keys_reports_every_trail() {
 #[tokio::test]
 async fn verify_reports_every_spaces_trails_beside_the_hosts() {
     let control = permguard_core::identifier::Identifier::parse(
-        "permguard://cluster.local/global/default/control-plane/billing",
+        "permguard://cluster.local/global/local-region/platform/control-plane/billing",
     )
     .expect("an identifier");
     let (root, keys) = sealed_volume_with("spaces", std::slice::from_ref(&control));

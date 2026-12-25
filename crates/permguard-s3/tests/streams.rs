@@ -54,11 +54,8 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
     let ours = PostgresRuns::new(database.clone(), bucket.clone(), SPACE, "decisions/1");
     let theirs = PostgresRuns::new(database.clone(), bucket.clone(), elsewhere, "decisions/1");
     let (producer, run) = ("b2".repeat(16), "c3".repeat(16));
-    let application = format!("tenants/application/{}", "a1".repeat(32));
-    let other = format!(
-        "tenants/0198f2aa-0000-7000-8000-000000000009/{}",
-        "a1".repeat(32)
-    );
+    let application = format!("tenants/platform/{}", "a1".repeat(32));
+    let other = format!("tenants/2000000000000009/{}", "a1".repeat(32));
     for (runs, component) in [
         (&ours, &application),
         (&ours, &other),
@@ -80,9 +77,9 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
         std::slice::from_ref(&application)
     );
     for (space, tenant) in [
-        (SPACE, "application"),
-        (SPACE, "0198f2aa-0000-7000-8000-000000000009"),
-        (elsewhere, "application"),
+        (SPACE, "platform"),
+        (SPACE, "2000000000000009"),
+        (elsewhere, "platform"),
     ] {
         assert_eq!(
             bucket
@@ -96,7 +93,7 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
     // A component that names no tenant is no run of a consumer.
     assert!(ours.open(&"a1".repeat(32), &producer, &run, true).is_err());
 
-    assert!(ours.remove_tenant("application").expect("removed"));
+    assert!(ours.remove_tenant("platform").expect("removed"));
     assert!(
         ours.peek(&application, &producer, &run)
             .expect("read")
@@ -111,13 +108,13 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
     );
     assert!(
         bucket
-            .list(&format!("{SPACE}/tenants/application/"))
+            .list(&format!("{SPACE}/tenants/platform/"))
             .expect("listed")
             .is_empty()
     );
     assert_eq!(
         bucket
-            .list(&format!("{elsewhere}/tenants/application/"))
+            .list(&format!("{elsewhere}/tenants/platform/"))
             .expect("listed")
             .len(),
         1

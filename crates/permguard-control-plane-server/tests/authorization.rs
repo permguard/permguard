@@ -100,7 +100,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     let space = permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/control-plane/test",
+            "permguard://cluster.local/global/local-region/platform/control-plane/test",
         )
         .expect("an identifier"),
     )
@@ -111,15 +111,15 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
             .join(permguard_host::spaces::DATA),
     ));
     let billing_zone = catalog
-        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .create_zone("billing", permguard_core::identifier::Tenant::Platform)
         .expect("billing");
     let people_zone = catalog
-        .create_zone("people", permguard_core::identifier::Tenant::Application)
+        .create_zone("people", permguard_core::identifier::Tenant::Platform)
         .expect("people");
     for zone in [&billing_zone, &people_zone] {
         catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &permguard_core::catalog::Selector::Id(zone.id.clone()),
                 "main",
             )
@@ -134,7 +134,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         &[(
             &[operations::CATALOG_READ, operations::POLICY_PUSH],
             &format!(
-                "plane/control/tenant/application/profile/native/zone/{}/*",
+                "plane/control/tenant/platform/profile/native/zone/{}/*",
                 billing_zone.id
             ),
         )],
@@ -319,14 +319,14 @@ async fn an_unknown_zone_name_is_not_found_to_a_caller_of_its_whole_tenant() {
         "ledger-manager",
         &[(
             &[operations::CATALOG_READ, operations::CATALOG_WRITE],
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/profile/native/*",
         )],
     ));
     let other_tenant = Caller::Bearer(deployed.authority.token(
         "administrator",
         &[(
             &[operations::CATALOG_READ, operations::CATALOG_WRITE],
-            "plane/control/tenant/administration/profile/native/*",
+            "plane/control/tenant/2000000000000170/profile/native/*",
         )],
     ));
     let asked = [

@@ -798,7 +798,7 @@ mod tests {
     use permguard_host::x509::testing::Ca;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    const PLATFORM_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform-plane";
+    const PLATFORM_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/platform-plane";
 
     /// `token`, on a TLS listener answering as `audiences`.
     /// `token` presented on an mTLS listener of `audiences`, with the test certificate it is bound
@@ -851,8 +851,8 @@ mod tests {
                 url: url.to_owned(),
                 issuer: ISSUER.to_owned(),
             },
-            shared("permguard://acme.com/global/eu-west-1/audit-plane"),
-            shared("permguard://acme.com/global/eu-west-1/inventory-plane"),
+            shared("permguard://acme.com/global/eu-west-1/platform/audit-plane"),
+            shared("permguard://acme.com/global/eu-west-1/platform/inventory-plane"),
         )
         .expect("a platform record")
     }
@@ -1432,7 +1432,7 @@ mod tests {
             answers(),
             server(
                 &ca,
-                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
             ),
         )
         .await;
@@ -1448,7 +1448,7 @@ mod tests {
             ),
             (
                 record(
-                    "permguard://acme.com/global/us-east-1/authority-plane",
+                    "permguard://acme.com/global/us-east-1/platform/authority-plane",
                     &format!("https://127.0.0.1:{port}"),
                 ),
                 "the record names another Authority Plane",
@@ -1505,7 +1505,10 @@ mod tests {
         // Another identifier answers at the address: refused at the handshake.
         let impostor = serve(
             answers,
-            server(&ca, "permguard://acme.com/global/eu-west-1/authority-plane"),
+            server(
+                &ca,
+                "permguard://acme.com/global/eu-west-1/platform/authority-plane",
+            ),
         )
         .await;
         let refused = fetch_platform(
@@ -1669,7 +1672,7 @@ mod tests {
 
         // Another Authority Plane: never followed, `platform_changed`, the record held serving.
         let moved = record(
-            "permguard://acme.com/global/us-east-1/authority-plane",
+            "permguard://acme.com/global/us-east-1/platform/authority-plane",
             "https://ap.elsewhere.com:8443",
         );
         *answers.platform.lock().expect("the document") = Some(encoded(&moved));

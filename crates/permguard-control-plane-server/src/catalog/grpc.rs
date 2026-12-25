@@ -542,7 +542,7 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
+                    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )
@@ -558,7 +558,7 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
+                    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )
@@ -858,16 +858,16 @@ mod tests {
         let root = scratch("f22");
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let billing = catalog
-            .create_zone("billing", permguard_core::identifier::Tenant::Application)
+            .create_zone("billing", permguard_core::identifier::Tenant::Platform)
             .expect("billing");
         let people = catalog
-            .create_zone("people", permguard_core::identifier::Tenant::Application)
+            .create_zone("people", permguard_core::identifier::Tenant::Platform)
             .expect("people");
         let billing_reader = bearer(
             "sa:billing",
             &[operations::CATALOG_READ],
             &format!(
-                "plane/control/tenant/application/profile/native/zone/{}/*",
+                "plane/control/tenant/platform/profile/native/zone/{}/*",
                 billing.id
             ),
         );

@@ -52,8 +52,8 @@ message GetSignersRequest {
   // Resume strictly after this position — the `next` of the previous page.
   // All three fields or none: two thirds of a position is not a position.
   StreamCursor after = 8;
-  // The tenant the zone belongs to: `administration`, `application` or a UUID
-  // in lower case; `application` when empty.
+  // The tenant the zone belongs to: `platform` or an Account ID; `platform`
+  // when empty.
   string tenant = 9;
 }
 
@@ -193,9 +193,8 @@ message ListRecordsRequest {
   // default, answers at once; clamped to the server's `max_wait_ms`; refused
   // beside `until`, since an export never waits.
   uint64 wait_ms = 19;
-  // The tenant the zone belongs to: `administration`, `application` or a UUID
-  // in lower case; `application` when empty. Only that tenant's records are
-  // read.
+  // The tenant the zone belongs to: `platform` or an Account ID; `platform`
+  // when empty. Only that tenant's records are read.
   string tenant = 20;
 }
 
@@ -245,7 +244,7 @@ message GetRecordRequest {
   string zone = 1;
   string ledger = 2;
   string event_id = 3;
-  // The tenant the zone belongs to: `application` when empty.
+  // The tenant the zone belongs to: `platform` when empty.
   string tenant = 4;
 }
 

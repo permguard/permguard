@@ -104,9 +104,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "description": "The tenant: `platform` or an Account ID, 16 decimal digits, the first not `0`; its form only is checked.",
             "x-grpc-field": "tenant"
           }
         ],
@@ -401,6 +402,8 @@
         "properties": {
           "tenant": {
             "type": "string",
+            "pattern": "^(platform|[1-9][0-9]{15})$",
+            "description": "`platform` or an Account ID, 16 decimal digits, the first not `0`.",
             "x-grpc-field": "tenant"
           },
           "zones": {
@@ -493,6 +496,8 @@
         "properties": {
           "tenant": {
             "type": "string",
+            "pattern": "^(platform|[1-9][0-9]{15})$",
+            "description": "`platform` or an Account ID, 16 decimal digits, the first not `0`.",
             "x-grpc-field": "tenant"
           },
           "spaces": {
@@ -625,7 +630,7 @@
         "properties": {
           "host": {
             "type": "string",
-            "description": "`permguard://{org}/{partition}/{region}/host/{host_id}`, the token's `sub`.",
+            "description": "`permguard://{org}/{partition}/{region}/platform/host/{host_id}`, the token's `sub`.",
             "x-grpc-field": "host"
           },
           "host_id": {
@@ -792,6 +797,8 @@
         "properties": {
           "tenant": {
             "type": "string",
+            "pattern": "^(platform|[1-9][0-9]{15})$",
+            "description": "`platform` or an Account ID, 16 decimal digits, the first not `0`.",
             "x-grpc-field": "tenant"
           },
           "zones": {

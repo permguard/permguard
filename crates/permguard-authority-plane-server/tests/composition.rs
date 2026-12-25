@@ -37,7 +37,7 @@ use permguard_authority_plane::ports::{
 };
 use permguard_conformance::authority_plane::wire::{Request, Wire};
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::{Identifier, Tenant, TenantType};
 use permguard_core::{ProductIdentity, brand, build};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
@@ -265,7 +265,8 @@ impl IdentitySourceRegistry for Memory {
 /// is read from the catalogue the composition serves.
 const LEDGER_BROWSER: &str = "ledger-browser";
 /// The Control Plane lucia's assignment of [`LEDGER_BROWSER`] is toward.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
 
 /// Permguard's permission catalogue, read-only, as the contract's document holds it, and
 /// [`LEDGER_BROWSER`], a set of registered operations of its own.
@@ -425,23 +426,28 @@ impl IdentitySourceKind for Example {
 }
 
 /// The development Authority Plane the composition runs as.
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
 
-/// The source of this crate's kind its backend holds, of `administration`: its rule maps
-/// `example://idp/<name>` to a person of the tenant `application`.
+/// The identity pool `default` of `platform`, the people's and the workloads'.
+const POOL: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default";
+
+/// The source of this crate's kind its backend holds, of `platform`, of type `administration`: its
+/// rule maps `example://idp/<name>` to a person of `platform`'s pool.
 fn example_source() -> IdentitySource {
     let serde_json::Value::Object(settings) = serde_json::json!({
         "issuer": "https://idp.example",
         "map": [{
             "uri": "example://idp/{name}",
-            "permguard": format!("{AUTHORITY_PLANE}/tenants/application/identity/{{name}}"),
+            "permguard": format!("{POOL}/identity/{{name}}"),
         }],
     }) else {
         unreachable!("an object")
     };
     IdentitySource {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: "example-idp".to_owned(),
+        r#type: Some(TenantType::Administration),
         kind: "example".to_owned(),
         state: SourceState::Active,
         settings,
@@ -449,18 +455,17 @@ fn example_source() -> IdentitySource {
     }
 }
 
-/// A person of `application`, exact, its subject `example://idp/<name>`, admitting `source`.
+/// A person of `platform`, of type `application`, exact, its subject `example://idp/<name>`,
+/// admitting `source`.
 fn person(name: &str, source: &str) -> Identity {
     Identity {
-        tenant: Tenant::Application,
+        tenant: Tenant::Platform,
         name: name.to_owned(),
-        identifier: Key::parse(&format!(
-            "{AUTHORITY_PLANE}/tenants/application/identity/{name}"
-        ))
-        .expect("a key"),
+        r#type: Some(TenantType::Application),
+        identifier: Key::parse(&format!("{POOL}/identity/{name}")).expect("a key"),
         subject: Some(format!("example://idp/{name}")),
         sources: vec![SourceRef {
-            tenant: Tenant::Administration,
+            tenant: Tenant::Platform,
             name: source.to_owned(),
         }],
         state: IdentityState::Active,
@@ -482,8 +487,9 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
         unreachable!("an object")
     };
     let certificates = IdentitySource {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: "example-ca".to_owned(),
+        r#type: Some(TenantType::Administration),
         kind: "x509".to_owned(),
         state: SourceState::Active,
         settings,
@@ -514,7 +520,7 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
                     id: "0198f2aa-0000-7000-8000-0000000000a1".to_owned(),
                     resource: Key::parse(CONTROL_PLANE).expect("a key"),
                     permission: LEDGER_BROWSER.to_owned(),
-                    selector: "plane/control/tenant/application/profile/native/*".to_owned(),
+                    selector: "plane/control/tenant/platform/profile/native/*".to_owned(),
                 }];
                 ((identity.tenant, identity.name.clone()), identity)
             })
@@ -551,7 +557,7 @@ fn configure(dir: &std::path::Path, port: u16) -> std::path::PathBuf {
              host:\n  addr: 127.0.0.1:{}\n\
              runtime:\n  planes: [authority]\n\
              platform:\n  url: https://localhost:{}\n  \
-             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: tls/ca.pem\n\
+             identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: tls/ca.pem\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
              public_url: \"https://localhost:{port}\", \
              tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
@@ -752,16 +758,13 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
     let (status, answer) = lucia;
     assert_eq!(status, 200, "{answer}");
     let issued = claims(answer["access_token"].as_str().expect("a token"));
-    assert_eq!(
-        issued["sub"],
-        format!("{AUTHORITY_PLANE}/tenants/application/identity/lucia")
-    );
+    assert_eq!(issued["sub"], format!("{POOL}/identity/lucia"));
     assert_eq!(issued["aud"], AUTHORITY_PLANE);
     assert_eq!(
         issued["permguard_identity_source"],
         serde_json::json!({
             "name": "example-idp",
-            "tenant": "administration",
+            "tenant": "platform",
             "method": "tls_client_auth",
             "subject": "example://idp/lucia",
         })
@@ -772,7 +775,7 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
     );
     assert_eq!(
         issued["permguard_tenant"],
-        serde_json::json!({"id": "application", "type": "application"})
+        serde_json::json!({"id": "platform", "type": "application"})
     );
     let (status, answer) = browsing;
     assert_eq!(status, 200, "{answer}");
@@ -782,7 +785,7 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
         browsing["authorization_details"],
         serde_json::json!([{
             "type": "https://permguard.com/authorization-details/scope",
-            "selector": "plane/control/tenant/application/profile/native/*",
+            "selector": "plane/control/tenant/platform/profile/native/*",
             "actions": ["catalog.read"],
         }]),
         "the permission this crate's catalogue adds resolves into its operations"
@@ -915,14 +918,15 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
         "algorithms": ["ES256"],
         "map": [{
             "subject": "pipeline/{name}",
-            "permguard": format!("{AUTHORITY_PLANE}/tenants/application/workload/{{name}}"),
+            "permguard": format!("{POOL}/workload/{{name}}"),
         }],
     }) else {
         unreachable!("an object")
     };
     let corp_idp = IdentitySource {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: "corp-idp".to_owned(),
+        r#type: Some(TenantType::Administration),
         kind: "oidc".to_owned(),
         state: SourceState::Active,
         settings,
@@ -943,14 +947,11 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
             1,
         )
         .expect("corp-idp");
-    // billing, a pipeline of the tenant `application`: a workload, its credential the JWT its
+    // billing, a pipeline of `platform`, of type `application`: a workload, its credential the JWT its
     // issuer's agent writes (`req1-iam-community.md` A tenant's workloads).
     let billing = Identity {
         name: "billing".to_owned(),
-        identifier: Key::parse(&format!(
-            "{AUTHORITY_PLANE}/tenants/application/workload/billing"
-        ))
-        .expect("a key"),
+        identifier: Key::parse(&format!("{POOL}/workload/billing")).expect("a key"),
         subject: Some("pipeline/billing".to_owned()),
         ..person("billing", "corp-idp")
     };
@@ -1013,17 +1014,14 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
     let first = first.expect("a token for the JWT");
     assert_eq!(first.profile, Profile::Dpop);
     let token = claims(std::str::from_utf8(first.token.expose()).expect("text"));
-    assert_eq!(
-        token["sub"],
-        format!("{AUTHORITY_PLANE}/tenants/application/workload/billing")
-    );
+    assert_eq!(token["sub"], format!("{POOL}/workload/billing"));
     assert_eq!(token["cnf"], serde_json::json!({ "jkt": jkt }));
     assert_eq!(
         token["permguard_identity_source"]["method"],
         "private_key_jwt"
     );
     // A workload's token carries its tenant and lives ten minutes (SEC-066).
-    assert_eq!(token["permguard_tenant"]["id"], "application", "{token}");
+    assert_eq!(token["permguard_tenant"]["id"], "platform", "{token}");
     assert!(
         token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat") <= 600,
         "{token}"

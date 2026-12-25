@@ -193,7 +193,7 @@ async fn sec_049_an_unfederated_host_naming_a_platform_never_starts() {
     let (file, _) = fixture(
         "platform",
         "platform:\n  url: https://platform.example:11443\n  identifier: \
-         permguard://acme.com/global/eu-west-1/platform-plane\n  anchor: anchor.pem\n",
+         permguard://acme.com/global/eu-west-1/platform/platform-plane\n  anchor: anchor.pem\n",
     );
 
     let refused = start(&composition, &file)

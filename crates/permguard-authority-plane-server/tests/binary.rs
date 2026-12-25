@@ -17,7 +17,7 @@ use std::process::{Child, Command};
 use permguard_conformance::authority_plane::wire::{Answer, Request, Wire};
 
 /// The development administrator, as provisioning attests it.
-const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-authority-plane"));
@@ -215,7 +215,7 @@ fn configure(dir: &std::path::Path, port: u16, host_port: u16) {
              host:\n  addr: 127.0.0.1:{host_port}\n\
              runtime:\n  planes: [authority]\n\
              platform:\n  url: https://localhost:{}\n  \
-             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: tls/ca.pem\n\
+             identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: tls/ca.pem\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
              public_url: \"https://localhost:{port}\", \
              tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",

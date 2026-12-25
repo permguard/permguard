@@ -677,7 +677,8 @@ mod tests {
 
     use super::*;
 
-    const ORDERS: &str = "permguard://acme.com/global/eu-west-1/application/orders";
+    const ORDERS: &str =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
 
     /// A self-signed certificate naming `uris` and `dns`, with its key, both PEM.
     fn certificate(uris: &[&str], dns: &[&str]) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
@@ -730,7 +731,7 @@ mod tests {
         let refused = client_id(
             &[
                 ORDERS,
-                "permguard://acme.com/global/eu-west-1/application/invoices",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices",
             ],
             &[],
         )
@@ -756,7 +757,7 @@ mod tests {
             std::fs::write(&key_path, key.as_slice()).expect("written");
             (pem, key_path)
         };
-        let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+        let dp = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
         let (pem, key) = write("pki", &[], &["billing-dp-01.dp.eu-west-1.acme.internal"]);
         let read = CertificateCredential::new(pem.clone(), key.clone())
             .current()

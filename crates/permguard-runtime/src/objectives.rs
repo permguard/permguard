@@ -602,7 +602,7 @@ mod tests {
                 since_backup: Some(Duration::from_secs(69_120)),
                 qualification_expired_at: None,
                 stalled: Some(vec![(
-                    "data/decisions plane/data/tenant/application/profile/native/zone/z/ledger/l acknowledged through 7".to_owned(),
+                    "data/decisions plane/data/tenant/platform/profile/native/zone/z/ledger/l acknowledged through 7".to_owned(),
                     Duration::from_secs(240),
                 )]),
             },
@@ -725,7 +725,7 @@ mod tests {
         let idle = |seconds| {
             Measures {
             stalled: Some(vec![(
-                "data/decisions plane/data/tenant/application/profile/native/zone/z/ledger/l acknowledged through 7".to_owned(),
+                "data/decisions plane/data/tenant/platform/profile/native/zone/z/ledger/l acknowledged through 7".to_owned(),
                 Duration::from_secs(seconds),
             )]),
             ..Measures::default()

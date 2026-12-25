@@ -32,7 +32,7 @@ const ANNOTATIONS: [&str; 7] = [
 ];
 
 /// Keywords the validator enforces.
-const ASSERTIONS: [&str; 16] = [
+const ASSERTIONS: [&str; 17] = [
     "$ref",
     "type",
     "properties",
@@ -49,6 +49,7 @@ const ASSERTIONS: [&str; 16] = [
     "maxItems",
     "minLength",
     "maxLength",
+    "pattern",
 ];
 
 /// One OpenAPI document and the documents its `$ref`s reach.
@@ -278,6 +279,17 @@ impl Document {
                 && length > maximum
             {
                 errors.push(format!("{at}: longer than {maximum}"));
+            }
+            if let Some(pattern) = object.get("pattern") {
+                let expression = pattern
+                    .as_str()
+                    .and_then(|source| regex::Regex::new(source).ok())
+                    .unwrap_or_else(|| {
+                        panic!("{file}: the `pattern` at {at} is not a regular expression")
+                    });
+                if !expression.is_match(text) {
+                    errors.push(format!("{at}: {value} does not match {pattern}"));
+                }
             }
         }
         for (keyword, exactly_one) in [("oneOf", true), ("anyOf", false)] {
@@ -535,7 +547,7 @@ mod tests {
     fn test_the_static_check_finds_a_keyword_no_value_reaches() {
         let found = unenforced_keywords(&json!({
             "paths": { "/x": { "get": { "responses": { "200": { "content": {
-                "application/json": { "schema": { "type": "string", "pattern": "^a" } } } } } } } },
+                "application/json": { "schema": { "type": "string", "multipleOf": 2 } } } } } } } },
             "components": { "schemas": {
                 "Thing": { "type": "object", "properties": { "a": { "allOf": [] } },
                            "additionalProperties": false }
@@ -547,7 +559,25 @@ mod tests {
     #[test]
     #[should_panic(expected = "is not one this check enforces")]
     fn test_a_keyword_the_validator_does_not_enforce_is_refused() {
-        let doc = document(json!({ "Thing": { "type": "string", "pattern": "^a" } }));
-        doc.check_json("Thing", &json!("a"));
+        let doc = document(json!({ "Thing": { "type": "integer", "multipleOf": 2 } }));
+        doc.check_json("Thing", &json!(2));
+    }
+
+    #[test]
+    fn test_a_pattern_is_searched_in_a_string_and_constrains_nothing_else() {
+        let doc = document(json!({
+            "Tenant": { "type": ["string", "null"], "pattern": "^(platform|[1-9][0-9]{15})$" }
+        }));
+        assert!(doc.accepts_json("Tenant", &json!("platform")));
+        assert!(doc.accepts_json("Tenant", &json!("2000000000000170")));
+        assert!(doc.accepts_json("Tenant", &json!(null)));
+        for refused in [
+            "application",
+            "0200000000000170",
+            "200000000000017",
+            "Platform",
+        ] {
+            assert!(!doc.accepts_json("Tenant", &json!(refused)), "{refused}");
+        }
     }
 }

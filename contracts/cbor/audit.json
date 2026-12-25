@@ -296,7 +296,7 @@
         { "label": 3, "name": "trail", "type": "text", "occurs": "required", "note": "`<class>:<resource>`: one trail, so one resource and one tenant" },
         { "label": 4, "name": "host_id", "type": "bytes", "occurs": "required", "note": "16 bytes, the Host that wrote the trail" },
         { "label": 5, "name": "plane_id", "type": "bytes", "occurs": "optional", "note": "16 bytes, the space that wrote the trail and ships it with its own token; absent for the Host's own trail, shipped with the Host's" },
-        { "label": 6, "name": "tenant", "type": "text", "occurs": "required", "note": "the tenant the trail's resource names, `administration` for `host` and `plane/<plane>`" },
+        { "label": 6, "name": "tenant", "type": "text", "occurs": "required", "note": "the tenant the trail's resource names, `platform` for `host` and `plane/<plane>`" },
         { "label": 7, "name": "zone", "type": "text", "occurs": "optional", "note": "the zone the trail's resource names, only when it names one" },
         { "label": 8, "name": "records", "type": "array<bytes>", "occurs": "required", "note": "each an `audit_record` as the Host chained it, consecutive, the first continuing the last the Audit Plane keeps; at most 1000, the task's `limits.max_batch_records`" },
         { "label": 9, "name": "seals", "type": "array<bytes>", "occurs": "required", "note": "the trail's checkpoints not yet acknowledged, COSE_Sign1 `permguard.audit.checkpoint.v1` in the trail's order, each after every record it covers; its kid names the `host.operations` key and its payload `key_set_epoch` the key's epoch" },

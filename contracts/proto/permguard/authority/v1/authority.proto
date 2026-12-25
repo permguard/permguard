@@ -67,12 +67,14 @@ service TokenService {
 }
 
 // The Identity Sources that authenticate (Register the CA as an Identity Source), each of one
-// tenant, named by that tenant and its `name`. Under `identity-sources.read` for the reads and
-// `identity-sources.write` for the changes, on `plane/authority` for `administration`'s, on
-// `plane/authority/tenant/<tenant>` for that tenant's; under `operations.dual_control` every
-// change carries the plan another principal approved through `PlanService`.
+// tenant, named by that tenant and its `name`, `platform` or an Account ID; a source of
+// `platform` of a `type`, `administration` or `application`. Under `identity-sources.read` for
+// the reads and `identity-sources.write` for the changes, on `plane/authority` for the sources of
+// `platform` of type `administration`, on `plane/authority` or `plane/authority/tenant/<tenant>`
+// for those of type `application` and for an Account ID tenant's; under `operations.dual_control`
+// every change carries the plan another principal approved through `PlanService`.
 service IdentitySourceService {
-  // `GET /authority/v1/tenants/{tenant}/identity-sources`.
+  // `GET /authority/v1/tenants/{tenant}/identity-sources[?type=…]`.
   rpc ListIdentitySources(ListIdentitySourcesRequest) returns (ListIdentitySourcesResponse);
   // `GET /authority/v1/tenants/{tenant}/identity-sources/{name}`.
   rpc GetIdentitySource(GetIdentitySourceRequest) returns (GetIdentitySourceResponse);
@@ -91,8 +93,8 @@ service IdentitySourceService {
   rpc EnableIdentitySource(IdentitySourceActionRequest) returns (IdentitySourceResponse);
   // `POST /authority/v1/tenants/{tenant}/identity-sources/{name}:retire`: `disabled` for good.
   rpc RetireIdentitySource(IdentitySourceActionRequest) returns (IdentitySourceResponse);
-  // `GET /authority/v1/tenants/{tenant}/identity-sources:export`: one tenant's sources, in the
-  // format `apply` reads.
+  // `GET /authority/v1/tenants/{tenant}/identity-sources:export[?type=…]`: one tenant's sources,
+  // of one type for `platform`, in the format `apply` reads.
   rpc ExportIdentitySources(ExportIdentitySourcesRequest) returns (IdentitySourcesDocument);
   // `POST /authority/v1/tenants/{tenant}/identity-sources:apply`, body the document, `prune`,
   // `dry_run`: the document in one change, all of it or nothing.
@@ -102,18 +104,21 @@ service IdentitySourceService {
   rpc GetPublished(GetPublishedRequest) returns (GetPublishedResponse);
 }
 
-// The identities of each tenant (Manage identities and permissions), each named by its tenant
-// and its `name`, with the permissions attached to it. Under `identities.read` for the reads and
-// `identities.write` for the changes, on `plane/authority` for `administration`'s, on
-// `plane/authority/tenant/<tenant>` for that tenant's; an identity's tokens under `tokens.read`.
+// The identities of each tenant (Manage identities and permissions), each named by its tenant,
+// `platform` or an Account ID, and its `name`, with the permissions attached to it; an identity
+// in an identity pool of a `type`, `administration` or `application`. Under `identities.read` for
+// the reads and `identities.write` for the changes, on `plane/authority` for an identity of type
+// `administration` and a Host's or a Plane's, on `plane/authority` or
+// `plane/authority/tenant/<tenant>` for one of type `application`; an identity's tokens under
+// `tokens.read`.
 service IdentityService {
   // `GET /authority/v1/tenants/{tenant}/identities[?identifier=…][&source=…]`.
   rpc ListIdentities(ListIdentitiesRequest) returns (ListIdentitiesResponse);
   // `GET /authority/v1/tenants/{tenant}/identities/{name}`.
   rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
-  // `POST /authority/v1/tenants/{tenant}/identities`, body `name`, `description`, `sources`, and
-  // `subject` or `identifier` by the kind of its source: the answer is the identity, never a
-  // credential.
+  // `POST /authority/v1/tenants/{tenant}/identities`, body `name`, `type`, `description`,
+  // `sources`, and `subject` or `identifier` by the kind of its source: the answer is the
+  // identity, never a credential.
   rpc CreateIdentity(CreateIdentityRequest) returns (IdentityResponse);
   // `PATCH /authority/v1/tenants/{tenant}/identities/{name}`, body `description`, `sources`,
   // `expected_revision`.
@@ -465,6 +470,10 @@ message IdentitySource {
   // source, `trust_domain`, `bundle` or `anchor` and `map` of a `spiffe` source, `issuer`,
   // `audience`, `jwks`, `algorithms`, `claim`, `max_lifetime` and `map` of an `oidc` source.
   string settings_json = 4;
+  // The type it vouches for, a source of `platform`'s: `administration` or `application`,
+  // required in a create and never changed; absent for an Account ID tenant's source, of type
+  // `application` by its tenant.
+  optional string type = 5;
 }
 
 // A source listed, with its tenant.
@@ -476,14 +485,19 @@ message TenantIdentitySource {
   string settings_json = 5;
   // The identities that admit it, of every tenant.
   uint64 identities = 6;
+  // A source of `platform`'s: `administration` or `application`; absent for another tenant's.
+  optional string type = 7;
 }
 
 message ListIdentitySourcesRequest {
-  // A tenant: its sources; `-`, every tenant's the caller manages.
+  // A tenant, `platform` or an Account ID: its sources; `-`, every tenant's the caller manages.
   string tenant = 1;
   // 100 when 0, at most 1 000.
   uint32 page_size = 2;
   string page_token = 3;
+  // `administration` or `application`: the sources of `platform` of that type alone; empty, of
+  // both types the caller reaches. Refused for an Account ID tenant.
+  string type = 4;
 }
 
 message ListIdentitySourcesResponse {
@@ -500,7 +514,8 @@ message ListIdentitySourcesResponse {
 // Two sources that hold together what one source alone may: written before the rule judged them
 // as it does now, or read by the fetcher before it judged what it read.
 message IdentitySourceOverlap {
-  // The two sources, each `<tenant>/<name>`.
+  // The two sources, each by its identifier,
+  // `…/{tenant}/identity-pool/default/identity-source/{name}`.
   repeated string sources = 1;
   // What they share: `trust_domain`, `issuer` (with its audience), a CA `certificate`, or the CAs
   // of one `chain`.
@@ -607,6 +622,8 @@ message DeleteIdentitySourceResponse {
 
 message ExportIdentitySourcesRequest {
   string tenant = 1;
+  // `administration` or `application`: required for `platform`, refused for an Account ID tenant.
+  string type = 2;
 }
 
 // One tenant's sources as `export` writes them and `apply` reads them: version 1.
@@ -617,12 +634,16 @@ message IdentitySourcesDocument {
   // document applies on the revision it reads.
   optional uint64 revision = 3;
   repeated IdentitySource identity_sources = 4;
+  // The type of `platform`'s sources it holds, each of them of it: required for `platform`,
+  // absent for an Account ID tenant's.
+  optional string type = 5;
 }
 
 message ApplyIdentitySourcesRequest {
   string tenant = 1;
   IdentitySourcesDocument document = 2;
-  // Whether a source of the tenant the document lacks is retired, never deleted.
+  // Whether a source of the tenant, of the document's type, the document lacks is retired, never
+  // deleted.
   bool prune = 3;
   // Whether the difference is answered and nothing applied.
   bool dry_run = 4;
@@ -672,8 +693,9 @@ message Identity {
   string identifier = 3;
   // An exact identity's subject, which its source's rules map to its Permguard ID.
   optional string subject = 4;
-  // The sources it admits: a bare name for its tenant's, `administration/<name>` for the
-  // platform's in another tenant's identity.
+  // The sources it admits: a bare name for its tenant's, the source's identifier,
+  // `…/platform/identity-pool/default/identity-source/<name>`, for the platform's in an Account ID
+  // tenant's identity.
   repeated string sources = 5;
   // `active` or `suspended`.
   string state = 6;
@@ -684,6 +706,9 @@ message Identity {
   string updated_at = 10;
   // Its tenant's revision.
   uint64 revision = 11;
+  // `administration` or `application`, for an identity in an identity pool; absent for a Host's
+  // or a Plane's.
+  optional string type = 12;
 }
 
 // One identity, as `list` shows it.
@@ -696,6 +721,8 @@ message IdentitySummary {
   uint64 assignments = 5;
   // With `identifier`: whether it is the longest match, the one that applies.
   bool longest_match = 6;
+  // `administration` or `application`, for an identity in an identity pool.
+  optional string type = 7;
 }
 
 // The identities of one tenant, with its revision.
@@ -743,6 +770,9 @@ message CreateIdentityRequest {
   // A prefix identity's prefix, ending with `/`.
   optional string identifier = 6;
   string idempotency_key = 7;
+  // `administration` or `application`: required for an identity whose identifier or prefix lies
+  // in an identity pool, refused for a Host's or a Plane's, never changed afterwards.
+  optional string type = 8;
 }
 
 message UpdateIdentityRequest {
@@ -834,6 +864,8 @@ message ExplainIdentityResponse {
   // The elements a token for the resource would carry, one per selector.
   repeated AuthorizationDetail authorization_details = 5;
   repeated Equivalent equivalents = 6;
+  // The identity's type, for an identity in an identity pool.
+  optional string type = 7;
 }
 
 message ListAssignmentsRequest {
@@ -934,6 +966,8 @@ message IdentityDocument {
   optional string state = 5;
   optional string description = 6;
   repeated DestinationDocument permissions = 7;
+  // Its type, for an identity in an identity pool: as `create` gave it, never changed by `apply`.
+  optional string type = 8;
 }
 
 // The identities of one tenant as `export` writes them and `apply` reads them: version 1.
