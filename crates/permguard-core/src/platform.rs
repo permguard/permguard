@@ -43,7 +43,7 @@ use crate::identifier::{Kind, PermguardId};
 
 mod record;
 
-use record::Misnamed;
+use record::NamedAgain;
 pub use record::{
     AuthorityPlane, Followed, InfrastructureSource, PlatformError, PlatformRecord, Predecessor,
     SharedPlane, SourceKind, Unfollowed,
@@ -513,37 +513,16 @@ impl SuccessiveSection {
     }
 }
 
-/// The names of one succession, newest first, judged by the record's own check
-/// ([`record::check_succession`]): the partition's first Audit or Inventory Plane takes no name,
-/// and every one after it a name of its own, so the active Plane is named exactly when `history`
-/// holds the ones before it, whose last is the first and the only one unnamed; no identifier comes
-/// twice.
+/// One succession, newest first, judged by the record's own check ([`record::check_succession`]):
+/// no identifier comes twice. Every Plane of it is named, the partition's first as every successor,
+/// which reading each identifier already held to (D-019).
 fn check_succession(field: &str, active: &PermguardId, history: &[PublishedPlane]) -> Result<()> {
     let identifiers: Vec<&PermguardId> = history.iter().map(|former| &former.identifier).collect();
     match record::check_succession(active, &identifiers) {
         Ok(()) => Ok(()),
-        Err(Misnamed::Again { at }) => bail!(
+        Err(NamedAgain { at }) => bail!(
             "{field}.history[{at}] names `{}` again: a Plane is in a succession once, and the \
              active one never in its history",
-            identifiers[at]
-        ),
-        Err(Misnamed::NamedFirst) => bail!(
-            "{field}.identifier names a successor, `{active}`, and {field}.history names no \
-             Plane before it: the partition's first takes no name"
-        ),
-        Err(Misnamed::UnnamedSuccessor) => bail!(
-            "{field}.identifier, `{active}`, takes no name but succeeds the Planes of \
-             {field}.history: a successor has a name of its own, `…/{}/<name>`",
-            active.kind()
-        ),
-        Err(Misnamed::NamedLast) => bail!(
-            "{field}.history ends with `{}`: its last entry is the partition's first Plane, which \
-             takes no name",
-            identifiers[identifiers.len() - 1]
-        ),
-        Err(Misnamed::UnnamedBetween { at }) => bail!(
-            "{field}.history[{at}], `{}`, takes no name: only the partition's first Plane, the \
-             last entry, has none",
             identifiers[at]
         ),
     }

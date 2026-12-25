@@ -266,7 +266,7 @@ impl ControlRegistrations {
         };
         let mut held = None;
         for registration in registry.spaces.values() {
-            if registration.identifier != subject.to_string() {
+            if registration.identifier != subject {
                 continue;
             }
             let registration = Registration::decode(&registration.bytes().map_err(unreadable)?)
@@ -588,7 +588,7 @@ mod tests {
         let registry = coordinating.control.registrar().registry().expect("read");
         let held = &registry.spaces[&space.plane_id.to_string()];
         assert_eq!(held.host_id, host.identity.host_id_text());
-        assert_eq!(held.identifier, DATA_PLANE);
+        assert_eq!(held.identifier.as_str(), DATA_PLANE);
         assert_eq!(held.digest, registered.digest);
     }
 

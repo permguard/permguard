@@ -39,7 +39,7 @@ use super::testing::{
     identifier, principal, scratch, signed,
 };
 
-const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/audit-plane";
+const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/audit-plane/default";
 
 /// Every record that carries facts: its action, its space and its facts.
 type Recorded = (String, Option<[u8; 16]>, Vec<(String, String)>);
@@ -1359,7 +1359,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let inventory_plane = TestCoordinator::new(root.join("inventory"));
     let inventory = Link {
         coordinator: &inventory_plane,
-        name: identifier("permguard://acme.com/global/eu-west-1/platform/inventory-plane"),
+        name: identifier("permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"),
         host: host.host_identifier(),
         space: &host_space,
         live: Live::default(),
@@ -1394,7 +1394,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
             &PlaneId::HOST.to_string()
         )]
             .identifier,
-        host.host_identifier().to_string()
+        host.host_identifier()
     );
     let enrolled = inventory_plane.registrar.registry().expect("read");
     assert!(enrolled.hosts.contains_key(&host.identity.host_id_text()));

@@ -596,7 +596,7 @@ impl Inventory {
             Some(enrolled) if enrolled.revoked_at.is_some() => {
                 return Err(AccessDenial::forbidden(format!("{identifier} is revoked")).into());
             }
-            Some(enrolled) if enrolled.identifier != identifier.to_string() => {
+            Some(enrolled) if enrolled.identifier != *identifier => {
                 return Err(bound(identifier, "the enrolled Host"));
             }
             Some(_) => {}

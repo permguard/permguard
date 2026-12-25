@@ -26,7 +26,11 @@ fn volume(name: &str) -> PathBuf {
 fn config(pairs: &[(&str, &str)]) -> Config {
     Config::from_layers(
         BuildSettings::new("9.9.9", "2026", "Test Holder"),
-        Vec::<String>::new(),
+        [
+            permguard_core::planes::settings::SETTING_CONTROL_NAME,
+            permguard_core::planes::settings::SETTING_DATA_NAME,
+        ]
+        .map(str::to_owned),
         Layers::new().with_file(
             pairs
                 .iter()
@@ -276,9 +280,26 @@ fn test_the_local_authority_attests_the_administrator_and_the_developer() {
 #[test]
 fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authority() {
     // No listener asks for TLS, but the Planes run here with no credential configured: the local
-    // authority is made, and signs each one naming its development identifier.
+    // authority is made, and signs each one naming its development identifier. The Data Plane is
+    // named by its configuration; the Control Plane, named by nothing, takes a UUID v7 at its first
+    // start, kept on the volume (Names, Generated once).
     let root = volume("credential");
-    prepare(&generating(&root, &[])).expect("the volume is prepared");
+    let named = [(
+        permguard_core::planes::settings::SETTING_DATA_NAME,
+        "default",
+    )];
+    prepare(&generating(&root, &named)).expect("the volume is prepared");
+    let generated = fs::read_to_string(root.join("operations/state/names/control-plane"))
+        .expect("the Control Plane's name is kept");
+    let generated = permguard_core::identifier::Name::parse(generated.trim_end()).expect("a name");
+    assert!(generated.is_uuid(), "{generated}");
+    assert_eq!(
+        fs::read_to_string(root.join("operations/state/names/data-plane"))
+            .expect("the Data Plane's name is kept"),
+        "default\n"
+    );
+    let control =
+        format!("permguard://cluster.local/global/local-region/platform/control-plane/{generated}");
     for file in [
         "tls/ca.pem",
         "tls/authority-plane.pem",
@@ -295,10 +316,7 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
             "tls/authority-plane.pem",
             "permguard://cluster.local/global/local-region/platform/authority-plane",
         ),
-        (
-            "tls/control-plane.pem",
-            "permguard://cluster.local/global/local-region/platform/control-plane",
-        ),
+        ("tls/control-plane.pem", control.as_str()),
         (
             "tls/data-plane.pem",
             "permguard://cluster.local/global/local-region/platform/data-plane/default",
@@ -327,6 +345,12 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
         fs::read(root.join("tls/authority-plane.pem")).expect("the credential reads"),
         made,
         "a credential the volume holds is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("operations/state/names/control-plane"))
+            .expect("the Control Plane's name is kept"),
+        format!("{generated}\n"),
+        "a name generated once is read back, never generated again"
     );
 }
 

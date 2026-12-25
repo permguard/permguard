@@ -19,6 +19,7 @@ use std::sync::Arc;
 use super::host::{AtCoordinator, Registered, RegisteredStore, SpaceRegistered};
 use super::registrar::{EnrolledHost, RegistrationStore, Registry};
 use crate::spaces::PlaneId;
+use permguard_core::identifier::PermguardId;
 
 const SPACE: PlaneId = PlaneId::from_bytes([0x51; 16]);
 const OTHER: PlaneId = PlaneId::from_bytes([0x52; 16]);
@@ -29,9 +30,10 @@ fn registry(revision: u64, challenge: &str) -> Registry {
     hosts.insert(
         "01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
         EnrolledHost {
-            identifier:
-                "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
-                    .to_owned(),
+            identifier: PermguardId::parse(
+                "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+            )
+            .expect("an identifier"),
             host_key: "thumbprint".to_owned(),
             suite: "ed25519-sha256-v1".to_owned(),
             epoch: 1,
@@ -106,7 +108,7 @@ pub fn registered(open: &dyn Fn() -> Arc<dyn RegisteredStore>) {
         );
         let mut coordinators = BTreeMap::new();
         coordinators.insert(
-            "permguard://acme.com/global/eu-west-1/platform/audit-plane".to_owned(),
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/default".to_owned(),
             AtCoordinator {
                 enrolled_epoch: Some(1),
                 spaces,
