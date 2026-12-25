@@ -948,13 +948,13 @@ fn seed_identity(
 ) {
     use permguard_authority_plane::identities::{self, Assignment, Identity, IdentityState};
     use permguard_authority_plane::identity_sources::SourceRef;
-    use permguard_authority_plane::key::Key;
     use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
+    use permguard_authority_plane::subject::Subject;
 
     let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::STORE, options)
         .expect("the identities open");
     let directory = identities::local::LocalDirectory::new(table);
-    let key = Key::parse(identifier).expect("a key");
+    let key = Subject::parse(identifier).expect("a key");
     let now = permguard_core::time::unix_now();
     let assignments: Vec<Assignment> = assignments
         .iter()
@@ -963,7 +963,7 @@ fn seed_identity(
             let (permission, selector) = written.split_once('@').expect("an assignment");
             Assignment {
                 id: format!("0198f2b1-0000-7000-8000-{:012}", at + 1),
-                resource: Key::parse(resource).expect("a destination"),
+                resource: Subject::parse(resource).expect("a destination"),
                 permission: permission.to_owned(),
                 selector: selector.to_owned(),
             }
