@@ -911,7 +911,7 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
   },
   {
     "plane_id": "01a28323-9d18-753e-87c2-42b5ab3f1201",
-    "identifier": "permguard://cluster.local/global/local-region/platform/control-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/control-plane/default",
     "state": "reconciled",
     "watermark": "0.10",
     "replayed": 1
@@ -1124,7 +1124,7 @@ permguard reclaim [--space <IDENTIFIER>] run [OPTIONS] --selector <SELECTOR> --j
 ```sh
 permguard --host-endpoint https://pg-permguard-control-plane-host:5444 \
   --credential-cert reclaim.crt --credential-key reclaim.key \
-  reclaim --space permguard://acme.com/global/eu-west-1/platform/control-plane run \
+  reclaim --space permguard://acme.com/global/eu-west-1/platform/control-plane/default run \
   --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing \
   --job-template /etc/permguard-reclaim/job.json
 ```

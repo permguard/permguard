@@ -163,7 +163,7 @@ audit:
   url: https://audit.acme.com:9443
   history: {history}
 inventory:
-  identifier: {PLANES}/inventory-plane
+  identifier: {PLANES}/inventory-plane/default
   peer: https://inventory.acme.internal:5445
   url: https://inventory.acme.com:10443
 "
@@ -193,13 +193,13 @@ fn the_platform_record_is_a_row_of_the_shared_state_written_under_the_hosts_leas
     let other = SharedPlatform::new(Database::clone(database), "instance-b");
     assert_eq!(other.load().expect("read"), None, "none before the first");
 
-    let first = published("audit-plane", "[]");
+    let first = published("audit-plane/default", "[]");
     one.store(&first).expect("written");
     assert_eq!(other.load().expect("read"), Some(first.clone()));
     let succeeded = published(
         "audit-plane/2027",
         &format!(
-            "[{{ identifier: \"{PLANES}/audit-plane\", url: \"https://audit.acme.com:9443\" }}]"
+            "[{{ identifier: \"{PLANES}/audit-plane/default\", url: \"https://audit.acme.com:9443\" }}]"
         ),
     );
     other.store(&succeeded).expect("written");

@@ -537,8 +537,10 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
     let live = Live::default();
     let link = Link {
         registrar: &coordinator,
-        name: PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
-            .expect("an identifier"),
+        name: PermguardId::parse(
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
+        )
+        .expect("an identifier"),
         host: host.host_identifier(),
         space: &space,
         live: &live,

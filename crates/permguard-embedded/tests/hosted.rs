@@ -38,11 +38,11 @@ const DATA_PLANE: &str = "permguard://cluster.local/global/local-region/platform
 const SHARED_PLANES: [(&str, &str); 2] = [
     (
         "auditPlane",
-        "permguard://cluster.local/global/local-region/platform/audit-plane",
+        "permguard://cluster.local/global/local-region/platform/audit-plane/default",
     ),
     (
         "inventoryPlane",
-        "permguard://cluster.local/global/local-region/platform/inventory-plane",
+        "permguard://cluster.local/global/local-region/platform/inventory-plane/default",
     ),
 ];
 /// Whether this build reaches an Audit or Inventory Plane in another process. Without it the

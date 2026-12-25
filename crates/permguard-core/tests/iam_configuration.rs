@@ -390,7 +390,7 @@ fn a_host_naming_its_audit_or_inventory_plane_is_refused_naming_platform() {
             "`audit.url`",
         ),
         (
-            "audit:\n  ship_interval: 30s\n  identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane\n",
+            "audit:\n  ship_interval: 30s\n  identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane/default\n",
             "`audit.identifier`",
         ),
         (

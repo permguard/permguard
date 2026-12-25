@@ -27,9 +27,10 @@ use permguard_embedded::{Actor, Embedded, Health};
 /// The Planes the configuration runs, attested as; the shared ones as the platform record names
 /// them.
 const DATA_PLANE: &str = "permguard://cluster.local/global/local-region/platform/data-plane/local";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
-    "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 
 /// A configuration file naming the credential of the Data Plane, the Audit Plane and the
 /// Inventory Plane, with the public grants of a read of each, and the volume it names: the test
