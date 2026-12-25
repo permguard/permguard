@@ -243,9 +243,7 @@ impl IdentitySourceKind for X509Kind {
     fn reads(&self, credential: &Presented<'_>) -> bool {
         !credential.chain.is_empty()
             && (credential.client_id.is_empty()
-                || credential
-                    .client_id
-                    .starts_with(permguard_core::identifier::SCHEME))
+                || permguard_core::identifier::has_scheme(credential.client_id))
     }
 
     fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {

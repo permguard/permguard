@@ -141,7 +141,7 @@ pub struct IdentityList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateIdentity {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Subject` over REST,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
     pub idempotency: Idempotency,
@@ -173,7 +173,7 @@ pub struct IdentityAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateIdentity {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Subject` over REST,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
     pub idempotency: Idempotency,
@@ -189,7 +189,7 @@ pub struct UpdateIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityChange {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Subject` over REST,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
     pub idempotency: Idempotency,
@@ -289,7 +289,7 @@ pub struct IdentitiesDocument {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyIdentities {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Subject` over REST,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
     pub idempotency: Idempotency,
@@ -316,7 +316,7 @@ pub struct AssignmentList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttachPermission {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Subject` over REST,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
     pub idempotency: Idempotency,
@@ -354,7 +354,7 @@ pub struct AttachAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetachPermission {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Subject` over REST,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
     pub idempotency: Idempotency,
@@ -764,7 +764,7 @@ impl Authority {
             .iter()
             .map(|text| {
                 let text = text.trim();
-                if text.starts_with(permguard_core::identifier::SCHEME) {
+                if permguard_core::identifier::has_scheme(text) {
                     return identity_sources::named_by_identifier(&self.own, text)
                         .filter(|named| named.tenant == tenant || named.tenant == Tenant::Platform)
                         .ok_or_else(|| {
@@ -857,6 +857,9 @@ impl Authority {
         };
         let identifier = identity_sources::check::subject_mapped(source, self.kinds(), subject)
             .map_err(|why| outside(&why))?;
+        // Created only as an object kind Community serves (D-021).
+        permguard_core::identifier::community_serves(identifier.object_kind())
+            .map_err(Refusal::Api)?;
         if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
             return Err(outside(
                 "it maps to an identifier of another trust domain or partition",
@@ -946,6 +949,12 @@ impl Authority {
         if size == 0 || size > MAX_PAGE {
             return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
         }
+        // Read, and checked as Community serves its object kind (D-021), before any store is.
+        let covered = identifier
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(key_of)
+            .transpose()?;
         let tenants: BTreeMap<Tenant, Reach> = match tenant {
             Some(tenant) => BTreeMap::from([(tenant, self.reach(actor, op::READ, tenant)?)]),
             None => {
@@ -961,11 +970,6 @@ impl Authority {
                 .get(&identity.tenant)
                 .is_some_and(|reach| reach.admits(identity))
         };
-        let covered = identifier
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(key_of)
-            .transpose()?;
         let all = self.committed()?;
         let longest: Vec<IdentityRef> = match &covered {
             Some(Subject::Exact(asked)) => identities::longest_among(&all, asked)
@@ -1113,6 +1117,8 @@ impl Authority {
     fn explained(&self, identity: &Identity, resource: &str) -> Result<Explained, Refusal> {
         let toward = PermguardId::parse(resource.trim())
             .map_err(|why| invalid(format!("`{resource}` is not an identifier: {why}")))?;
+        permguard_core::identifier::community_serves(toward.object_kind())
+            .map_err(Refusal::Api)?;
         let Some((destination, assignments)) = identity.destination(&toward) else {
             return Ok(Explained {
                 identity: identity.name.clone(),
