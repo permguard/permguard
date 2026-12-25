@@ -3548,7 +3548,7 @@ fn audit_samples() -> Vec<Sample> {
         at: 1_800_000_000,
         monotonic_offset: 1_500,
         previous: genesis(),
-        audit_plane: Some("permguard://acme.com/global/eu-west-1/platform/audit-plane".to_owned()),
+        audit_plane: Some("permguard://acme.com/global/eu-west-1/platform/audit-plane/default".to_owned()),
         key: Some(permguard_host::audit::record::RecordKey {
             purpose: "host.operations".to_owned(),
             epoch: 3,
@@ -3636,7 +3636,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship",
             ship::Batch {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 trail: "security:plane/control/tenant/platform/profile/native/zone/z1".to_owned(),
                 host_id: HOST_ID,
@@ -3661,7 +3661,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship",
             ship::Batch {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 trail: "operations:host".to_owned(),
                 host_id: HOST_ID,
@@ -3681,7 +3681,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship_ack",
             ship::Ack {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 trail: "operations:host".to_owned(),
                 through: Some(4),
@@ -3696,7 +3696,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship_ack",
             ship::Ack {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 trail: "operations:host".to_owned(),
                 through: None,
@@ -3711,7 +3711,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship_heartbeat",
             ship::Heartbeat {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 host_id: HOST_ID,
                 boot_id: [0xb1; 16],
@@ -3766,7 +3766,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship_heartbeat",
             ship::Heartbeat {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 host_id: HOST_ID,
                 boot_id: [0xb1; 16],
@@ -3785,7 +3785,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship_heartbeat_ack",
             ship::HeartbeatAck {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 host_id: HOST_ID,
                 received_at: 1_800_086_400,
@@ -3801,7 +3801,7 @@ fn audit_samples() -> Vec<Sample> {
         sample(
             "audit_ship_heartbeat_ack",
             ship::HeartbeatAck {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 host_id: HOST_ID,
                 received_at: 1_800_086_400,
@@ -3835,7 +3835,7 @@ fn audit_samples() -> Vec<Sample> {
                 (
                     (ship::Shipper::Host, "operations:host".to_owned()),
                     ship::Acked {
-                        audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                        audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                             .to_owned(),
                         through: Some(4),
                         seal: Some(("2027-01-15.4.cose".to_owned(), [8; 32])),
@@ -3847,7 +3847,7 @@ fn audit_samples() -> Vec<Sample> {
                         "security:plane/control".to_owned(),
                     ),
                     ship::Acked {
-                        audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                        audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                             .to_owned(),
                         through: None,
                         seal: None,
@@ -4596,7 +4596,7 @@ fn inventory_samples() -> Vec<Sample> {
         sample(
             "inventory_ack",
             Ack {
-                inventory_plane: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
+                inventory_plane: "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"
                     .to_owned(),
                 host_id: HOST_ID,
                 sequence: 119,

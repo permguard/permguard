@@ -943,8 +943,8 @@ fn the_platform_document_is_open_read_only_and_holds_no_secret() {
         "org": "acme.com",
         "partition": "global",
         "authority": { "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
-        "audit": { "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
-        "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/platform/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
+        "audit": { "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane/default", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
+        "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
         "infrastructure": { "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] },
         "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     });
@@ -953,7 +953,7 @@ fn the_platform_document_is_open_read_only_and_holds_no_secret() {
     let mut succeeded = document.clone();
     succeeded["audit"]["identifier"] =
         json!("permguard://acme.com/global/eu-west-1/platform/audit-plane/2027");
-    succeeded["audit"]["history"] = json!([{ "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "url": "https://audit.acme.com:9443" }]);
+    succeeded["audit"]["history"] = json!([{ "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane/default", "url": "https://audit.acme.com:9443" }]);
     doc.check_json("PlatformDocument", &succeeded);
     // A projection of named fields, never the file: nothing else reaches the document.
     for (at, member) in [
@@ -996,7 +996,7 @@ fn an_audit_record_carries_its_security_seq_and_the_handover_that_starts_its_tra
         "zone": null, "at": "2026-12-13T10:00:00Z", "record": "oQ",
         "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
         "security_seq": null,
-        "handover": { "audit_plane": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "checkpoint": "sha256:3333333333333333333333333333333333333333333333333333333333333333" }
+        "handover": { "audit_plane": "permguard://acme.com/global/eu-west-1/platform/audit-plane/default", "checkpoint": "sha256:3333333333333333333333333333333333333333333333333333333333333333" }
     });
     doc.check_json("AuditRecord", &record);
     let mut mutation = record.clone();
