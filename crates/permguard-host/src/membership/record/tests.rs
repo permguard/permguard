@@ -120,7 +120,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let grant = Grant {
         grant_id: host(0x33).host_id,
         parent: Some(host(0x55).host_id),
-        admits: Admits::parse("permguard://localhost/global/local/data-plane/")
+        admits: Admits::parse("permguard://cluster.local/global/default/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
@@ -131,8 +131,8 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         expires: Some(9),
         min_assurance: Some(AssuranceProfile::Production),
         created_at: 1,
-        created_by: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario".to_owned(),
-        issuer: Some("permguard://localhost/global/local/authority-plane".to_owned()),
+        created_by: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario".to_owned(),
+        issuer: Some("permguard://cluster.local/global/default/authority-plane".to_owned()),
     };
     let entry = Entry {
         seq: 1,

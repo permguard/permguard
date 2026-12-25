@@ -577,7 +577,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
     // The Data Plane's space on the volume, where its mirrors are.
     let (space, root) = permguard_host::spaces::testing::registered(
         &volume,
-        "permguard://localhost/global/local/data-plane/aliases",
+        "permguard://cluster.local/global/default/data-plane/aliases",
     )
     .expect("the Data Plane's space");
     for authority in ["a", "b"] {

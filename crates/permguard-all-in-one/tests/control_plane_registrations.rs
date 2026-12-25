@@ -42,11 +42,11 @@ use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
 use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
 
-const PREFIX: &str = "permguard://localhost/global/local";
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
-const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-const BILLING_DP_01: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
-const BILLING_DP_02: &str = "permguard://localhost/global/local/data-plane/billing-dp-02";
+const PREFIX: &str = "permguard://cluster.local/global/default";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const BILLING_DP_01: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
+const BILLING_DP_02: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-02";
 /// The zone of billing the Data Planes' permissions name.
 const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
 

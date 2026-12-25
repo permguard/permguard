@@ -236,7 +236,8 @@ mod tests {
         let plane_id = "0198f2aa-0000-7000-8000-0000000000dd";
         let context = super::super::round::Context {
             expire_after: Some(std::time::Duration::from_secs(600)),
-            data_plane: "permguard://localhost/global/local/data-plane/billing-dp-01".to_owned(),
+            data_plane: "permguard://cluster.local/global/default/data-plane/billing-dp-01"
+                .to_owned(),
             plane_id: plane_id.to_owned(),
             cleanup: None,
             tasks: None,
@@ -255,7 +256,7 @@ mod tests {
         assert_eq!(report.plane_id, plane_id);
         assert_eq!(
             report.data_plane,
-            "permguard://localhost/global/local/data-plane/billing-dp-01"
+            "permguard://cluster.local/global/default/data-plane/billing-dp-01"
         );
         assert_eq!(report.expire_after, Some(600));
         assert!(
@@ -282,7 +283,7 @@ mod tests {
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([2; 16]),
             permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/dp-01",
+                "permguard://cluster.local/global/default/data-plane/dp-01",
             )
             .expect("an identifier"),
         )

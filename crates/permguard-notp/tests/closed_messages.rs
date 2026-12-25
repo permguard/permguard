@@ -443,7 +443,7 @@ fn a_round_reports_its_fences_and_its_answer_carries_them() {
 
     let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
     let round = Round {
-        data_plane: "permguard://localhost/global/local/data-plane/dp-01".to_owned(),
+        data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
         plane_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
         expire_after: Some(300),
         fences: vec![

@@ -39,8 +39,7 @@ use permguard_host::time::TimeGuard;
 use permguard_transport::Surface;
 use serde_json::Value;
 
-const ADMIN: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin";
+const ADMIN: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/admin";
 const SERVED: PeerSessionsReport = PeerSessionsReport {
     served: true,
     reason: None,
@@ -128,7 +127,7 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
                     expires_at: u64::MAX,
                     degraded: false,
                     // A token for the Host: what a call about the Host's own asks.
-                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    audience: "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: vec![
                         scope(operations::ALL, "host"),
@@ -469,7 +468,7 @@ fn launch_host(
                 .with_credentials(vec![permguard_host::credential::SpaceCredential {
                     space: None,
                     identifier: permguard_core::identifier::Identifier::parse(&format!(
-                        "permguard://localhost/global/local/host/{}",
+                        "permguard://cluster.local/global/default/host/{}",
                         identity.host_id_text()
                     ))
                     .expect("the Host's identifier"),
@@ -755,7 +754,7 @@ fn lifecycle(scheme: &str) {
             &control,
             "create",
             "--prefix",
-            "permguard://localhost/global/local/data-plane/",
+            "permguard://cluster.local/global/default/data-plane/",
             "--selector",
             "plane/data/*",
             "--tasks",
@@ -2182,7 +2181,10 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
         assert_eq!(host_credential["space"], "host", "{scheme}: {listed}");
         assert_eq!(
             host_credential["identifier"],
-            format!("permguard://localhost/global/local/host/{}", host.host_id),
+            format!(
+                "permguard://cluster.local/global/default/host/{}",
+                host.host_id
+            ),
             "{scheme}"
         );
         assert_eq!(

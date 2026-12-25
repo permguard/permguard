@@ -310,12 +310,12 @@ curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:11443/.well
 ```json
 {
   "version": 1,
-  "platform": "permguard://localhost/global/local/platform-plane",
-  "org": "localhost",
+  "platform": "permguard://cluster.local/global/default/platform-plane",
+  "org": "cluster.local",
   "partition": "global",
-  "authority": { "identifier": "permguard://localhost/global/local/authority-plane", "url": "https://localhost:8443", "issuer": "https://localhost:8443" },
-  "audit": { "identifier": "permguard://localhost/global/local/audit-plane", "peer": "https://audit-plane.localhost:5445", "url": "https://audit-plane.localhost:9443", "history": [] },
-  "inventory": { "identifier": "permguard://localhost/global/local/inventory-plane", "peer": "https://inventory-plane.localhost:5445", "url": "https://inventory-plane.localhost:10443", "history": [] },
+  "authority": { "identifier": "permguard://cluster.local/global/default/authority-plane", "url": "https://localhost:8443", "issuer": "https://localhost:8443" },
+  "audit": { "identifier": "permguard://cluster.local/global/default/audit-plane", "peer": "https://audit-plane.localhost:5445", "url": "https://audit-plane.localhost:9443", "history": [] },
+  "inventory": { "identifier": "permguard://cluster.local/global/default/inventory-plane", "peer": "https://inventory-plane.localhost:5445", "url": "https://inventory-plane.localhost:10443", "history": [] },
   "digest": "sha256:…"
 }
 ```
@@ -584,7 +584,7 @@ In another terminal, from the checkout, tell the CLI where the partition starts 
 
 ```sh
 v=$PWD/.volume/all-in-one-tls
-id=permguard://localhost/global/local
+id=permguard://cluster.local/global/default
 permguard config set auth.client.platform $id/platform-plane      # reached at https://localhost:11443
 permguard config set auth.client.platform_anchor $v/tls/ca.pem    # the CA the Platform and Authority Planes chain to
 permguard config set tls.ca_file $v/tls/ca.pem                    # what signed every Plane's certificate
@@ -863,12 +863,12 @@ Readiness is held while a measured lag or headroom is past four fifths of its ob
 Name the partition and the Planes once, with the credential to act with: a certificate (`credential.cert`, `credential.key`, `credential.chain`), an SVID (`credential.spiffe.socket`), or a JWT of an `oidc` source in a file (`credential.jwt.file`), never two at once.
 
 ```sh
-permguard config set auth.client.platform permguard://localhost/global/local/platform-plane
+permguard config set auth.client.platform permguard://cluster.local/global/default/platform-plane
 permguard config set auth.client.platform_anchor <ca.pem>
 permguard config set tls.ca_file <ca.pem>
-permguard config set control-plane.identifier permguard://localhost/global/local/control-plane/local
-permguard config set data-plane.identifier permguard://localhost/global/local/data-plane/local
-permguard config resolve add permguard://localhost/global/local/control-plane/local https://localhost:6443
+permguard config set control-plane.identifier permguard://cluster.local/global/default/control-plane/local
+permguard config set data-plane.identifier permguard://cluster.local/global/default/data-plane/local
+permguard config resolve add permguard://cluster.local/global/default/control-plane/local https://localhost:6443
 permguard config resolve list
 permguard config show
 ```
@@ -903,7 +903,7 @@ Author and publish policies:
 ```sh
 mkdir my-policies
 permguard -w my-policies init my-policies --language cedar
-permguard -w my-policies remote add origin permguard://localhost/global/local/control-plane/local
+permguard -w my-policies remote add origin permguard://cluster.local/global/default/control-plane/local
 permguard -w my-policies checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 permguard -w my-policies refresh
 permguard -w my-policies validate
@@ -912,7 +912,7 @@ permguard -w my-policies apply -m "update policies"
 permguard -w my-policies status
 permguard -w my-policies history
 permguard -w my-policies verify
-permguard clone permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger
+permguard clone permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 ```
 
 Inspect local objects:

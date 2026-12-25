@@ -61,7 +61,7 @@ async fn mutate(
         crate::api::members::CreateGrant {
             idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             parent: None,
-            prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
+            prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
             selector: "plane/data/*".to_owned(),
             tasks: vec![crate::api::members::tests::task_view()],
             approval: "manual".to_owned(),

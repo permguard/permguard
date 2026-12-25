@@ -1686,7 +1686,7 @@ mod tests {
         let actor = Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/operator",
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/operator",
             )
             .expect("a principal"),
             Authentication::Certificate,

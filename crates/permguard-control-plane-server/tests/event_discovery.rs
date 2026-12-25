@@ -117,7 +117,7 @@ fn in_its_space(
     let space = permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://localhost/global/local/control-plane/test",
+            "permguard://cluster.local/global/default/control-plane/test",
         )
         .expect("an identifier"),
     )

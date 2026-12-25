@@ -30,9 +30,9 @@ use crate::membership::registration::testing::Countersigning;
 use crate::spaces::{PlaneId, Space};
 
 /// The Authority Plane every test token names as its issuer.
-pub const ISSUER: &str = "permguard://localhost/global/local/authority-plane";
+pub const ISSUER: &str = "permguard://cluster.local/global/default/authority-plane";
 /// The Control Plane a test's coordinating side runs.
-pub const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+pub const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
 /// Its space's plane id: the space of the test rings' `control.attest`.
 pub const CONTROL_SPACE: PlaneId = crate::keys::ring::testing::CONTROL_SPACE;
 /// A zone of the tenant `application`, as `data-plane-member` is given on it.
@@ -51,7 +51,7 @@ pub fn control_space() -> Space {
 /// The Host identifier `identity` takes a token as, under the tests' partition.
 pub fn host_identifier(identity: &Identity) -> Identifier {
     Identifier::parse(&format!(
-        "permguard://localhost/global/local/host/{}",
+        "permguard://cluster.local/global/default/host/{}",
         identity.host_id_text()
     ))
     .expect("a Host identifier")

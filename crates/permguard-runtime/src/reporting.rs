@@ -374,7 +374,8 @@ mod tests {
     impl StandIn {
         fn ack(&self, sequence: u64, digest: [u8; 32]) -> Ack {
             Ack {
-                inventory_plane: "permguard://localhost/global/local/inventory-plane".to_owned(),
+                inventory_plane: "permguard://cluster.local/global/default/inventory-plane"
+                    .to_owned(),
                 host_id: [1; 16],
                 sequence,
                 digest,
@@ -468,7 +469,7 @@ mod tests {
         holdings.publish(*CONTROL.as_bytes(), Arc::new(Held));
         Reporting::new(
             Identifier::parse(
-                "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             )
             .expect("an identifier"),
             [1; 16],
@@ -477,7 +478,7 @@ mod tests {
             vec![Space {
                 plane_id: CONTROL,
                 identifier: Identifier::parse(
-                    "permguard://localhost/global/local/control-plane/billing",
+                    "permguard://cluster.local/global/default/control-plane/billing",
                 )
                 .expect("an identifier"),
                 endpoint: Some("https://cp.example:6443".to_owned()),

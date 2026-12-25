@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-pub const PREFIX: &str = "permguard://localhost/global/local";
-pub const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
-pub const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+pub const PREFIX: &str = "permguard://cluster.local/global/default";
+pub const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
+pub const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
 
 pub fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));

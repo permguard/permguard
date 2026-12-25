@@ -99,7 +99,7 @@ The remote is reached at its `--url`, else where its identifier resolves (see [C
 What it prints, from a run against an all-in-one whose Control Plane listens on port 26443:
 
 ```text
-Remote added. `origin` -> permguard://localhost/global/local/control-plane/local at https://localhost:26443 (its proof verified)
+Remote added. `origin` -> permguard://cluster.local/global/default/control-plane/local at https://localhost:26443 (its proof verified)
   pinned to sha256:5b594ec2e7feacba3095bd642fb1fd3cbe4888391161da15edbdab2ac48255e6
 ```
 

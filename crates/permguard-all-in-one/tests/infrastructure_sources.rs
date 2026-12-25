@@ -49,11 +49,11 @@ use support::hosts::{self, ADMINISTRATOR, Cli, Credential, PREFIX, Running, Scra
 
 /// The test each binary runs an offline command line in ([`hosts::offline_entry`]).
 const OFFLINE: &str = "offline_line";
-const CONTROL: &str = "permguard://localhost/global/local/control-plane/billing";
-const DATA: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
+const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const DATA: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
 /// The platform's applications that ask the Data Plane for decisions.
-const ORDERS: &str = "permguard://localhost/global/local/application/orders";
-const INVOICES: &str = "permguard://localhost/global/local/application/invoices";
+const ORDERS: &str = "permguard://cluster.local/global/default/application/orders";
+const INVOICES: &str = "permguard://cluster.local/global/default/application/invoices";
 /// The trust domain of the clusters with SPIFFE.
 const TRUST_DOMAIN: &str = "localhost";
 
@@ -1369,7 +1369,7 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
          audience: https://localhost/authority/v1/token\n\
          jwks: { url: \"https://127.0.0.1:9/keys\" }\nalgorithms: [ ES256 ]\nmap:\n  \
          - subject: \"user/{name}\"\n    \
-         permguard: \"permguard://localhost/global/local/authority-plane/tenants/application/identity/{name}\"\n",
+         permguard: \"permguard://cluster.local/global/default/authority-plane/tenants/application/identity/{name}\"\n",
     )
     .expect("written");
     let created = cluster.cli.with(

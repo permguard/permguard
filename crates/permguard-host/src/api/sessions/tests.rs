@@ -92,8 +92,8 @@ fn sec_047_a_session_reaches_only_the_coordinating_space_its_token_is_for() {
         codes::host::PEER_SESSIONS_UNSERVEABLE
     );
     for audience in [
-        "permguard://localhost/global/local/control-plane/payments",
-        "permguard://localhost/global/local/data-plane/local",
+        "permguard://cluster.local/global/default/control-plane/payments",
+        "permguard://cluster.local/global/default/data-plane/local",
     ] {
         let other = token(&permguard_core::identifier::Identifier::parse(audience).expect("an id"));
         assert_eq!(
@@ -264,7 +264,7 @@ fn sec_014_one_principal_never_spends_anothers_share_of_sessions_and_saturation_
         .iter()
         .map(|name| {
             permguard_core::identifier::Identifier::parse(&format!(
-                "permguard://localhost/global/local/data-plane/{name}"
+                "permguard://cluster.local/global/default/data-plane/{name}"
             ))
             .expect("an identifier")
         })

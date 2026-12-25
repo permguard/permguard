@@ -1479,7 +1479,7 @@ mod tests {
     fn control_plane() -> Space {
         Space::new(
             PlaneId::from_bytes([7; 16]),
-            Identifier::parse("permguard://localhost/global/local/control-plane/billing")
+            Identifier::parse("permguard://cluster.local/global/default/control-plane/billing")
                 .expect("an identifier"),
         )
         .expect("a space")

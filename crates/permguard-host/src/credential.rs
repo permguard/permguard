@@ -9,7 +9,7 @@
 //!
 //! | Space           | Credential                  | In development, with none configured                                |
 //! | --------------- | --------------------------- | ------------------------------------------------------------------- |
-//! | Host            | `credential`                | `tls/host.pem`, `permguard://localhost/global/local/host/<host_id>` |
+//! | Host            | `credential`                | `tls/host.pem`, `permguard://cluster.local/global/default/host/<host_id>` |
 //! | Authority Plane | `authorityPlane.credential` | `tls/authority-plane.pem`, `…/local/authority-plane`                |
 //! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/local/control-plane/local`              |
 //! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/local/data-plane/local`                    |
@@ -43,7 +43,7 @@ pub const AUDIT_CREDENTIAL_EXPIRING: &str = "host.credential_expiring";
 pub const AUDIT_CREDENTIAL_EXPIRED: &str = "host.credential_expired";
 
 /// The trust domain, partition and region of every identifier provisioning gives in development.
-pub const DEVELOPMENT_PREFIX: &str = "permguard://localhost/global/local";
+pub const DEVELOPMENT_PREFIX: &str = "permguard://cluster.local/global/default";
 
 /// One space whose identifier its credential gives: the Host's, or a Plane's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,7 @@ pub const AUTHORITY_PLANE: Space = Space {
     keys: AUTHORITY_CREDENTIAL,
     kind: Kind::AuthorityPlane,
     development: ("tls/authority-plane.pem", "tls/authority-plane.key"),
-    development_identifier: Some("permguard://localhost/global/local/authority-plane"),
+    development_identifier: Some("permguard://cluster.local/global/default/authority-plane"),
 };
 
 /// The Control Plane's space.
@@ -90,7 +90,7 @@ pub const CONTROL_PLANE: Space = Space {
     keys: CONTROL_CREDENTIAL,
     kind: Kind::ControlPlane,
     development: ("tls/control-plane.pem", "tls/control-plane.key"),
-    development_identifier: Some("permguard://localhost/global/local/control-plane/local"),
+    development_identifier: Some("permguard://cluster.local/global/default/control-plane/local"),
 };
 
 /// The Data Plane's space.
@@ -100,7 +100,7 @@ pub const DATA_PLANE: Space = Space {
     keys: DATA_CREDENTIAL,
     kind: Kind::DataPlane,
     development: ("tls/data-plane.pem", "tls/data-plane.key"),
-    development_identifier: Some("permguard://localhost/global/local/data-plane/local"),
+    development_identifier: Some("permguard://cluster.local/global/default/data-plane/local"),
 };
 
 /// The Platform Plane's space: its credential is also the certificate its one listener serves,
@@ -111,7 +111,7 @@ pub const PLATFORM_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::PLATFORM.credential(),
     kind: Kind::PlatformPlane,
     development: ("tls/platform-plane.pem", "tls/platform-plane.key"),
-    development_identifier: Some("permguard://localhost/global/local/platform-plane"),
+    development_identifier: Some("permguard://cluster.local/global/default/platform-plane"),
 };
 
 /// The Audit Plane's space: its credential is the certificate its public listener serves, and
@@ -122,7 +122,7 @@ pub const AUDIT_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::AUDIT.credential(),
     kind: Kind::AuditPlane,
     development: ("tls/audit-plane.pem", "tls/audit-plane.key"),
-    development_identifier: Some("permguard://localhost/global/local/audit-plane"),
+    development_identifier: Some("permguard://cluster.local/global/default/audit-plane"),
 };
 
 /// The Inventory Plane's space: the partition's Inventory Plane, where every Host reports what it
@@ -133,7 +133,7 @@ pub const INVENTORY_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::INVENTORY.credential(),
     kind: Kind::InventoryPlane,
     development: ("tls/inventory-plane.pem", "tls/inventory-plane.key"),
-    development_identifier: Some("permguard://localhost/global/local/inventory-plane"),
+    development_identifier: Some("permguard://cluster.local/global/default/inventory-plane"),
 };
 
 /// A person the local authority issues a credential to beside the development Authority Plane.
@@ -152,11 +152,11 @@ pub struct Person {
 pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
     Person {
         development: ("tls/administrator.pem", "tls/administrator.key"),
-        identifier: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator",
+        identifier: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator",
     },
     Person {
         development: ("tls/developer.pem", "tls/developer.key"),
-        identifier: "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer",
+        identifier: "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer",
     },
 ];
 

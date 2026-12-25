@@ -98,7 +98,7 @@ fn a_round_is_kept_per_replica(store: &dyn FenceStore) {
     let round = |host: &str, at: u64| Round {
         host_id: host.to_owned(),
         plane_id: "p1".to_owned(),
-        data_plane: "permguard://localhost/global/local/data-plane/dp-01".to_owned(),
+        data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
         at,
         expire_after: Some(60),
     };

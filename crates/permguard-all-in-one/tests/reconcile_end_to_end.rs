@@ -49,14 +49,14 @@ mod identities;
 #[path = "support/ports.rs"]
 mod ports;
 
-const PREFIX: &str = "permguard://localhost/global/local";
-const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
-const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
+const PREFIX: &str = "permguard://cluster.local/global/default";
+const PLATFORM_PLANE: &str = "permguard://cluster.local/global/default/platform-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
+const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
 /// The Audit Plane that succeeds `AUDIT_PLANE`, a name under its kind (Platform Plane).
-const SUCCESSOR: &str = "permguard://localhost/global/local/audit-plane/2027";
-const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+const SUCCESSOR: &str = "permguard://cluster.local/global/default/audit-plane/2027";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
 /// A tenant other than the fixed two, fenced past the snapshot.
 const FENCED: &str = "0198f2aa-0000-7000-8000-0000000000c1";
 

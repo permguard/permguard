@@ -73,7 +73,8 @@ fn sec_005_a_grant_under_another_keeps_within_it_on_every_dimension() {
         checked(
             &c,
             NewGrant {
-                admits: Admits::parse("permguard://localhost/global/local/").expect("a prefix"),
+                admits: Admits::parse("permguard://cluster.local/global/default/")
+                    .expect("a prefix"),
                 ..under(&parent)
             },
         ),
@@ -82,8 +83,10 @@ fn sec_005_a_grant_under_another_keeps_within_it_on_every_dimension() {
     checked(
         &c,
         NewGrant {
-            admits: Admits::parse("permguard://localhost/global/local/data-plane/billing-dp-01")
-                .expect("an identifier"),
+            admits: Admits::parse(
+                "permguard://cluster.local/global/default/data-plane/billing-dp-01",
+            )
+            .expect("an identifier"),
             ..under(&parent)
         },
     )
@@ -189,9 +192,9 @@ fn sec_005_a_grant_under_another_keeps_within_it_on_every_dimension() {
     );
     // Another principal's grant is not one's own.
     let other = permguard_core::authz::Principal::identified(
-        "permguard://localhost/global/local/authority-plane",
+        "permguard://cluster.local/global/default/authority-plane",
         permguard_core::identifier::Identifier::parse(
-            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/lucia",
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/lucia",
         )
         .expect("an identifier"),
     );

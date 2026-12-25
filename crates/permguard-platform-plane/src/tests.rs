@@ -126,7 +126,7 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
 
 /// ARCH-009, Configuration, the source: under `autogenerate`, before provisioning wrote its
 /// credential, the Platform Plane's section is checked against the identifier the development
-/// credential will carry, `permguard://localhost/global/local/platform-plane`: a section naming
+/// credential will carry, `permguard://cluster.local/global/default/platform-plane`: a section naming
 /// another org's Planes is refused at start, never left to serve no route.
 #[test]
 fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
@@ -161,14 +161,14 @@ fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
         "public:
   http: { addr: 0.0.0.0:11443 }
 authority:
-  identifier: permguard://localhost/global/local/authority-plane
+  identifier: permguard://cluster.local/global/default/authority-plane
   url: https://localhost:8443
 audit:
-  identifier: permguard://localhost/global/local/audit-plane
+  identifier: permguard://cluster.local/global/default/audit-plane
   peer: https://localhost:5445
   url: https://localhost:9443
 inventory:
-  identifier: permguard://localhost/global/local/inventory-plane
+  identifier: permguard://cluster.local/global/default/inventory-plane
   peer: https://localhost:5445
   url: https://localhost:10443
 ",

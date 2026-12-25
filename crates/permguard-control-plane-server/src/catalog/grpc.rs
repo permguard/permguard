@@ -542,7 +542,7 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
+                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )
@@ -558,7 +558,7 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
+                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )

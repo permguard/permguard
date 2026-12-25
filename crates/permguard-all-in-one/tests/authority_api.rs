@@ -42,12 +42,12 @@ use permguard_contracts::authority::v1 as proto;
 use serde_json::{Value, json};
 
 /// The development Authority Plane, as provisioning attests it.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 /// A Control Plane an assignment is attached toward.
-const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
 /// A workload of the tenant `application`, which the local CA's source maps as its SAN URI.
 const BILLING: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing";
+    "permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -610,7 +610,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
     assert!(dry.changes.is_empty(), "{:?}", dry.changes);
 
     // A second destination attached over REST, detached whole over gRPC by its resource.
-    let data_planes = "permguard://localhost/global/local/data-plane/";
+    let data_planes = "permguard://cluster.local/global/default/data-plane/";
     let attached = api.ok(
         200,
         "POST",
@@ -1032,7 +1032,7 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
     let toward = format!("{path}?resource={}", CONTROL_PLANE.replace(':', "%3A"));
     let there = developer.ok(200, "GET", &toward, None);
     assert_eq!(
-        there["destination"], "permguard://localhost/global/",
+        there["destination"], "permguard://cluster.local/global/",
         "{there}"
     );
     assert!(

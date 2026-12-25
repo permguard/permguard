@@ -192,7 +192,7 @@ fn config_file(name: &str, contents: &str) -> std::path::PathBuf {
         .expect("writing the platform anchor");
         format!(
             "platform:\n  url: https://localhost:1\n  identifier: \
-             permguard://localhost/global/local/platform-plane\n  anchor: {}\n{contents}",
+             permguard://cluster.local/global/default/platform-plane\n  anchor: {}\n{contents}",
             anchor.to_str().expect("a UTF-8 path")
         )
     };

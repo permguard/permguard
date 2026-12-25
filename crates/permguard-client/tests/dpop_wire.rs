@@ -38,9 +38,9 @@ use permguard_host::authz::testing::{ISSUER, TestAuthority};
 use permguard_transport::Surface;
 
 /// The Plane the tokens are for.
-const PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+const PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
 /// The workload the test's authority issues a credential to.
-const WORKLOAD: &str = "permguard://localhost/global/local/application/orders";
+const WORKLOAD: &str = "permguard://cluster.local/global/default/application/orders";
 
 /// A scratch directory, removed at the end.
 struct Scratch(PathBuf);

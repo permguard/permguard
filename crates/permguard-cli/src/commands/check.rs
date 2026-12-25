@@ -383,7 +383,7 @@ mod tests {
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/local",
+                "permguard://cluster.local/global/default/data-plane/local",
             )
             .expect("an identifier"),
             tenant: permguard_core::identifier::Tenant::Application,
@@ -406,7 +406,7 @@ mod tests {
         let ignored = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/local",
+                "permguard://cluster.local/global/default/data-plane/local",
             )
             .expect("an identifier"),
             tenant: permguard_core::identifier::Tenant::Application,
@@ -436,7 +436,7 @@ mod tests {
         let flags = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/local",
+                "permguard://cluster.local/global/default/data-plane/local",
             )
             .expect("an identifier"),
             tenant: theirs,
@@ -470,7 +470,7 @@ mod tests {
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/local",
+                "permguard://cluster.local/global/default/data-plane/local",
             )
             .expect("an identifier"),
             tenant: permguard_core::identifier::Tenant::Application,
@@ -492,7 +492,7 @@ mod tests {
         let nothing = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/local",
+                "permguard://cluster.local/global/default/data-plane/local",
             )
             .expect("an identifier"),
             tenant: permguard_core::identifier::Tenant::Application,

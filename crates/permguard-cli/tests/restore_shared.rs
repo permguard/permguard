@@ -20,9 +20,9 @@ use std::time::Duration;
 use permguard_core::identifier::Identifier;
 use permguard_host::spaces::{PlaneId, Spaces};
 
-const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
-const CONTROL: &str = "permguard://localhost/global/local/control-plane/test";
-const DATA: &str = "permguard://localhost/global/local/data-plane/test";
+const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
+const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/test";
+const DATA: &str = "permguard://cluster.local/global/default/data-plane/test";
 
 const KEK: &str = "0123456789abcdef0123456789abcdef";
 /// The backups' recovery key (TS-5).

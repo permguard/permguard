@@ -61,7 +61,7 @@ fn volume(dir: &Path) -> PathBuf {
 fn control_data(volume: &Path) -> PathBuf {
     let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
     let control = permguard_core::identifier::Identifier::parse(
-        "permguard://localhost/global/local/control-plane/test",
+        "permguard://cluster.local/global/default/control-plane/test",
     )
     .expect("an identifier");
     let opened = permguard_host::spaces::open(
