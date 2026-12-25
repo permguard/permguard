@@ -36,8 +36,9 @@ use crate::x509::testing::Ca;
 
 pub const NOW: u64 = 1_800_000_000;
 pub const ORG: &str = "permguard://acme.com/global/eu-west-1";
-pub const DATA_PLANE: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
-pub const ISSUER: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+pub const DATA_PLANE: &str =
+    "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
+pub const ISSUER: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
 
 pub fn scratch(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -148,7 +149,7 @@ impl TestHost {
 
     pub fn host_identifier(&self) -> Identifier {
         identifier(&format!(
-            "{}/host/{}",
+            "{}/platform/host/{}",
             self.org,
             self.identity.host_id_text()
         ))

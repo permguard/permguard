@@ -7,7 +7,7 @@
 //! | State       | What is served of the tenant                                                       |
 //! | ----------- | ---------------------------------------------------------------------------------- |
 //! | `open`      | what the tokens allow                                                              |
-//! | `suspended` | reads by `administration`, audit reads, garbage collection and `tenants.fence`     |
+//! | `suspended` | reads by a principal of type `administration`, audit reads, collection, the fence |
 //! | `deleting`  | the deletion sequence, audit reads, garbage collection and `tenants.fence`         |
 //!
 //! The deletion sequence deletes the tenant's ledgers and zones, so it lists them, by name and id:
@@ -24,7 +24,7 @@ use std::fmt;
 
 use crate::AccessDenial;
 use crate::codes;
-use crate::identifier::Tenant;
+use crate::identifier::{ObjectKind, Tenant, TenantType, administration_principal};
 
 /// The state of a tenant's fence.
 #[derive(
@@ -100,9 +100,9 @@ pub enum FencedCall {
     AuditRead,
     /// Garbage collection, `gc.manage`, `gc tenant` among it.
     Collection,
-    /// A read of the tenant's data; `administration` when the caller is a principal of a tenant
-    /// of type `administration`, the only reader a suspended tenant serves. A workload, which
-    /// carries no tenant, is not one.
+    /// A read of the tenant's data; `administration` when the caller is a principal of type
+    /// `administration`, an `identity` or a `workload`, the only reader a suspended tenant serves.
+    /// An application of either type, a Host and a Plane are not one.
     Read { administration: bool },
     /// A listing or a get of the tenant's zones and ledgers, their names and ids: a read, and under
     /// `deleting` a step of the deletion sequence, which lists what it deletes.
@@ -115,26 +115,32 @@ pub enum FencedCall {
 }
 
 impl FencedCall {
-    /// What a call under `operation` is to a fence, the caller's tenant of type `tenant_type`;
-    /// a step of the deletion sequence is named by its caller, [`FencedCall::Deletion`].
-    pub fn of(operation: &str, tenant_type: Option<crate::identifier::TenantType>) -> Self {
+    /// What a call under `operation` is to a fence, by a caller whose token's `permguard_tenant`
+    /// gives `tenant_type` and whose `sub` names `object_kind` in its identity pool, each `None`
+    /// when it names none; a step of the deletion sequence is named by its caller,
+    /// [`FencedCall::Deletion`].
+    pub fn of(
+        operation: &str,
+        tenant_type: Option<TenantType>,
+        object_kind: Option<ObjectKind>,
+    ) -> Self {
         use crate::authz::operations::{self, Class};
         match operation {
             operations::TENANTS_FENCE => Self::Fence,
             operations::AUDIT_READ => Self::AuditRead,
             operations::GC_MANAGE => Self::Collection,
             _ if operations::class(operation) == Some(Class::Read) => Self::Read {
-                administration: tenant_type == Some(crate::identifier::TenantType::Administration),
+                administration: administration_principal(tenant_type, object_kind),
             },
             _ => Self::Other,
         }
     }
 
-    /// What a listing or a get of the tenant's zones and ledgers is to a fence, the caller's
-    /// tenant of type `tenant_type`.
-    pub fn listing(tenant_type: Option<crate::identifier::TenantType>) -> Self {
+    /// What a listing or a get of the tenant's zones and ledgers is to a fence, by a caller of
+    /// `tenant_type` and `object_kind`, as [`FencedCall::of`] reads them.
+    pub fn listing(tenant_type: Option<TenantType>, object_kind: Option<ObjectKind>) -> Self {
         Self::Listing {
-            administration: tenant_type == Some(crate::identifier::TenantType::Administration),
+            administration: administration_principal(tenant_type, object_kind),
         }
     }
 }
@@ -251,6 +257,52 @@ mod tests {
             deleting,
             [true, true, true, false, false, true, true, true, false]
         );
+    }
+
+    /// D-001: a suspended tenant serves its reads to a principal of type `administration`, an
+    /// `identity` or a `workload`, never to an application of that type, a Host or a Plane.
+    #[test]
+    fn only_a_person_or_a_workload_of_type_administration_reads_a_suspended_tenant() {
+        use crate::authz::operations;
+        for (tenant_type, object_kind, served) in [
+            (
+                Some(TenantType::Administration),
+                Some(ObjectKind::Identity),
+                true,
+            ),
+            (
+                Some(TenantType::Administration),
+                Some(ObjectKind::Workload),
+                true,
+            ),
+            (
+                Some(TenantType::Administration),
+                Some(ObjectKind::Application),
+                false,
+            ),
+            (
+                Some(TenantType::Application),
+                Some(ObjectKind::Identity),
+                false,
+            ),
+            (
+                Some(TenantType::Application),
+                Some(ObjectKind::Application),
+                false,
+            ),
+            (None, None, false),
+        ] {
+            let read = FencedCall::of(operations::CATALOG_READ, tenant_type, object_kind);
+            let listing = FencedCall::listing(tenant_type, object_kind);
+            assert_eq!(
+                (
+                    FenceState::Suspended.serves(read),
+                    FenceState::Suspended.serves(listing)
+                ),
+                (served, served),
+                "{tenant_type:?} {object_kind:?}"
+            );
+        }
     }
 
     #[test]

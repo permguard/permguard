@@ -72,8 +72,8 @@ AT = 1_800_000_000
 EXPORTER = bytes([0xE1]) * 32
 
 # The membership's parties: a space each, by its identifier and plane id, on its Host.
-CONTROL_PLANE = "permguard://acme.com/global/eu-west-1/control-plane/billing"
-DATA_PLANE = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+CONTROL_PLANE = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
+DATA_PLANE = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
 COORDINATOR_PLANE, MEMBER_PLANE = uuid_v7(0x55), uuid_v7(0x66)
 coordinator_ref = {1: COORDINATOR, 2: 1, 3: fingerprint(COORDINATOR_PUB), 4: CONTROL_PLANE,
                    5: COORDINATOR_PLANE}
@@ -87,11 +87,12 @@ lease_policy = {1: 3600, 2: 86_400, 3: 30, 4: 2_592_000, 5: 7_776_000}
 
 # A grant of the coordinating space (Grants and delegation): every Data Plane of the region,
 # decisions under plane/data/*, approved at once up to 4 joins, until its expiry.
-AUTHORITY_PLANE = "permguard://acme.com/global/eu-west-1/authority-plane"
-grant = cbor({1: GRANT_ID, 3: "permguard://acme.com/global/eu-west-1/data-plane/",
+AUTHORITY_PLANE = "permguard://acme.com/global/eu-west-1/platform/authority-plane"
+grant = cbor({1: GRANT_ID, 3: "permguard://acme.com/global/eu-west-1/platform/data-plane/",
               4: "plane/data/*", 5: [task], 6: "automatic", 7: 4, 9: 1, 10: AT + 365 * 86_400,
               11: "production", 12: AT,
-              13: AUTHORITY_PLANE + "/tenants/administration/identity/mario", 14: AUTHORITY_PLANE})
+              13: "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario",
+              14: AUTHORITY_PLANE})
 
 # A ring statement: a data.attest set, one key, and the binding its Host identity signs (keys.py's
 # shape), as a session's proof, a shipped batch or a journal entry carries one.
@@ -196,7 +197,7 @@ assured = sign1(OPERATIONS, "permguard.membership.manifest.v1", operations_kid, 
 # key, bound to the connection by the digest of its exporter, the answer, one task message and its
 # answer, and a journal entry holding the membership for review.
 COORDINATOR_BOOT, MEMBER_BOOT = bytes([0xB0]) * 16, bytes([0xB1]) * 16
-RESOURCE = "plane/data/tenant/application/profile/native/zone/z1"
+RESOURCE = "plane/data/tenant/platform/profile/native/zone/z1"
 lease_request = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: RESOURCE, 5: MEMBER_BOOT})
 channel = hashlib.sha256(b"permguard.membership.lease-channel.v1\n" + EXPORTER).digest()
 lease_payload = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: COORDINATOR, 5: MEMBER,
@@ -227,7 +228,7 @@ CHECKPOINT = "sha256:" + hashlib.sha256(b"checkpoint 42").hexdigest()
 progress = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: MEMBER_BOOT, 5: 7, 6: AT + 40,
                  7: [{1: RESOURCE, 2: "serving", 3: "42", 4: CHECKPOINT, 5: AT + 39,
                       6: "the last round verified"},
-                     {1: "plane/data/tenant/application/profile/native/zone/z2", 2: "stale"}]})
+                     {1: "plane/data/tenant/platform/profile/native/zone/z2", 2: "stale"}]})
 progress_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: "progress-7", 5: progress,
                          6: "progress"})
 progress_answer = cbor({1: 7, 2: AT + 41})
@@ -307,7 +308,7 @@ zone_delivery = cbor({1: [zone_tuple("audit.pseudonym", ZONE, bytes([0x11] * 32)
                           zone_tuple("decision.commitment", LEDGER, bytes([0x22] * 32))]})
 zone_confirm = cbor({1: "confirm", 2: [zone_tuple("audit.pseudonym", ZONE, bytes([0x33] * 32)),
                                        zone_tuple("decision.commitment", LEDGER, bytes([0x44] * 32))]})
-ZONE_RESOURCE = "plane/data/tenant/application/profile/native/zone/01a3185c-5000-7333-b333-333333333333"
+ZONE_RESOURCE = "plane/data/tenant/platform/profile/native/zone/01a3185c-5000-7333-b333-333333333333"
 zone_receipt = cbor({1: 3, 2: 1_800_000_100, 3: bytes([0x55] * 32),
                      4: [zone_tuple("audit.pseudonym", ZONE),
                          zone_tuple("decision.commitment", LEDGER)],

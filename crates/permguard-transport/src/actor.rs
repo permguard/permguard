@@ -610,11 +610,14 @@ mod tests {
                 (None, Some("scoped")) => Ok(Actor::Authenticated(ActorContext::of_token(
                     Principal::of_subject(
                         "https://authority.test",
-                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                        "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
                     )
                     .expect("p"),
                     permguard_core::authz::TokenGrant {
-                        tenant: None,
+                        tenant: Some(permguard_core::authz::TenantClaim {
+                            id: permguard_core::identifier::Tenant::Platform,
+                            r#type: permguard_core::identifier::TenantType::Administration,
+                        }),
                         expires_at: u64::MAX,
                         degraded: false,
                         audience: "permguard".to_owned(),
@@ -882,7 +885,7 @@ mod tests {
                 Ok(Actor::Authenticated(ActorContext::new(
                     Principal::of_subject(
                         "https://authority.test",
-                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                        "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
                     )
                     .expect("p"),
                     Authentication::Certificate,

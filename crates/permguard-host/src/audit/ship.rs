@@ -111,7 +111,8 @@ pub struct Batch {
     pub host_id: [u8; 16],
     /// The space that wrote the trail; absent for the Host's own.
     pub plane_id: Option<[u8; 16]>,
-    /// The tenant the trail's resource names, `administration` for `host` and `plane/<plane>`.
+    /// The tenant the trail is filed under: the one its resource names, `platform` for `host` and
+    /// `plane/<plane>`, which name none.
     pub tenant: String,
     /// The zone the trail's resource names, only when it names one.
     pub zone: Option<String>,
@@ -818,15 +819,15 @@ fn security_seq(record: &AuditRecord) -> Option<SecuritySeq> {
     }
 }
 
-/// The tenant and the zone `resource` names: the tenant `administration` for `host` and
-/// `plane/<plane>`, which name none.
+/// The tenant a trail of `resource` is filed under, and the zone it names: `platform` for `host`
+/// and `plane/<plane>`, which name none ([`Resource::filed_under`]).
 fn tenant_and_zone(resource: &str) -> Result<(String, Option<String>), String> {
     let parsed = Resource::parse(resource)
         .map_err(|error| format!("the trail's resource `{resource}`: {error}"))?;
-    let tenant = parsed
-        .tenant()
-        .unwrap_or(permguard_core::identifier::Tenant::Administration);
-    Ok((tenant.to_string(), parsed.zone_id().map(ToOwned::to_owned)))
+    Ok((
+        parsed.filed_under().to_string(),
+        parsed.zone_id().map(ToOwned::to_owned),
+    ))
 }
 
 /// Ships the Host's trails to its Audit Plane.

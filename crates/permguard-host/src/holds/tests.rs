@@ -66,7 +66,7 @@ fn open(tag: &str) -> (Volume, FileHolds, Mutations, Arc<Trail>) {
 }
 
 fn ledger() -> String {
-    format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}")
+    format!("plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}")
 }
 
 fn new_hold(resource: String, deadline: Deadline) -> NewHold {
@@ -140,7 +140,7 @@ fn a_hold_names_ids_and_exactly_one_deadline() {
     assert!(
         validate(
             &new_hold(
-                format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
+                format!("plane/control/tenant/platform/profile/native/zone/{ZONE}"),
                 later
             ),
             NOW
@@ -148,15 +148,15 @@ fn a_hold_names_ids_and_exactly_one_deadline() {
         .is_ok()
     );
     for resource in [
-        "plane/control/tenant/application/profile/native/zone/delivery/ledger/policies".to_owned(),
-        format!("plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
+        "plane/control/tenant/platform/profile/native/zone/delivery/ledger/policies".to_owned(),
+        format!("plane/data/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
         "plane/control".to_owned(),
         "host".to_owned(),
-        format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/../x"),
+        format!("plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/../x"),
         // The catalog mints lowercase ids, and a hold compares them byte for byte (after the
         // review): an upper-case one would hold nothing.
         format!(
-            "plane/control/tenant/application/profile/native/zone/{}/ledger/{LEDGER}",
+            "plane/control/tenant/platform/profile/native/zone/{}/ledger/{LEDGER}",
             ZONE.to_uppercase()
         ),
     ] {
@@ -219,7 +219,7 @@ fn a_hold_file_that_breaks_the_rules_does_not_read() {
         hold(serde_json::json!({})),
         hold(serde_json::json!({"review_at": NOW + 1, "extra": 1})),
         hold(
-            serde_json::json!({"review_at": NOW + 1, "resource": "plane/control/tenant/application/profile/native/zone/delivery"}),
+            serde_json::json!({"review_at": NOW + 1, "resource": "plane/control/tenant/platform/profile/native/zone/delivery"}),
         ),
         hold(serde_json::json!({"review_at": NOW + 1, "owner": "\u{202e}"})),
         hold(serde_json::json!({"review_at": u64::MAX})),
@@ -267,7 +267,7 @@ fn an_expired_hold_keeps_nothing_and_one_past_review_still_keeps() {
     assert!(!reviewed.keeps(ZONE, OTHER, NOW));
 
     let zone = hold(
-        format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
+        format!("plane/control/tenant/platform/profile/native/zone/{ZONE}"),
         None,
         Some(NOW + 10),
     );
@@ -470,10 +470,10 @@ fn a_hold_removed_or_edited_outside_an_operation_is_detected() {
     };
     let removed = added(ledger());
     let edited = added(format!(
-        "plane/control/tenant/application/profile/native/zone/{ZONE}"
+        "plane/control/tenant/platform/profile/native/zone/{ZONE}"
     ));
     let released = added(format!(
-        "plane/control/tenant/application/profile/native/zone/{OTHER}"
+        "plane/control/tenant/platform/profile/native/zone/{OTHER}"
     ));
     release(
         &mutations,
@@ -546,7 +546,7 @@ fn a_file_the_index_lacks_keeps_and_a_missing_index_is_refused() {
         &store,
         Initiator::System("cli".to_owned()),
         new_hold(
-            format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
+            format!("plane/control/tenant/platform/profile/native/zone/{ZONE}"),
             Deadline::Expires(NOW + 86_400),
         ),
         NOW,
@@ -669,7 +669,7 @@ fn a_hold_lifted_with_its_index_rewritten_is_named_by_the_trail() {
     };
     let removed = added(ledger(), Deadline::Review(NOW + 86_400));
     let expired = added(
-        format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
+        format!("plane/control/tenant/platform/profile/native/zone/{ZONE}"),
         Deadline::Expires(NOW + 86_400),
     );
     let checked = checked(&store, &trail);
@@ -838,7 +838,7 @@ fn an_add_recorded_without_its_facts_is_checked_for_presence_and_resource() {
     assert_eq!(checked.list().expect("sound"), vec![moved]);
     // Its resource is.
     let mut widened = hold.clone();
-    widened.resource = format!("plane/control/tenant/application/profile/native/zone/{ZONE}");
+    widened.resource = format!("plane/control/tenant/platform/profile/native/zone/{ZONE}");
     store.rewrite_for_tests(&widened).expect("rewritten");
     assert!(checked.list().is_err(), "another resource");
     // And so is its presence.
@@ -968,7 +968,7 @@ fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_p
             String::from_utf8_lossy(&crate::storage::testing::read_held(path).expect("reads"))
                 .into_owned();
         assert!(
-            !text.contains(&format!("tenant/application/zone/{ZONE}")),
+            !text.contains(&format!("tenant/platform/zone/{ZONE}")),
             "{} keeps a zone without its profile",
             relative.display()
         );
@@ -991,9 +991,9 @@ fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_p
 
     // No profile where a zone follows, another profile, or `profile/*`: refused, nothing written.
     for refused in [
-        format!("plane/control/tenant/application/zone/{ZONE}/ledger/{LEDGER}"),
-        format!("plane/control/tenant/application/profile/iam/zone/{ZONE}/ledger/{LEDGER}"),
-        "plane/control/tenant/application/profile/*".to_owned(),
+        format!("plane/control/tenant/platform/zone/{ZONE}/ledger/{LEDGER}"),
+        format!("plane/control/tenant/platform/profile/iam/zone/{ZONE}/ledger/{LEDGER}"),
+        "plane/control/tenant/platform/profile/*".to_owned(),
     ] {
         let answer = add(
             &mutations,

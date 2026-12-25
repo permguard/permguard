@@ -146,7 +146,7 @@ mod tests {
     fn alice() -> Principal {
         Principal::of_subject(
             "https://authority.test",
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice",
         )
         .expect("a principal")
     }
@@ -170,7 +170,7 @@ mod tests {
             .admit_at(
                 &Principal::of_subject(
                     "https://authority.test",
-                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/bob",
+                    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/bob",
                 )
                 .expect("p"),
                 now,
@@ -187,7 +187,7 @@ mod tests {
         for index in 0..REMEMBERED {
             let name = Principal::of_subject(
                 "https://authority.test",
-                &format!("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/p{index}"),
+                &format!("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/p{index}"),
             )
             .expect("a principal");
             drop(bounds.admit_at(&name, start).expect("admitted"));
@@ -200,7 +200,7 @@ mod tests {
                 .admit_at(
                     &Principal::of_subject(
                         "https://authority.test",
-                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/newcomer",
+                        "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/newcomer",
                     )
                     .expect("p"),
                     later,

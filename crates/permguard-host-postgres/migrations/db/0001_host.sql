@@ -201,6 +201,7 @@ CREATE TABLE permguard_key_slots (
 CREATE TABLE permguard_deployment (
     only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
     id bytea NOT NULL CHECK (octet_length(id) = 16),
+    layout bigint NOT NULL CHECK (layout > 0),
     importing boolean NOT NULL DEFAULT false,
     claimed boolean NOT NULL DEFAULT false
 );

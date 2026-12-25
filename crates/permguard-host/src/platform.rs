@@ -657,8 +657,10 @@ pub mod testing {
     /// proved by the development CA's source, `local`, as `autogenerate` names it.
     pub fn record(authority: &str) -> Result<PlatformRecord, String> {
         let id = |path: &str| {
-            Identifier::parse(&format!("permguard://cluster.local/global/default/{path}"))
-                .map_err(|error| format!("{path}: {error}"))
+            Identifier::parse(&format!(
+                "permguard://cluster.local/global/local-region/platform/{path}"
+            ))
+            .map_err(|error| format!("{path}: {error}"))
         };
         let shared = |path: &str, port: u16| -> Result<SharedPlane, String> {
             Ok(SharedPlane {

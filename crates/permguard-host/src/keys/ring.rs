@@ -82,7 +82,7 @@ pub mod testing {
         .into_iter()
         .filter_map(|(plane_id, path)| {
             let identifier = permguard_core::identifier::Identifier::parse(&format!(
-                "permguard://cluster.local/global/default/{path}"
+                "permguard://cluster.local/global/local-region/platform/{path}"
             ))
             .ok()?;
             crate::spaces::Space::new(plane_id, identifier)

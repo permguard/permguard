@@ -59,26 +59,31 @@ fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
     }
 }
 
-/// What `/token` step 8 decides for a principal of `tenant`, through the extension points alone:
-/// the directory gives its type, the role policy narrows each (selector, operation), and every
-/// element signed lies inside the tenant unless its type is `administration`.
+/// What `/token` step 8 decides for a principal of `tenant`, of `tenant_type` as its identity
+/// record gives it, through the extension points alone: the directory says whether the tenant
+/// admits that type, the role policy narrows each (selector, operation), and every element signed
+/// lies inside the tenant unless its type is `administration`.
 fn effective(
     directory: &dyn TenantDirectory,
     policy: &dyn PermissionPolicy,
     tenant: Tenant,
+    tenant_type: TenantType,
     assignments: &[Assignment],
 ) -> Result<Vec<AuthorizationDetail>, &'static str> {
     let entry = directory.tenant(tenant).ok_or(codes::iam::TENANT_UNKNOWN)?;
     if entry.state != TenantState::Active {
         return Err(codes::iam::TENANT_FENCED);
     }
+    if !entry.admits(tenant_type) {
+        return Err(codes::iam::TENANT_FORBIDDEN);
+    }
     let elements = resolve(assignments, |selector, operation| {
-        policy.admits(tenant, entry.tenant_type, operation, selector)
+        policy.admits(tenant, tenant_type, operation, selector)
     });
     let outside = elements
         .iter()
         .any(|element| !contained(tenant, &element.selector));
-    if entry.tenant_type == TenantType::Application && outside {
+    if tenant_type == TenantType::Application && outside {
         return Err(codes::iam::TENANT_FORBIDDEN);
     }
     Ok(elements)
@@ -152,8 +157,14 @@ fn sec_022_a_tenant_of_type_application_holds_only_zone_operations_inside_its_ow
         assignment("ledger-reader@plane/control/*"),
         assignment("membership-manager@plane/data/tenant/platform/*"),
     ];
-    let elements =
-        effective(&FixedTenants, &TenantBound, Tenant::Platform, &lucia).expect("issued, narrowed");
+    let elements = effective(
+        &FixedTenants,
+        &TenantBound,
+        Tenant::Platform,
+        TenantType::Application,
+        &lucia,
+    )
+    .expect("issued, narrowed");
     assert_eq!(elements.len(), 1, "deriving only narrows");
     assert_eq!(
         elements[0].actions,
@@ -185,7 +196,14 @@ fn sec_022_the_tenant_directory_holds_the_fixed_tenant_and_no_other() {
     .tenant();
     assert_eq!(FixedTenants.tenant(account), None);
     assert_eq!(
-        effective(&FixedTenants, &TenantBound, account, &[]).expect_err("unknown"),
+        effective(
+            &FixedTenants,
+            &TenantBound,
+            account,
+            TenantType::Application,
+            &[],
+        )
+        .expect_err("unknown"),
         codes::iam::TENANT_UNKNOWN
     );
 }
@@ -507,12 +525,12 @@ impl TenantDirectory for EnterpriseTenants {
         };
         (tenant == self.own || tenant == self.suspended || tenant == Tenant::Platform).then(|| {
             TenantEntry {
-                tenant_type: if tenant == Tenant::Platform {
-                    TenantType::Administration
-                } else {
-                    TenantType::Application
-                },
                 state,
+                types: if tenant == Tenant::Platform {
+                    TenantEntry::PLATFORM_TYPES
+                } else {
+                    TenantEntry::ACCOUNT_TYPES
+                },
             }
         })
     }
@@ -587,13 +605,26 @@ fn arch_002_enterprise_implementations_compose_in_place_of_community_s() {
         "zone-manager@plane/control/tenant/{own}/profile/native/*"
     ))];
 
-    let community = effective(&FixedTenants, &TenantBound, own, &assignments);
+    let community = effective(
+        &FixedTenants,
+        &TenantBound,
+        own,
+        TenantType::Application,
+        &assignments,
+    );
     assert_eq!(
         community.expect_err("unknown in Community"),
         codes::iam::TENANT_UNKNOWN
     );
 
-    let elements = effective(&enterprise, &SelfManaged, own, &assignments).expect("issued");
+    let elements = effective(
+        &enterprise,
+        &SelfManaged,
+        own,
+        TenantType::Application,
+        &assignments,
+    )
+    .expect("issued");
     assert_eq!(
         elements[0].actions,
         BTreeSet::from([operations::ZONES_WRITE, operations::CATALOG_READ].map(str::to_owned)),
@@ -605,14 +636,39 @@ fn arch_002_enterprise_implementations_compose_in_place_of_community_s() {
             .all(|element| contained(own, &element.selector))
     );
     assert_eq!(
-        effective(&enterprise, &SelfManaged, suspended, &assignments).expect_err("suspended"),
+        effective(
+            &enterprise,
+            &SelfManaged,
+            suspended,
+            TenantType::Application,
+            &assignments,
+        )
+        .expect_err("suspended"),
         codes::iam::TENANT_FENCED
+    );
+    assert_eq!(
+        effective(
+            &enterprise,
+            &SelfManaged,
+            own,
+            TenantType::Administration,
+            &assignments,
+        )
+        .expect_err("a type the tenant does not admit"),
+        codes::iam::TENANT_FORBIDDEN,
+        "a tenant named by an Account ID admits type `application` alone (D-008)"
     );
     let outside = [assignment("zone-manager@plane/control/*")];
     assert!(
-        effective(&enterprise, &SelfManaged, own, &outside)
-            .expect("narrowed")
-            .is_empty(),
+        effective(
+            &enterprise,
+            &SelfManaged,
+            own,
+            TenantType::Application,
+            &outside,
+        )
+        .expect("narrowed")
+        .is_empty(),
         "no policy widens past the tenant"
     );
 

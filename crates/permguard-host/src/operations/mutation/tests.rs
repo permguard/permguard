@@ -1453,10 +1453,11 @@ fn caller(issuer: &str, sub: &str, audience: &str) -> permguard_core::authz::Act
 fn sec_041_a_change_retried_with_its_key_applies_once_bound_to_its_caller_and_request() {
     use permguard_core::idempotency::Idempotency;
     const ISSUER: &str = "https://ap.acme.com:8443";
-    const PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
-    const MARIO: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
+    const PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+    const MARIO: &str =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario";
     const LUCIA: &str =
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia";
     assert_eq!(WINDOW, Duration::from_secs(24 * 60 * 60));
     let root = scratch("sec-041");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
@@ -1524,7 +1525,7 @@ fn sec_041_a_change_retried_with_its_key_applies_once_bound_to_its_caller_and_re
     let elsewhere = caller(
         ISSUER,
         MARIO,
-        "permguard://acme.com/global/eu-west-1/control-plane/payments",
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/payments",
     );
     let other_issuer = caller("https://ap.other.com:8443", MARIO, PLANE);
     for (n, (sub, actor)) in [(LUCIA, &lucia), (MARIO, &elsewhere), (MARIO, &other_issuer)]

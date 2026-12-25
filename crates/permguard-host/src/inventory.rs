@@ -661,7 +661,7 @@ mod tests {
 
     pub(crate) fn report() -> Report {
         Report {
-            host: "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+            host: "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                 .to_owned(),
             host_id: [0x01; 16],
             boot_id: [0xb1; 16],
@@ -671,12 +671,12 @@ mod tests {
             peer: Some("https://h-01a26437.acme.internal:5445".to_owned()),
             spaces: vec![SpaceReport {
                 plane_id: [0x02; 16],
-                identifier: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+                identifier: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
                     .to_owned(),
                 endpoint: Some("https://dp01.billing.acme.internal:7443".to_owned()),
                 state: "ready".to_owned(),
                 tenants: vec![TenantServed {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     zones: vec!["0198f2aa-0000-7000-8000-000000000010".to_owned()],
                     usage: Usage {
                         bytes: 18_874_368,
@@ -685,7 +685,7 @@ mod tests {
                     },
                 }],
                 memberships: vec![Membership {
-                    with: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+                    with: "permguard://acme.com/global/eu-west-1/platform/control-plane/billing".to_owned(),
                     state: "active".to_owned(),
                 }],
             }],
@@ -749,7 +749,8 @@ mod tests {
             heartbeat
         );
         let ack = Ack {
-            inventory_plane: "permguard://acme.com/global/eu-west-1/inventory-plane".to_owned(),
+            inventory_plane: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
+                .to_owned(),
             host_id: [0x01; 16],
             sequence: 119,
             digest: digest(&bytes),
@@ -768,7 +769,7 @@ mod tests {
         fn by_tenant(&self) -> Result<std::collections::BTreeMap<String, TenantHeld>, String> {
             let bytes = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             Ok(std::collections::BTreeMap::from([(
-                "application".to_owned(),
+                "platform".to_owned(),
                 TenantHeld {
                     zones: std::collections::BTreeSet::new(),
                     bytes,
@@ -792,7 +793,7 @@ mod tests {
         assert!(held.of([2; 16]).is_none());
         let source = held.of([1; 16]).expect("published");
         let first = source.by_tenant().expect("measured");
-        assert_eq!(first["application"].bytes, 1);
+        assert_eq!(first["platform"].bytes, 1);
         assert_eq!(source.by_tenant().expect("answered again"), first);
 
         let fresh = Measured::new(
@@ -801,7 +802,7 @@ mod tests {
         );
         fresh.by_tenant().expect("measured");
         assert_eq!(
-            fresh.by_tenant().expect("measured again")["application"].bytes,
+            fresh.by_tenant().expect("measured again")["platform"].bytes,
             2
         );
     }

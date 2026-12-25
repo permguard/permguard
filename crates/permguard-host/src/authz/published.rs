@@ -19,7 +19,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_authority_contract::keys::{HOST, KEY_SETS, KeySetStatements, KeysDocument};
 use permguard_authority_contract::published::{IdentitySources, PublishedIdentitySource};
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Identifier, Kind, Tenant};
 use sha2::{Digest as _, Sha256};
 
 use super::status_lists::{PinnedKey, keys_of};
@@ -397,7 +397,7 @@ pub fn verify_document(
     }
     let plane = Identifier::parse(&claims.authority_plane)
         .map_err(|error| malformed(format!("`authority_plane`: {error}")))?;
-    if plane.kind() != Kind::AuthorityPlane || plane.tenant().is_some() {
+    if plane.kind() != Kind::AuthorityPlane || plane.tenant() != Tenant::Platform {
         return Err(malformed(format!(
             "`{}` is not an Authority Plane",
             claims.authority_plane

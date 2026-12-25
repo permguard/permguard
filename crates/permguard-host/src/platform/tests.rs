@@ -7,7 +7,7 @@ use super::*;
 use permguard_core::identifier::Kind;
 use permguard_core::platform::PlatformPlaneConfig;
 
-const PLANES: &str = "permguard://acme.com/global/eu-west-1";
+const PLANES: &str = "permguard://acme.com/global/eu-west-1/platform";
 
 fn id(path: &str) -> Identifier {
     Identifier::parse(&format!("{PLANES}/{path}")).expect("an identifier")
@@ -303,7 +303,7 @@ fn sec_047_the_host_holds_and_follows_only_what_the_platform_plane_declares() {
 fn a_document_of_another_platform_plane_is_never_held() {
     let held = HeldPlatform::in_memory(id("platform-plane").clone());
     let other = HeldPlatform::in_memory(
-        Identifier::parse("permguard://acme.com/global/us-east-1/platform-plane")
+        Identifier::parse("permguard://acme.com/global/us-east-1/platform/platform-plane")
             .expect("an identifier"),
     );
     assert!(matches!(other.offer(first()), Offered::Refused(_)));
@@ -337,7 +337,7 @@ fn the_record_is_kept_on_the_volume_and_held_again_at_start() {
     assert_eq!(again.current(), Some(first()));
     assert!(!again.fetched(), "held from the volume, not read this boot");
     let elsewhere = HeldPlatform::kept_in(
-        Identifier::parse("permguard://acme.com/global/us-east-1/platform-plane")
+        Identifier::parse("permguard://acme.com/global/us-east-1/platform/platform-plane")
             .expect("an identifier"),
         store,
     );

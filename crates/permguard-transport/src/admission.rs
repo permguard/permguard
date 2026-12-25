@@ -277,11 +277,14 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
-                tenant: None,
+                tenant: Some(permguard_core::authz::TenantClaim {
+                    id: permguard_core::identifier::Tenant::Platform,
+                    r#type: permguard_core::identifier::TenantType::Administration,
+                }),
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
@@ -389,7 +392,7 @@ mod tests {
                 "/catalog/v1/zones/z",
                 Some(bearer(
                     "catalog.read",
-                    "plane/control/tenant/application/profile/native/zone/other"
+                    "plane/control/tenant/platform/profile/native/zone/other"
                 )),
                 false
             )
@@ -540,11 +543,14 @@ mod tests {
         let both = Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/ops",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/ops",
             )
             .expect("a principal"),
             TokenGrant {
-                tenant: None,
+                tenant: Some(permguard_core::authz::TenantClaim {
+                    id: permguard_core::identifier::Tenant::Platform,
+                    r#type: permguard_core::identifier::TenantType::Administration,
+                }),
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
@@ -625,7 +631,7 @@ mod tests {
             scopes: vec![Resource::plane("authority")],
             own_token: false,
         };
-        let sources = "/authority/v1/tenants/administration/identity-sources";
+        let sources = "/authority/v1/tenants/platform/identity-sources";
         assert!(verb.matches(&Method::POST, &format!("{sources}/acme-ca:disable")));
         assert!(!verb.matches(&Method::POST, &format!("{sources}/:disable")));
         assert!(!verb.matches(&Method::POST, &format!("{sources}/acme-ca:enable")));

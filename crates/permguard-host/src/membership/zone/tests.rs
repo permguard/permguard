@@ -42,7 +42,7 @@ fn loopback<'a>(m: &'a Side, c: &'a Side) -> Loopback<'a> {
 
 fn zone_resource() -> String {
     format!(
-        "plane/data/tenant/application/profile/native/zone/{}",
+        "plane/data/tenant/platform/profile/native/zone/{}",
         uuid_text(&ZONE)
     )
 }
@@ -90,7 +90,7 @@ fn hosting<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
 }
 
 /// The tenant the zone belongs to.
-const TENANT: Tenant = Tenant::Application;
+const TENANT: Tenant = Tenant::Platform;
 
 /// The space a member keeps the keys it is delivered in.
 const MEMBER_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
@@ -235,11 +235,7 @@ fn a_member_receives_only_the_keys_its_task_and_resource_grant() {
     assert!(
         grant(
             &both,
-            &Resource::zone(
-                "data",
-                permguard_core::identifier::Tenant::Application,
-                "acme"
-            ),
+            &Resource::zone("data", permguard_core::identifier::Tenant::Platform, "acme"),
             1
         )
         .is_err()
@@ -1052,7 +1048,7 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
     ];
     const ADDED_TASK: &str = "zone-keys-added";
     let added_zone = format!(
-        "plane/data/tenant/application/profile/native/zone/{}",
+        "plane/data/tenant/platform/profile/native/zone/{}",
         uuid_text(&ADDED)
     );
     let added_ledger = format!("{added_zone}/ledger/{}", uuid_text(&ADDED_LEDGER));
@@ -1155,10 +1151,8 @@ fn a_zone_task_that_could_never_deliver_is_refused_when_offered() {
         ),
         (
             Task {
-                selector: Selector::parse(
-                    "plane/data/tenant/application/profile/native/zone/acme/*",
-                )
-                .expect("a selector"),
+                selector: Selector::parse("plane/data/tenant/platform/profile/native/zone/acme/*")
+                    .expect("a selector"),
                 ..zone_task(&[PSEUDONYM])
             },
             "UUID",
@@ -1289,7 +1283,7 @@ impl crate::composition::TenantFences for ApplicationFence {
         &self,
         tenant: permguard_core::identifier::Tenant,
     ) -> Result<permguard_core::fence::FenceState, String> {
-        assert_eq!(tenant, permguard_core::identifier::Tenant::Application);
+        assert_eq!(tenant, permguard_core::identifier::Tenant::Platform);
         Ok(*self.0.lock().expect("held"))
     }
 }

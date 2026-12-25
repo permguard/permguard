@@ -48,7 +48,7 @@ fn main() {
     let anchor = Anchor {
         issuer: ISSUER.to_owned(),
         authority: permguard_core::identifier::Identifier::parse(
-            "permguard://acme.com/global/eu-west-1/authority-plane",
+            "permguard://acme.com/global/eu-west-1/platform/authority-plane",
         )
         .expect("the Authority Plane's identifier"),
         keys: vec![PinnedKey {
@@ -78,16 +78,16 @@ fn main() {
     let thumbprint = URL_SAFE_NO_PAD.encode([0xab_u8; 32]);
     let claims = serde_json::json!({
         "iss": ISSUER,
-        "sub": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
-        "client_id": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+        "sub": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing",
+        "client_id": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing",
         "cnf": {"x5t#S256": thumbprint},
-        "aud": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "aud": "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         "scope": "decision.evaluate event.submit",
-        "permguard_tenant": {"id": "application", "type": "application"},
+        "permguard_tenant": {"id": "platform", "type": "application"},
         "authorization_details": [{
             "type": permguard_authority_contract::claims::SCOPE_TYPE,
             "actions": ["decision.evaluate", "event.submit"],
-            "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+            "selector": "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
         }],
         "iat": now, "nbf": now, "exp": now + 3_600,
         "jti": "0198f2aa-0000-7000-8000-000000000020",
@@ -104,13 +104,13 @@ fn main() {
     );
     let ledger = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "0198f2aa-0000-7000-8000-000000000010",
         "0198f2aa-0000-7000-8000-000000000011",
     );
 
     let audiences = [permguard_core::identifier::Identifier::parse(
-        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
     )
     .expect("the Data Plane")];
     let listener = Listener {

@@ -23,7 +23,7 @@ fn opened(volume: &Volume, now: u64) -> (Replay, Arc<FileReplay>) {
 fn principal(name: &str) -> Principal {
     Principal::of_subject(
         "https://authority.test",
-        &format!("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{name}"),
+        &format!("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/{name}"),
     )
     .expect("a principal")
 }
@@ -128,7 +128,7 @@ fn the_per_principal_cap_drops_the_oldest() {
         remember(
             &mut state,
             StoredResult {
-                principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(),
+                principal: "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(),
                 request_id: format!("r{index}"),
                 operation: "op".to_owned(),
                 digest: "d".to_owned(),
@@ -141,13 +141,13 @@ fn the_per_principal_cap_drops_the_oldest() {
     assert!(
         !state
             .results
-            .contains_key(&("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(), "r0".to_owned())),
+            .contains_key(&("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(), "r0".to_owned())),
         "the oldest went"
     );
     assert!(
         state
             .results
-            .contains_key(&("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(), format!("r{PER_PRINCIPAL}")))
+            .contains_key(&("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(), format!("r{PER_PRINCIPAL}")))
     );
 }
 
@@ -164,7 +164,7 @@ fn a_plan_is_consumed_once_and_expires() {
         revision: 3,
         digest: "abc".to_owned(),
         expires: 2_000,
-        principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(),
+        principal: "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(),
         issuer: Some("https://authority.test".to_owned()),
         ..Plan::default()
     };
@@ -219,7 +219,7 @@ fn an_approval_survives_a_restart_and_recovery_finds_it_by_its_operation() {
         revision: 3,
         digest: "abc".to_owned(),
         expires: 2_000,
-        principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(),
+        principal: "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(),
         kind: "identity.reset".to_owned(),
         approvals_required: 1,
         issuer: Some("https://authority.test".to_owned()),
@@ -231,7 +231,7 @@ fn an_approval_survives_a_restart_and_recovery_finds_it_by_its_operation() {
     let approving = Applying::for_tests(2);
     let approval = PlanApproval {
         principal:
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/bob"
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/bob"
                 .to_owned(),
         approved_at: 1_100,
         envelope: "e".to_owned(),
@@ -297,7 +297,7 @@ fn an_expired_plan_is_listed_for_one_window_then_dropped() {
         operation: "grants.revoke".to_owned(),
         target: "g1".to_owned(),
         expires: 2_000,
-        principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(),
+        principal: "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(),
         kind: "grant.revoke".to_owned(),
         ..Plan::default()
     };
@@ -327,7 +327,7 @@ fn a_consumed_plan_stays_consumed_across_a_compaction() {
         revision: 1,
         digest: "d".to_owned(),
         expires: permguard_core::time::unix_now() + 3_600,
-        principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(),
+        principal: "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(),
         issuer: Some("https://authority.test".to_owned()),
         ..Plan::default()
     };

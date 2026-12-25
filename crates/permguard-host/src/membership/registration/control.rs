@@ -366,13 +366,15 @@ mod tests {
     use crate::spaces::PlaneId;
     use crate::time::ManualMonotonic;
 
-    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const CONTROL_PLANE: &str =
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
     const OTHER_CONTROL_PLANE: &str =
-        "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
     /// The Control Plane's space, which coordinates.
     const SPACE: PlaneId = PlaneId::from_bytes([7; 16]);
     /// A zone of billing, where the Data Plane's permissions put `members.join`.
-    const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    const ZONE: &str =
+        "plane/control/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     const MAX_STALENESS: Duration = Duration::from_secs(300);
 
     /// A Control Plane's registrations on a volume of their own, at a clock the test moves.
@@ -623,7 +625,7 @@ mod tests {
             .control
             .register(
                 &token(
-                    "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02",
                     CONTROL_PLANE,
                     &[JOIN],
                     ZONE,

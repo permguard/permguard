@@ -3255,15 +3255,11 @@ impl ClusterData {
     pub fn remove(&self) -> Result<bool, String> {
         let mut removed = false;
         for consumer in &self.consumers {
-            // A resource that names no tenant is the platform's, filed under `administration`.
+            // A resource that names no tenant is the platform's, filed under `platform`.
             let tenants: std::collections::BTreeSet<_> = consumer
                 .resources()?
                 .iter()
-                .map(|resource| {
-                    resource
-                        .tenant()
-                        .unwrap_or(permguard_core::identifier::Tenant::Administration)
-                })
+                .map(permguard_core::authz::Resource::filed_under)
                 .collect();
             for tenant in tenants {
                 removed |= consumer.remove_tenant(tenant)?;
@@ -4961,7 +4957,7 @@ mod tests {
             member_boot_id: [5; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")
                 .expect("a selector"),
-            resource: "plane/control/tenant/application/profile/native/zone/z".to_owned(),
+            resource: "plane/control/tenant/platform/profile/native/zone/z".to_owned(),
             limits: Limits {
                 max_body_bytes: 1024,
                 max_concurrency: 1,
@@ -4985,7 +4981,7 @@ mod tests {
             .expect("subscribes");
         let resource = permguard_core::authz::Resource::ledger(
             "control",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "z",
             "l",
         );
@@ -5189,21 +5185,21 @@ mod tests {
         let (billing_dp, payments_dp) = (
             space_of(
                 1,
-                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
             ),
             space_of(
                 2,
-                "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01",
             ),
         );
         let (billing, payments) = (
             space_of(
                 3,
-                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
             ),
             space_of(
                 4,
-                "permguard://acme.com/global/eu-west-1/control-plane/payments",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/payments",
             ),
         );
         let key = |kind: &str, space: &crate::spaces::Space| {
@@ -5327,15 +5323,15 @@ mod tests {
         let (billing, payments, billing_dp) = (
             space_of(
                 3,
-                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
             ),
             space_of(
                 4,
-                "permguard://acme.com/global/eu-west-1/control-plane/payments",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/payments",
             ),
             space_of(
                 1,
-                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
             ),
         );
         let key = |kind: &str, space: &crate::spaces::Space| {
@@ -5374,7 +5370,7 @@ mod tests {
         // Claimed at registration, not filled yet: nothing naming a tenant is served unchecked.
         assert_eq!(
             billing_gate
-                .serves(Tenant::Application, "approval")
+                .serves(Tenant::Platform, "approval")
                 .expect_err("claimed, not filled")
                 .code,
             permguard_core::codes::common::UNAVAILABLE
@@ -5390,16 +5386,12 @@ mod tests {
         );
         assert_eq!(
             billing_gate
-                .serves(Tenant::Application, "approval")
+                .serves(Tenant::Platform, "approval")
                 .expect_err("billing's fence")
                 .code,
             permguard_core::codes::iam::TENANT_FENCED
         );
-        assert!(
-            payments_gate
-                .serves(Tenant::Application, "approval")
-                .is_ok()
-        );
+        assert!(payments_gate.serves(Tenant::Platform, "approval").is_ok());
 
         // Each hands the revoked Hosts to its own coordinator.
         let coordinator = Arc::new(Coordinator(std::sync::atomic::AtomicUsize::new(0)));
@@ -5444,8 +5436,10 @@ mod tests {
     /// under the domain's name in its space.
     #[test]
     fn sec_018_several_planes_of_one_kind_register_each_in_its_space() {
-        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
-        const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        const BILLING: &str =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+        const PAYMENTS: &str =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
         let (billing, payments) = (space_of(1, BILLING), space_of(2, PAYMENTS));
         let billing_key = crate::spaces::qualified("control", billing.plane_id());
         let payments_key = crate::spaces::qualified("control", payments.plane_id());
@@ -5588,8 +5582,10 @@ mod tests {
     /// neither ever recovers an operation the other left open; a Plane in no space keeps the name.
     #[test]
     fn sec_018_each_plane_of_a_kind_journals_its_domain_in_its_space() {
-        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
-        const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        const BILLING: &str =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+        const PAYMENTS: &str =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
         let (billing, payments) = (space_of(1, BILLING), space_of(2, PAYMENTS));
         let engine = Arc::new(Journaled::default());
         let host = Host::builder()
@@ -6003,14 +5999,14 @@ mod tests {
         audit
             .record_event(
                 &AuditEvent::new("zone.created", Subject::System("catalog"))
-                    .in_resource("plane/control/tenant/application/profile/native/zone/z1"),
+                    .in_resource("plane/control/tenant/platform/profile/native/zone/z1"),
             )
             .await
             .expect("narrowed below the Plane's root");
         let narrowed = engine
             .trail_dir(
                 Class::Security,
-                "plane/control/tenant/application/profile/native/zone/z1",
+                "plane/control/tenant/platform/profile/native/zone/z1",
             )
             .expect("its own trail");
         assert_eq!(trail::verify(&narrowed).expect("verifies"), 1);
@@ -6211,7 +6207,7 @@ mod tests {
             consumer
                 .runs(&Resource::ledger(
                     "data",
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     "z",
                     "l"
                 ))

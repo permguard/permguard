@@ -347,8 +347,10 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
     use permguard_host::membership::registration::testing::{DATA_PLANE, Live, identifier};
     use permguard_host::time::TimeGuard;
 
-    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
-    const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    const CONTROL_PLANE: &str =
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+    const ZONE: &str =
+        "plane/control/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     let Some(server) = server("sec_042_a_control_planes_registrations_hold_on_postgresql") else {
         return;
     };
@@ -535,7 +537,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
     let live = Live::default();
     let link = Link {
         registrar: &coordinator,
-        name: Identifier::parse("permguard://acme.com/global/eu-west-1/audit-plane")
+        name: Identifier::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
             .expect("an identifier"),
         host: host.host_identifier(),
         space: &space,

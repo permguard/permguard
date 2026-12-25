@@ -61,7 +61,7 @@ async fn mutate(
         crate::api::members::CreateGrant {
             idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             parent: None,
-            prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
+            prefix: "permguard://cluster.local/global/local-region/platform/data-plane/".to_owned(),
             selector: "plane/data/*".to_owned(),
             tasks: vec![crate::api::members::tests::task_view()],
             approval: "manual".to_owned(),
@@ -546,11 +546,11 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
             b"{\"at\":1}".to_vec(),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/identities/journal/seg-0.pgj",
             segment(b"identity-1"),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/tokens/journal/seg-0.pgj",
             segment(b"token-1"),
         ),
         (
@@ -603,7 +603,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     append(&fine, "operations/streams/seg-x.pgj", b"record-2");
     append(
         &fine,
-        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/tokens/journal/seg-0.pgj",
         b"token-2",
     );
     std::fs::write(fine.join("host/state/CLOCK"), b"1800000060").expect("refreshed");
@@ -666,7 +666,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     // differences, each named.
     for path in [
         "host/authz/journal/seg-y.pgj",
-        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-1.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/identities/journal/seg-1.pgj",
         "host/state/OTHER",
     ] {
         let added = scratch("backup-held-added");
@@ -703,10 +703,10 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     // The Authority Plane's state, changed, removed or missing (BUG-0335).
     for (what, change) in [
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/identities/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
                 let path = at.join(
-                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-0.pgj",
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/identities/journal/seg-0.pgj",
                 );
                 let mut bytes = std::fs::read(&path).expect("reads");
                 let last = bytes.len() - 1;
@@ -715,10 +715,10 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
             }) as Box<dyn Fn(&std::path::Path)>,
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/tokens/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
                 std::fs::remove_dir_all(at.join(
-                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens",
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/platform/tokens",
                 ))
                 .expect("removed");
             }),

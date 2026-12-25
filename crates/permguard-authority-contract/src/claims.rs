@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 /// and no permission. A Plane authorizes from it alone; `scope` is only its projection.
 pub const AUTHORIZATION_DETAILS: &str = "authorization_details";
 
-/// The tenant of a principal or of a tenant's application: `{ "id": …, "type": … }`.
+/// The tenant and the type of an `identity`, a `workload` or an `application` of an identity
+/// pool: `{ "id": …, "type": … }`, `id` the tenant of its `sub`, `type` its identity record's,
+/// `administration` or `application`. Required on such a token, refused on a Host's or a Plane's.
 pub const TENANT: &str = "permguard_tenant";
 
 /// How the token was obtained, [`IdentitySourceClaim`]: the Identity Source that proved the caller,
@@ -156,7 +158,7 @@ mod tests {
     fn the_identity_source_claim_names_the_source_the_method_and_the_subject() {
         let svid = IdentitySourceClaim {
             name: "acme-spire".to_owned(),
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             method: "tls_client_auth".to_owned(),
             subject: Some("spiffe://acme.com/ns/checkout/sa/checkout".to_owned()),
         };
@@ -164,13 +166,13 @@ mod tests {
             serde_json::to_value(&svid).expect("encodes"),
             serde_json::json!({
                 "name": "acme-spire",
-                "tenant": "administration",
+                "tenant": "platform",
                 "method": "tls_client_auth",
                 "subject": "spiffe://acme.com/ns/checkout/sa/checkout",
             })
         );
         let key: IdentitySourceClaim = serde_json::from_value(serde_json::json!({
-            "name": "acme-ca", "tenant": "application", "method": "tls_client_auth",
+            "name": "acme-ca", "tenant": "1048293746102938", "method": "tls_client_auth",
         }))
         .expect("reads");
         assert_eq!(key.subject, None);

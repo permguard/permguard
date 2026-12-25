@@ -11,7 +11,8 @@ use crate::api::testing::{Recording, actor, admin, grant_to, reopen_with, scratc
 use crate::keys::ring::HOST_OPERATIONS;
 use crate::keys::ring::testing::CONTROL_ATTEST;
 
-const SECOND: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/second";
+const SECOND: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/second";
 const FIRST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 const OTHER: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 

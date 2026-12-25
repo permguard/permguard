@@ -413,7 +413,8 @@ async fn test_a_credential_listener_requires_a_certificate_and_names_no_authorit
 /// `htu` names: `https://` and the bound address, without a `public_url`.
 #[tokio::test]
 async fn sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on() {
-    const SERVING: &str = "permguard://cluster.local/global/default/control-plane/local";
+    const SERVING: &str =
+        "permguard://cluster.local/global/local-region/platform/control-plane/local";
     let pki = Pki::new("profiles");
     let authority = pki.authority_pem();
     let (server_cert, server_key) = pki.issue("server", "localhost");

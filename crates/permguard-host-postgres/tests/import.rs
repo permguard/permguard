@@ -436,7 +436,7 @@ fn the_memberships_are_imported_as_they_were() {
         confirmed_at: 2,
         transcript_digest: [3; 32],
         tuples: Vec::new(),
-        resource: "plane/control/tenant/application/profile/native/zone/z1".to_owned(),
+        resource: "plane/control/tenant/platform/profile/native/zone/z1".to_owned(),
     }
     .encode()
     .expect("encodes");
@@ -478,7 +478,7 @@ fn the_memberships_are_imported_as_they_were() {
             Doc::ZoneReceipt {
                 membership: &M,
                 task,
-                resource: "plane/control/tenant/application/profile/native/zone/z1",
+                resource: "plane/control/tenant/platform/profile/native/zone/z1",
             },
             receipt.clone(),
         ),
@@ -571,7 +571,7 @@ fn the_host_secrets_and_trust_are_imported_as_they_were() {
     // A space's secrets, by tenant: a zone root and a delivered key, sealed there for this Host.
     let space = permguard_host::spaces::PlaneId::from_bytes([0xc1; 16]);
     let secrets = FileSpaceSecrets::open(&volume, space).expect("opens");
-    let tenant = permguard_core::identifier::Tenant::Application;
+    let tenant = permguard_core::identifier::Tenant::Platform;
     let tuple = ZoneTuple {
         tenant,
         authority: [1; 16],

@@ -477,7 +477,7 @@ mod tests {
         let key: StreamKey = (
             [1; 16],
             "decisions".to_owned(),
-            "plane/data/tenant/application/profile/native/zone/z".to_owned(),
+            "plane/data/tenant/platform/profile/native/zone/z".to_owned(),
         );
         assert!(matches!(sessions.take(&key, 0), Taken::Free(None)));
         assert!(matches!(sessions.take(&key, 0), Taken::Busy));
@@ -493,7 +493,7 @@ mod tests {
         let key: StreamKey = (
             [1; 16],
             "decisions".to_owned(),
-            "plane/data/tenant/application/profile/native/zone/z".to_owned(),
+            "plane/data/tenant/platform/profile/native/zone/z".to_owned(),
         );
         assert!(matches!(sessions.take(&key, 0), Taken::Free(None)));
         let taking = Taking::new(&sessions, key.clone());

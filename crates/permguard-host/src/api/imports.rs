@@ -242,7 +242,7 @@ mod tests {
     use crate::composition::{ImportOrigin, Imported, StreamImport};
     use crate::membership::import::{Gap, RETENTION, State};
 
-    const LEDGER: &str = "plane/data/tenant/application/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";
+    const LEDGER: &str = "plane/data/tenant/platform/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";
 
     /// The member's consumer, as far as its import state.
     #[derive(Default)]
@@ -342,12 +342,12 @@ mod tests {
             .expect_err("no reason");
         assert!(matches!(refused, Refusal::Api(_)), "{refused:?}");
         grant_to(
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/reader",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/reader",
             &[operations::LIFECYCLE_READ],
             "host/*",
         );
         let refused = api
-            .accept_import_gaps(&actor("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/reader"), accept("a4", 5, "mine"))
+            .accept_import_gaps(&actor("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/reader"), accept("a4", 5, "mine"))
             .await
             .expect_err("no grant");
         assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");

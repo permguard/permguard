@@ -96,7 +96,7 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
     };
     let trusted = Mutation::Trusted {
         identity: IDENTITY.to_owned(),
-        issuer: "permguard://cluster.local/global/default/authority-plane".to_owned(),
+        issuer: "permguard://cluster.local/global/local-region/platform/authority-plane".to_owned(),
     };
     let unknown = Mutation::Revoked {
         ring: HOST_OPERATIONS.to_owned(),
@@ -210,12 +210,12 @@ fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
     let _ = std::fs::remove_dir_all(&root);
     let (kept, _) = crate::spaces::testing::registered(
         &root,
-        "permguard://cluster.local/global/default/control-plane/test",
+        "permguard://cluster.local/global/local-region/platform/control-plane/test",
     )
     .expect("registered");
     let (removed, data) = crate::spaces::testing::registered(
         &root,
-        "permguard://cluster.local/global/default/data-plane/test",
+        "permguard://cluster.local/global/local-region/platform/data-plane/test",
     )
     .expect("registered");
     std::fs::write(data.join("held"), b"bytes").expect("written");

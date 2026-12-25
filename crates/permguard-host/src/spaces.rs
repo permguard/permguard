@@ -30,7 +30,7 @@ use std::fmt;
 pub mod tenants;
 
 use permguard_core::codes::iam::SPACES_MISMATCH;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Identifier, Kind, Tenant};
 use permguard_objects::cbor::Value;
 
 use crate::identity::record::{Labelled, encode, uint, uuid_text, uuid_v7};
@@ -129,11 +129,11 @@ impl Space {
     }
 }
 
-/// Whether `identifier` names a Plane Community runs in a space: a workload of a Plane kind, never
-/// a principal, a Host, an application or the Tenant Plane, which Community parses and runs none of.
+/// Whether `identifier` names a Plane Community runs in a space: a Plane kind under the tenant
+/// `platform`, never an object of an identity pool, a Host or the Tenant Plane, which Community
+/// parses and runs none of.
 fn runs_in_a_space(identifier: &Identifier) -> bool {
-    identifier.tenant().is_none()
-        && identifier.principal().is_none()
+    identifier.tenant() == Tenant::Platform
         && matches!(
             identifier.kind(),
             Kind::PlatformPlane

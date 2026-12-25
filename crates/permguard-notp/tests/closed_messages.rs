@@ -284,7 +284,7 @@ fn test_a_ledger_listing_is_sorted_bounded_and_says_whether_it_is_complete() {
         zone_name: format!("{zone}-name"),
         ledger_id: ledger.to_owned(),
         ledger_name: format!("{ledger}-name"),
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
     };
     for complete in [true, false] {
         let answer = ListLedgersAnswer {
@@ -441,14 +441,15 @@ fn a_round_reports_its_fences_and_its_answer_carries_them() {
         Acknowledged, ListLedgersAnswer, ListLedgersRequest, ListedLedger, MirroredFence, Round,
     };
 
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+    let other = Tenant::parse("1048293746102938").expect("a tenant");
     let round = Round {
-        data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
+        data_plane: "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
+            .to_owned(),
         plane_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
         expire_after: Some(300),
         fences: vec![
             Acknowledged {
-                tenant: Tenant::Application,
+                tenant: Tenant::Platform,
                 generation: 3,
                 cleaned: false,
             },
@@ -500,7 +501,7 @@ fn a_round_reports_its_fences_and_its_answer_carries_them() {
         deleted: None,
         fences: Some(vec![
             MirroredFence {
-                tenant: Tenant::Application,
+                tenant: Tenant::Platform,
                 state: FenceState::Open,
                 generation: 2,
             },

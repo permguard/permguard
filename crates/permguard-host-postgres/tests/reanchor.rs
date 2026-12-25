@@ -33,10 +33,11 @@ use permguard_host_postgres::testing::{scratch, server};
 use permguard_postgres::Database;
 
 /// The member's Data Plane, and its space.
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
+const DATA_PLANE: &str = "permguard://cluster.local/global/local-region/platform/data-plane/local";
 const DATA_SPACE: [u8; 16] = [0xD1; 16];
 /// The Control Plane that coordinates.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
 
 fn identifier(text: &str) -> permguard_core::identifier::Identifier {
     permguard_core::identifier::Identifier::parse(text).expect("an identifier")
@@ -216,9 +217,9 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
     )
     .expect("a space");
     let maker = permguard_core::authz::Principal::identified(
-        "permguard://cluster.local/global/default/authority-plane",
+        "permguard://cluster.local/global/local-region/platform/authority-plane",
         identifier(
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
         ),
     );
     let grant = store
@@ -227,7 +228,7 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
             membership::grants::NewGrant {
                 parent: None,
                 admits: membership::record::Admits::parse(
-                    "permguard://cluster.local/global/default/data-plane/",
+                    "permguard://cluster.local/global/local-region/platform/data-plane/",
                 )
                 .expect("a prefix"),
                 selector: Selector::parse("plane/data/*").expect("a selector"),

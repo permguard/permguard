@@ -556,7 +556,8 @@ mod tests {
 
     use super::*;
 
-    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const CONTROL_PLANE: &str =
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
     fn claims() -> Claims {
         Claims {
@@ -596,7 +597,8 @@ mod tests {
         let (signed, signature) = proof.rsplit_once('.').expect("three parts");
         let (header, _) = signed.split_once('.').expect("a header");
         let mut forged = claims();
-        forged.identifier = "permguard://acme.com/global/eu-west-1/control-plane/payments".into();
+        forged.identifier =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/payments".into();
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).expect("claims"));
         assert!(verify(&format!("{header}.{payload}.{signature}")).is_err());
         let (_, other_key) = credential(CONTROL_PLANE);

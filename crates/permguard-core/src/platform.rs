@@ -9,7 +9,7 @@
 //! # every Host
 //! platform:
 //!   url: "https://platform.acme.com:11443"
-//!   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+//!   identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
 //!   anchor: /etc/permguard/credentials/chain.pem   # what attests the Platform and Authority Plane
 //!   refresh: 5m
 //!
@@ -20,7 +20,7 @@
 //!     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
 //!   infrastructure:
 //!     sources: [{ name: acme-ca, kind: x509 }, { name: acme-spire, kind: spiffe }]
-//!   authority: { identifier: "permguard://acme.com/global/eu-west-1/authority-plane", url: … }
+//!   authority: { identifier: "permguard://acme.com/global/eu-west-1/platform/authority-plane", url: … }
 //!   audit: { identifier: …, peer: …, url: …, history: [] }
 //!   inventory: { identifier: …, peer: …, url: …, history: [] }
 //! ```

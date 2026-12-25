@@ -28,7 +28,7 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 
 /// The destination the test tokens are for: one identifier, as the Authority Plane writes `aud`.
-pub const AUDIENCE: &str = "permguard://acme.com/global/eu-west-1/data-plane/test";
+pub const AUDIENCE: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/test";
 
 /// [`AUDIENCE`], as a listener that admits the test tokens answers as.
 pub fn audience() -> permguard_core::identifier::Identifier {
@@ -50,7 +50,7 @@ pub fn certificate_thumbprint() -> String {
 /// The subject of the test tokens of `workload`, of the tenant `administration`.
 pub fn subject(workload: &str) -> String {
     format!(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/{workload}"
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/{workload}"
     )
 }
 
@@ -59,7 +59,7 @@ pub const ISSUER: &str = "https://authority.test:8443";
 /// The one status list's id, as the index names it.
 pub const LIST_ID: &str = "0198f2aa-0000-7000-8000-000000000001";
 /// The Authority Plane every test document names.
-pub const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+pub const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
 
 /// [`AUTHORITY_PLANE`], as a trust that expects it names it.
 pub fn authority_plane() -> permguard_core::identifier::Identifier {
@@ -227,10 +227,10 @@ pub fn signed_identity_sources(
     format!("{input}.{signature}")
 }
 
-/// One `x509` source of `administration`, `id`, admitted by the identity `prefix`.
+/// One `x509` source of `platform`, of type `administration`, `id`, admitted by the identity `prefix`.
 pub fn identity_source(id: &str, prefix: &str) -> PublishedIdentitySource {
     PublishedIdentitySource {
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         name: id.to_owned(),
         kind: SourceKind::X509,
         state: SourceState::Active,
@@ -494,7 +494,7 @@ impl TestAuthority {
     ) {
         let infrastructure: Vec<permguard_core::platform::InfrastructureSource> = identity_sources
             .iter()
-            .filter(|source| source.tenant == "administration")
+            .filter(|source| source.tenant == "platform")
             .map(|source| permguard_core::platform::InfrastructureSource {
                 name: source.name.clone(),
                 kind: source.kind,
@@ -643,7 +643,7 @@ impl TestAuthority {
         let claims = serde_json::json!({
             "iss": ISSUER, "sub": subject(workload), "client_id": subject(workload),
             "aud": AUDIENCE, "scope": "", "authorization_details": details,
-            "permguard_tenant": {"id": "administration", "type": "administration"},
+            "permguard_tenant": {"id": "platform", "type": "administration"},
             "iat": issued, "nbf": issued, "exp": issued + 3_600,
             "jti": format!("test-{index}"),
             "status": {"status_list": {"idx": index, "uri": Self::uri()}},
@@ -742,7 +742,7 @@ mod tests {
             "decision.evaluate",
             &Resource::ledger(
                 "data",
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "z",
                 "l"
             )

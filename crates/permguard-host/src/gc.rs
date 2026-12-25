@@ -104,8 +104,8 @@ impl std::fmt::Display for GcError {
 }
 
 /// The tenant a `tenant` job's `scope` names on the Plane `plane`, `plane/<plane>/tenant/<tenant>`,
-/// never a fixed one: `administration` and `application` are never deleted (Tenants on the
-/// volume). `what` names the Plane in the refusal.
+/// never the fixed one: `platform` is never deleted (Tenants on the volume). `what` names the
+/// Plane in the refusal.
 pub fn deleted_tenant(
     scope: &Resource,
     plane: &str,
@@ -127,10 +127,10 @@ pub fn deleted_tenant(
             });
         }
     };
-    if matches!(tenant, Tenant::Administration | Tenant::Application) {
+    if tenant == Tenant::Platform {
         return Err(GcError::Refused {
             code: permguard_core::codes::common::INVALID_ARGUMENT,
-            why: format!("`{tenant}` is a fixed tenant: it is never deleted"),
+            why: format!("`{tenant}` is the fixed tenant: it is never deleted"),
         });
     }
     Ok(tenant)
@@ -277,7 +277,7 @@ mod tests {
 
     fn identifier(name: &str) -> Identifier {
         Identifier::parse(&format!(
-            "permguard://acme.com/global/eu-west-1/control-plane/{name}"
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/{name}"
         ))
         .expect("an identifier")
     }
@@ -326,8 +326,9 @@ mod tests {
     #[test]
     fn sec_039_a_call_naming_no_space_reaches_the_job_of_its_scopes_plane() {
         let jobs = Jobs::default();
-        let authority = Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
-            .expect("an identifier");
+        let authority =
+            Identifier::parse("permguard://acme.com/global/eu-west-1/platform/authority-plane")
+                .expect("an identifier");
         jobs.provide(
             TENANT,
             "control",

@@ -27,7 +27,7 @@ use permguard_host_postgres::host_state::{
 use permguard_host_postgres::testing::{engine, scratch, server};
 use permguard_postgres::{Database, lease};
 
-const PLANES: &str = "permguard://acme.com/global/eu-west-1";
+const PLANES: &str = "permguard://acme.com/global/eu-west-1/platform";
 
 fn id(path: &str) -> Identifier {
     Identifier::parse(&format!("{PLANES}/{path}")).expect("an identifier")

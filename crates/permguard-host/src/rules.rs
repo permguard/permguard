@@ -474,7 +474,7 @@ mod tests {
 
     use super::*;
 
-    const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+    const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
     const ALL: &[RuleForm] = &[RuleForm::Spiffe, RuleForm::Uri, RuleForm::Dns];
 
     fn own() -> Identifier {
@@ -498,17 +498,17 @@ mod tests {
             rule(
                 RuleForm::Spiffe,
                 "spiffe://acme.com/{region}/{kind}/{name}",
-                "permguard://acme.com/global/{region}/{kind}/{name}",
+                "permguard://acme.com/global/{region}/platform/{kind}/{name}",
             ),
             rule(
                 RuleForm::Spiffe,
                 "spiffe://acme.com/ns/payments/sa/{name}",
-                "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}",
             ),
             rule(
                 RuleForm::Spiffe,
                 "spiffe://acme.com/ns/checkout/sa/{name}",
-                "permguard://acme.com/global/eu-west-1/application/{name}",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
             ),
         ]
     }
@@ -519,17 +519,17 @@ mod tests {
             rule(
                 RuleForm::Dns,
                 "{name}.dp.eu-west-1.acme.internal",
-                "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}",
             ),
             rule(
                 RuleForm::Dns,
                 "{host_id}.hosts.eu-west-1.acme.internal",
-                "permguard://acme.com/global/eu-west-1/host/{host_id}",
+                "permguard://acme.com/global/eu-west-1/platform/host/{host_id}",
             ),
             rule(
                 RuleForm::Uri,
                 "https://id.acme.internal/eu-west-1/app/{name}",
-                "permguard://acme.com/global/eu-west-1/application/{name}",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
             ),
         ]
     }
@@ -540,12 +540,13 @@ mod tests {
     /// 1 to 63 of `[a-z0-9-]`, so a value that could not name a segment is mapped by no rule.
     #[test]
     fn an_oidc_rule_maps_a_claim_value_by_literal_text_and_names() {
-        const USERS: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}";
+        const USERS: &str =
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}";
         let users = rule(RuleForm::Subject, "user/{name}", USERS);
         let builds = rule(
             RuleForm::Subject,
             "repo:{org}/{name}:ref:main",
-            "permguard://acme.com/global/eu-west-1/application/tenants/{org}/{name}",
+            "permguard://acme.com/global/eu-west-1/{org}/identity-pool/default/application/{name}",
         );
         for held in [&users, &builds] {
             assert_eq!(
@@ -560,12 +561,14 @@ mod tests {
         assert_eq!(
             subject(&rules, "user/mario").as_deref(),
             Ok(
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario"
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario"
             )
         );
         assert_eq!(
-            subject(&rules, "repo:application/billing:ref:main").as_deref(),
-            Ok("permguard://acme.com/global/eu-west-1/application/tenants/application/billing")
+            subject(&rules, "repo:platform/billing:ref:main").as_deref(),
+            Ok(
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/billing"
+            )
         );
         for unmapped in [
             "User/mario",
@@ -586,7 +589,7 @@ mod tests {
         let twice = rule(
             RuleForm::Subject,
             "{name}-{zone}",
-            "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}",
         );
         check(&twice, &[RuleForm::Subject], None, &own()).expect("a rule");
         assert!(subject(std::slice::from_ref(&twice), "a-b-c").is_err());
@@ -636,15 +639,17 @@ mod tests {
         }
         assert_eq!(
             spiffe("spiffe://acme.com/eu-west-1/data-plane/payments-dp-01").as_deref(),
-            Ok("permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01")
+            Ok("permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01")
         );
         assert_eq!(
             spiffe("spiffe://acme.com/ns/payments/sa/payments-dp-01").as_deref(),
-            Ok("permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01")
+            Ok("permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01")
         );
         assert_eq!(
             spiffe("spiffe://acme.com/ns/checkout/sa/checkout").as_deref(),
-            Ok("permguard://acme.com/global/eu-west-1/application/checkout")
+            Ok(
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/checkout"
+            )
         );
         // A name no identifier takes is refused, never normalised.
         assert!(spiffe("spiffe://acme.com/eu-west-1/data-plane/Payments").is_err());
@@ -654,12 +659,12 @@ mod tests {
             rule(
                 RuleForm::Spiffe,
                 "spiffe://acme.com/ns/{ns}/sa/{name}",
-                "permguard://acme.com/global/eu-west-1/application/{name}",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
             ),
             rule(
                 RuleForm::Spiffe,
                 "spiffe://acme.com/ns/checkout/sa/{name}",
-                "permguard://acme.com/global/eu-west-1/application/{name}",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
             ),
         ];
         let refused = map_spiffe(
@@ -689,7 +694,8 @@ mod tests {
             mapped(&[(RuleForm::Dns, "Billing-DP-01.dp.eu-west-1.acme.internal")]),
             Ok((
                 0,
-                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+                    .to_owned()
             ))
         );
         assert_eq!(
@@ -702,7 +708,7 @@ mod tests {
             ]),
             Ok((
                 1,
-                "permguard://acme.com/global/eu-west-1/application/orders".to_owned()
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders".to_owned()
             ))
         );
         assert_eq!(
@@ -733,18 +739,18 @@ mod tests {
         let refused = |rule: MapRule, forms: &[RuleForm]| {
             check(&rule, forms, Some("acme.com"), &own()).expect_err("refused")
         };
-        let app = "permguard://acme.com/global/eu-west-1/application/{name}";
+        let app = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}";
         for (form, pattern, permguard) in [
             (RuleForm::Spiffe, "spiffe://evil.com/{name}", app),
             (
                 RuleForm::Spiffe,
                 "spiffe://acme.com/{name}",
-                "permguard://pluto.com/global/eu-west-1/application/{name}",
+                "permguard://pluto.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
             ),
             (
                 RuleForm::Spiffe,
                 "spiffe://acme.com/{name}",
-                "permguard://acme.com/global/eu-west-1/application/{other}",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{other}",
             ),
             (RuleForm::Spiffe, "spiffe://acme.com/{name}/{name}", app),
             (RuleForm::Dns, "{name}.internal", app),

@@ -18,8 +18,7 @@ const NOW: u64 = 1_800_000_000;
 const URL: &str =
     "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate";
 const TOKEN: &str = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl";
-const PRINCIPAL: &str =
-    "https://ap.acme.com:8443 permguard://acme.com/global/eu-west-1/application/orders";
+const PRINCIPAL: &str = "https://ap.acme.com:8443 permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
 
 /// A P-256 key, as a workload's credential key is in the specification's examples.
 struct Key(EcdsaKeyPair);

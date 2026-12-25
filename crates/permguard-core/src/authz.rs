@@ -217,13 +217,13 @@ pub mod operations {
         ALL.contains(&operation)
     }
 
-    /// How far an operation reaches (Partitions and tenants): what a tenant's type and a Host's or
-    /// a Plane's entry allow. Never the [`Class`] of a credential or a public grant.
+    /// How far an operation reaches (Partitions and tenants): what a principal's type and a Host's
+    /// or a Plane's entry allow. Never the [`Class`] of a credential or a public grant.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Reach {
-        /// The infrastructure and the tenants' lifecycle: `administration`'s alone in Community.
+        /// The infrastructure and the tenants' lifecycle: type `administration`'s alone in Community.
         Platform,
-        /// The work inside a zone: a tenant of type `application` holds it inside its own zones.
+        /// The work inside a zone: a principal of type `application` holds it in its own tenant.
         Zone,
         /// What acts through an enrollment, a registration or a membership: Hosts and Planes only.
         Member,
@@ -569,8 +569,7 @@ impl Resource {
         }
     }
 
-    /// The tenant this resource belongs to; `None` for the Host and a Plane, which are
-    /// `administration`'s.
+    /// The tenant this resource names; `None` for the Host and a Plane, which name none.
     pub fn tenant(&self) -> Option<Tenant> {
         match self {
             Self::Host | Self::Plane { .. } => None,
@@ -578,6 +577,16 @@ impl Resource {
             | Self::Zone { tenant, .. }
             | Self::Ledger { tenant, .. } => Some(*tenant),
         }
+    }
+
+    /// The tenant the records of this resource are filed under (`req1-iam-community.md` Tenants
+    /// on the volume, The platform's): the one it names, `platform` for the Host and a Plane,
+    /// which name none. A record of a principal of type `administration` that names no zone
+    /// names `plane/<plane>`, never `plane/<plane>/tenant/platform`, so it is filed under
+    /// `platform` and read by none of type `application`: filing is not reach, and
+    /// [`TokenGrant::check`] refuses such a principal every resource that names no tenant.
+    pub fn filed_under(&self) -> Tenant {
+        self.tenant().unwrap_or(Tenant::Platform)
     }
 
     /// The zone this resource is or lies in, by its id.
@@ -1393,9 +1402,10 @@ impl<'de> serde::Deserialize<'de> for AuthorizationDetail {
 pub struct TokenGrant {
     /// The elements of the scope type the token carries, at most [`MAX_TOKEN_SCOPES`].
     pub details: Vec<AuthorizationDetail>,
-    /// `permguard_tenant`, for a principal or a tenant's application: every resource it reaches
-    /// lies inside that tenant, unless the tenant's type is `administration` (`req1-iam-community.md`
-    /// What a Plane checks, step 7). `None` for any other workload, decided by its elements alone.
+    /// `permguard_tenant`, for an `identity`, a `workload` or an `application` of an identity pool:
+    /// every resource it reaches lies inside that tenant, unless its type is `administration`
+    /// (`req1-iam-community.md` What a Plane checks, step 7). `None` for a Host or a Plane, decided
+    /// by its elements alone.
     pub tenant: Option<TenantClaim>,
     /// The `aud` the token was verified for: the identifier of the Plane or Host it was sent to.
     pub audience: String,
@@ -1451,14 +1461,27 @@ impl TokenGrant {
 }
 
 impl Actor {
-    /// The type of the tenant the actor's token carries (`permguard_tenant`): `None` for a
-    /// workload, whose token carries none, and for an actor that acted by no token.
+    /// The type the actor's token carries in `permguard_tenant`, its identity record's: `None` for a
+    /// Host or a Plane, whose token carries none, and for an actor that acted by no token.
     pub fn tenant_type(&self) -> Option<crate::identifier::TenantType> {
         match self {
             Self::Authenticated(context) => context
                 .token()
                 .and_then(|grant| grant.tenant.as_ref())
                 .map(|claim| claim.r#type),
+            _ => None,
+        }
+    }
+
+    /// The object kind the actor's `sub` names in its identity pool, `identity`, `workload` or
+    /// `application`: `None` for a Host, a Plane and an actor that acted by no token. With
+    /// [`Actor::tenant_type`], what [`crate::identifier::administration_principal`] reads.
+    pub fn object_kind(&self) -> Option<crate::identifier::ObjectKind> {
+        match self {
+            Self::Authenticated(context) => match context.authorization_principal() {
+                Principal::Identifier { identifier, .. } => identifier.object_kind(),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1560,7 +1583,7 @@ impl TokenGrant {
         self.check_anywhere_under(operation, scope).is_ok()
     }
 
-    /// [`TokenGrant::permits_anywhere_under`], answering why not: for a tenant of type
+    /// [`TokenGrant::permits_anywhere_under`], answering why not: for a principal of type
     /// `application`, something of its own tenant lies at or under `scope`, the Host or a Plane
     /// holding every tenant's resources.
     pub fn check_anywhere_under(
@@ -1612,7 +1635,7 @@ impl TokenGrant {
     }
 
     /// Whether `resource` lies inside the token's tenant: always for a token without
-    /// `permguard_tenant` or of a tenant of type `administration`; for any other, only a resource
+    /// `permguard_tenant` or of type `administration`; for any other, only a resource
     /// of that tenant, never the Host or a Plane, which are the platform's.
     fn inside_tenant(&self, resource: &Resource) -> Result<(), TokenRefusal> {
         match self.tenant {
@@ -3150,6 +3173,59 @@ mod tests {
         assert_eq!(
             degraded.check_selector(operations::POLICY_MIRROR, &task),
             Err(TokenRefusal::Degraded)
+        );
+    }
+
+    /// D-007: a record that names no tenant, an administrator's without a zone among them, names
+    /// `host` or `plane/<plane>` and is filed under `platform`; filed there, it is still read by no
+    /// principal of type `application` of `platform`, whose `audit.read` on its tenant reaches the
+    /// tenant's records alone.
+    #[test]
+    fn a_record_without_a_tenant_is_platform_s_and_no_application_type_reads_it() {
+        let account = Tenant::parse("1048293746102938").expect("an Account ID");
+        for (resource, filed) in [
+            (Resource::host(), Tenant::Platform),
+            (Resource::plane("audit"), Tenant::Platform),
+            (
+                Resource::plane_tenant("audit", Tenant::Platform),
+                Tenant::Platform,
+            ),
+            (Resource::plane_tenant("audit", account), account),
+            (Resource::zone("control", account, "z"), account),
+        ] {
+            assert_eq!(resource.filed_under(), filed, "{resource}");
+        }
+        let reader = |r#type: TenantType| TokenGrant {
+            tenant: Some(TenantClaim {
+                id: Tenant::Platform,
+                r#type,
+            }),
+            expires_at: u64::MAX,
+            degraded: false,
+            audience: "permguard".to_owned(),
+            confirmation: Confirmation::Key("jkt".to_owned()),
+            details: vec![AuthorizationDetail {
+                actions: BTreeSet::from([operations::AUDIT_READ.to_owned()]),
+                selector: Selector::parse("plane/audit/*").expect("a selector"),
+            }],
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        };
+        let application = reader(TenantType::Application);
+        let administration = reader(TenantType::Administration);
+        let own = Resource::plane_tenant("audit", Tenant::Platform);
+        assert_eq!(application.check(operations::AUDIT_READ, &own), Ok(()));
+        assert_eq!(
+            application.check(operations::AUDIT_READ, &Resource::plane("audit")),
+            Err(TokenRefusal::OutsideTenant),
+            "an administrator's record without a zone"
+        );
+        assert_eq!(
+            administration.check(operations::AUDIT_READ, &Resource::plane("audit")),
+            Ok(())
         );
     }
 

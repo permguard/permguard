@@ -105,11 +105,11 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     let grant_id = id(&v["grant_id"]);
     let membership_id = id(&v["membership_id"]);
 
-    let authority = "permguard://acme.com/global/eu-west-1/authority-plane";
+    let authority = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
     let grant = Grant {
         grant_id,
         parent: None,
-        admits: Admits::parse("permguard://acme.com/global/eu-west-1/data-plane/")
+        admits: Admits::parse("permguard://acme.com/global/eu-west-1/platform/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task()],
@@ -120,7 +120,9 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
         expires: Some(AT + 365 * 86_400),
         min_assurance: Some(AssuranceProfile::Production),
         created_at: AT,
-        created_by: format!("{authority}/tenants/administration/identity/mario"),
+        created_by:
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario"
+                .to_owned(),
         issuer: Some(authority.to_owned()),
     };
     assert_eq!(grant.encode().expect("encodes"), hex(&v["grant"]));
@@ -583,7 +585,7 @@ fn the_task_router_records_are_the_bytes_the_independent_generator_computed() {
                 reason: Some("the last round verified".to_owned()),
             },
             ProgressResource {
-                resource: "plane/data/tenant/application/profile/native/zone/z2".to_owned(),
+                resource: "plane/data/tenant/platform/profile/native/zone/z2".to_owned(),
                 state: "stale".to_owned(),
                 frontier: None,
                 checkpoint_digest: None,

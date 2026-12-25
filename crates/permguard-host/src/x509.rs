@@ -1390,7 +1390,7 @@ mod tests {
         permguard_core::time::unix_now()
     }
 
-    const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    const DP: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
 
     #[test]
     fn a_chain_to_an_anchor_proves_its_one_uri_san() {
@@ -1509,7 +1509,8 @@ mod tests {
         let (inside, _) = ca.issue(DP);
         let proved = verify(&[inside], &[ca.der()], None, now()).expect("inside the subtree");
         assert_eq!(proved.identifier.to_string(), DP);
-        let (outside, _) = ca.issue("permguard://pluto.com/global/eu-west-1/data-plane/dp-01");
+        let (outside, _) =
+            ca.issue("permguard://pluto.com/global/eu-west-1/platform/data-plane/dp-01");
         assert_eq!(
             verify(&[outside], &[ca.der()], None, now()),
             Err(Refused(

@@ -15,7 +15,8 @@ use crate::gc::{Entry, Kept};
 const PLANE: &str = "control";
 const OPERATOR: &str = "spiffe://acme/operators/gc";
 /// Holds `gc.manage` on the whole Control Plane.
-const SWEEPER: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/sweeper";
+const SWEEPER: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/sweeper";
 
 /// A job that answers fixed reports and remembers what it was asked.
 #[derive(Default)]
@@ -165,8 +166,8 @@ async fn a_plan_changes_nothing_and_its_run_spends_it_once() {
 async fn the_grant_is_checked_on_the_scope_the_plan_names() {
     let api = swept("gc-scope").await;
     let fake = provided(&api, false);
-    let zone = "plane/control/tenant/application/profile/native/zone/z1";
-    let ledger = "plane/control/tenant/application/profile/native/zone/z1/ledger/l1";
+    let zone = "plane/control/tenant/platform/profile/native/zone/z1";
+    let ledger = "plane/control/tenant/platform/profile/native/zone/z1/ledger/l1";
     grant(OPERATOR, &format!("{zone}/*"));
     let operator = actor(OPERATOR);
     for scope in [zone, ledger] {
@@ -183,7 +184,7 @@ async fn the_grant_is_checked_on_the_scope_the_plan_names() {
     }
     for scope in [
         None,
-        Some("plane/control/tenant/application/profile/native/zone/z2"),
+        Some("plane/control/tenant/platform/profile/native/zone/z2"),
     ] {
         let refused = api
             .plan_gc(&operator, gc::OBJECTS, plan("outside", scope))
@@ -265,7 +266,7 @@ async fn a_scope_outside_the_plane_or_a_job_nobody_provides_is_refused() {
         (sweeper(), "plane/data"),
         (
             sweeper(),
-            "plane/data/tenant/application/profile/native/zone/z1",
+            "plane/data/tenant/platform/profile/native/zone/z1",
         ),
     ] {
         let refused = api

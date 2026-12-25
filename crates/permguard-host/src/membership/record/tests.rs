@@ -120,7 +120,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let grant = Grant {
         grant_id: host(0x33).host_id,
         parent: Some(host(0x55).host_id),
-        admits: Admits::parse("permguard://cluster.local/global/default/data-plane/")
+        admits: Admits::parse("permguard://cluster.local/global/local-region/platform/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
@@ -131,8 +131,8 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         expires: Some(9),
         min_assurance: Some(AssuranceProfile::Production),
         created_at: 1,
-        created_by: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario".to_owned(),
-        issuer: Some("permguard://cluster.local/global/default/authority-plane".to_owned()),
+        created_by: "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario".to_owned(),
+        issuer: Some("permguard://cluster.local/global/local-region/platform/authority-plane".to_owned()),
     };
     let entry = Entry {
         seq: 1,
@@ -500,7 +500,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
         membership_id: host(0x44).host_id,
         task_id: "decisions".to_owned(),
         epoch: 1,
-        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
+        resource: "plane/data/tenant/platform/profile/native/zone/z1".to_owned(),
         member_boot_id: [0xB1; 16],
         evidence: vec![("tpm-quote".to_owned(), vec![0xEE; 8])],
     };
@@ -550,7 +550,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
         coordinator_boot_id: [0xB0; 16],
         member_boot_id: [0xB1; 16],
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
+        resource: "plane/data/tenant/platform/profile/native/zone/z1".to_owned(),
         limits: limits(),
         issued_at: 10,
         expires_at: 20,
@@ -647,7 +647,7 @@ fn report() -> TaskProgress {
         report_seq: 7,
         reported_at: 1_800_000_040,
         resources: vec![ProgressResource {
-            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
+            resource: "plane/data/tenant/platform/profile/native/zone/z1".to_owned(),
             state: "serving".to_owned(),
             frontier: Some("42".to_owned()),
             checkpoint_digest: Some(Digest::compute(b"checkpoint")),

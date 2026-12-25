@@ -36,7 +36,7 @@ fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes(*host_id),
         permguard_core::identifier::Identifier::parse(&format!(
-            "permguard://cluster.local/global/default/data-plane/dp-{}",
+            "permguard://cluster.local/global/local-region/platform/data-plane/dp-{}",
             hex(&host_id[10..])
         ))
         .expect("an identifier"),
@@ -50,7 +50,7 @@ fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     crate::spaces::Space::new(
         crate::keys::ring::testing::CONTROL_SPACE,
         permguard_core::identifier::Identifier::parse(&format!(
-            "permguard://cluster.local/global/default/control-plane/cp-{}",
+            "permguard://cluster.local/global/local-region/platform/control-plane/cp-{}",
             hex(&host_id[10..])
         ))
         .expect("an identifier"),
@@ -405,9 +405,9 @@ pub(crate) fn offered_nothing() -> Offered<'static> {
 /// Who makes the tests' grants: an administrator of the Authority Plane `localhost`.
 pub(crate) fn maker() -> permguard_core::authz::Principal {
     permguard_core::authz::Principal::identified(
-        "permguard://cluster.local/global/default/authority-plane",
+        "permguard://cluster.local/global/local-region/platform/authority-plane",
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
         )
         .expect("an identifier"),
     )
@@ -425,7 +425,7 @@ pub(crate) fn new_grant(tasks: Vec<Task>) -> grants::NewGrant {
     grants::NewGrant {
         parent: None,
         admits: super::record::Admits::parse(
-            "permguard://cluster.local/global/default/data-plane/",
+            "permguard://cluster.local/global/local-region/platform/data-plane/",
         )
         .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -612,7 +612,7 @@ fn a_member_records_one_control_coordinator() {
         0x22,
         &coordinator,
         vec![decisions(
-            "plane/data/tenant/application/profile/native/zone/z1/*",
+            "plane/data/tenant/platform/profile/native/zone/z1/*",
         )],
     ))
     .expect_err("the same task over an overlapping selector");
@@ -1056,7 +1056,7 @@ fn a_grant_admits_only_the_identifiers_under_its_prefix() {
         &c,
         grants::NewGrant {
             admits: super::record::Admits::parse(
-                "permguard://cluster.local/global/default/data-plane/billing-dp-01",
+                "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01",
             )
             .expect("an identifier"),
             ..new_grant(vec![decisions("plane/data/*")])
@@ -1129,10 +1129,10 @@ fn approval_narrows_and_never_widens() {
         Err(MembershipError::Widened(_))
     ));
     let narrower = Narrow {
-        selector: Selector::parse("plane/data/tenant/application/profile/native/zone/z1/*")
+        selector: Selector::parse("plane/data/tenant/platform/profile/native/zone/z1/*")
             .expect("a selector"),
         tasks: vec![decisions(
-            "plane/data/tenant/application/profile/native/zone/z1/*",
+            "plane/data/tenant/platform/profile/native/zone/z1/*",
         )],
         groups: None,
         name: None,
@@ -1140,7 +1140,7 @@ fn approval_narrows_and_never_widens() {
     let (manifest, _) = approve(Some(narrower), &capabilities()).expect("narrowed");
     assert_eq!(
         manifest.selector.to_string(),
-        "plane/data/tenant/application/profile/native/zone/z1/*"
+        "plane/data/tenant/platform/profile/native/zone/z1/*"
     );
     assert!(matches!(
         approve(None, &Capabilities::default()),
@@ -3049,7 +3049,7 @@ fn sec_025_a_membership_is_answered_to_its_own_member_space_only() {
     };
     let other_identifier = crate::session::Member {
         identifier: permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/data-plane/other",
+            "permguard://cluster.local/global/local-region/platform/data-plane/other",
         )
         .expect("an identifier"),
         ..m.member()
@@ -3170,27 +3170,27 @@ fn a_selector_is_within_another_only_when_everything_it_covers_is() {
         )
     };
     assert!(within(
-        "plane/data/tenant/application/profile/native/zone/a",
-        "plane/data/tenant/application/profile/native/zone/a"
+        "plane/data/tenant/platform/profile/native/zone/a",
+        "plane/data/tenant/platform/profile/native/zone/a"
     ));
     assert!(within(
-        "plane/data/tenant/application/profile/native/zone/a",
+        "plane/data/tenant/platform/profile/native/zone/a",
         "plane/data/*"
     ));
     assert!(within(
-        "plane/data/tenant/application/profile/native/zone/a/*",
+        "plane/data/tenant/platform/profile/native/zone/a/*",
         "plane/data/*"
     ));
     assert!(within("plane/data/*", "plane/data/*"));
     // What lies below `plane/data` is not in a selector of `plane/data` alone.
     assert!(!within("plane/data/*", "plane/data"));
     assert!(!within(
-        "plane/data/tenant/application/profile/native/zone/a/*",
-        "plane/data/tenant/application/profile/native/zone/a"
+        "plane/data/tenant/platform/profile/native/zone/a/*",
+        "plane/data/tenant/platform/profile/native/zone/a"
     ));
     assert!(!within(
         "plane/data/*",
-        "plane/data/tenant/application/profile/native/zone/a/*"
+        "plane/data/tenant/platform/profile/native/zone/a/*"
     ));
     assert!(!within("plane/control", "plane/data/*"));
 }
@@ -4271,7 +4271,7 @@ fn sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail() {
         time,
     )
     .expect("the mutation engine opens");
-    let stream = "plane/data/tenant/application/profile/native/zone/z1/ledger/l1";
+    let stream = "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1";
     member::record_dropped(&mutations, &[9; 16], "decisions-ship", stream, "ab12", 7);
     let page = engine
         .read(
@@ -4314,13 +4314,11 @@ impl crate::composition::TenantFences for OneFence {
         &self,
         tenant: permguard_core::identifier::Tenant,
     ) -> Result<permguard_core::fence::FenceState, String> {
-        Ok(
-            if tenant == permguard_core::identifier::Tenant::Application {
-                *self.0.lock().expect("held")
-            } else {
-                permguard_core::fence::FenceState::Open
-            },
-        )
+        Ok(if tenant == permguard_core::identifier::Tenant::Platform {
+            *self.0.lock().expect("held")
+        } else {
+            permguard_core::fence::FenceState::Open
+        })
     }
 }
 
@@ -4339,8 +4337,8 @@ fn sec_039_no_new_grant_join_or_approval_names_a_fenced_tenant() {
     gate.fill(Arc::clone(&fence) as Arc<dyn crate::composition::TenantFences>)
         .expect("filled");
     c.store.hold_fences(gate);
-    let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
-    let other = "plane/data/tenant/0198f2aa-0000-7000-8000-000000000099/profile/native/zone/z1/*";
+    let zone = "plane/data/tenant/platform/profile/native/zone/z1/*";
+    let other = "plane/data/tenant/2000000000000099/profile/native/zone/z1/*";
     let invite = |selector: &str| {
         c.store.check_grant(
             &c.control_space(),

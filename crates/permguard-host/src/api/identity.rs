@@ -502,7 +502,8 @@ mod tests {
         );
     }
 
-    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const CONTROL_PLANE: &str =
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
     #[tokio::test]
     async fn identity_verification_requires_a_live_peer_proof() {
@@ -556,7 +557,7 @@ mod tests {
         };
         install(
             &mut api,
-            proved_as("permguard://acme.com/global/eu-west-1/control-plane/payments"),
+            proved_as("permguard://acme.com/global/eu-west-1/platform/control-plane/payments"),
         );
         let another = api
             .verify_identity(&admin(), request.clone())

@@ -346,27 +346,23 @@ fn critical(claims: &serde_json::Value) -> Result<(), CritError> {
 }
 
 /// Reads `permguard_tenant` against `subject` (`req1-iam-community.md` What a Plane checks, step
-/// 7): required, and naming the tenant of `sub`, for a principal or a tenant's application; refused
-/// for any other workload, which is decided by its elements alone. A member the Plane does not
-/// know inside it is ignored.
+/// 7): required, naming the tenant of `sub` and a type, `administration` or `application`, for an
+/// `identity`, a `workload` or an `application` of an identity pool; refused on the token of a Host
+/// or a Plane, which is decided by its elements alone; any other `sub` refuses the token
+/// ([`TenantClaim::check`]). A member the Plane does not know inside the claim is ignored.
 pub fn tenant_of(
     claims: &serde_json::Value,
     subject: &Identifier,
 ) -> Result<Option<TenantClaim>, &'static str> {
-    let claim = claims.get(TENANT);
-    match (subject.tenant(), claim) {
-        (Some(tenant), Some(claim)) => {
-            let claim = serde_json::from_value::<TenantClaim>(claim.clone())
-                .map_err(|_| "its permguard_tenant does not read")?;
-            if claim.id != tenant {
-                return Err("its permguard_tenant is not the tenant its sub names");
-            }
-            Ok(Some(claim))
-        }
-        (Some(_), None) => Err("a tenant's sub without permguard_tenant"),
-        (None, Some(_)) => Err("permguard_tenant on the token of a workload of no tenant"),
-        (None, None) => Ok(None),
+    let Some(claim) = claims.get(TENANT) else {
+        return TenantClaim::check(subject, None);
+    };
+    if TenantClaim::required_for(subject)?.is_none() {
+        return Err("permguard_tenant on the token of a Host or a Plane");
     }
+    let claim = serde_json::from_value::<TenantClaim>(claim.clone())
+        .map_err(|_| "its permguard_tenant does not read")?;
+    TenantClaim::check(subject, Some(claim))
 }
 
 /// The confirmation `cnf` holds: exactly one member, `x5t#S256` or `jkt`, a string. A token
@@ -801,12 +797,13 @@ mod tests {
     use serde_json::json;
 
     const ISSUER: &str = "https://authority.example:8443";
-    const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+    const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
     const URI: &str = "https://authority.example:8443/authority/v1/status-lists/0198f2aa-0000-7000-8000-000000000003";
     const NOW: u64 = 1_800_000_000;
-    const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
-    const AUD: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
-    const ZONE: &str = "plane/data/tenant/application/profile/native/zone/billing/*";
+    const SUB: &str =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing";
+    const AUD: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
+    const ZONE: &str = "plane/data/tenant/platform/profile/native/zone/billing/*";
 
     fn pair() -> Ed25519KeyPair {
         Ed25519KeyPair::from_seed_unchecked(&[5; 32]).expect("a key")
@@ -896,7 +893,7 @@ mod tests {
         format!("{header}.{payload}.{signature}")
     }
 
-    /// The claims of a workload of the tenant `application`, bound to the certificate of
+    /// The claims of a workload of `platform`, of type `application`, bound to the certificate of
     /// [`shown`], for `AUD`, holding `decision.evaluate` on the zone `billing`, with `changes`
     /// applied: a `null` removes a claim.
     fn claims(changes: serde_json::Value) -> serde_json::Value {
@@ -909,7 +906,7 @@ mod tests {
                 "selector": ZONE,
                 "actions": ["decision.evaluate"],
             }],
-            "permguard_tenant": {"id": "application", "type": "application"},
+            "permguard_tenant": {"id": "platform", "type": "application"},
             "iat": NOW, "nbf": NOW, "exp": NOW + 3_600, "jti": "j",
             "status": {"status_list": {"idx": 0, "uri": URI}},
         });
@@ -969,7 +966,7 @@ mod tests {
         let verified = verified(json!({})).expect("verified");
         assert_eq!(verified.subject.to_string(), SUB);
         assert_eq!(verified.client_id, SUB);
-        let billing = ledger(Tenant::Application, "billing");
+        let billing = ledger(Tenant::Platform, "billing");
         assert!(
             verified
                 .grant
@@ -977,7 +974,7 @@ mod tests {
         );
         assert!(!verified.grant.permits(
             operations::DECISION_EVALUATE,
-            &ledger(Tenant::Application, "payroll")
+            &ledger(Tenant::Platform, "payroll")
         ));
         assert!(!verified.grant.permits(operations::EVENT_SUBMIT, &billing));
         assert_eq!(
@@ -1001,9 +998,9 @@ mod tests {
     #[test]
     fn a_token_for_another_plane_is_refused() {
         for aud in [
-            json!("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02"),
-            json!("permguard://acme.com/global/eu-west-1/control-plane/billing"),
-            json!("permguard://acme.com/global/eu-west-1/authority-plane"),
+            json!("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02"),
+            json!("permguard://acme.com/global/eu-west-1/platform/control-plane/billing"),
+            json!("permguard://acme.com/global/eu-west-1/platform/authority-plane"),
             json!("permguard"),
             json!([AUD, AUD]),
         ] {
@@ -1049,14 +1046,14 @@ mod tests {
         };
         // No `cnf`: refused everywhere, a tenant's workload, a person and an application alike.
         for (sub, tenant) in [
-            (SUB, json!({"id": "application", "type": "application"})),
+            (SUB, json!({"id": "platform", "type": "application"})),
             (
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
-                json!({"id": "application", "type": "application"}),
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia",
+                json!({"id": "platform", "type": "application"}),
             ),
             (
-                "permguard://acme.com/global/eu-west-1/application/orders",
-                serde_json::Value::Null,
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
+                json!({"id": "platform", "type": "application"}),
             ),
         ] {
             for on in [tls(&audiences), mtls(&audiences, Some(&thumbprint))] {
@@ -1145,7 +1142,7 @@ mod tests {
                 "actions": ["decision.evaluate", "event.submit"],
             }]})),
         );
-        let billing = ledger(Tenant::Application, "billing");
+        let billing = ledger(Tenant::Platform, "billing");
         let held = |iat: u64| {
             let lists = HeldLists::in_memory();
             lists.accept(list_signed(iat, NOW + 3_600)).expect("held");
@@ -1254,26 +1251,26 @@ mod tests {
         let pair = pair();
         let audiences = audiences();
         let (shown, thumbprint) = peer(0xab);
-        let application = json!({"id": "application", "type": "application"});
+        let application = json!({"id": "platform", "type": "application"});
         let callers = [
             (SUB, application.clone(), json!({"x5t#S256": thumbprint})),
             (
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia",
                 application.clone(),
                 json!({"x5t#S256": thumbprint}),
             ),
             (
-                "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices",
+                application.clone(),
+                json!({"x5t#S256": thumbprint}),
+            ),
+            (
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
                 application,
                 json!({"x5t#S256": thumbprint}),
             ),
             (
-                "permguard://acme.com/global/eu-west-1/application/orders",
-                json!(null),
-                json!({"x5t#S256": thumbprint}),
-            ),
-            (
-                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02",
                 json!(null),
                 json!({"x5t#S256": thumbprint}),
             ),
@@ -1281,19 +1278,19 @@ mod tests {
         let asked = [
             (
                 operations::DECISION_EVALUATE,
-                ledger(Tenant::Application, "billing"),
+                ledger(Tenant::Platform, "billing"),
             ),
             (
                 operations::DECISION_EVALUATE,
-                ledger(Tenant::Application, "payroll"),
+                ledger(Tenant::Platform, "payroll"),
             ),
             (
                 operations::EVENT_SUBMIT,
-                ledger(Tenant::Application, "billing"),
+                ledger(Tenant::Platform, "billing"),
             ),
             (
                 operations::POLICY_MIRROR,
-                ledger(Tenant::Application, "billing"),
+                ledger(Tenant::Platform, "billing"),
             ),
         ];
         let mut answers = Vec::new();
@@ -1333,52 +1330,69 @@ mod tests {
         let split = verified(json!({"authorization_details": [
             {"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["event.submit"]},
             {"type": permguard_authority_contract::claims::SCOPE_TYPE,
-             "selector": "plane/data/tenant/application/profile/native/zone/payroll/*",
+             "selector": "plane/data/tenant/platform/profile/native/zone/payroll/*",
              "actions": ["decision.evaluate"]},
         ]}))
         .expect("verified");
         assert!(!split.grant.permits(
             operations::DECISION_EVALUATE,
-            &ledger(Tenant::Application, "billing")
+            &ledger(Tenant::Platform, "billing")
         ));
     }
 
-    /// SEC-026, SEC-066: a token of a principal, a tenant's workload among them, or of a tenant's
-    /// application carries the tenant its `sub` names, any other workload's none; any other token
-    /// is refused. Then containment: type
-    /// `administration` reaches everything, any other only resources of its own tenant, never the
-    /// Host or a Plane, refused `tenant_forbidden`; a list only its own tenant.
+    /// SEC-026, SEC-066, step 7: the token of an `identity`, a `workload` or an `application` of an
+    /// identity pool carries `permguard_tenant`, naming the tenant its `sub` names and a type; a
+    /// Host's or a Plane's carries none; any other token is refused. Then containment: type
+    /// `administration`, a person's, a workload's or an application's, reaches everything its
+    /// elements name, as a Host's or a Plane's token does; type `application` only resources of its
+    /// own tenant, never the Host or a Plane, refused `tenant_forbidden`; a list only its own tenant.
     #[test]
     fn sec_026_a_tenant_s_token_carries_the_tenant_its_sub_names() {
-        let lucia = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
-        let invoices =
-            "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices";
-        let mario = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
-        let orders = "permguard://acme.com/global/eu-west-1/application/orders";
-        let host =
-            "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-        let application = json!({"id": "application", "type": "application"});
-        let administration = json!({"id": "administration", "type": "administration"});
-        // Refused, at step 4: a tenant's sub without its claim, or another tenant's; a workload's
-        // with one; a claim that does not read.
+        let lucia =
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia";
+        let invoices = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices";
+        let mario =
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario";
+        let orders = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
+        let host = "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+        let plane = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+        let source = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/acme-ca";
+        let pool = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default";
+        let application = json!({"id": "platform", "type": "application"});
+        let administration = json!({"id": "platform", "type": "administration"});
+        let another = json!({"id": "2000000000000099", "type": "application"});
+        // Refused, at step 4: a pool object's sub without its claim, or with another tenant's; a
+        // Host's or a Plane's with one; a sub that is no caller, with a claim or without; a claim
+        // that does not read, its type missing or unknown among it.
         for (sub, tenant) in [
             (SUB, json!(null)),
             (invoices, json!(null)),
-            (SUB, administration.clone()),
-            (mario, application.clone()),
-            (orders, application.clone()),
+            (mario, json!(null)),
+            (SUB, another.clone()),
+            (orders, another),
             (host, administration.clone()),
-            (SUB, json!({"id": "Application", "type": "application"})),
-            (SUB, json!({"id": "application", "type": "tenant"})),
-            (SUB, json!("application")),
+            (plane, application.clone()),
+            (source, administration.clone()),
+            (source, json!(null)),
+            (pool, application.clone()),
+            (SUB, json!({"id": "Platform", "type": "application"})),
+            (
+                SUB,
+                json!({"id": "administration", "type": "administration"}),
+            ),
+            (SUB, json!({"id": "platform", "type": "tenant"})),
+            (SUB, json!({"id": "platform"})),
+            (SUB, json!("platform")),
         ] {
             let refused = verified(json!({"sub": sub, "permguard_tenant": tenant}))
                 .expect_err("its tenant claim");
             assert_eq!(refused.step, 4, "{sub} {tenant}");
         }
         // A member the Plane does not know inside the claim is ignored.
-        verified(json!({"permguard_tenant": {"id": "application", "type": "application", "plan": "gold"}}))
-            .expect("an unknown member");
+        verified(
+            json!({"permguard_tenant": {"id": "platform", "type": "application", "plan": "gold"}}),
+        )
+        .expect("an unknown member");
         let everywhere = json!({"authorization_details": [{
             "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "plane/data/*",
             "actions": ["decision.evaluate"],
@@ -1386,37 +1400,22 @@ mod tests {
             "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "host",
             "actions": ["keys.read"],
         }]});
-        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+        let tenant = Tenant::parse("2000000000000099").expect("a tenant");
         // Type `application`: inside its own tenant only, whatever its elements say.
         let mut changes = everywhere.clone();
         changes["sub"] = json!(lucia);
-        changes["cnf"] = json!(null);
-        let pair = pair();
-        let audiences = audiences();
-        let (shown, thumbprint) = peer(0xab);
-        let _ = shown;
-        let mut bound = claims(changes.clone());
-        bound["cnf"] = json!({"x5t#S256": thumbprint});
-        let contained = verify(
-            &sign(&pair, header(), bound),
-            &anchor(&pair),
-            &lists(NOW + 60),
-            NOW,
-            &mtls(&audiences, Some(&thumbprint)),
-        )
-        .expect("lucia");
+        changes["permguard_tenant"] = application.clone();
+        let contained = verified(changes).expect("lucia");
         let grant = &contained.grant;
         assert!(grant.permits(
             operations::DECISION_EVALUATE,
-            &ledger(Tenant::Application, "z")
+            &ledger(Tenant::Platform, "z")
         ));
-        for outside in [ledger(Tenant::Administration, "z"), ledger(tenant, "z")] {
-            assert_eq!(
-                grant.check(operations::DECISION_EVALUATE, &outside),
-                Err(TokenRefusal::OutsideTenant),
-                "{outside}"
-            );
-        }
+        assert_eq!(
+            grant.check(operations::DECISION_EVALUATE, &ledger(tenant, "z")),
+            Err(TokenRefusal::OutsideTenant),
+            "another tenant's"
+        );
         assert_eq!(
             grant.check(operations::KEYS_READ, &Resource::Host),
             Err(TokenRefusal::OutsideTenant),
@@ -1434,7 +1433,7 @@ mod tests {
         );
         assert!(grant.permits_whole(
             operations::DECISION_EVALUATE,
-            &Resource::plane_tenant("data", Tenant::Application)
+            &Resource::plane_tenant("data", Tenant::Platform)
         ));
         assert_eq!(
             grant.check_whole(
@@ -1450,30 +1449,34 @@ mod tests {
             ),
             Err(TokenRefusal::OutsideTenant)
         );
-        // Type `administration`, and a workload of no tenant: the elements alone decide.
-        let mut changes = everywhere.clone();
-        changes["sub"] = json!(mario);
-        changes["permguard_tenant"] = administration;
-        let platform = verified(changes).expect("the platform's");
-        let mut changes = everywhere;
-        changes["sub"] = json!(orders);
-        changes["permguard_tenant"] = json!(null);
-        let mut bound = claims(changes);
-        bound["cnf"] = json!({"x5t#S256": thumbprint});
-        let workload = verify(
-            &sign(&pair, header(), bound),
-            &anchor(&pair),
-            &lists(NOW + 60),
-            NOW,
-            &mtls(&audiences, Some(&thumbprint)),
-        )
-        .expect("a platform application");
-        assert_eq!(workload.grant.tenant, None);
-        for grant in [&platform.grant, &workload.grant] {
-            for resource in [ledger(Tenant::Administration, "z"), ledger(tenant, "z")] {
-                assert!(grant.permits(operations::DECISION_EVALUATE, &resource));
+        // Type `administration`, a person's and an application's, and a Host's token, which
+        // carries no tenant: the elements alone decide.
+        let mut reaching = Vec::new();
+        for (sub, claim) in [
+            (mario, administration.clone()),
+            (orders, administration),
+            (host, json!(null)),
+        ] {
+            let mut changes = everywhere.clone();
+            changes["sub"] = json!(sub);
+            changes["permguard_tenant"] = claim;
+            reaching.push(verified(changes).expect("verified"));
+        }
+        assert_eq!(reaching[2].grant.tenant, None, "a Host's token");
+        for verified in &reaching {
+            for resource in [ledger(Tenant::Platform, "z"), ledger(tenant, "z")] {
+                assert!(
+                    verified
+                        .grant
+                        .permits(operations::DECISION_EVALUATE, &resource),
+                    "{resource}"
+                );
             }
-            assert!(grant.permits(operations::KEYS_READ, &Resource::Host));
+            assert!(
+                verified
+                    .grant
+                    .permits(operations::KEYS_READ, &Resource::Host)
+            );
         }
     }
 
@@ -1531,7 +1534,7 @@ mod tests {
         .expect("another type only");
         assert!(!only_other.grant.permits(
             operations::DECISION_EVALUATE,
-            &ledger(Tenant::Application, "billing")
+            &ledger(Tenant::Platform, "billing")
         ));
         // The authenticator answers it as every refused token: `401`, never naming the claim.
         let pair = pair();
@@ -1600,7 +1603,7 @@ mod tests {
         assert!(
             !narrow.grant.permits(
                 operations::EVENT_SUBMIT,
-                &ledger(Tenant::Application, "billing")
+                &ledger(Tenant::Platform, "billing")
             ),
             "scope is never read"
         );
@@ -1617,11 +1620,11 @@ mod tests {
                 "actions": ["decision.evaluate"],
             }]})
         };
-        let native = verified(element("plane/data/tenant/application/profile/native/*"))
+        let native = verified(element("plane/data/tenant/platform/profile/native/*"))
             .expect("every native resource of the tenant");
         assert!(native.grant.permits(
             operations::DECISION_EVALUATE,
-            &ledger(Tenant::Application, "z")
+            &ledger(Tenant::Platform, "z")
         ));
         assert!(
             !native
@@ -1629,25 +1632,25 @@ mod tests {
                 .permits(operations::DECISION_EVALUATE, &Resource::plane("data"))
         );
         let zone = verified(element(
-            "plane/data/tenant/application/profile/native/zone/app/*",
+            "plane/data/tenant/platform/profile/native/zone/app/*",
         ))
         .expect("one zone");
         assert!(zone.grant.permits(
             operations::DECISION_EVALUATE,
-            &ledger(Tenant::Application, "app")
+            &ledger(Tenant::Platform, "app")
         ));
         assert!(
             !zone.grant.permits(
                 operations::DECISION_EVALUATE,
-                &ledger(Tenant::Application, "application2")
+                &ledger(Tenant::Platform, "application2")
             ),
             "segment by segment, never a string prefix"
         );
         for refused in [
-            "plane/data/tenant/application/profile/iam/*",
-            "plane/data/tenant/application/profile/*",
-            "plane/data/tenant/application/zone/app/*",
-            "plane/data/tenant/application/profile/iam/zone/app/*",
+            "plane/data/tenant/platform/profile/iam/*",
+            "plane/data/tenant/platform/profile/*",
+            "plane/data/tenant/platform/zone/app/*",
+            "plane/data/tenant/platform/profile/iam/zone/app/*",
             "plane/data/zone/app/*",
         ] {
             assert_eq!(
@@ -2075,11 +2078,15 @@ mod tests {
         let authenticator = dpop_authenticator(&pair);
         let key = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).expect("a key");
         let jkt = crate::authz::dpop::thumbprint(&dpop_jwk(&key)).expect("a thumbprint");
-        let workload = "permguard://acme.com/global/eu-west-1/application/orders";
+        let workload = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
         let token = sign(
             &pair,
             header(),
-            claims(json!({"sub": workload, "permguard_tenant": null, "cnf": {"jkt": jkt}})),
+            claims(json!({
+                "sub": workload,
+                "permguard_tenant": {"id": "platform", "type": "application"},
+                "cnf": {"jkt": jkt},
+            })),
         );
         let request = RequestLine {
             method: "POST",
@@ -2192,9 +2199,11 @@ mod tests {
         let bound = sign(
             &pair,
             header(),
-            claims(
-                json!({"sub": workload, "permguard_tenant": null, "cnf": {"x5t#S256": thumbprint}}),
-            ),
+            claims(json!({
+                "sub": workload,
+                "permguard_tenant": {"id": "platform", "type": "application"},
+                "cnf": {"x5t#S256": thumbprint},
+            })),
         );
         let refused = authenticator
             .authenticate(&Presented::new(None, Some(&bearer)).on(ListenerProfile::Tls, &audiences))

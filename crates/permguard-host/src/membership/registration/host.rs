@@ -641,7 +641,7 @@ pub fn key_sets(kind: Kind) -> Option<&'static [RingId]> {
         Kind::InventoryPlane => Some(&[]),
         Kind::AuditPlane
         | Kind::PlatformPlane
-        | Kind::Application
+        | Kind::IdentityPool
         | Kind::TenantPlane
         | Kind::InfrastructureHost => None,
     }

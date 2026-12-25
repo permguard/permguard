@@ -28,6 +28,7 @@ use crate::codes;
 
 pub use parts::{
     AccountId, Kind, Naming, ObjectKind, Org, Partition, Segment, Tenant, TenantType, Uuid,
+    administration_principal,
 };
 pub use reference::Reference;
 

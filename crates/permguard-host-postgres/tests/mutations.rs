@@ -251,12 +251,12 @@ fn an_operation_keeps_the_issuer_beside_its_principal() {
     let database = &scratch.database;
     domain(database);
     let engine = permguard_host_postgres::testing::engine(Database::clone(database));
-    let issuer = "permguard://acme.com/global/eu-west-1/authority-plane";
+    let issuer = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
     run_checked_on(
         &engine,
         Begin {
             initiator: Initiator::Principal {
-                name: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario".to_owned(),
+                name: "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario".to_owned(),
                 issuer: Some(issuer.to_owned()),
             },
             ..begin("unused", "request-1", "d1")
@@ -984,7 +984,7 @@ fn an_undone_membership_entry_is_never_shown() {
     let new = || NewGrant {
         parent: None,
         admits: permguard_host::membership::record::Admits::parse(
-            "permguard://cluster.local/global/default/data-plane/",
+            "permguard://cluster.local/global/local-region/platform/data-plane/",
         )
         .expect("a prefix"),
         approval: permguard_host::membership::record::Approval::Manual,
@@ -1078,7 +1078,7 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
     let new = || NewGrant {
         parent: None,
         admits: permguard_host::membership::record::Admits::parse(
-            "permguard://cluster.local/global/default/data-plane/",
+            "permguard://cluster.local/global/local-region/platform/data-plane/",
         )
         .expect("a prefix"),
         approval: permguard_host::membership::record::Approval::Manual,
@@ -1294,7 +1294,7 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
     let new = || NewGrant {
         parent: None,
         admits: permguard_host::membership::record::Admits::parse(
-            "permguard://cluster.local/global/default/data-plane/",
+            "permguard://cluster.local/global/local-region/platform/data-plane/",
         )
         .expect("a prefix"),
         approval: permguard_host::membership::record::Approval::Manual,
@@ -1443,9 +1443,9 @@ fn granted(
 ) -> Result<(), permguard_host::membership::MembershipError> {
     let now = permguard_core::time::unix_now();
     let maker = permguard_core::authz::Principal::identified(
-        "permguard://cluster.local/global/default/authority-plane",
+        "permguard://cluster.local/global/local-region/platform/authority-plane",
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
         )
         .expect("an identifier"),
     );

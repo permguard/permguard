@@ -39,7 +39,7 @@ use super::testing::{
     identifier, principal, scratch, signed,
 };
 
-const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/audit-plane";
+const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/audit-plane";
 
 /// Every record that carries facts: its action, its space and its facts.
 type Recorded = (String, Option<[u8; 16]>, Vec<(String, String)>);
@@ -303,7 +303,9 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
         .registrar
         .enroll(
             Caller {
-                principal: &principal(&format!("{ORG}/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf")),
+                principal: &principal(&format!(
+                    "{ORG}/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                )),
                 credential: None,
                 stands: None,
             },
@@ -425,7 +427,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
         .registrar
         .register(
             Caller {
-                principal: &principal(&format!("{ORG}/data-plane/billing-dp-02")),
+                principal: &principal(&format!("{ORG}/platform/data-plane/billing-dp-02")),
                 credential: Some(&space.key),
                 stands: None,
             },
@@ -879,7 +881,7 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
     let (held_key, _) = data.prepare().expect("prepared");
 
     let operator = principal(&format!(
-        "{ORG}/authority-plane/tenants/administration/identity/mario"
+        "{ORG}/platform/identity-pool/default/identity/mario"
     ));
     coordinator
         .registrar
@@ -1037,7 +1039,7 @@ fn a_report_naming_another_workloads_key_is_refused() {
     // Another workload's key named in place of the one that signed.
     let (_, someone) = stranger.issue(
         "someone",
-        "permguard://acme.com/global/eu-west-1/application/orders",
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
     );
     assert!(report::verify(&report(someone.jwk().clone(), enrollment)).is_err());
     // Another Host's enrollment beside this Host's registration.
@@ -1045,7 +1047,7 @@ fn a_report_naming_another_workloads_key_is_refused() {
     let theirs = Enrollment::sign(&stranger.identity, &challenge, NOW).expect("signed");
     assert!(
         report::verify(&KeyReport {
-            host: format!("{ORG}/host/{}", stranger.identity.host_id_text()),
+            host: format!("{ORG}/platform/host/{}", stranger.identity.host_id_text()),
             ..report(
                 space.key.jwk().clone(),
                 URL_SAFE_NO_PAD.encode(theirs.bytes())
@@ -1108,7 +1110,7 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
     .expect_err("skips");
     register(&coordinator, &space, &first, &live, NOW).expect("registered");
     let operator = principal(&format!(
-        "{ORG}/authority-plane/tenants/administration/identity/mario"
+        "{ORG}/platform/identity-pool/default/identity/mario"
     ));
     coordinator
         .registrar
@@ -1357,7 +1359,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let inventory_plane = TestCoordinator::new(root.join("inventory"));
     let inventory = Link {
         coordinator: &inventory_plane,
-        name: identifier("permguard://acme.com/global/eu-west-1/inventory-plane"),
+        name: identifier("permguard://acme.com/global/eu-west-1/platform/inventory-plane"),
         host: host.host_identifier(),
         space: &host_space,
         live: Live::default(),
@@ -1868,7 +1870,7 @@ fn each_space_registers_the_key_sets_of_its_kind_and_the_audit_and_platform_plan
     for kind in [
         Kind::AuditPlane,
         Kind::PlatformPlane,
-        Kind::Application,
+        Kind::IdentityPool,
         Kind::TenantPlane,
     ] {
         assert_eq!(key_sets(kind), None, "{kind:?}");

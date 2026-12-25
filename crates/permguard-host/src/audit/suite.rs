@@ -43,7 +43,7 @@ use super::store::Trails;
 use super::trail::{self, DAY_SUFFIX};
 
 const RESOURCE: &str = "plane/control";
-const OTHER: &str = "plane/control/tenant/application/profile/native/zone/z1";
+const OTHER: &str = "plane/control/tenant/platform/profile/native/zone/z1";
 /// 2026-11-20T12:00:00Z.
 const DAY_1: u64 = 1_795_176_000;
 const DAY: u64 = 86_400;
@@ -476,12 +476,16 @@ pub fn shipped(open: &dyn Fn() -> Arc<dyn super::ship::ShippedStore>) {
     let first = Shipped(BTreeMap::from([
         (
             (Shipper::Host, "security:host".to_owned()),
-            acked("permguard://acme.com/global/eu-west-1/audit-plane", 4),
+            acked(
+                "permguard://acme.com/global/eu-west-1/platform/audit-plane",
+                4,
+            ),
         ),
         (
             (Shipper::Space([0x51; 16]), "access:plane/data".to_owned()),
             Acked {
-                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                    .to_owned(),
                 through: None,
                 seal: None,
             },
@@ -497,7 +501,10 @@ pub fn shipped(open: &dyn Fn() -> Arc<dyn super::ship::ShippedStore>) {
     // Replaced whole: a trail left out of the next is no longer kept.
     let second = Shipped(BTreeMap::from([(
         (Shipper::Host, "security:host".to_owned()),
-        acked("permguard://acme.com/global/eu-west-1/audit-plane/2027", 9),
+        acked(
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/2027",
+            9,
+        ),
     )]));
     open().store(&second).expect("kept by another handle");
     assert_eq!(store.load().expect("loads"), second, "the last kept, whole");

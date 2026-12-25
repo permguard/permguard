@@ -105,7 +105,7 @@ fn version(n: u64) -> KeyVersion {
 
 fn tuple(scope: u8, n: u64) -> ZoneTuple {
     ZoneTuple {
-        tenant: Tenant::Application,
+        tenant: Tenant::Platform,
         authority: AUTHORITY,
         zone: ZONE,
         purpose: ZonePurpose::DecisionCommitment,
@@ -129,9 +129,9 @@ pub fn run_space_secrets<S: SpaceSecrets + ?Sized>(make: &dyn Fn() -> Arc<S>) {
 /// Moving a Data Plane to another cluster, step 5: every tenant's roots and keys removed, the
 /// space's whole, and nothing left the second time.
 fn a_move_drops_every_tenant<S: SpaceSecrets + ?Sized>(store: &S) {
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+    let other = Tenant::parse("2000000000000099").expect("a tenant");
     store
-        .keep_root(Tenant::Application, version(1), &[1; KEY_LEN])
+        .keep_root(Tenant::Platform, version(1), &[1; KEY_LEN])
         .expect("kept");
     let theirs = ZoneTuple {
         tenant: other,
@@ -142,7 +142,7 @@ fn a_move_drops_every_tenant<S: SpaceSecrets + ?Sized>(store: &S) {
     assert!(store.remove_every_tenant().expect("removed"));
     assert!(
         store
-            .root(Tenant::Application, version(1))
+            .root(Tenant::Platform, version(1))
             .expect("reads")
             .is_none()
     );
@@ -254,7 +254,7 @@ fn keys_together_keep_one<S: SpaceSecrets + ?Sized>(store: &S) {
 }
 
 fn the_first_root_stays<S: SpaceSecrets + ?Sized>(store: &S) {
-    let tenant = Tenant::Application;
+    let tenant = Tenant::Platform;
     assert!(store.root(tenant, version(1)).expect("reads").is_none());
     assert_eq!(
         *store
@@ -302,7 +302,7 @@ fn roots_together_keep_one<S: SpaceSecrets + ?Sized>(store: &S) {
                 scope.spawn(move || {
                     together.wait();
                     let held = store
-                        .keep_root(Tenant::Application, version(round), &[thread; KEY_LEN])
+                        .keep_root(Tenant::Platform, version(round), &[thread; KEY_LEN])
                         .expect("answered");
                     answered.lock().expect("lock").insert(*held);
                 });
@@ -312,7 +312,7 @@ fn roots_together_keep_one<S: SpaceSecrets + ?Sized>(store: &S) {
         assert_eq!(answered.len(), 1, "every caller is answered one root");
         assert_eq!(
             store
-                .root(Tenant::Application, version(round))
+                .root(Tenant::Platform, version(round))
                 .expect("reads")
                 .map(|root| *root),
             answered.into_iter().next()
@@ -323,9 +323,9 @@ fn roots_together_keep_one<S: SpaceSecrets + ?Sized>(store: &S) {
 /// SEC-023, the tenant part: a tenant's root and keys are read under that tenant alone, listed with
 /// their tenant, and removing a tenant removes its secrets and none of another's.
 fn tenants_are_apart<S: SpaceSecrets + ?Sized>(store: &S) {
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+    let other = Tenant::parse("2000000000000099").expect("a tenant");
     store
-        .keep_root(Tenant::Application, version(1), &[1; KEY_LEN])
+        .keep_root(Tenant::Platform, version(1), &[1; KEY_LEN])
         .expect("kept");
     store
         .keep_root(other, version(1), &[2; KEY_LEN])
@@ -358,7 +358,7 @@ fn tenants_are_apart<S: SpaceSecrets + ?Sized>(store: &S) {
     assert!(store.key(&theirs).expect("reads").is_none());
     assert_eq!(
         store
-            .root(Tenant::Application, version(1))
+            .root(Tenant::Platform, version(1))
             .expect("reads")
             .as_deref(),
         Some(&[1; KEY_LEN]),

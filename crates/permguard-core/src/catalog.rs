@@ -42,8 +42,7 @@ pub struct Zone {
     pub name: String,
     /// The tenant the zone belongs to, given at its creation and never changed: `platform`
     /// unless an Account ID was named (`req1-iam-community.md`, Partitions and tenants, Data has a
-    /// tenant). A record that names none reads as `platform`'s.
-    #[serde(default = "platform")]
+    /// tenant). Always written: a record that names none is refused, never read as anyone's.
     pub tenant: Tenant,
     /// When it was created, seconds since the Unix epoch.
     pub created_at: u64,
@@ -182,9 +181,8 @@ pub struct Tombstone {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
-    /// The tenant a deleted zone was of, what `gc tenant` removes with it; `platform` for a
-    /// tombstone that names none, as their zones are (D-255).
-    #[serde(default = "platform")]
+    /// The tenant a deleted zone or ledger was of, what `gc tenant` removes with it; always
+    /// written, a tombstone that names none refused.
     pub tenant: Tenant,
 }
 
@@ -243,11 +241,6 @@ pub const FIRST_REVISION: u64 = 1;
 
 fn first_revision() -> u64 {
     FIRST_REVISION
-}
-
-/// The tenant of a zone, or a tombstone, that names none.
-fn platform() -> Tenant {
-    Tenant::Platform
 }
 
 /// What a mutation of the catalog is held to (WP-7.3a): the revision it expects the record at,

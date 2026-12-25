@@ -23,8 +23,8 @@ use permguard_core::authz::{Actor, Authenticator, Presented};
 use permguard_core::identifier::Identifier;
 use permguard_transport::{Credentials, Served, ServedCredential, ServedKey, Surface};
 
-const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
-const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+const BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -255,7 +255,7 @@ async fn one_listener_serves_every_space_its_sni_and_aud_pick_one() {
     let client = credential(
         &dir,
         "member",
-        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         &["dp.billing.acme.internal"],
     );
     let address = surface.address();
@@ -274,7 +274,7 @@ async fn one_listener_serves_every_space_its_sni_and_aud_pick_one() {
     // refused before any space reads it.
     for aud in [
         PAYMENTS,
-        "permguard://acme.com/global/eu-west-1/control-plane/elsewhere",
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/elsewhere",
     ] {
         let (status, shown) = ask(address, "cp.billing.acme.internal", &client, Some(aud))
             .await
@@ -369,7 +369,7 @@ async fn sec_020_a_replaced_certificate_is_shown_by_the_next_connection() {
     let client = credential(
         &dir,
         "member",
-        "permguard://acme.com/global/eu-west-1/host/h",
+        "permguard://acme.com/global/eu-west-1/platform/host/h",
         &["h"],
     );
     let first = shown_chain(&surface, &client).await.remove(0);
@@ -464,7 +464,7 @@ async fn a_credential_with_a_chain_shows_its_intermediates_after_its_certificate
     let client = credential(
         &dir,
         "member",
-        "permguard://acme.com/global/eu-west-1/host/h",
+        "permguard://acme.com/global/eu-west-1/platform/host/h",
         &["h"],
     );
     assert_eq!(
@@ -527,7 +527,7 @@ async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_give
     let client = credential(
         &dir,
         "member",
-        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         &["dp.billing.acme.internal"],
     );
     let (status, shown) = ask(

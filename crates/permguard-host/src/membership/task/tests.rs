@@ -17,7 +17,7 @@ use crate::membership::{MembershipError, verify_lease};
 use crate::operations::journal::Initiator as Who;
 use crate::time::{ManualClock, ManualMonotonic, TimeGuard};
 
-const RESOURCE: &str = "plane/data/tenant/application/profile/native/zone/z1";
+const RESOURCE: &str = "plane/data/tenant/platform/profile/native/zone/z1";
 
 fn who() -> Who {
     Who::named("spiffe://acme/operators/member".to_owned())
@@ -2064,8 +2064,8 @@ async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
         counter,
     };
     let here = Resource::parse(RESOURCE).expect("a resource");
-    let elsewhere = Resource::parse("plane/data/tenant/application/profile/native/zone/z2")
-        .expect("a resource");
+    let elsewhere =
+        Resource::parse("plane/data/tenant/platform/profile/native/zone/z2").expect("a resource");
     // Already held, another task type, outside the lease's resource: none delivered.
     c.tasks
         .hub
@@ -2674,7 +2674,7 @@ async fn a_data_planes_side_follows_its_control_plane_beside_a_control_planes_si
     let control_space = crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes([0x26; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/control-plane/billing",
+            "permguard://cluster.local/global/local-region/platform/control-plane/billing",
         )
         .expect("an identifier"),
     )
@@ -2857,7 +2857,7 @@ async fn sec_025_a_member_runs_no_task_its_token_does_not_hold() {
             )),
         )
     };
-    let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
+    let zone = "plane/data/tenant/platform/profile/native/zone/z1/*";
     let others: Vec<&str> = member_operations()
         .iter()
         .copied()

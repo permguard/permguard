@@ -8,11 +8,16 @@
 //! same for every instance. It is minted once, by the first start, or written by the import of a
 //! volume, which keeps the volume's own: the identity it carries names it.
 //!
+//! The row keeps the layout version the shared state was made at, the volume's
+//! [`LAYOUT_VERSION`]: a database made at another is refused at every start, never read or
+//! converted, and made again.
+//!
 //! | Writer       | Writes                                                                     |
 //! | ------------ | -------------------------------------------------------------------------- |
 //! | a start      | a fresh id, when the database holds none                                   |
 //! | an import    | the volume's id, importing, into a database that holds none; cleared last |
 
+use permguard_host::storage::volume::LAYOUT_VERSION;
 use permguard_postgres::database::{Database, DbError};
 
 /// The deployment a database keeps.
@@ -33,22 +38,41 @@ fn id_of(held: Vec<u8>) -> Result<[u8; 16], DbError> {
         .map_err(|_| DbError::Record("the deployment's id is not 16 bytes".to_owned()))
 }
 
+/// The layout version the database's shared state was made at, refused unless it is this build's.
+fn layout_of(held: i64) -> Result<(), DbError> {
+    if u64::try_from(held) == Ok(LAYOUT_VERSION) {
+        return Ok(());
+    }
+    Err(DbError::Record(format!(
+        "the Host's shared state is laid out by version {held}; this build reads version \
+         {LAYOUT_VERSION} only and converts nothing: make the database again, empty"
+    )))
+}
+
+/// [`LAYOUT_VERSION`] as the row keeps it.
+fn layout() -> i64 {
+    i64::try_from(LAYOUT_VERSION).unwrap_or(i64::MAX)
+}
+
 /// The deployment, its id minted by the first caller when the database holds none: of the
 /// callers that find none together, on any instance, one writes it and every caller is answered
-/// it.
+/// it. A deployment of another layout version is refused.
 pub fn home(database: &Database) -> Result<Deployment, DbError> {
-    let (held, importing, claimed): (Vec<u8>, bool, bool) = database.write(|unit| {
-        unit.execute(
-            "INSERT INTO permguard_deployment (id) VALUES (uuid_send(gen_random_uuid()))
-             ON CONFLICT (only_one) DO NOTHING",
-            &[],
-        )?;
-        let row = unit.query_one(
-            "SELECT id, importing, claimed FROM permguard_deployment",
-            &[],
-        )?;
-        Ok((row.get(0), row.get(1), row.get(2)))
-    })?;
+    let (held, importing, claimed, laid_out): (Vec<u8>, bool, bool, i64) =
+        database.write(|unit| {
+            unit.execute(
+                "INSERT INTO permguard_deployment (id, layout)
+                 VALUES (uuid_send(gen_random_uuid()), $1)
+                 ON CONFLICT (only_one) DO NOTHING",
+                &[&layout()],
+            )?;
+            let row = unit.query_one(
+                "SELECT id, importing, claimed, layout FROM permguard_deployment",
+                &[],
+            )?;
+            Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
+        })?;
+    layout_of(laid_out)?;
     Ok(Deployment {
         id: id_of(held)?,
         importing,
@@ -74,9 +98,9 @@ pub fn record_claim(database: &Database) -> Result<(), DbError> {
 pub fn begin_import(database: &Database, id: &[u8; 16]) -> Result<bool, DbError> {
     let written = database.write(|unit| {
         unit.execute(
-            "INSERT INTO permguard_deployment (id, importing) VALUES ($1, true)
+            "INSERT INTO permguard_deployment (id, layout, importing) VALUES ($1, $2, true)
              ON CONFLICT (only_one) DO NOTHING",
-            &[&id.as_slice()],
+            &[&id.as_slice(), &layout()],
         )
     })?;
     Ok(written == 1)
@@ -128,6 +152,43 @@ mod tests {
         assert!(!begin_import(&database, &first.id).expect("answered"));
         assert!(!complete_import(&database, &first.id).expect("answered"));
         assert_eq!(home(&database).expect("read"), read);
+    }
+
+    /// The shared state of a layout version of before, or of a later one, is refused at every
+    /// start, naming that it is made again; this build's is read.
+    #[test]
+    fn a_layout_version_other_than_this_build_s_is_refused() {
+        assert!(layout_of(layout()).is_ok());
+        for other in [1, layout() + 1] {
+            let refused = layout_of(other).expect_err("another layout");
+            assert!(
+                refused.to_string().contains("make the database again"),
+                "{refused}"
+            );
+        }
+    }
+
+    /// A database whose deployment was made at a layout version of before is refused by every
+    /// start after.
+    #[test]
+    fn a_deployment_of_another_layout_is_refused_on_postgresql() {
+        let Some(server) = server("a_deployment_of_another_layout_is_refused_on_postgresql") else {
+            return;
+        };
+        let cases = Cases::new(server);
+        let database = cases.next();
+        home(&database).expect("minted");
+        database
+            .write(|unit| {
+                unit.execute("UPDATE permguard_deployment SET layout = 1", &[])
+                    .map(|_| ())
+            })
+            .expect("as a release before wrote it");
+        let refused = home(&database).expect_err("another layout");
+        assert!(
+            refused.to_string().contains("laid out by version 1"),
+            "{refused}"
+        );
     }
 
     /// An import is under way from its beginning to its completion, and the deployment is the

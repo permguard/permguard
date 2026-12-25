@@ -253,7 +253,7 @@ fn sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier() {
     let expected = &c.coordinating().identifier;
     let server = c.host.server_certificate();
     let other = permguard_core::identifier::Identifier::parse(
-        "permguard://cluster.local/global/default/control-plane/payments",
+        "permguard://cluster.local/global/local-region/platform/control-plane/payments",
     )
     .expect("an identifier");
     let checked = |proved: &[u8],
@@ -461,7 +461,7 @@ async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_ope
             membership_id: id,
             task_id: "decisions".to_owned(),
             epoch: 1,
-            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
+            resource: "plane/data/tenant/platform/profile/native/zone/z1".to_owned(),
             member_boot_id: m.host.identity.boot_id(),
             evidence: Vec::new(),
         }
@@ -469,9 +469,10 @@ async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_ope
         .expect("encodes")
     };
 
-    let elsewhere =
-        Identifier::parse("permguard://cluster.local/global/default/control-plane/payments")
-            .expect("an identifier");
+    let elsewhere = Identifier::parse(
+        "permguard://cluster.local/global/local-region/platform/control-plane/payments",
+    )
+    .expect("an identifier");
     let toward_another = testing::token_of(
         &space,
         &elsewhere,
@@ -531,7 +532,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     let second = crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes([0x26; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/data-plane/second",
+            "permguard://cluster.local/global/local-region/platform/data-plane/second",
         )
         .expect("an identifier"),
     )

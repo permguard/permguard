@@ -30,7 +30,7 @@ fn create(request_id: &str) -> CreateGrant {
     CreateGrant {
         idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         parent: None,
-        prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
+        prefix: "permguard://cluster.local/global/local-region/platform/data-plane/".to_owned(),
         selector: "plane/data/*".to_owned(),
         tasks: vec![task_view()],
         approval: "manual".to_owned(),
@@ -598,9 +598,9 @@ async fn arch_006_the_grants_keep_the_management_api_contract() {
 async fn a_grant_lies_inside_its_makers_own_members_grant() {
     let root = scratch("members-grant-right");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
-    let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
+    let zone = "plane/data/tenant/platform/profile/native/zone/z1/*";
     let narrow = crate::api::testing::bearer_toward(
-        "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
+        "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
         vec![permguard_core::authz::AuthorizationDetail {
             actions: [operations::MEMBERS_GRANT.to_owned()].into(),
             selector: Selector::parse(zone).expect("a selector"),
@@ -2151,7 +2151,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
         report_seq: 1,
         reported_at: at - 30,
         resources: vec![ProgressResource {
-            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
+            resource: "plane/data/tenant/platform/profile/native/zone/z1".to_owned(),
             state: "serving".to_owned(),
             frontier: None,
             checkpoint_digest: Some(permguard_objects::digest::Digest::compute(b"head")),
@@ -2180,10 +2180,9 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     assert!(!observed.stale);
 
     // The ledger the mirror task covers names its member, member-reported.
-    let ledger = permguard_core::authz::Resource::parse(
-        "plane/data/tenant/application/profile/native/zone/z1",
-    )
-    .expect("a resource");
+    let ledger =
+        permguard_core::authz::Resource::parse("plane/data/tenant/platform/profile/native/zone/z1")
+            .expect("a resource");
     let serving = api.serving_members(&ledger);
     assert_eq!(serving.len(), 1);
     let one = &serving[0];
@@ -2202,7 +2201,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     );
     // Outside the task's selector, nobody serves it.
     let elsewhere = permguard_core::authz::Resource::parse(
-        "plane/control/tenant/application/profile/native/zone/z1",
+        "plane/control/tenant/platform/profile/native/zone/z1",
     )
     .expect("a resource");
     assert!(api.serving_members(&elsewhere).is_empty());
@@ -2226,7 +2225,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                     version: 2,
                 }],
                 resource: format!(
-                    "plane/data/tenant/application/profile/native/zone/{}",
+                    "plane/data/tenant/platform/profile/native/zone/{}",
                     uuid_text(&zone)
                 ),
             },
@@ -2238,7 +2237,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     assert_eq!(
         receipts[0].resource,
         format!(
-            "plane/data/tenant/application/profile/native/zone/{}",
+            "plane/data/tenant/platform/profile/native/zone/{}",
             uuid_text(&zone)
         )
     );
@@ -2307,7 +2306,7 @@ async fn the_import_origins_are_the_active_members_shipping_events_over_the_reso
     let pending = shipping_events(&api, &member, "origins-1").await;
     let id = uuid_text(&pending.membership_id);
     let ledger = permguard_core::authz::Resource::parse(
-        "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+        "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1",
     )
     .expect("a resource");
 
@@ -2335,7 +2334,7 @@ async fn the_import_origins_are_the_active_members_shipping_events_over_the_reso
     );
     // Outside the task's selector, no origin is required.
     let elsewhere = permguard_core::authz::Resource::parse(
-        "plane/control/tenant/application/profile/native/zone/z1",
+        "plane/control/tenant/platform/profile/native/zone/z1",
     )
     .expect("a resource");
     assert!(
@@ -2365,7 +2364,7 @@ async fn a_held_member_is_no_origin_and_one_host_is_never_two() {
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("import-held-m");
     let ledger = permguard_core::authz::Resource::parse(
-        "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+        "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1",
     )
     .expect("a resource");
     let first = shipping_events(&api, &member, "held-1").await;
@@ -2468,7 +2467,7 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     *engine.0.lock().expect("lock") = vec![crate::composition::RefusedShipping {
         membership_id: [0x5a; 16],
         stream: "data/decisions".to_owned(),
-        resource: "plane/data/tenant/application/profile/native/zone/acme/ledger/main".to_owned(),
+        resource: "plane/data/tenant/platform/profile/native/zone/acme/ledger/main".to_owned(),
         task_id: "decisions".to_owned(),
         state: "paused at epoch 1".to_owned(),
     }];
@@ -2477,7 +2476,7 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     for part in [
         "5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a",
         "data/decisions",
-        "plane/data/tenant/application/profile/native/zone/acme/ledger/main",
+        "plane/data/tenant/platform/profile/native/zone/acme/ledger/main",
         "decisions",
         "paused at epoch 1",
     ] {
@@ -2895,7 +2894,7 @@ fn a_receipt_older_than_the_root_is_shown_behind() {
             scope: [1; 16],
             version: 1,
         }],
-        resource: "plane/data/tenant/application/profile/native/zone/z".to_owned(),
+        resource: "plane/data/tenant/platform/profile/native/zone/z".to_owned(),
     };
     assert!(super::ZoneReceiptView::of(&receipt, Some(2)).behind);
     assert!(!super::ZoneReceiptView::of(&receipt, Some(1)).behind);
@@ -2915,7 +2914,7 @@ async fn a_zone_secrets_task_is_offered_only_when_it_can_be_served() {
         task_type: "zone.secrets".to_owned(),
         provider_role: Some("coordinator".to_owned()),
         consumer_role: Some("member".to_owned()),
-        selector: format!("plane/data/tenant/application/profile/native/zone/{zone}/*"),
+        selector: format!("plane/data/tenant/platform/profile/native/zone/{zone}/*"),
         resource_types: resource_types
             .iter()
             .map(|named| (*named).to_owned())
@@ -2923,7 +2922,7 @@ async fn a_zone_secrets_task_is_offered_only_when_it_can_be_served() {
         ..task_view()
     };
     let invite = |task: TaskView, request_id: &str| CreateGrant {
-        selector: format!("plane/data/tenant/application/profile/native/zone/{zone}/*"),
+        selector: format!("plane/data/tenant/platform/profile/native/zone/{zone}/*"),
         tasks: vec![task],
         ..create(request_id)
     };
@@ -3211,15 +3210,15 @@ fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
         .task()
     };
     let zone = "0198f2aa-0000-7000-8000-000000000010";
-    let native = format!("plane/control/tenant/application/profile/native/zone/{zone}/*");
+    let native = format!("plane/control/tenant/platform/profile/native/zone/{zone}/*");
     assert_eq!(
         task(&native).expect("the native form").selector.to_string(),
         native
     );
     for refused in [
-        format!("plane/control/tenant/application/zone/{zone}/*"),
-        format!("plane/control/tenant/application/profile/iam/zone/{zone}/*"),
-        "plane/control/tenant/application/profile/*".to_owned(),
+        format!("plane/control/tenant/platform/zone/{zone}/*"),
+        format!("plane/control/tenant/platform/profile/iam/zone/{zone}/*"),
+        "plane/control/tenant/platform/profile/*".to_owned(),
         format!("plane/control/zone/{zone}/*"),
     ] {
         match task(&refused) {
@@ -3241,8 +3240,10 @@ fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
 #[tokio::test]
 async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
     use crate::api::testing::{DATA_PLANE, admin_toward};
-    const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-    const ELSEWHERE: &str = "permguard://cluster.local/global/default/control-plane/elsewhere";
+    const BILLING: &str =
+        "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+    const ELSEWHERE: &str =
+        "permguard://cluster.local/global/local-region/platform/control-plane/elsewhere";
 
     let root = scratch("members-by-space");
     let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
@@ -3369,10 +3370,10 @@ async fn sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_befor
         .join(crate::spaces::DIRECTORY)
         .join(space.plane_id().to_string());
     let planted = [
-        "data/tenants/application/zones/z1/ledgers/l1/LEDGER",
-        "data/tenants/application/ZONE_KEYS",
+        "data/tenants/platform/zones/z1/ledgers/l1/LEDGER",
+        "data/tenants/platform/ZONE_KEYS",
         "data/fences/0123/fences.json",
-        "secrets/tenants/application/zone-root/1",
+        "secrets/tenants/platform/zone-root/1",
     ];
     let kept = "data/temporal/journal";
     for file in planted.iter().chain([&kept]) {

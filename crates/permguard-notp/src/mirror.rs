@@ -219,7 +219,7 @@ pub struct MirroredFence {
 
 fn tenant(value: &Value) -> Result<Tenant> {
     Tenant::parse(&text(value)?).ok_or(WireError::Schema(
-        "a tenant is `administration`, `application` or a UUID in lower case",
+        "a tenant is `platform` or an Account ID, exactly 16 decimal digits, the first not `0`",
     ))
 }
 

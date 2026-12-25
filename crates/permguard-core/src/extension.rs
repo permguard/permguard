@@ -8,7 +8,7 @@
 //!
 //! | Trait                  | Community                                                           |
 //! | ---------------------- | ------------------------------------------------------------------- |
-//! | [`TenantDirectory`]    | [`FixedTenants`]: `platform`                                        |
+//! | [`TenantDirectory`]    | [`FixedTenants`]: `platform`, of both types                         |
 //! | [`PermissionPolicy`]   | [`TenantBound`]: type `application`, zone permissions in its tenant |
 //! | [`Admission`]          | [`AdmitAll`]: every management write and `/token` call              |
 //!
@@ -36,39 +36,53 @@ pub enum TenantState {
     Deleting,
 }
 
-/// A tenant a directory holds.
+/// A tenant a directory holds: its state, and the types its principals may take. A principal's
+/// own type is its identity record's, never the tenant's; an identity of a type its tenant does not
+/// admit is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TenantEntry {
-    /// How far the tenant reaches: what every check reads, never the tenant's name.
-    pub tenant_type: TenantType,
     pub state: TenantState,
+    /// The types the tenant's principals may take: [`TenantEntry::PLATFORM_TYPES`] for
+    /// `platform`, [`TenantEntry::ACCOUNT_TYPES`] for a tenant named by an Account ID.
+    pub types: &'static [TenantType],
 }
 
-/// Which tenants exist at the Authority Plane, of which type and in which state: `/token` step 8
-/// and every write of an identity or its assignments ask it. A Plane checks a tenant's form only, never this.
+impl TenantEntry {
+    /// What `platform` admits: whoever runs the platform, and the people and workloads of its
+    /// applications.
+    pub const PLATFORM_TYPES: &'static [TenantType] =
+        &[TenantType::Administration, TenantType::Application];
+    /// What a tenant named by an Account ID admits: its applications' people and workloads only.
+    pub const ACCOUNT_TYPES: &'static [TenantType] = &[TenantType::Application];
+
+    /// Whether a principal of `tenant_type` may be of this tenant.
+    pub fn admits(&self, tenant_type: TenantType) -> bool {
+        self.types.contains(&tenant_type)
+    }
+}
+
+/// Which tenants exist at the Authority Plane, in which state, and which types their principals
+/// may take: `/token` step 8 and every write of an identity or its assignments ask it. A Plane
+/// checks a tenant's form only, never this.
 pub trait TenantDirectory: Send + Sync {
     /// The tenant, or `None` when the directory does not hold it: `tenant_unknown`.
     fn tenant(&self, tenant: Tenant) -> Option<TenantEntry>;
 }
 
-/// Community's tenant directory: the one fixed tenant `platform`, there from first start and never
-/// changed; any Account ID is unknown.
+/// Community's tenant directory: the one fixed tenant `platform`, there from first start, never
+/// changed, `active`, admitting principals of both types; any Account ID is unknown.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FixedTenants;
 
 impl TenantDirectory for FixedTenants {
     fn tenant(&self, tenant: Tenant) -> Option<TenantEntry> {
-        let tenant_type = match tenant {
-            // Until the tenant directory says which types a tenant's principals may take
-            // (iteration 3, WP-03), `platform` answers the narrower type: never wider than a
-            // principal's own record.
-            Tenant::Platform => TenantType::Application,
-            Tenant::Account(_) => return None,
-        };
-        Some(TenantEntry {
-            tenant_type,
-            state: TenantState::Active,
-        })
+        match tenant {
+            Tenant::Platform => Some(TenantEntry {
+                state: TenantState::Active,
+                types: TenantEntry::PLATFORM_TYPES,
+            }),
+            Tenant::Account(_) => None,
+        }
     }
 }
 
@@ -100,9 +114,10 @@ pub trait PermissionPolicy: Send + Sync {
     ) -> bool;
 }
 
-/// Community's permission policy, Tenant bound: under a tenant of type `application`, zone operations
-/// only, inside `plane/<plane>/tenant/<that tenant>/`; under a tenant of type `administration`,
-/// any operation, anywhere. A giver delegates what it may hold itself.
+/// Community's permission policy, Tenant bound: a principal or an application of type
+/// `application`, zone operations only, inside `plane/<plane>/tenant/<its tenant>/`; one of type
+/// `administration`, any operation, anywhere. The type is the one it is given, its identity
+/// record's. A giver delegates what it may hold itself.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TenantBound;
 
@@ -220,4 +235,36 @@ pub enum Unproved {
     InvalidRequest(String),
     /// The state it is checked against could not be read: answered `503`, said in the log.
     Unavailable(String),
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// D-008: Community's directory holds `platform` alone, active, admitting both types; every
+    /// Account ID is unknown.
+    #[test]
+    fn community_s_directory_holds_platform_alone_of_both_types() {
+        let platform = FixedTenants
+            .tenant(Tenant::Platform)
+            .expect("platform is held");
+        assert_eq!(platform.state, TenantState::Active);
+        assert!(platform.admits(TenantType::Administration));
+        assert!(platform.admits(TenantType::Application));
+        let account = Tenant::parse("1048293746102938").expect("an Account ID");
+        assert_eq!(FixedTenants.tenant(account), None);
+    }
+
+    /// A tenant named by an Account ID admits principals of type `application` only.
+    #[test]
+    fn an_account_tenant_admits_type_application_only() {
+        let entry = TenantEntry {
+            state: TenantState::Active,
+            types: TenantEntry::ACCOUNT_TYPES,
+        };
+        assert!(entry.admits(TenantType::Application));
+        assert!(!entry.admits(TenantType::Administration));
+    }
 }

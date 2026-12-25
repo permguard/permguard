@@ -124,7 +124,7 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     );
     secrets
         .keep_root(
-            Tenant::Application,
+            Tenant::Platform,
             v1(),
             &coordinator_root.clone().try_into().expect("256 bits"),
         )
@@ -132,12 +132,7 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     let coordinator = || Coordinator::new(Arc::clone(&secrets) as _, authority, v1());
     assert_eq!(
         coordinator()
-            .distributed(
-                Tenant::Application,
-                ZonePurpose::AuditPseudonym,
-                &zone,
-                &zone
-            )
+            .distributed(Tenant::Platform, ZonePurpose::AuditPseudonym, &zone, &zone)
             .expect("derived")
             .to_vec(),
         hex(&v["zone_pseudonym"]["key"])
@@ -145,14 +140,14 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     let pseudonyms = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator());
     assert_eq!(
         pseudonyms
-            .pseudonym(Tenant::Application, &zone, "subject", "alice")
+            .pseudonym(Tenant::Platform, &zone, "subject", "alice")
             .expect("a pseudonym"),
         text(&v["zone_pseudonym"]["pseudonym"])
     );
     assert_eq!(
         coordinator()
             .distributed(
-                Tenant::Application,
+                Tenant::Platform,
                 ZonePurpose::DecisionCommitment,
                 &zone,
                 &ledger
@@ -164,7 +159,7 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     let tags = ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator());
     assert_eq!(
         tags.mac(
-            Tenant::Application,
+            Tenant::Platform,
             &zone,
             &ledger,
             &[

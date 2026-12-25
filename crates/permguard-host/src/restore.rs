@@ -1508,9 +1508,9 @@ mod tests {
         Identifier::parse(identifier).expect("an identifier")
     }
 
-    const AUTHORITY: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
-    const CONTROL: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
-    const DATA: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    const AUTHORITY: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
+    const CONTROL: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+    const DATA: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
 
     /// The spaces of `identifiers`, recorded in the volume's registry as a first start records
     /// them, each with a file in its data.
@@ -1762,10 +1762,10 @@ mod tests {
         let spaces = registered(&volume, &[CONTROL]);
         let space = root.join(spaces.iter().next().expect("one").directory());
         for good in [
-            "data/tenants/application/zones/z",
-            "data/tenants/0198f2aa-0000-7000-8000-0000000000a1",
-            "secrets/tenants/administration",
-            "streams/decisions/1/consumer/tenants/application",
+            "data/tenants/platform/zones/z",
+            "data/tenants/1048293746102938",
+            "secrets/tenants/platform",
+            "streams/decisions/1/consumer/tenants/platform",
             "streams/decisions/1/producer/abc",
         ] {
             std::fs::create_dir_all(space.join(good)).expect("laid out");
@@ -1774,7 +1774,7 @@ mod tests {
 
         for bad in [
             "data/tenants/acme",
-            "secrets/tenants/0198F2AA-0000-7000-8000-0000000000A1",
+            "secrets/tenants/0048293746102938",
             "streams/events/1/consumer/tenants/nobody",
         ] {
             std::fs::create_dir_all(space.join(bad)).expect("laid out");
@@ -1806,7 +1806,7 @@ mod tests {
         let mut expected = vec![
             at("data/tenants/acme"),
             at("data/tenants/stray"),
-            at("secrets/tenants/0198F2AA-0000-7000-8000-0000000000A1"),
+            at("secrets/tenants/0048293746102938"),
             at("streams/events/1/consumer/tenants/nobody"),
             relative("spaces/not-a-plane"),
             relative(&format!("spaces/{}", PlaneId::HOST)),

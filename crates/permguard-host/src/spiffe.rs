@@ -224,9 +224,10 @@ mod tests {
             "spiffe://acme.com/ns/payments/sa/payments-dp-01"
         );
         assert_eq!(proved.spiffe_id.trust_domain(), "acme.com");
-        let identifier =
-            Identifier::parse("permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01")
-                .expect("an identifier");
+        let identifier = Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01",
+        )
+        .expect("an identifier");
         assert_eq!(proved.proved(identifier.clone()).identifier, identifier);
         assert!(
             x509::verify_svid(
@@ -237,7 +238,7 @@ mod tests {
             .is_err()
         );
         let (named, _) =
-            spire.issue("permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01");
+            spire.issue("permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01");
         assert!(x509::verify_svid(std::slice::from_ref(&named), &[spire.der()], now).is_err());
         assert!(
             x509::verify(&[svid], &[spire.der()], None, now).is_err(),

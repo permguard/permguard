@@ -196,7 +196,7 @@ fn manifest(tasks: Vec<Task>, binding: Option<AssuranceBinding>) -> Manifest {
 }
 
 fn resource() -> Resource {
-    Resource::parse("plane/data/tenant/application/profile/native/zone/z1").expect("a resource")
+    Resource::parse("plane/data/tenant/platform/profile/native/zone/z1").expect("a resource")
 }
 
 fn refused(result: Result<impl std::fmt::Debug, MembershipError>) -> String {

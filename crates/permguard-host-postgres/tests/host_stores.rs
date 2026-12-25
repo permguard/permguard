@@ -381,7 +381,7 @@ fn sec_018_each_space_keeps_its_own_zone_roots_on_postgresql() {
         )
     };
     let v1 = KeyVersion::new(1).expect("a version");
-    let tenant = permguard_core::identifier::Tenant::Application;
+    let tenant = permguard_core::identifier::Tenant::Platform;
     assert_eq!(
         *space(SPACE).keep_root(tenant, v1, &[1; 32]).expect("kept"),
         [1; 32]

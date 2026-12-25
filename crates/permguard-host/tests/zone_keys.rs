@@ -22,7 +22,7 @@ use permguard_host::spaces::PlaneId;
 use permguard_host::storage::volume::Volume;
 
 const COORDINATOR: [u8; 16] = [0xc0; 16];
-const TENANT: Tenant = Tenant::Application;
+const TENANT: Tenant = Tenant::Platform;
 /// The Control Plane's space the coordinator's roots are kept in, and a member's space.
 const CONTROL: PlaneId = PlaneId::from_bytes([0xc1; 16]);
 const MEMBER: PlaneId = PlaneId::from_bytes([0xd1; 16]);

@@ -30,7 +30,7 @@ fn registry(revision: u64, challenge: &str) -> Registry {
         "01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
         EnrolledHost {
             identifier:
-                "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                     .to_owned(),
             host_key: "thumbprint".to_owned(),
             suite: "ed25519-sha256-v1".to_owned(),
@@ -106,7 +106,7 @@ pub fn registered(open: &dyn Fn() -> Arc<dyn RegisteredStore>) {
         );
         let mut coordinators = BTreeMap::new();
         coordinators.insert(
-            "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane".to_owned(),
             AtCoordinator {
                 enrolled_epoch: Some(1),
                 spaces,

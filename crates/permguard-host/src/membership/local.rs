@@ -660,7 +660,7 @@ mod tests {
             task_id: "policy-mirror".to_owned(),
             coordinator: [9; 16],
             revision: 3,
-            resource: "plane/control/tenant/application/profile/native/zone/acme/*".to_owned(),
+            resource: "plane/control/tenant/platform/profile/native/zone/acme/*".to_owned(),
             required: false,
             max_body_bytes: 1024,
             max_concurrency: 4,
@@ -811,7 +811,7 @@ mod tests {
             ));
             Ok(match subscription.task_type {
                 TaskType::DecisionsShip => {
-                    vec!["plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned()]
+                    vec!["plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned()]
                 }
                 _ => Vec::new(),
             })
@@ -925,7 +925,7 @@ mod tests {
             assert_eq!(context.member, identity.host_id());
             assert_eq!(
                 context.resource,
-                "plane/data/tenant/application/profile/native/zone/z/ledger/l"
+                "plane/data/tenant/platform/profile/native/zone/z/ledger/l"
             );
             assert_eq!(context.selector, Selector::under(Resource::plane("data")));
         }
@@ -945,7 +945,7 @@ mod tests {
             *engine.log.lock().expect("the log"),
             [
                 "due DecisionsShip local true",
-                "deferred plane/data/tenant/application/profile/native/zone/z/ledger/l",
+                "deferred plane/data/tenant/platform/profile/native/zone/z/ledger/l",
                 "due EventsShip local true",
             ]
         );

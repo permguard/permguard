@@ -265,6 +265,19 @@ impl fmt::Display for TenantType {
     }
 }
 
+/// Whether a caller is a principal of type `administration` (`req1-iam-community.md` Tenants, A
+/// principal of the type): an `identity` or a `workload` whose record's type is `administration`.
+/// An application of type `administration`, the platform's, is never one, nor a Host or a Plane,
+/// which carry no type. What a fence's reads of a `suspended` tenant, and every other check that
+/// asks for such a principal, read.
+pub fn administration_principal(
+    tenant_type: Option<TenantType>,
+    object_kind: Option<ObjectKind>,
+) -> bool {
+    tenant_type == Some(TenantType::Administration)
+        && object_kind.is_some_and(ObjectKind::is_principal)
+}
+
 /// What an identity pool holds, the seventh segment, only after `identity-pool/{pool}/`: the object
 /// kinds Permguard knows, and no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

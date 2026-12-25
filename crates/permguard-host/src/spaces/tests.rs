@@ -3,9 +3,9 @@
 
 use super::*;
 
-const CONTROL: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
-const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
-const DATA: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+const CONTROL: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
+const DATA: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
 
 fn id(text: &str) -> Identifier {
     Identifier::parse(text).expect("an identifier")
@@ -159,7 +159,7 @@ fn a_space_removed_or_renamed_is_refused_even_under_the_lease() {
         .reconcile(
             &[
                 id(CONTROL),
-                id("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02"),
+                id("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02"),
             ],
             Lease::Held,
             minted(),
@@ -176,10 +176,10 @@ fn one_identifier_is_one_space_and_a_space_runs_a_plane() {
     assert_eq!(twice, Mismatch::Twice(CONTROL.to_owned()));
 
     for text in [
-        "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
-        "permguard://acme.com/global/eu-west-1/application/orders",
-        "permguard://acme.com/global/eu-west-1/tenant-plane",
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario",
+        "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
+        "permguard://acme.com/global/eu-west-1/platform/tenant-plane",
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario",
     ] {
         let refused = Spaces::default()
             .reconcile(&[id(text)], Lease::Held, minted())

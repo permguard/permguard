@@ -7,13 +7,16 @@
 //! An external PKI). It is what a token's `aud` must name for a listener to admit it, and, for the
 //! Authority Plane, everything it governs.
 //!
-//! | Space           | Credential                  | In development, with none configured                                |
-//! | --------------- | --------------------------- | ------------------------------------------------------------------- |
-//! | Host            | `credential`                | `tls/host.pem`, `permguard://cluster.local/global/default/host/<host_id>` |
-//! | Authority Plane | `authorityPlane.credential` | `tls/authority-plane.pem`, `…/local/authority-plane`                |
-//! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/local/control-plane/local`              |
-//! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/local/data-plane/local`                    |
-//! | Platform Plane  | `platformPlane.credential`  | `tls/platform-plane.pem`, `…/local/platform-plane`                  |
+//! | Space           | Credential                  | In development, with none configured                       |
+//! | --------------- | --------------------------- | ---------------------------------------------------------- |
+//! | Host            | `credential`                | `tls/host.pem`, `…/local-region/platform/host/<host_id>`   |
+//! | Authority Plane | `authorityPlane.credential` | `tls/authority-plane.pem`, `…/platform/authority-plane`    |
+//! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/platform/control-plane`        |
+//! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/platform/data-plane/default`      |
+//! | Platform Plane  | `platformPlane.credential`  | `tls/platform-plane.pem`, `…/platform/platform-plane`      |
+//!
+//! `…` is [`DEVELOPMENT_PREFIX`], `permguard://cluster.local/global/local-region`: every space is
+//! under the tenant `platform`, which runs the infrastructure.
 //!
 //! The development credential is written by provisioning (`permguard-std` `provision.rs`), signed
 //! by the volume's local authority, only under `autogenerate` and only when none is configured.
@@ -22,16 +25,16 @@
 //! people (`req1-iam-community.md` What goes away), [`DEVELOPMENT_PEOPLE`]: identities, never
 //! spaces, so their certificates authenticate a client only.
 //!
-//! | Person        | In development                                                                                  |
-//! | ------------- | ----------------------------------------------------------------------------------------------- |
-//! | Administrator | `tls/administrator.pem`, `…/local/authority-plane/tenants/administration/identity/administrator` |
-//! | Developer     | `tls/developer.pem`, `…/local/authority-plane/tenants/application/identity/developer`            |
+//! | Person        | In development                                                                   | Type             |
+//! | ------------- | -------------------------------------------------------------------------------- | ---------------- |
+//! | Administrator | `tls/administrator.pem`, `…/platform/identity-pool/default/identity/administrator` | `administration` |
+//! | Developer     | `tls/developer.pem`, `…/platform/identity-pool/default/identity/developer`         | `application`    |
 
 use std::path::{Path, PathBuf};
 
 use permguard_core::Config;
 use permguard_core::credential::{Credential, CredentialKeys};
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
 use permguard_core::planes::settings::{AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL};
 use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
@@ -43,7 +46,7 @@ pub const AUDIT_CREDENTIAL_EXPIRING: &str = "host.credential_expiring";
 pub const AUDIT_CREDENTIAL_EXPIRED: &str = "host.credential_expired";
 
 /// The trust domain, partition and region of every identifier provisioning gives in development.
-pub const DEVELOPMENT_PREFIX: &str = "permguard://cluster.local/global/default";
+pub const DEVELOPMENT_PREFIX: &str = "permguard://cluster.local/global/local-region";
 
 /// One space whose identifier its credential gives: the Host's, or a Plane's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +83,9 @@ pub const AUTHORITY_PLANE: Space = Space {
     keys: AUTHORITY_CREDENTIAL,
     kind: Kind::AuthorityPlane,
     development: ("tls/authority-plane.pem", "tls/authority-plane.key"),
-    development_identifier: Some("permguard://cluster.local/global/default/authority-plane"),
+    development_identifier: Some(
+        "permguard://cluster.local/global/local-region/platform/authority-plane",
+    ),
 };
 
 /// The Control Plane's space.
@@ -90,7 +95,9 @@ pub const CONTROL_PLANE: Space = Space {
     keys: CONTROL_CREDENTIAL,
     kind: Kind::ControlPlane,
     development: ("tls/control-plane.pem", "tls/control-plane.key"),
-    development_identifier: Some("permguard://cluster.local/global/default/control-plane/local"),
+    development_identifier: Some(
+        "permguard://cluster.local/global/local-region/platform/control-plane",
+    ),
 };
 
 /// The Data Plane's space.
@@ -100,7 +107,9 @@ pub const DATA_PLANE: Space = Space {
     keys: DATA_CREDENTIAL,
     kind: Kind::DataPlane,
     development: ("tls/data-plane.pem", "tls/data-plane.key"),
-    development_identifier: Some("permguard://cluster.local/global/default/data-plane/local"),
+    development_identifier: Some(
+        "permguard://cluster.local/global/local-region/platform/data-plane/default",
+    ),
 };
 
 /// The Platform Plane's space: its credential is also the certificate its one listener serves,
@@ -111,7 +120,9 @@ pub const PLATFORM_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::PLATFORM.credential(),
     kind: Kind::PlatformPlane,
     development: ("tls/platform-plane.pem", "tls/platform-plane.key"),
-    development_identifier: Some("permguard://cluster.local/global/default/platform-plane"),
+    development_identifier: Some(
+        "permguard://cluster.local/global/local-region/platform/platform-plane",
+    ),
 };
 
 /// The Audit Plane's space: its credential is the certificate its public listener serves, and
@@ -122,7 +133,9 @@ pub const AUDIT_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::AUDIT.credential(),
     kind: Kind::AuditPlane,
     development: ("tls/audit-plane.pem", "tls/audit-plane.key"),
-    development_identifier: Some("permguard://cluster.local/global/default/audit-plane"),
+    development_identifier: Some(
+        "permguard://cluster.local/global/local-region/platform/audit-plane",
+    ),
 };
 
 /// The Inventory Plane's space: the partition's Inventory Plane, where every Host reports what it
@@ -133,7 +146,9 @@ pub const INVENTORY_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::INVENTORY.credential(),
     kind: Kind::InventoryPlane,
     development: ("tls/inventory-plane.pem", "tls/inventory-plane.key"),
-    development_identifier: Some("permguard://cluster.local/global/default/inventory-plane"),
+    development_identifier: Some(
+        "permguard://cluster.local/global/local-region/platform/inventory-plane",
+    ),
 };
 
 /// A person the local authority issues a credential to beside the development Authority Plane.
@@ -142,21 +157,25 @@ pub struct Person {
     /// Where provisioning writes its credential, below the working directory: the certificate and
     /// the key.
     pub development: (&'static str, &'static str),
-    /// Its identifier: an identity of a tenant of the development Authority Plane.
+    /// Its identifier: an identity of the identity pool `default` of `platform`.
     pub identifier: &'static str,
+    /// The type its identity record gives it.
+    pub r#type: TenantType,
 }
 
-/// The two people of development: the administrator of `administration`, given at the Authority
-/// Plane's first start what `authority bootstrap` gives one, then the developer of
-/// `application`, given every zone permission of its tenant.
+/// The two people of development, both of `platform`: the administrator, of type
+/// `administration`, given at the Authority Plane's first start what `authority bootstrap` gives
+/// one, then the developer, of type `application`, given every zone permission of its tenant.
 pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
     Person {
         development: ("tls/administrator.pem", "tls/administrator.key"),
-        identifier: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator",
+        identifier: "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator",
+        r#type: TenantType::Administration,
     },
     Person {
         development: ("tls/developer.pem", "tls/developer.key"),
-        identifier: "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer",
+        identifier: "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer",
+        r#type: TenantType::Application,
     },
 ];
 
@@ -186,7 +205,7 @@ fn stated(config: &Config, space: &Space) -> Result<Option<Credential>, String> 
 }
 
 /// The identifier of `space`: the one URI SAN of its credential's certificate, of its kind and
-/// with no tenant. Without a credential, under `autogenerate`, the one provisioning wrote; else
+/// under the tenant `platform`. Without a credential, under `autogenerate`, the one provisioning wrote; else
 /// refused, naming the setting. An SVID, and a certificate that names no Permguard ID, are refused
 /// too: their identifier is what the published Identity Sources map them to, which a starting Host
 /// reads from the Authority Plane ([`svid_of`], [`unnamed_chain`]), never a file.
@@ -221,7 +240,7 @@ pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, Stri
         ));
     }
     let identifier = identifier_of(&certificate)?;
-    if identifier.kind() != space.kind || identifier.tenant().is_some() {
+    if identifier.kind() != space.kind || identifier.tenant() != Tenant::Platform {
         return Err(format!(
             "{}: its URI SAN `{identifier}` is not the identifier of {}",
             certificate.display(),
@@ -249,7 +268,7 @@ pub fn own_identifier_if_any(config: &Config, space: &Space) -> Result<Option<Id
 /// Whether `space`'s credential can prove it, checked before the process starts. An SVID, and a
 /// certificate an external PKI names by its own names, are admitted: its Host maps them to the
 /// space's identifier at start, from the published Identity Sources. A certificate naming a
-/// Permguard ID must name one of the space's kind, with no tenant ([`own_identifier`]). Nothing
+/// Permguard ID must name one of the space's kind, under `platform` ([`own_identifier`]). Nothing
 /// is checked under `autogenerate`, which writes the development credential.
 pub fn check_at_start(config: &Config, space: &Space) -> Result<(), String> {
     if config.autogenerate()
@@ -872,7 +891,11 @@ pub mod testing {
         if cert.exists() {
             return Ok(());
         }
-        write_credential(&cert, &key, &format!("{DEVELOPMENT_PREFIX}/host/{host_id}"))
+        write_credential(
+            &cert,
+            &key,
+            &format!("{DEVELOPMENT_PREFIX}/platform/host/{host_id}"),
+        )
     }
 
     /// Writes a self-signed credential of `identifier` at `cert` and `key`, the key owner-only,
@@ -961,21 +984,21 @@ mod tests {
 
         let own = certificate(
             &scratch("start-own"),
-            &["permguard://acme.com/global/eu-west-1/inventory-plane"],
+            &["permguard://acme.com/global/eu-west-1/platform/inventory-plane"],
         );
         check_at_start(&config_with(INVENTORY_PLANE.keys, &own), &INVENTORY_PLANE)
             .expect("its own kind's");
 
         let other = certificate(
             &scratch("start-other"),
-            &["permguard://acme.com/global/eu-west-1/audit-plane"],
+            &["permguard://acme.com/global/eu-west-1/platform/audit-plane"],
         );
         let refused = check_at_start(&config_with(INVENTORY_PLANE.keys, &other), &INVENTORY_PLANE)
             .expect_err("another kind's");
         assert_eq!(
             refused,
             format!(
-                "{}: its URI SAN `permguard://acme.com/global/eu-west-1/audit-plane` is not the \
+                "{}: its URI SAN `permguard://acme.com/global/eu-west-1/platform/audit-plane` is not the \
                  identifier of the Inventory Plane",
                 other.display()
             )
@@ -1170,7 +1193,7 @@ mod tests {
             &dir,
             "billing",
             &pkcs8,
-            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
         );
         let (_, public) = public_key_of(&certificate).expect("a P-256 certificate");
         let thumbprint =
@@ -1204,7 +1227,7 @@ mod tests {
             &dir,
             "stranger",
             &other,
-            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
         );
         assert!(
             HeldKey::in_custody(&custodian, KeyCustodian::Pkcs11, &reference, &stranger).is_err(),
@@ -1227,7 +1250,8 @@ mod tests {
         use crate::first_contact::{self, Claims, SigningCredential};
         use permguard_core::credential::KeyCustodian;
 
-        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        const BILLING: &str =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
         let dir = scratch("held-first-contact");
         let suite = crate::identity::Suite::P256Sha256V1;
         let pkcs8 = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
@@ -1291,17 +1315,17 @@ mod tests {
         let dir = scratch("one");
         let one = certificate(
             &dir,
-            &["permguard://acme.com/global/eu-west-1/control-plane/billing"],
+            &["permguard://acme.com/global/eu-west-1/platform/control-plane/billing"],
         );
         assert_eq!(
             identifier_of(&one).expect("one").to_string(),
-            "permguard://acme.com/global/eu-west-1/control-plane/billing"
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
         );
         for sans in [
             vec![],
             vec![
-                "permguard://acme.com/global/eu-west-1/control-plane/billing",
-                "permguard://acme.com/global/eu-west-1/control-plane/payments",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/payments",
             ],
         ] {
             let path = certificate(&dir, &sans);
@@ -1320,7 +1344,7 @@ mod tests {
         let dir = scratch("unnamed");
         let named = certificate(
             &dir,
-            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+            &["permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"],
         );
         let config = config_with(DATA_PLANE.keys, &named);
         assert_eq!(unnamed_chain(&config, &DATA_PLANE).expect("read"), None);
@@ -1328,7 +1352,7 @@ mod tests {
             own_identifier(&config, &DATA_PLANE)
                 .expect("its URI SAN")
                 .to_string(),
-            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
         );
         for sans in [vec![], vec!["https://id.acme.internal/dp/billing-dp-01"]] {
             let unnamed = certificate(&scratch(&format!("unnamed-{}", sans.len())), &sans);
@@ -1346,35 +1370,42 @@ mod tests {
         }
     }
 
-    /// Each person of development is an identity of its tenant under the development Authority
-    /// Plane, in canonical form: the administrator's tenant `administration`, the developer's
-    /// `application`.
+    /// Each person of development is an object of the identity pool `default` of `platform`, under
+    /// the development Authority Plane's org, partition and region, in canonical form: the
+    /// administrator of type `administration`, the developer of type `application`.
     #[test]
-    fn the_development_people_are_identities_of_the_development_authority_plane() {
-        let authority_plane = AUTHORITY_PLANE
-            .development_identifier
-            .expect("the Authority Plane's development identifier");
-        let tenants: Vec<String> = DEVELOPMENT_PEOPLE
-            .iter()
-            .map(|person| {
-                let identifier = Identifier::parse(person.identifier).expect("canonical");
-                assert_eq!(identifier.to_string(), person.identifier);
-                assert_eq!(identifier.kind(), Kind::AuthorityPlane, "{identifier}");
-                assert_eq!(
-                    identifier.principal(),
-                    Some(permguard_core::identifier::Principal::Identity),
-                    "{identifier}"
-                );
-                assert!(
-                    person
-                        .identifier
-                        .starts_with(&format!("{authority_plane}/tenants/")),
-                    "{identifier}"
-                );
-                identifier.tenant().expect("a person's tenant").to_string()
-            })
-            .collect();
-        assert_eq!(tenants, ["administration", "application"]);
+    fn the_development_people_are_identities_of_the_platform_s_pool() {
+        let authority_plane = Identifier::parse(
+            AUTHORITY_PLANE
+                .development_identifier
+                .expect("the Authority Plane's development identifier"),
+        )
+        .expect("canonical");
+        for person in DEVELOPMENT_PEOPLE {
+            let identifier = Identifier::parse(person.identifier).expect("canonical");
+            assert_eq!(identifier.to_string(), person.identifier);
+            assert_eq!(identifier.kind(), Kind::IdentityPool, "{identifier}");
+            assert_eq!(identifier.tenant(), Tenant::Platform, "{identifier}");
+            assert_eq!(
+                identifier.pool().map(|pool| pool.as_str()),
+                Some("default"),
+                "{identifier}"
+            );
+            assert_eq!(
+                identifier.object_kind(),
+                Some(permguard_core::identifier::ObjectKind::Identity),
+                "{identifier}"
+            );
+            assert_eq!(
+                (identifier.org(), identifier.region()),
+                (authority_plane.org(), authority_plane.region()),
+                "{identifier}"
+            );
+        }
+        assert_eq!(
+            DEVELOPMENT_PEOPLE.map(|person| person.r#type),
+            [TenantType::Administration, TenantType::Application]
+        );
     }
 
     /// An external PKI, The chain: a space's credential keeps the chain file its `chain` names,
@@ -1384,7 +1415,7 @@ mod tests {
         let dir = scratch("chain");
         let path = certificate(
             &dir,
-            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+            &["permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"],
         );
         let chain = dir.join("chain.pem");
         let with_chain = |chain: Option<&Path>| {
@@ -1436,7 +1467,7 @@ mod tests {
         let dir = scratch("kind");
         let path = certificate(
             &dir,
-            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+            &["permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"],
         );
         let refused = own_identifier(&config_with(CONTROL_CREDENTIAL, &path), &CONTROL_PLANE)
             .expect_err("another kind");
@@ -1448,7 +1479,7 @@ mod tests {
             own_identifier(&config_with(DATA_CREDENTIAL, &path), &DATA_PLANE)
                 .expect("its own kind")
                 .to_string(),
-            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
         );
     }
 }

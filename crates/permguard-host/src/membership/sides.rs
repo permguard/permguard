@@ -152,7 +152,7 @@ pub mod testing {
         Space::new(
             SPACE,
             permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/local",
+                "permguard://cluster.local/global/local-region/platform/data-plane/local",
             )
             .expect("an identifier"),
         )

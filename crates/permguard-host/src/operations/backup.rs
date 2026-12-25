@@ -2088,7 +2088,7 @@ mod tests {
             ("host/backups/x/STATE", b"left out"),
             ("host/.tmp-0123", b"left out"),
             (
-                "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z/journal.cborseq",
+                "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/platform/zones/z/journal.cborseq",
                 b"\xa0",
             ),
             ("operations/audit/seg-1.pgj", b"PGJRNSEG-and-frames"),
@@ -2111,7 +2111,7 @@ mod tests {
                 ("operations/keys/key", false),
                 // A tenant's catalog is a store the barrier holds: bound exactly (BUG-0184).
                 (
-                    "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z/journal.cborseq",
+                    "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/platform/zones/z/journal.cborseq",
                     false
                 ),
             ]
@@ -2156,7 +2156,7 @@ mod tests {
             PlaneId::from_bytes([0x01; 16]),
             PlaneId::from_bytes([0x02; 16]),
         );
-        let tenant = permguard_core::identifier::Tenant::Application;
+        let tenant = permguard_core::identifier::Tenant::Platform;
         let coordinator = Coordinator::new(
             std::sync::Arc::new(files::FileSpaceSecrets::open(&volume, control).expect("opens")),
             [9; 16],

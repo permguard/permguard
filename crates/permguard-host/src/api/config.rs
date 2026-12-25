@@ -213,7 +213,7 @@ mod tests {
         let api = facade("config");
         assert!(api.effective_config(&admin()).is_ok());
         assert!(matches!(
-            api.effective_config(&actor("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/other")),
+            api.effective_config(&actor("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/other")),
             Err(Refusal::Denied(_))
         ));
     }

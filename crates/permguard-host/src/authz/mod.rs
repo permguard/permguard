@@ -435,11 +435,14 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
-                tenant: None,
+                tenant: Some(permguard_core::authz::TenantClaim {
+                    id: permguard_core::identifier::Tenant::Platform,
+                    r#type: permguard_core::identifier::TenantType::Administration,
+                }),
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
@@ -467,7 +470,7 @@ mod tests {
         use permguard_core::identifier::Tenant;
 
         let closed = Authorization::closed();
-        let application = Tenant::Application;
+        let application = Tenant::Platform;
         let creates = |selector: &str| {
             closed.authorize_native(
                 &token(&[operations::ZONES_WRITE], selector),
@@ -478,16 +481,16 @@ mod tests {
         };
         for holds in [
             "plane/control/*",
-            "plane/control/tenant/application/*",
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/*",
+            "plane/control/tenant/platform/profile/native/*",
         ] {
             assert!(creates(holds).is_ok(), "{holds}");
         }
         for short in [
-            "plane/control/tenant/application/profile/native/zone/z1/*",
-            "plane/control/tenant/0198f2aa-0000-7000-8000-000000000099/profile/native/*",
+            "plane/control/tenant/platform/profile/native/zone/z1/*",
+            "plane/control/tenant/2000000000000099/profile/native/*",
             "plane/data/*",
-            "plane/control/tenant/application",
+            "plane/control/tenant/platform",
         ] {
             assert_eq!(
                 creates(short).expect_err(short).http_status(),
@@ -518,9 +521,9 @@ mod tests {
                 application,
             )
         };
-        assert!(public("plane/control/tenant/application/profile/native/*").is_ok());
+        assert!(public("plane/control/tenant/platform/profile/native/*").is_ok());
         assert_eq!(
-            public("plane/control/tenant/application/profile/native/zone/z1/*")
+            public("plane/control/tenant/platform/profile/native/zone/z1/*")
                 .expect_err("one zone")
                 .http_status(),
             401
@@ -535,20 +538,20 @@ mod tests {
         )]);
         let ledger = Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "z1",
             "l1",
         );
         let bearer = token(
             &[operations::DECISION_EVALUATE],
-            "plane/data/tenant/application/profile/native/zone/z1/*",
+            "plane/data/tenant/platform/profile/native/zone/z1/*",
         );
         assert_eq!(
             public
                 .authorize_by(&bearer, operations::DECISION_EVALUATE, &ledger)
                 .expect("its scope")
                 .to_string(),
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing"
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing"
         );
         assert_eq!(
             public
@@ -564,7 +567,7 @@ mod tests {
                     operations::DECISION_EVALUATE,
                     &Resource::ledger(
                         "data",
-                        permguard_core::identifier::Tenant::Application,
+                        permguard_core::identifier::Tenant::Platform,
                         "z2",
                         "l1"
                     )
@@ -588,11 +591,7 @@ mod tests {
         assert!(public.covers_whole(
             &bearer,
             operations::DECISION_EVALUATE,
-            &Resource::zone(
-                "data",
-                permguard_core::identifier::Tenant::Application,
-                "z1"
-            )
+            &Resource::zone("data", permguard_core::identifier::Tenant::Platform, "z1")
         ));
         assert_eq!(
             public
@@ -608,7 +607,7 @@ mod tests {
         let closed = Authorization::closed();
         let zone = Resource::zone(
             "control",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "z1",
         );
         assert_eq!(
@@ -698,7 +697,7 @@ mod tests {
         }]);
         let zone = Resource::zone(
             "control",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "z1",
         );
         assert_eq!(
@@ -740,7 +739,7 @@ mod tests {
         ));
         let ledger = Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "z",
             "l",
         );

@@ -694,7 +694,7 @@ mod mutating {
             operation: "notes.write",
             // A registered security action: the engine records every phase under it.
             action: permguard_host::operations::grants::AUDIT_COMMITTED,
-            initiator: Initiator::named("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/admin".to_owned()),
+            initiator: Initiator::named("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/admin".to_owned()),
             request: Some(RequestKey {
                 request_id: "r-1".to_owned(),
                 digest: "d".to_owned(),
@@ -999,7 +999,7 @@ mod stores {
             Initiator::System("test".to_owned()),
             NewHold {
                 resource: format!(
-                    "plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"
+                    "plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}"
                 ),
                 owner: "legal@acme".to_owned(),
                 reason: "litigation 2026-17".to_owned(),
@@ -1225,7 +1225,7 @@ mod stores {
             revision: 7,
             digest: "sha256:00".to_owned(),
             expires: now() + 600,
-            principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice".to_owned(),
+            principal: "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice".to_owned(),
             kind: "keys.revoke".to_owned(),
             receipt: "cmVjZWlwdA".to_owned(),
             approvals_required: 1,
@@ -1272,7 +1272,7 @@ mod stores {
                 replay
                     .approve(applying, PLAN, &|_, _| {
                         Ok(PlanApproval {
-                            principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/bob".to_owned(),
+                            principal: "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/bob".to_owned(),
                             approved_at: now(),
                             envelope: "ZW52ZWxvcGU".to_owned(),
                             operation_id: applying.operation_id().to_string(),
@@ -1297,7 +1297,7 @@ mod stores {
         let planner =
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice",
             )
             .expect("a principal");
         consume_plan(&mutations, &replay, &planner, &plan()).expect("consumed");
@@ -1341,7 +1341,7 @@ mod stores {
         let planner =
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/alice",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/alice",
             )
             .expect("a principal");
         for point in POINTS_OF_A_WRITE {
@@ -2054,15 +2054,15 @@ mod membering {
         let space = permguard_host::spaces::Space::new(
             MEMBERS_SPACE,
             permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/control-plane/billing",
+                "permguard://cluster.local/global/local-region/platform/control-plane/billing",
             )
             .expect("an identifier"),
         )
         .expect("a space");
         let maker = permguard_core::authz::Principal::identified(
-            "permguard://cluster.local/global/default/authority-plane",
+            "permguard://cluster.local/global/local-region/platform/authority-plane",
             permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
             )
             .expect("an identifier"),
         );
@@ -2083,7 +2083,7 @@ mod membering {
                             NewGrant {
                                 parent: None,
                                 admits: Admits::parse(
-                                    "permguard://cluster.local/global/default/data-plane/",
+                                    "permguard://cluster.local/global/local-region/platform/data-plane/",
                                 )
                                 .expect("a prefix"),
                                 selector: Selector::parse("plane/data/*").expect("a selector"),

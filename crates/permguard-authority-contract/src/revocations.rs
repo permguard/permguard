@@ -55,7 +55,9 @@ mod tests {
             revocations: vec![
                 RevocationView {
                     revoked: HOST.to_owned(),
-                    identifier: Some("permguard://acme.com/global/eu-west-1/host/h1".to_owned()),
+                    identifier: Some(
+                        "permguard://acme.com/global/eu-west-1/platform/host/h1".to_owned(),
+                    ),
                     thumbprint: None,
                     identity_source: None,
                     serial: None,
@@ -65,7 +67,7 @@ mod tests {
                     revoked: KEY.to_owned(),
                     identifier: None,
                     thumbprint: Some("NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs".to_owned()),
-                    identity_source: Some("administration/acme-ca".to_owned()),
+                    identity_source: Some("platform/acme-ca".to_owned()),
                     serial: Some("0a1b".to_owned()),
                     revoked_at: "2026-12-23T10:01:00Z".to_owned(),
                 },

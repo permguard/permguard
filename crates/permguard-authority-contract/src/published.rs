@@ -12,10 +12,10 @@
 
 use serde::{Deserialize, Serialize};
 
-/// One Identity Source as the Authority Plane publishes it: a source of `administration` that an
-/// identity of a Host or a Plane admits, by its name, with its state, the CA certificates in
-/// force, its CRLs, a SPIFFE trust domain's bundle, its rules and those identities. A tenant's
-/// source is never published: no identity of a Host or a Plane admits one.
+/// One Identity Source as the Authority Plane publishes it: a source of `platform`, of type
+/// `administration`, that an identity of a Host or a Plane admits, by its name, with its state, the
+/// CA certificates in force, its CRLs, a SPIFFE trust domain's bundle, its rules and those
+/// identities. Any other source is never published: no identity of a Host or a Plane admits one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishedIdentitySource {
@@ -303,12 +303,13 @@ mod tests {
     #[test]
     fn a_document_round_trips_and_refuses_a_member_it_does_not_define() {
         let document = IdentitySources {
-            authority_plane: "permguard://acme.com/global/eu-west-1/authority-plane".to_owned(),
+            authority_plane: "permguard://acme.com/global/eu-west-1/platform/authority-plane"
+                .to_owned(),
             revision: 3,
             issued_at: 100,
             expires_at: 3_700,
             identity_sources: vec![PublishedIdentitySource {
-                tenant: "administration".to_owned(),
+                tenant: "platform".to_owned(),
                 name: "acme-spire".to_owned(),
                 kind: SourceKind::Spiffe,
                 state: SourceState::Active,
@@ -325,17 +326,20 @@ mod tests {
                     uri: None,
                     dns: None,
                     subject: None,
-                    permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+                    permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}"
+                        .to_owned(),
                 }],
                 identities: vec![
                     PublishedIdentity {
-                        identifier: "permguard://acme.com/global/eu-west-1/host/".to_owned(),
+                        identifier: "permguard://acme.com/global/eu-west-1/platform/host/"
+                            .to_owned(),
                         subject: None,
                         state: IdentityState::Active,
                     },
                     PublishedIdentity {
-                        identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
-                            .to_owned(),
+                        identifier:
+                            "permguard://acme.com/global/eu-west-1/platform/authority-plane"
+                                .to_owned(),
                         subject: Some("spiffe://acme.com/eu-west-1/authority-plane".to_owned()),
                         state: IdentityState::Suspended,
                     },
@@ -351,7 +355,7 @@ mod tests {
         assert_eq!(
             written["identity_sources"][0]["identities"][1],
             serde_json::json!({
-                "identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
+                "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane",
                 "subject": "spiffe://acme.com/eu-west-1/authority-plane",
                 "state": "suspended",
             })
@@ -372,7 +376,8 @@ mod tests {
             uri: uri.map(str::to_owned),
             dns: dns.map(str::to_owned),
             subject: None,
-            permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
+            permguard: "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}"
+                .to_owned(),
         };
         let subject = MapRule {
             subject: Some("pipeline/{name}".to_owned()),

@@ -52,7 +52,7 @@ fn the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated() 
     // `keys.read` is public on the test facade too: the list admits anonymous, and never widens
     // a token without it.
     assert!(api.rings(&Actor::Anonymous).is_ok());
-    assert!(api.rings(&actor("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/other")).is_err());
+    assert!(api.rings(&actor("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/other")).is_err());
 }
 
 fn rotate(request_id: &str, expected_epoch: u64) -> RotateRing {
@@ -738,7 +738,7 @@ fn each_keys_state_is_read_beside_the_published_set() {
             .is_ok()
     );
     assert!(matches!(
-        api.ring_key_states(&crate::api::testing::toward_ring(&actor("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/other"), CONTROL_ATTEST), CONTROL_ATTEST),
+        api.ring_key_states(&crate::api::testing::toward_ring(&actor("permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/other"), CONTROL_ATTEST), CONTROL_ATTEST),
         Err(Refusal::Denied(_))
     ));
     let unknown = api

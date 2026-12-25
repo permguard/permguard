@@ -46,7 +46,7 @@ const SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
 ]);
 
 /// The tenant the tests' zones belong to.
-const TENANT: Tenant = Tenant::Application;
+const TENANT: Tenant = Tenant::Platform;
 
 /// A coordinator whose every tenant's root is `material`, at v1.
 fn known(material: u8) -> Coordinator {
@@ -364,7 +364,12 @@ fn a_zone_handle_answers_no_mac_for_a_tuple_it_holds_no_key_for() {
     );
     assert!(
         handle
-            .mac(Tenant::Administration, &[2; 16], &[3; 16], &[b"x"])
+            .mac(
+                Tenant::parse("2000000000000099").expect("a tenant"),
+                &[2; 16],
+                &[3; 16],
+                &[b"x"]
+            )
             .is_none(),
         "another tenant"
     );
@@ -523,7 +528,7 @@ fn sec_023_each_tenant_keys_its_zones_under_a_root_of_its_own_kept_in_its_own_se
             v(version),
         )
     };
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+    let other = Tenant::parse("2000000000000099").expect("a tenant");
     let (zone, ledger) = ([2u8; 16], [3u8; 16]);
     let at = |tenant: Tenant, version: &str| {
         root.join(format!(

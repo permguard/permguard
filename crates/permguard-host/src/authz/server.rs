@@ -23,7 +23,7 @@ use std::sync::Arc;
 use permguard_authority_contract::published::{
     IdentityState, PublishedIdentity, PublishedIdentitySource, RuleForm, SourceKind, SourceState,
 };
-use permguard_core::identifier::{Identifier, Prefix};
+use permguard_core::identifier::{Identifier, Prefix, Tenant};
 use permguard_core::platform::InfrastructureSource;
 use permguard_core::tls::ServerTrust;
 
@@ -224,7 +224,7 @@ pub fn mapped_space(
     }) {
         let identifier = mapped_by(source, chain, Shown::Held, now).and_then(|proved| {
             let identifier = proved.proved.identifier.clone();
-            if identifier.kind() != kind || identifier.tenant().is_some() {
+            if identifier.kind() != kind || identifier.tenant() != Tenant::Platform {
                 return Err(format!(
                     "its names map to `{identifier}`, not an identifier of a {} space",
                     kind.as_str()
@@ -481,8 +481,9 @@ mod tests {
     use crate::authz::published;
     use crate::x509::testing::Ca;
 
-    const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
-    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
+    const CONTROL_PLANE: &str =
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
     /// The infrastructure's sources of the platform record the Host holds in these tests.
     fn infrastructure() -> Vec<InfrastructureSource> {
@@ -532,7 +533,7 @@ mod tests {
 
     fn source(name: &str, state: &str, ca: &Ca, identities: &[&str]) -> PublishedIdentitySource {
         PublishedIdentitySource {
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             name: name.to_owned(),
             kind: SourceKind::X509,
             state: serde_json::from_value(serde_json::json!(state)).expect("a state"),
@@ -721,7 +722,7 @@ mod tests {
             .is_err(),
             "a CA trusted for another prefix vouches for nothing here"
         );
-        let other = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        let other = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
         assert!(
             verify_peer(
                 Some(&held),
@@ -807,7 +808,7 @@ mod tests {
                 uri: None,
                 dns: None,
                 subject: None,
-                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+                permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
             }],
             identities: vec![svid_admitting(CONTROL_PLANE)],
             ..source("acme-spire", "active", &spire, &[])
@@ -887,7 +888,7 @@ mod tests {
                 uri: None,
                 dns: None,
                 subject: None,
-                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+                permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
             }],
             identities: identities
                 .iter()
@@ -925,7 +926,7 @@ mod tests {
             .contains("not an identifier of a data-plane space")
         );
         // The infrastructure's prefix identity admits the CA and the trust domain alike (D29).
-        let planes = "permguard://acme.com/global/eu-west-1/control-plane/";
+        let planes = "permguard://acme.com/global/eu-west-1/platform/control-plane/";
         let ca = Ca::new("acme CA", None);
         let both = document(
             vec![
@@ -970,7 +971,7 @@ mod tests {
         let outside = document(
             vec![spiffe(
                 "acme-spire",
-                &["permguard://acme.com/global/eu-west-1/data-plane/"],
+                &["permguard://acme.com/global/eu-west-1/platform/data-plane/"],
                 now() + 3_600,
             )],
             now(),
@@ -1011,7 +1012,7 @@ mod tests {
     /// would chain the certificate.
     #[test]
     fn a_peer_is_proved_by_any_source_its_identity_admits() {
-        let planes = "permguard://acme.com/global/eu-west-1/control-plane/";
+        let planes = "permguard://acme.com/global/eu-west-1/platform/control-plane/";
         let ca = Ca::new("acme CA", None);
         let spire = Ca::new("acme SPIRE", None);
         let stranger = Ca::new("another CA", None);
@@ -1023,7 +1024,7 @@ mod tests {
                 uri: None,
                 dns: None,
                 subject: None,
-                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+                permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
             }],
             ..source("acme-spire", "active", &spire, &[planes])
         };
@@ -1074,13 +1075,14 @@ mod tests {
                 uri: None,
                 dns: Some("{name}.cp.acme.internal".to_owned()),
                 subject: None,
-                permguard: "permguard://acme.com/global/eu-west-1/control-plane/{name}".to_owned(),
+                permguard: "permguard://acme.com/global/eu-west-1/platform/control-plane/{name}"
+                    .to_owned(),
             }],
             ..source(
                 "corp-pki",
                 "active",
                 &pki,
-                &["permguard://acme.com/global/eu-west-1/control-plane/"],
+                &["permguard://acme.com/global/eu-west-1/platform/control-plane/"],
             )
         };
         let held = document(vec![corp], now());
@@ -1137,14 +1139,15 @@ mod tests {
                     uri: None,
                     dns: Some("{name}.dp.acme.internal".to_owned()),
                     subject: None,
-                    permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
+                    permguard: "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}"
+                        .to_owned(),
                 }],
                 crls,
                 ..source(
                     "corp-pki",
                     "active",
                     &pki,
-                    &["permguard://acme.com/global/eu-west-1/data-plane/"],
+                    &["permguard://acme.com/global/eu-west-1/platform/data-plane/"],
                 )
             }
         };
@@ -1160,7 +1163,7 @@ mod tests {
                 now()
             )
             .expect("its DNS name maps"),
-            id("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
+            id("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01")
         );
         assert!(
             mapped_space(
@@ -1237,7 +1240,7 @@ mod tests {
         let elsewhere = document(
             vec![PublishedIdentitySource {
                 identities: vec![admitting(
-                    "permguard://acme.com/global/eu-west-1/control-plane/",
+                    "permguard://acme.com/global/eu-west-1/platform/control-plane/",
                 )],
                 ..corp(Vec::new())
             }],
@@ -1278,11 +1281,11 @@ mod tests {
             map: vec![
                 rule(
                     "spiffe://acme.com/{region}/{kind}/{name}",
-                    "permguard://acme.com/global/{region}/{kind}/{name}",
+                    "permguard://acme.com/global/{region}/platform/{kind}/{name}",
                 ),
                 rule(
                     "spiffe://acme.com/ns/billing/sa/{name}",
-                    "permguard://acme.com/global/eu-west-1/control-plane/{name}",
+                    "permguard://acme.com/global/eu-west-1/platform/control-plane/{name}",
                 ),
             ],
             identities: vec![identity],

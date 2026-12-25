@@ -55,8 +55,10 @@ pub const FORMAT: &str = "FORMAT";
 /// The lease generation of the volume's current owner.
 pub const VOLUME_CLAIM: &str = "VOLUME-CLAIM";
 
-/// The layout version this build writes and reads.
-pub const LAYOUT_VERSION: u64 = 1;
+/// The layout version this build writes and reads: 2 since every identifier moved to the grammar
+/// of Permguard IDs (iteration 3). A volume of an earlier version is refused, never read or
+/// converted: it is made again.
+pub const LAYOUT_VERSION: u64 = 2;
 
 /// The generation of a volume without a claim, and of every frame written before claims existed.
 pub const UNCLAIMED: u64 = 0;
@@ -384,10 +386,17 @@ fn check_layout(host: &Dir, version: u64) -> Result<()> {
             host.path().display()
         )));
     }
-    if version != LAYOUT_VERSION {
+    if version == 0 {
         return Err(StorageError::Corruption(format!(
             "{} names layout version {version}, which no build wrote",
             host.child_path(FORMAT).display()
+        )));
+    }
+    if version < LAYOUT_VERSION {
+        return Err(StorageError::Unsupported(format!(
+            "{} is laid out by version {version}, of a release before this one; this build reads \
+             version {LAYOUT_VERSION} only and converts nothing: make the volume again, empty",
+            host.path().display()
         )));
     }
 
@@ -572,11 +581,22 @@ mod tests {
         let format = std::fs::read(host.join(FORMAT)).expect("FORMAT");
         std::fs::write(
             host.join(FORMAT),
-            format::encode_file(VIEW, 0, &2u64.to_be_bytes()),
+            format::encode_file(VIEW, 0, &(LAYOUT_VERSION + 1).to_be_bytes()),
         )
         .expect("a newer layout");
         let refused = Volume::claim(&root, AssuranceProfile::Development).expect_err("newer");
         assert!(matches!(refused, StorageError::Unsupported(_)), "{refused}");
+        // A volume of before, laid out by version 1: refused, never read, and made again.
+        std::fs::write(
+            host.join(FORMAT),
+            format::encode_file(VIEW, 0, &1u64.to_be_bytes()),
+        )
+        .expect("a layout of before");
+        let refused = Volume::claim(&root, AssuranceProfile::Development).expect_err("before");
+        assert!(
+            matches!(&refused, StorageError::Unsupported(why) if why.contains("make the volume again")),
+            "{refused}"
+        );
         std::fs::write(host.join(FORMAT), format).expect("restored");
 
         std::fs::remove_file(host.join(VOLUME_ID)).expect("identity removed");

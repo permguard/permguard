@@ -1554,7 +1554,7 @@ mod tests {
 
         // A Host that expects another Authority Plane refuses this one's documents.
         let other = Identifier::parse(
-            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/authority-plane",
+            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/platform/authority-plane",
         )
         .expect("an identifier");
         let elsewhere =
