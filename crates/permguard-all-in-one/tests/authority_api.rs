@@ -309,8 +309,13 @@ fn identity_sources_answer_the_same_over_both() {
     assert!(settings["anchor"]["pem"].is_string(), "{settings}");
     assert_eq!(got["revision"], over_grpc.revision);
 
-    // The export `apply` reads back, the same over both.
-    let exported = api.ok(200, "GET", &format!("{base}:export"), None);
+    // The export `apply` reads back, of one type of `platform`'s sources, the same over both.
+    let exported = api.ok(
+        200,
+        "GET",
+        &format!("{base}:export?type=administration"),
+        None,
+    );
     let over_grpc = api
         .grpc
         .run(
@@ -318,12 +323,15 @@ fn identity_sources_answer_the_same_over_both() {
             api.sources()
                 .export_identity_sources(proto::ExportIdentitySourcesRequest {
                     tenant: "platform".to_owned(),
+                    r#type: "administration".to_owned(),
                 }),
         )
         .expect("the export over gRPC");
     assert_eq!(exported["version"], 1);
     assert_eq!(exported["version"], over_grpc.version);
     assert_eq!(exported["tenant"], over_grpc.tenant.as_str());
+    assert_eq!(exported["type"], "administration");
+    assert_eq!(over_grpc.r#type.as_deref(), Some("administration"));
     assert_eq!(
         names(&exported["identity_sources"], "name"),
         over_grpc
@@ -1109,7 +1117,7 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
 
         // Identity Sources: listed for every tenant, read, exported and applied as exported.
         let listed = management
-            .identity_sources("-", None)
+            .identity_sources("-", None, None)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert!(
             listed
@@ -1123,7 +1131,7 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert_eq!(local.identity_source.kind, "x509", "{transport}");
         let sources = management
-            .export_identity_sources("platform")
+            .export_identity_sources("platform", Some("administration"))
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         management
             .apply_identity_sources(
