@@ -204,7 +204,7 @@ pub async fn evaluate(
             if wire.request_id.is_none() {
                 wire.request_id = request_id;
             }
-            // The tenant the request names, `application` when it names none: read, not looked
+            // The tenant the request names, `platform` when it names none: read, not looked
             // up, so a malformed one is the caller's to fix before anything is authorized.
             let tenant = permguard_core::identifier::Tenant::named(wire.tenant.as_deref())
                 .map_err(Refused::Failed)?;
@@ -241,7 +241,7 @@ pub async fn evaluate(
             }
             #[cfg(feature = "event-evidence")]
             {
-                // The tenant the submission names beside its zone, `application` when it names
+                // The tenant the submission names beside its zone, `platform` when it names
                 // none, read before anything is authorized, as a decision request's is.
                 let tenant = permguard_core::identifier::Tenant::named(
                     wire.store

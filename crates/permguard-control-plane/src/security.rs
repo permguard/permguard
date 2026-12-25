@@ -165,14 +165,11 @@ fn after<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Result<T, St
     serde_json::from_str(text).map_err(|error| format!("the {what} recorded: {error}"))
 }
 
-/// A zone the Control Plane could have written: of a tenant but `administration`, by a valid name
-/// and an id it mints.
-fn check_zone(id: &str, name: &str, tenant: Tenant) -> Result<(), String> {
+/// A zone the Control Plane could have written: of `platform` or an Account ID, which the tenant's
+/// type already holds, by a valid name and an id it mints.
+fn check_zone(id: &str, name: &str) -> Result<(), String> {
     if !permguard_core::catalog::is_guid_shaped(id) {
         return Err(format!("`{id}` is no zone id"));
-    }
-    if tenant == Tenant::Administration {
-        return Err("no zone is of `administration`".to_owned());
     }
     permguard_core::catalog::validate_name(name).map_err(|error| error.to_string())
 }
@@ -182,7 +179,7 @@ fn decode_zone(record: &[u8]) -> Result<Mutation, String> {
     let change = match read.change.as_str() {
         CREATED | RENAMED => {
             let zone: Zone = after(&read.after, "zone")?;
-            check_zone(&zone.id, &zone.name, zone.tenant)?;
+            check_zone(&zone.id, &zone.name)?;
             if read.change == CREATED {
                 ReplayedZone::Created(zone)
             } else {
@@ -191,7 +188,7 @@ fn decode_zone(record: &[u8]) -> Result<Mutation, String> {
         }
         DELETED => {
             let tombstone: Tombstone = after(&read.after, "tombstone")?;
-            check_zone(&tombstone.id, &tombstone.name, tombstone.tenant)?;
+            check_zone(&tombstone.id, &tombstone.name)?;
             if tombstone.zone_id.is_some() {
                 return Err("a zone's tombstone names no zone it is in".to_owned());
             }
@@ -220,10 +217,7 @@ fn decode_tombstone(record: &[u8]) -> Result<Mutation, String> {
         return Err(format!("`{}` is no change of a tenant", read.change));
     }
     let tombstone: TenantTombstone = after(&read.after, "tombstone")?;
-    if matches!(
-        tombstone.tenant,
-        Tenant::Administration | Tenant::Application
-    ) {
+    if tombstone.tenant == Tenant::Platform {
         return Err(format!(
             "the fixed tenant `{}` is never deleted",
             tombstone.tenant

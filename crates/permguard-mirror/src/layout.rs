@@ -235,7 +235,7 @@ mod tests {
     }
 
     fn plant(root: &Path, zone: &str, ledger: &str) -> Mirror {
-        plant_of(root, Tenant::Application, zone, ledger)
+        plant_of(root, Tenant::Platform, zone, ledger)
     }
 
     fn plant_of(root: &Path, tenant: Tenant, zone: &str, ledger: &str) -> Mirror {
@@ -263,7 +263,7 @@ mod tests {
         plant(&root, "z-1", "l-1");
         plant(&root, "z-1", "l-2");
         plant(&root, "z-2", "l-3");
-        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        let tenant = Tenant::parse("2000000000000077").expect("a tenant");
         plant_of(&root, tenant, "z-1", "l-1");
         std::fs::write(root.join("stray-file"), b"not a mirror").expect("writes");
         std::fs::create_dir_all(root.join("tenants/not-a-tenant/zones/z/ledgers/l"))
@@ -274,15 +274,15 @@ mod tests {
         assert_eq!(
             found.iter().map(Mirror::label).collect::<Vec<_>>(),
             vec![
-                "application/z-1/l-1",
-                "application/z-1/l-2",
-                "application/z-2/l-3",
-                "0198f2aa-0000-7000-8000-000000000077/z-1/l-1",
+                "platform/z-1/l-1",
+                "platform/z-1/l-2",
+                "platform/z-2/l-3",
+                "2000000000000077/z-1/l-1",
             ]
         );
         assert_eq!(
             plant(&root, "z-9", "l-9").path(&root),
-            root.join("tenants/application/zones/z-9/ledgers/l-9"),
+            root.join("tenants/platform/zones/z-9/ledgers/l-9"),
             "a mirror lives under its tenant, its zone and its ledger"
         );
     }
@@ -292,17 +292,17 @@ mod tests {
         let root = scratch("remove");
         let mirror = plant(&root, "z-1", "l-1");
 
-        std::fs::write(root.join("tenants/application/ZONE_KEYS"), b"v1\t-\n")
+        std::fs::write(root.join("tenants/platform/ZONE_KEYS"), b"v1\t-\n")
             .expect("the tenant's zone keys");
 
         remove(&root, &mirror).expect("the mirror is removed");
         assert!(!mirror.path(&root).exists());
         assert!(
-            !root.join("tenants/application/zones").exists(),
+            !root.join("tenants/platform/zones").exists(),
             "an empty zone directory is noise"
         );
         assert!(
-            root.join("tenants/application/ZONE_KEYS").exists(),
+            root.join("tenants/platform/ZONE_KEYS").exists(),
             "what else the tenant's directory holds stays"
         );
     }
@@ -321,7 +321,7 @@ mod tests {
     fn what_does_not_look_like_a_mirror_is_never_removed() {
         let root = scratch("refuse");
         let stranger = Mirror {
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
             zone_id: "z-1".to_owned(),
             ledger_id: "somebody-elses-data".to_owned(),
         };
@@ -342,7 +342,7 @@ mod tests {
         // and nothing in it.
         let root = scratch("empty");
         let mirror = Mirror {
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
             zone_id: "z-1".to_owned(),
             ledger_id: "l-1".to_owned(),
         };
@@ -372,7 +372,7 @@ mod tests {
         let mirrors: Vec<Mirror> = ["one", "two"]
             .into_iter()
             .map(|ledger| Mirror {
-                tenant: Tenant::Application,
+                tenant: Tenant::Platform,
                 zone_id: "zone".to_owned(),
                 ledger_id: ledger.to_owned(),
             })

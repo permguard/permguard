@@ -118,7 +118,7 @@ fn on_volume(
     let space = permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/data-plane/dp",
+            "permguard://cluster.local/global/local-region/platform/data-plane/dp",
         )
         .expect("an identifier"),
     )

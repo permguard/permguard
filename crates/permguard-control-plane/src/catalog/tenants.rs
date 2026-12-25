@@ -25,7 +25,7 @@ use super::{CatalogFacade, ZoneRef, zone_resource, zones};
 use crate::refusal::Refusal;
 
 fn other() -> Tenant {
-    Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant")
+    Tenant::parse("2000000000000170").expect("a tenant")
 }
 
 /// A principal of `tenant`, of type `kind`, holding `operations` on `selector`.
@@ -34,7 +34,7 @@ fn holding(tenant: Tenant, kind: TenantType, ops: &[&str], selector: &str) -> Ac
         Principal::of_subject(
             "https://authority.test",
             &format!(
-                "permguard://cluster.local/global/default/authority-plane/tenants/{tenant}/identity/x"
+                "permguard://cluster.local/global/local-region/{tenant}/identity-pool/default/identity/x"
             ),
         )
         .expect("a principal"),
@@ -62,7 +62,7 @@ fn holding(tenant: Tenant, kind: TenantType, ops: &[&str], selector: &str) -> Ac
 
 fn administrator() -> Actor {
     holding(
-        Tenant::Administration,
+        Tenant::Platform,
         TenantType::Administration,
         &[
             operations::ZONES_WRITE,
@@ -131,27 +131,17 @@ fn facade_at(root: &std::path::Path) -> CatalogFacade {
     }
 }
 
-/// A zone is created under its tenant, `application` when none is named, never under
-/// `administration` (`tenant_forbidden`), and keeps it; a listing is by tenant.
+/// A zone is created under its tenant, `platform` when none is named, an Account ID otherwise,
+/// and keeps it; a listing is by tenant.
 #[tokio::test]
 async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
     let facade = facade("create");
     let admin = administrator();
-    let refused = zones::create(
-        &facade,
-        &admin,
-        "platform",
-        Tenant::Administration,
-        &Idempotency::keyed("1"),
-    )
-    .await
-    .expect_err("administration holds no zone");
-    assert_eq!(code(refused), (codes::iam::TENANT_FORBIDDEN, 403));
     let billing = zones::create(
         &facade,
         &admin,
         "billing",
-        Tenant::Application,
+        Tenant::named(None).expect("the default tenant"),
         &Idempotency::keyed("2"),
     )
     .await
@@ -165,11 +155,11 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
         &Idempotency::keyed("3"),
     )
     .await
-    .expect("created under a UUID tenant")
+    .expect("created under an Account ID")
     .zone;
     assert_eq!(
         (billing.tenant, payroll.tenant),
-        (Tenant::Application, other())
+        (Tenant::Platform, other())
     );
     let listed = |tenant| {
         zones::list(&facade, &admin, tenant, super::Page::default())
@@ -181,12 +171,12 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
     };
     assert_eq!(listed(None), vec!["billing", "payroll"]);
     assert_eq!(listed(Some(other())), vec!["payroll"]);
-    // A principal of `application` sees its own tenant's zones only, whatever it names.
+    // A principal of type `application` sees its own tenant's zones only, whatever it names.
     let lucia = holding(
-        Tenant::Application,
+        Tenant::Platform,
         TenantType::Application,
         &[operations::CATALOG_READ],
-        "plane/control/tenant/application/profile/native/*",
+        "plane/control/tenant/platform/profile/native/*",
     );
     let seen: Vec<String> = zones::list(&facade, &lucia, None, super::Page::default())
         .expect("listed")
@@ -200,7 +190,7 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
         &facade,
         &lucia,
         "mine",
-        Tenant::Application,
+        Tenant::Platform,
         &Idempotency::keyed("4"),
     )
     .await
@@ -330,22 +320,22 @@ async fn sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_e
         let found = zones::get(&facade, &admin, ZoneRef::new(other(), named)).expect("found");
         assert_eq!(found.id, payroll.id);
     }
-    // Named under `application`, the default: not found, by name and by id.
+    // Named under `platform`, the default: not found, by name and by id.
     for named in ["payroll", payroll.id.as_str()] {
         let refused =
             zones::get(&facade, &admin, ZoneRef::from(named)).expect_err("another tenant's zone");
         assert_eq!(code(refused), (codes::common::NOT_FOUND, 404), "{named}");
     }
-    // A principal of `application` with every native right of its tenant: forbidden either way.
+    // A principal of type `application` with every native right of its tenant: forbidden either way.
     let lucia = holding(
-        Tenant::Application,
+        Tenant::Platform,
         TenantType::Application,
         &[operations::CATALOG_READ],
-        "plane/control/tenant/application/profile/native/*",
+        "plane/control/tenant/platform/profile/native/*",
     );
     for zone in [
         ZoneRef::new(other(), &payroll.id),
-        ZoneRef::new(Tenant::Application, &payroll.id),
+        ZoneRef::new(Tenant::Platform, &payroll.id),
     ] {
         let refused = zones::get(&facade, &lucia, zone).expect_err("outside its tenant");
         assert_eq!(
@@ -400,7 +390,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
         &facade,
         &admin,
         "billing",
-        Tenant::Application,
+        Tenant::Platform,
         &Idempotency::keyed("4"),
     )
     .await
@@ -474,7 +464,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
         facade
             .catalog
             .get_zone(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(deleted.zone.id)
             )
             .is_err()
@@ -787,14 +777,14 @@ async fn sec_024_a_deleted_tenant_answers_tenant_deleted_and_its_fence_says_so()
         &facade,
         &admin,
         "billing",
-        Tenant::Application,
+        Tenant::Platform,
         &Idempotency::keyed("5"),
     )
     .await
     .expect("open");
     let status = facade
         .fences
-        .status(&admin, Tenant::Application)
+        .status(&admin, Tenant::Platform)
         .await
         .expect("status");
     assert_eq!(status.deletion(), None);

@@ -94,23 +94,23 @@ fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql()
         database.clone(),
         permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]),
     );
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000009").expect("a tenant");
+    let other = Tenant::parse("2000000000000009").expect("a tenant");
 
     let mine = ours
-        .create_zone("billing", Tenant::Application)
+        .create_zone("billing", Tenant::Platform)
         .expect("created");
     let yours = theirs
-        .create_zone("billing", Tenant::Application)
+        .create_zone("billing", Tenant::Platform)
         .expect("a name is one in its space");
     assert_ne!(mine.id, yours.id);
-    ours.create_ledger(Tenant::Application, &Selector::Id(mine.id.clone()), "main")
+    ours.create_ledger(Tenant::Platform, &Selector::Id(mine.id.clone()), "main")
         .expect("a ledger");
     assert!(matches!(
-        theirs.get_zone(Tenant::Application, &Selector::Id(mine.id.clone())),
+        theirs.get_zone(Tenant::Platform, &Selector::Id(mine.id.clone())),
         Err(CatalogError::NotFound { .. })
     ));
     assert_eq!(
-        theirs.list_zones(Tenant::Application).expect("listed"),
+        theirs.list_zones(Tenant::Platform).expect("listed"),
         vec![yours.clone()]
     );
     assert_eq!(ours.holdings().expect("counted"), (1, 1));
@@ -122,15 +122,15 @@ fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql()
         .create_zone("billing", other)
         .expect("a name is one in its tenant");
     assert_eq!(
-        ours.list_zones(Tenant::Application).expect("listed"),
+        ours.list_zones(Tenant::Platform).expect("listed"),
         vec![mine.clone()]
     );
     assert_eq!(ours.list_zones(other).expect("listed"), vec![apart.clone()]);
     assert_eq!(
         ours.tenants().expect("listed"),
-        vec![Tenant::Application, other]
+        vec![Tenant::Platform, other]
     );
-    assert_eq!(theirs.tenants().expect("listed"), vec![Tenant::Application]);
+    assert_eq!(theirs.tenants().expect("listed"), vec![Tenant::Platform]);
 
     // The tenant deleted in one space: its rows there go, its tombstone stays, and nothing of
     // the other space or of the other tenant moves.
@@ -157,7 +157,7 @@ fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql()
         .create_zone("billing", other)
         .expect("the tombstone is the space's own");
     assert_eq!(
-        ours.list_zones(Tenant::Application).expect("listed"),
+        ours.list_zones(Tenant::Platform).expect("listed"),
         vec![mine]
     );
 }
@@ -174,26 +174,26 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
     let _ = std::fs::remove_dir_all(&root);
     let files = FileCatalog::new(&root);
     let zone = files
-        .create_zone("payments", permguard_core::identifier::Tenant::Application)
+        .create_zone("payments", permguard_core::identifier::Tenant::Platform)
         .expect("created");
     let by_id = Selector::Id(zone.id.clone());
     files
         .create_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &by_id,
             "orders",
         )
         .expect("created");
     let gone = files
         .create_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &by_id,
             "refunds",
         )
         .expect("created");
     files
         .rename_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &by_id,
             &Selector::Name("orders".to_owned()),
             "purchases",
@@ -201,22 +201,22 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
         .expect("renamed");
     files
         .delete_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &by_id,
             &Selector::Name("refunds".to_owned()),
         )
         .expect("deleted");
     let doomed = files
-        .create_zone("scratch", permguard_core::identifier::Tenant::Application)
+        .create_zone("scratch", permguard_core::identifier::Tenant::Platform)
         .expect("created");
     files
         .delete_zone(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &Selector::Id(doomed.id.clone()),
         )
         .expect("deleted");
     files
-        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .create_zone("billing", permguard_core::identifier::Tenant::Platform)
         .expect("created");
 
     let cases = Cases::with(server, OWNERS);
@@ -229,31 +229,31 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
         .expect("imported");
     assert_eq!(
         target
-            .list_zones(permguard_core::identifier::Tenant::Application)
+            .list_zones(permguard_core::identifier::Tenant::Platform)
             .expect("listed"),
         files
-            .list_zones(permguard_core::identifier::Tenant::Application)
+            .list_zones(permguard_core::identifier::Tenant::Platform)
             .expect("listed")
     );
     assert_eq!(
         target
-            .list_ledgers(permguard_core::identifier::Tenant::Application, &by_id)
+            .list_ledgers(permguard_core::identifier::Tenant::Platform, &by_id)
             .expect("listed"),
         files
-            .list_ledgers(permguard_core::identifier::Tenant::Application, &by_id)
+            .list_ledgers(permguard_core::identifier::Tenant::Platform, &by_id)
             .expect("listed")
     );
     assert_eq!(
         target
             .ledger_tombstone(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &zone.id,
                 &gone.id
             )
             .expect("read"),
         files
             .ledger_tombstone(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &zone.id,
                 &gone.id
             )
@@ -262,7 +262,7 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
     assert!(
         target
             .ledger_tombstone(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &zone.id,
                 &gone.id
             )
@@ -271,23 +271,23 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
     );
     assert_eq!(
         target
-            .zone_tombstone(permguard_core::identifier::Tenant::Application, &doomed.id)
+            .zone_tombstone(permguard_core::identifier::Tenant::Platform, &doomed.id)
             .expect("read"),
         files
-            .zone_tombstone(permguard_core::identifier::Tenant::Application, &doomed.id)
+            .zone_tombstone(permguard_core::identifier::Tenant::Platform, &doomed.id)
             .expect("read")
     );
     // A name a record left starts above what it reached, on both.
     let again = target
         .create_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &by_id,
             "orders",
         )
         .expect("created");
     let on_files = files
         .create_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &by_id,
             "orders",
         )
@@ -311,7 +311,7 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     });
 
     let created = together(&catalogs, |_, catalog| {
-        catalog.create_zone("delivery", permguard_core::identifier::Tenant::Application)
+        catalog.create_zone("delivery", permguard_core::identifier::Tenant::Platform)
     });
     for answer in &created {
         assert!(
@@ -322,7 +322,7 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     assert_eq!(created.iter().filter(|answer| answer.is_ok()).count(), 1);
     assert_eq!(
         catalogs[0]
-            .list_zones(permguard_core::identifier::Tenant::Application)
+            .list_zones(permguard_core::identifier::Tenant::Platform)
             .expect("listed")
             .len(),
         1
@@ -331,7 +331,7 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     let zone = Selector::parse("delivery");
     let created = together(&catalogs, |_, catalog| {
         catalog.create_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             "policies",
         )
@@ -339,7 +339,7 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     assert_eq!(created.iter().filter(|answer| answer.is_ok()).count(), 1);
     assert_eq!(
         catalogs[0]
-            .list_ledgers(permguard_core::identifier::Tenant::Application, &zone)
+            .list_ledgers(permguard_core::identifier::Tenant::Platform, &zone)
             .expect("listed")
             .len(),
         1
@@ -348,25 +348,25 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     // A zone deleted while a ledger is created in it: the zone goes empty, or it stays with
     // its ledger, and never a ledger is left in a zone that is gone.
     catalogs[0]
-        .create_zone("leaving", permguard_core::identifier::Tenant::Application)
+        .create_zone("leaving", permguard_core::identifier::Tenant::Platform)
         .expect("a zone");
     let leaving = Selector::parse("leaving");
     let answers = together(&catalogs, |instance, catalog| {
         if instance == 0 {
             catalog
-                .delete_zone(permguard_core::identifier::Tenant::Application, &leaving)
+                .delete_zone(permguard_core::identifier::Tenant::Platform, &leaving)
                 .map(|_| ())
         } else {
             catalog
                 .create_ledger(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &leaving,
                     &format!("ledger-{instance}"),
                 )
                 .map(|_| ())
         }
     });
-    match catalogs[0].get_zone(permguard_core::identifier::Tenant::Application, &leaving) {
+    match catalogs[0].get_zone(permguard_core::identifier::Tenant::Platform, &leaving) {
         Ok(_) => assert!(
             matches!(answers[0], Err(CatalogError::NotEmpty { .. })),
             "a zone that holds ledgers is kept: {:?}",
@@ -393,7 +393,7 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     };
     let renamed = together(&catalogs, |instance, catalog| {
         catalog.rename_zone_with(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             &format!("delivery-{instance}"),
             &held,

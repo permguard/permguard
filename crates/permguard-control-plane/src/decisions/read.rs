@@ -8,7 +8,7 @@
 //! The records are the runs the Host's consumer received of each ledger, under
 //! `streams/<type>/<version>/consumer/tenants/<tenant>/`, the only copy of their bytes
 //! (`req1-iam-community.md`, Tenants on the volume): a read names positions in those runs, a run
-//! and a sequence in it, and copies nothing. Every scope names its tenant, `application` when the
+//! and a sequence in it, and copies nothing. Every scope names its tenant, `platform` when the
 //! call names none, and reads that tenant's runs alone (Tenants on the volume, At rest, by
 //! directory): a tenant scope every run of its ledger, by producer and opening order; a stream
 //! scope the one run it names.
@@ -965,18 +965,18 @@ mod host_reads {
             let root = scratch(tag);
             let catalog = FileCatalog::new(root.join("catalog"));
             let zone = catalog
-                .create_zone("acme", permguard_core::identifier::Tenant::Application)
+                .create_zone("acme", permguard_core::identifier::Tenant::Platform)
                 .expect("a zone");
             let ledger = catalog
                 .create_ledger(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &Selector::Id(zone.id.clone()),
                     "governance",
                 )
                 .expect("a ledger");
             let resource = Resource::ledger(
                 "data",
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 zone.id,
                 ledger.id,
             );
@@ -988,7 +988,7 @@ mod host_reads {
                     run(
                         &Resource::ledger(
                             "data",
-                            permguard_core::identifier::Tenant::Application,
+                            permguard_core::identifier::Tenant::Platform,
                             "z",
                             "l",
                         ),
@@ -1025,7 +1025,7 @@ mod host_reads {
 
     fn tenant() -> Scope {
         Scope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "governance".to_owned(),
         }
@@ -1163,7 +1163,7 @@ mod host_reads {
 
         // A read of the copy's run alone returns all of it.
         let stream = Scope::Stream {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             pdp_id: hex(&[0xa1; 16]),
             instance: carried.clone(),
         };
@@ -1264,18 +1264,18 @@ mod host_reads {
         let fixture = Fixture::new("unknown");
         for scope in [
             Scope::Tenant {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: "acme".to_owned(),
                 ledger: "nowhere".to_owned(),
             },
             Scope::Tenant {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: "elsewhere".to_owned(),
                 ledger: "governance".to_owned(),
             },
             by_id(&Resource::ledger(
                 "data",
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "00000000-0000-4000-8000-000000000001",
                 "00000000-0000-4000-8000-000000000002",
             )),
@@ -1300,7 +1300,7 @@ mod host_reads {
         fixture
             .catalog
             .delete_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.clone()),
                 &Selector::Id(ledger.clone()),
             )
@@ -1310,19 +1310,18 @@ mod host_reads {
     }
 
     /// SEC-023 (Tenants on the volume, By resource): a tenant scope reads the runs filed under the
-    /// tenant it names, a UUID tenant's included, and no run of the same ids filed under another
+    /// tenant it names, an Account ID's included, and no run of the same ids filed under another
     /// tenant; the zone named under another tenant is one nothing holds; a zone deleted, its
     /// evidence is read by its ids under its tenant.
     #[test]
     fn sec_023_a_tenant_read_takes_the_runs_of_its_zones_tenant_alone() {
         let fixture = Fixture::new("sec-023");
         let theirs =
-            permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000009")
-                .expect("a tenant");
+            permguard_core::identifier::Tenant::parse("2000000000000009").expect("a tenant");
         let zone = fixture
             .catalog
             .create_zone("theirs", theirs)
-            .expect("a zone of a UUID tenant");
+            .expect("a zone of an Account ID");
         let ledger = fixture
             .catalog
             .create_ledger(theirs, &Selector::Id(zone.id.clone()), "governance")
@@ -1335,7 +1334,7 @@ mod host_reads {
             runs.push(run(
                 &Resource::ledger(
                     "data",
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &zone.id,
                     &ledger.id,
                 ),
@@ -1358,7 +1357,7 @@ mod host_reads {
         // Named under another tenant, by its name or its ids, the zone is one nothing holds
         // there; the runs filed under that tenant with the same ids are that tenant's alone.
         let elsewhere = Scope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "theirs".to_owned(),
             ledger: "governance".to_owned(),
         };
@@ -1367,7 +1366,7 @@ mod host_reads {
             Err(ReadError::Unknown(_))
         ));
         let mirrored = Scope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: zone.id.clone(),
             ledger: ledger.id.clone(),
         };
@@ -1423,7 +1422,7 @@ mod host_reads {
         fixture
             .catalog
             .delete_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.clone()),
                 &Selector::Id(ledger.clone()),
             )
@@ -1431,18 +1430,14 @@ mod host_reads {
         assert!(
             fixture
                 .catalog
-                .ledger_tombstone(
-                    permguard_core::identifier::Tenant::Application,
-                    &zone,
-                    &ledger
-                )
+                .ledger_tombstone(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
                 .expect("reads")
                 .is_some()
         );
         let recreated = fixture
             .catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.clone()),
                 "governance",
             )
@@ -1450,7 +1445,7 @@ mod host_reads {
         assert_ne!(recreated.id, ledger, "an id is never reused");
 
         let by_ids = Scope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: zone.clone(),
             ledger: ledger.clone(),
         };
@@ -1483,14 +1478,14 @@ mod host_reads {
         fixture
             .catalog
             .rename_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.clone()),
                 &Selector::parse("governance"),
                 "audit",
             )
             .expect("renamed");
         let renamed = Scope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "audit".to_owned(),
         };
@@ -1508,7 +1503,7 @@ mod host_reads {
         fixture
             .catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone),
                 "governance",
             )
@@ -1546,7 +1541,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
-                    tenant: permguard_core::identifier::Tenant::Application,
+                    tenant: permguard_core::identifier::Tenant::Platform,
                     pdp_id: hex(&[0xa1; 16]),
                     instance: hex(&[0x01; 16]),
                 },
@@ -1582,7 +1577,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
-                    tenant: permguard_core::identifier::Tenant::Application,
+                    tenant: permguard_core::identifier::Tenant::Platform,
                     pdp_id: hex(&[0xb2; 16]),
                     instance: hex(&[0x02; 16]),
                 },
@@ -1601,7 +1596,7 @@ mod host_reads {
             let neither = fixture
                 .read(
                     &Scope::Stream {
-                        tenant: permguard_core::identifier::Tenant::Application,
+                        tenant: permguard_core::identifier::Tenant::Platform,
                         pdp_id,
                         instance,
                     },
@@ -1627,7 +1622,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
-                    tenant: permguard_core::identifier::Tenant::Application,
+                    tenant: permguard_core::identifier::Tenant::Platform,
                     pdp_id: hex(&[0xa1; 16]),
                     instance: hex(&[0x01; 16]),
                 },
@@ -1813,7 +1808,7 @@ mod host_reads {
             )
             .expect("a page");
         let stream = Scope::Stream {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             pdp_id: hex(&[0xa1; 16]),
             instance: hex(&[0x01; 16]),
         };
@@ -1874,7 +1869,7 @@ mod host_reads {
     fn a_host_position_behind_retention_is_answered() {
         let fixture = Fixture::new("expired");
         let scope = Scope::Stream {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             pdp_id: hex(&[0xa1; 16]),
             instance: hex(&[0x01; 16]),
         };

@@ -198,7 +198,7 @@ mod tests {
         let root = scratch("absent");
         let call = FencedCall::Other;
         assert_eq!(
-            serves(&root, AUTHORITY, Tenant::Application, call, TIMEOUT, 1_000),
+            serves(&root, AUTHORITY, Tenant::Platform, call, TIMEOUT, 1_000),
             Err(Unserved::Absent),
             "nothing held"
         );
@@ -208,13 +208,13 @@ mod tests {
         };
         write(&root, AUTHORITY, &earlier).expect("kept");
         assert_eq!(
-            serves(&root, AUTHORITY, Tenant::Application, call, TIMEOUT, 1_000),
+            serves(&root, AUTHORITY, Tenant::Platform, call, TIMEOUT, 1_000),
             Err(Unserved::Absent),
             "held by an earlier boot: back from a restart"
         );
         write(&root, AUTHORITY, &Held::confirmed(Vec::new(), 1_000)).expect("kept");
         assert_eq!(
-            serves(&root, AUTHORITY, Tenant::Application, call, TIMEOUT, 1_000),
+            serves(&root, AUTHORITY, Tenant::Platform, call, TIMEOUT, 1_000),
             Ok(()),
             "a round of this boot confirmed the fences"
         );
@@ -226,17 +226,17 @@ mod tests {
         };
         write(&root, AUTHORITY, &unconfirmed).expect("kept");
         assert_eq!(
-            serves(&root, AUTHORITY, Tenant::Application, call, TIMEOUT, 1_300),
+            serves(&root, AUTHORITY, Tenant::Platform, call, TIMEOUT, 1_300),
             Ok(())
         );
         assert_eq!(
-            serves(&root, AUTHORITY, Tenant::Application, call, TIMEOUT, 1_301),
+            serves(&root, AUTHORITY, Tenant::Platform, call, TIMEOUT, 1_301),
             Err(Unserved::Absent),
             "answered without its fences for ack_timeout"
         );
         forget(&root, AUTHORITY).expect("forgotten");
         assert_eq!(
-            serves(&root, AUTHORITY, Tenant::Application, call, TIMEOUT, 1_000),
+            serves(&root, AUTHORITY, Tenant::Platform, call, TIMEOUT, 1_000),
             Err(Unserved::Absent),
             "forgotten"
         );
@@ -251,13 +251,13 @@ mod tests {
     fn sec_038_a_partitioned_plane_serves_under_its_fences_however_late_its_rounds() {
         let root = scratch("partitioned");
         let suspended = HeldFence {
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
             state: FenceState::Suspended,
             generation: 3,
         };
         write(&root, AUTHORITY, &Held::confirmed(vec![suspended], 1_000)).expect("kept");
         let a_day_later = 1_000 + 86_400;
-        let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let other = Tenant::parse("2000000000000170").expect("a tenant");
         assert_eq!(
             serves(
                 &root,
@@ -274,13 +274,13 @@ mod tests {
             serves(
                 &root,
                 AUTHORITY,
-                Tenant::Application,
+                Tenant::Platform,
                 FencedCall::Other,
                 TIMEOUT,
                 a_day_later
             ),
             Err(Unserved::Fenced(Fenced {
-                tenant: Tenant::Application,
+                tenant: Tenant::Platform,
                 state: FenceState::Suspended,
                 generation: 3
             })),
@@ -293,7 +293,7 @@ mod tests {
     fn a_held_fence_serves_what_its_state_serves() {
         let root = scratch("fenced");
         let fence = HeldFence {
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
             state: FenceState::Suspended,
             generation: 2,
         };
@@ -301,7 +301,7 @@ mod tests {
         let refused = serves(
             &root,
             AUTHORITY,
-            Tenant::Application,
+            Tenant::Platform,
             FencedCall::Other,
             TIMEOUT,
             1_000,
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(
             refused,
             Err(Unserved::Fenced(Fenced {
-                tenant: Tenant::Application,
+                tenant: Tenant::Platform,
                 state: FenceState::Suspended,
                 generation: 2
             }))
@@ -318,14 +318,14 @@ mod tests {
             serves(
                 &root,
                 AUTHORITY,
-                Tenant::Application,
+                Tenant::Platform,
                 FencedCall::AuditRead,
                 TIMEOUT,
                 1_000
             ),
             Ok(())
         );
-        let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let other = Tenant::parse("2000000000000170").expect("a tenant");
         assert_eq!(
             serves(&root, AUTHORITY, other, FencedCall::Other, TIMEOUT, 1_000),
             Ok(()),

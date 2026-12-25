@@ -435,13 +435,13 @@ mod tests {
             ledger_id: format!("{ledger}-id"),
             ledger_name: ledger.to_owned(),
             server: format!("host:{AUTHORITY}"),
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
         }
     }
 
     fn at(root: &Path, zone_id: &str, ledger_id: &str) -> PathBuf {
         crate::layout::Mirror {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone_id: zone_id.to_owned(),
             ledger_id: ledger_id.to_owned(),
         }

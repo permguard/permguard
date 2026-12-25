@@ -1104,7 +1104,7 @@ impl Decider {
         // Shared, never copied. The plan below runs on a blocking thread and needs the request to
         // outlive this frame; cloning it copied every evaluation's subject, resource and context
         // a second time, on top of the entity stores the contract already shares.
-        // The tenant the request names, `application` when it names none: its mirrors alone
+        // The tenant the request names, `platform` when it names none: its mirrors alone
         // answer to the zone and the ledger it names.
         let tenant = Tenant::named(request.tenant.as_deref())?;
         let resolved = Arc::new(request.resolve(self.max_evaluations).map_err(|malformed| {

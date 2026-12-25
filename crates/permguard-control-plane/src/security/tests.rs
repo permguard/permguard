@@ -15,7 +15,7 @@ use super::{Fence, Mutation, State, apply, register};
 use crate::fences::{Exclusion, FileFences, Participant};
 
 fn tenant() -> Tenant {
-    Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant")
+    Tenant::parse("2000000000000170").expect("a tenant")
 }
 
 fn state(tag: &str) -> State {
@@ -33,7 +33,8 @@ fn state(tag: &str) -> State {
 
 fn replica(plane: u8, acknowledged: u64) -> Participant {
     Participant {
-        data_plane: "permguard://cluster.local/global/default/data-plane/dp".to_owned(),
+        data_plane: "permguard://cluster.local/global/local-region/platform/data-plane/dp"
+            .to_owned(),
         host_id: "01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
         plane_id: format!("0198f2aa-0000-7000-8000-0000000000{plane:02x}"),
         acknowledged,
@@ -239,11 +240,11 @@ fn sec_039_a_replayed_fence_drops_no_participant_and_a_replayed_tombstone_refuse
 }
 
 /// A record a Control Plane never writes is a gap, never replayed: a fixed tenant's tombstone, a
-/// zone of `administration`, a change of another kind, a fence with a field it never carries.
+/// zone by an id it never mints, a change of another kind, a fence with a field it never carries.
 #[test]
 fn sec_027_a_record_the_control_plane_never_writes_is_a_gap() {
     let fixed = TenantTombstone {
-        tenant: Tenant::Application,
+        tenant: Tenant::Platform,
         deleted_at: 1,
         generation: 1,
         participants: "[]".to_owned(),
@@ -258,9 +259,9 @@ fn sec_027_a_record_the_control_plane_never_writes_is_a_gap() {
         Err(Gap::Undecodable { .. })
     ));
     let platform = permguard_core::catalog::Zone {
-        id: "0198f2aa-0000-7000-8000-0000000000c1".to_owned(),
-        name: "platform".to_owned(),
-        tenant: Tenant::Administration,
+        id: "billing".to_owned(),
+        name: "billing".to_owned(),
+        tenant: Tenant::Platform,
         created_at: 1,
         updated_at: 1,
         revision: 1,
@@ -273,7 +274,7 @@ fn sec_027_a_record_the_control_plane_never_writes_is_a_gap() {
         decoded(
             super::FENCES,
             "set",
-            r#"{"tenant":"application","state":"open","generation":1,"changed_at":1,"participants":[],"plans":[]}"#
+            r#"{"tenant":"platform","state":"open","generation":1,"changed_at":1,"participants":[],"plans":[]}"#
         )
         .is_err()
     );

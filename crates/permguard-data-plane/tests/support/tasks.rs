@@ -213,7 +213,7 @@ fn answer(
                     continue;
                 }
                 ledgers.push(ListedLedger {
-                    tenant: permguard_core::identifier::Tenant::Application,
+                    tenant: permguard_core::identifier::Tenant::Platform,
                     zone_id: zone.id.clone(),
                     zone_name: zone.name.clone(),
                     ledger_id: ledger.id,

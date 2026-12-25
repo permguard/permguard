@@ -234,7 +234,7 @@ mod tests {
     ) -> std::path::PathBuf {
         let authority = layout::authority_name(&coordinator);
         let path = layout::Mirror {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone_id: "zone".to_owned(),
             ledger_id: ledger.to_owned(),
         }
@@ -243,7 +243,7 @@ mod tests {
         record(
             &path,
             &Identity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone_id: "zone".into(),
                 zone_name: "acme".into(),
                 ledger_id: ledger.into(),
@@ -319,23 +319,23 @@ mod tests {
             states,
             vec![
                 (
-                    "plane/control/tenant/application/profile/native/zone/zone/ledger/unverified",
+                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/unverified",
                     UNVERIFIED
                 ),
                 (
-                    "plane/control/tenant/application/profile/native/zone/zone/ledger/blocked",
+                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/blocked",
                     BLOCKED
                 ),
                 (
-                    "plane/control/tenant/application/profile/native/zone/zone/ledger/tombstoned",
+                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/tombstoned",
                     TOMBSTONED
                 ),
                 (
-                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-old",
+                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/verified-old",
                     VERIFIED
                 ),
                 (
-                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-new",
+                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/verified-new",
                     VERIFIED
                 ),
             ]
@@ -357,7 +357,7 @@ mod tests {
 
         // Past the staleness bound, a verified mirror is stale, and says how old.
         let aged = layout::Mirror {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone_id: "zone".to_owned(),
             ledger_id: "verified-new".to_owned(),
         }
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(stale.len(), 1, "{reported:?}");
         assert_eq!(
             stale[0].resource,
-            "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-new"
+            "plane/control/tenant/platform/profile/native/zone/zone/ledger/verified-new"
         );
         assert!(
             stale[0]
@@ -414,7 +414,7 @@ mod tests {
         assert!(
             reported.iter().all(|resource| resource.resource
                 != format!(
-                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-{:03}",
+                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/verified-{:03}",
                     MAX_PROGRESS_RESOURCES - 1
                 )),
             "the most recent verification is the one left out"

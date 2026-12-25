@@ -558,7 +558,7 @@ fn invalid(message: impl Into<String>) -> Refusal {
     .into()
 }
 
-/// A tenant as a call names it: its canonical form, `application` when it names none.
+/// A tenant as a call names it: its canonical form, `platform` when it names none.
 pub fn tenant_of(named: Option<&str>) -> Result<Tenant, Refusal> {
     Tenant::named(named).map_err(Refusal::from)
 }
@@ -593,7 +593,10 @@ impl Fences {
 
     /// [`Self::check`] for `actor` asking `operation` on `tenant`.
     pub fn serves(&self, actor: &Actor, operation: &str, tenant: Tenant) -> Result<(), Refusal> {
-        self.check(tenant, FencedCall::of(operation, actor.tenant_type()))
+        self.check(
+            tenant,
+            FencedCall::of(operation, actor.tenant_type(), actor.object_kind()),
+        )
     }
 
     /// `GetFence`: the fence of `tenant`, under `tenants.fence`, always served, a deleted tenant's

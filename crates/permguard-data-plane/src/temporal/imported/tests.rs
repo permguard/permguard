@@ -65,7 +65,7 @@ impl StreamConsumerReads for Consumer {
             resource,
             &Resource::ledger(
                 "data",
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 ZONE,
                 LEDGER
             )
@@ -139,7 +139,7 @@ impl StreamConsumerReads for Consumer {
     fn resources(&self) -> Result<Vec<Resource>, String> {
         Ok(vec![Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
         )])
@@ -276,7 +276,7 @@ fn what_the_consumer_pruned_leaves_the_index_and_the_floor_follows_the_horizon()
     let floor = consumer.floor.lock().unwrap().clone().expect("registered");
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     )
@@ -320,7 +320,7 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
         coordinator: [2; 16],
         resource: Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
         )
@@ -436,7 +436,7 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
         coordinator: [2; 16],
         resource: Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
         )
@@ -912,7 +912,7 @@ fn a_ledger_nobody_read_gets_its_floor_and_the_horizon_is_exclusive() {
     let floor = consumer.floor.lock().unwrap().clone().expect("registered");
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     )
@@ -969,7 +969,7 @@ fn a_checkpoint_that_does_not_read_or_names_another_ledger_vouches_for_nothing()
         signed(
             &Resource::ledger(
                 "data",
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 ZONE,
                 "elsewhere",
             )
@@ -980,7 +980,7 @@ fn a_checkpoint_that_does_not_read_or_names_another_ledger_vouches_for_nothing()
     assert!(imported.shared(ZONE, LEDGER).is_err(), "another ledger");
     let ours = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     )

@@ -1321,7 +1321,7 @@ mod recovery_tests {
         let _ = std::fs::remove_dir_all(&root);
         let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
         let zone = catalog
-            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let domain = CatalogDomain {
             catalog: Arc::clone(&catalog),
@@ -1335,7 +1335,7 @@ mod recovery_tests {
         );
         catalog
             .delete_zone(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
             )
             .expect("deleted");

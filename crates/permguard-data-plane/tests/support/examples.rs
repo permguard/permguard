@@ -513,7 +513,7 @@ pub fn provision_with_artifacts(
     permguard_data_plane::authz::store::record(
         &path,
         &Identity {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: zone_id.to_owned(),
@@ -676,11 +676,11 @@ pub fn timeline(name: &str, ends_before_now: i64) -> Vec<Occurrence> {
         .collect()
 }
 
-/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
-/// Data Plane's data in its space: `tenants/application/zones/<zone>/ledgers/<ledger>`.
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `platform` lives under `root`, the
+/// Data Plane's data in its space: `tenants/platform/zones/<zone>/ledgers/<ledger>`.
 pub fn mirror_path(root: &Path, zone_id: &str, ledger_id: &str) -> PathBuf {
     permguard_mirror::layout::Mirror {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone_id: zone_id.to_owned(),
         ledger_id: ledger_id.to_owned(),
     }

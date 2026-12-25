@@ -19,7 +19,7 @@ use permguard_core::identifier::Tenant;
 use permguard_host::inventory::Holdings as _;
 
 /// A tenant other than the fixed two, as Community creates a zone under one.
-const OTHER: &str = "0198f2aa-0000-7000-8000-0000000000b1";
+const OTHER: &str = "2000000000000177";
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -77,20 +77,20 @@ fn holdings_follow_the_catalog_and_the_ledgers(
 ) {
     let other = Tenant::parse(OTHER).expect("a tenant");
     let payroll = catalog
-        .create_zone("payroll", Tenant::Application)
+        .create_zone("payroll", Tenant::Platform)
         .expect("created");
     catalog
-        .create_zone("empty", Tenant::Application)
+        .create_zone("empty", Tenant::Platform)
         .expect("created");
     let billing = catalog.create_zone("billing", other).expect("created");
     let ledger = catalog
         .create_ledger(
-            Tenant::Application,
+            Tenant::Platform,
             &Selector::Id(payroll.id.clone()),
             "salaries",
         )
         .expect("created");
-    let store = ledgers.ledger(Tenant::Application, &payroll.id, &ledger.id);
+    let store = ledgers.ledger(Tenant::Platform, &payroll.id, &ledger.id);
     store.put_object(&blob(300, b'a')).expect("an object");
     let holdings = TenantHoldings {
         catalog: Arc::clone(&catalog),
@@ -100,21 +100,21 @@ fn holdings_follow_the_catalog_and_the_ledgers(
     let first = read(&holdings, catalog.as_ref());
     assert_eq!(
         first.keys().cloned().collect::<Vec<_>>(),
-        vec![OTHER.to_owned(), "application".to_owned()],
+        vec![OTHER.to_owned(), "platform".to_owned()],
         "{first:?}"
     );
     assert_eq!(
-        first["application"].0,
+        first["platform"].0,
         BTreeSet::from(["payroll".to_owned(), "empty".to_owned()])
     );
     assert_eq!(first[OTHER].0, BTreeSet::from(["billing".to_owned()]));
-    assert!(first["application"].1 > 0, "{first:?}");
+    assert!(first["platform"].1 > 0, "{first:?}");
     assert_eq!(first[OTHER].1, 0, "a tenant with no ledger holds no byte");
 
     store.put_object(&blob(4000, b'b')).expect("another object");
     let grown = read(&holdings, catalog.as_ref());
     assert!(
-        grown["application"].1 > first["application"].1,
+        grown["platform"].1 > first["platform"].1,
         "the tenant's bytes rise with its ledger: {first:?} then {grown:?}"
     );
     assert_eq!(grown[OTHER].1, 0, "and no other tenant's");

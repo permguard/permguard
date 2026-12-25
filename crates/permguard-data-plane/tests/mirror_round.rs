@@ -44,11 +44,11 @@ fn a_mirror_of_an_empty_ledger_is_not_a_failure() {
     // A mirror of it holds nothing and must not read as a failure — otherwise
     // every freshly created ledger would page somebody.
     let mirror = Mirror {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone_id: "z-1".to_owned(),
         ledger_id: "l-1".to_owned(),
     };
-    assert_eq!(mirror.label(), "application/z-1/l-1");
+    assert_eq!(mirror.label(), "platform/z-1/l-1");
 }
 
 fn over_tasks(root: &std::path::Path, held: tasks::Held) -> Arc<round::Context> {
@@ -338,7 +338,7 @@ async fn a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it() {
     permguard_data_plane::authz::store::record(
         &legacy,
         &permguard_data_plane::authz::store::Identity {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             task: None,
             authority: None,
             zone_id: "zone-id".to_owned(),
@@ -945,7 +945,7 @@ async fn a_held_ledger_keeps_its_mirror() {
         Initiator::System("test".to_owned()),
         NewHold {
             resource: format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 staging.zone_id, staging.ledger_id
             ),
             owner: "legal".to_owned(),

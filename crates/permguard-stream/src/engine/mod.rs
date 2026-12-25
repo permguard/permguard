@@ -194,13 +194,13 @@ impl StreamKey {
 
     /// Where a consumer files the runs of this key (`req1-iam-community.md`, Tenants on the
     /// volume): `tenants/<tenant>/<sha256(resource)>`, the tenant read from the resource, never
-    /// from a record's body, `administration` for a resource that names none. A read for a tenant
-    /// opens only that tenant's directory, and deleting the tenant removes it whole.
+    /// from a record's body, `platform` for a resource that names none (the Host and a Plane,
+    /// [`Resource::filed_under`]). A read for a tenant opens only that tenant's directory, and
+    /// deleting the tenant removes it whole.
     pub fn consumer_component(&self) -> String {
         let tenant = Resource::parse(&self.resource)
-            .ok()
-            .and_then(|resource| resource.tenant())
-            .unwrap_or(permguard_core::identifier::Tenant::Administration);
+            .map(|resource| resource.filed_under())
+            .unwrap_or(permguard_core::identifier::Tenant::Platform);
         format!(
             "{}/{tenant}/{}",
             consumer::store::TENANTS,

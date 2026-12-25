@@ -521,6 +521,7 @@ impl NotpFacade {
                             FencedCall::of(
                                 permguard_core::authz::operations::POLICY_PUSH,
                                 actor.tenant_type(),
+                                actor.object_kind(),
                             ),
                         )
                         .map_err(crate::catalog::catalog_refusal)?;

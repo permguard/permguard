@@ -82,7 +82,7 @@ working_dir: /var/lib/permguard/data-plane
 # `inventory` is refused at start.
 # platform:
 #   url: "https://platform.acme.com:11443"
-#   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+#   identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
 #   anchor: /etc/permguard/credentials/chain.pem
 #   refresh: "5m"                      # the default
 
@@ -167,7 +167,7 @@ log:
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://cluster.local/global/default/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: /etc/permguard/credentials/chain.pem
 
 dataPlane:
@@ -183,7 +183,7 @@ dataPlane:
   # at every rotation and every `audit.ship_interval`; of the Host's own org and partition.
   # control:
   #   url: "https://cp.billing.acme.internal:5445"
-  #   identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
+  #   identifier: "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
   # The plane's signing ring: it will sign the decision responses this plane returns. Part of
   # the model, like the control plane's ring — its own keys, never the operations ring that
   # seals the audit trail. Published as JWKS at /data-plane/v1/keys and named by

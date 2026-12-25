@@ -1208,7 +1208,7 @@ mod tests {
     #[test]
     fn a_ledger_has_one_store_however_often_it_is_asked() {
         let ledgers = FileLedgers::new(scratch());
-        let app = Tenant::Application;
+        let app = Tenant::Platform;
         let first = ledgers.file(app, "zone-a", "ledger-1");
         assert!(Arc::ptr_eq(
             &first,
@@ -1227,7 +1227,7 @@ mod tests {
             ledgers
                 .root()
                 .join("tenants")
-                .join("application")
+                .join("platform")
                 .join("zones")
                 .join("zone-a")
                 .join("ledgers")

@@ -53,13 +53,13 @@ fn laid_out(tag: &str) -> At {
     }
 }
 
-/// [`check_zone_key_version`] for the tenant `application`.
+/// [`check_zone_key_version`] for the tenant `platform`.
 fn check(at: &At, keys: &ZoneHandle, scope: Option<&HostScope>) -> anyhow::Result<()> {
-    check_zone_key_version(&at.data, Tenant::Application, keys, scope)
+    check_zone_key_version(&at.data, Tenant::Platform, keys, scope)
 }
 
 fn witness(at: &At) -> PathBuf {
-    zone_keys_path(&at.data, Tenant::Application)
+    zone_keys_path(&at.data, Tenant::Platform)
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn the_witness_is_the_tenants_and_nothing_outside_its_data_is_read() {
     check(&at, &tags(7, 1), None).expect("first seen");
     assert_eq!(
         witness(&at),
-        at.data.join("tenants/application").join(ZONE_KEYS_FILE),
+        at.data.join("tenants/platform").join(ZONE_KEYS_FILE),
         "in the tenant's data"
     );
     let before = std::fs::read_to_string(witness(&at)).expect("recorded");
@@ -106,12 +106,9 @@ fn the_witness_is_the_tenants_and_nothing_outside_its_data_is_read() {
     }
 
     // Another tenant witnesses on its own, from its first record.
-    let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+    let tenant = Tenant::parse("2000000000000077").expect("a tenant");
     check_zone_key_version(&at.data, tenant, &tags(7, 1), None).expect("its own first record");
-    assert_eq!(
-        witnessed_tenants(&at.data),
-        vec![Tenant::Application, tenant]
-    );
+    assert_eq!(witnessed_tenants(&at.data), vec![Tenant::Platform, tenant]);
     let fresh = laid_out("fresh");
     let old = fresh.volume.join("data/decisions");
     std::fs::create_dir_all(&old).expect("created");

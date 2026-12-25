@@ -1324,7 +1324,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let zone = catalog
-            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         // The sweep's own stores: a test reads and writes a ledger through the one it sweeps.
         let files = Arc::new(FileLedgers::new(root.join("zones")));
@@ -1332,13 +1332,13 @@ mod tests {
         for name in ["policies", "rules"] {
             let ledger = catalog
                 .create_ledger(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &Selector::Id(zone.id.clone()),
                     name,
                 )
                 .expect("a ledger");
             let store = files.file(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &zone.id,
                 &ledger.id,
             );
@@ -1459,7 +1459,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let store = FileLedgers::new(root.join("zones")).file(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "zone",
             "ledger",
         );
@@ -1536,7 +1536,7 @@ mod tests {
         let id = hold(
             &fixture,
             format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 fixture.zone, fixture.ledgers[0].0
             ),
         );
@@ -1564,7 +1564,7 @@ mod tests {
         hold(
             &fixture,
             format!(
-                "plane/control/tenant/application/profile/native/zone/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}",
                 fixture.zone
             ),
         );
@@ -1582,7 +1582,7 @@ mod tests {
         let id = hold(
             &fixture,
             format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 fixture.zone, fixture.ledgers[0].0
             ),
         );
@@ -1618,7 +1618,7 @@ mod tests {
         let id = hold(
             &fixture,
             format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 fixture.zone, fixture.ledgers[0].0
             ),
         );
@@ -1718,7 +1718,7 @@ mod tests {
         let id = hold(
             &fixture,
             format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 fixture.zone, fixture.ledgers[0].0
             ),
         );
@@ -1743,7 +1743,7 @@ mod tests {
         hold(
             &fixture,
             format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 fixture.zone, ledger
             ),
         );
@@ -1887,7 +1887,7 @@ mod tests {
     fn ledger_resource(fixture: &Fixture, index: usize) -> permguard_core::authz::Resource {
         permguard_core::authz::Resource::ledger(
             crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &fixture.zone,
             &fixture.ledgers[index].0,
         )
@@ -1953,7 +1953,7 @@ mod tests {
         let replanned = job
             .plan(&permguard_core::authz::Resource::zone(
                 crate::PLANE,
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &fixture.zone,
             ))
             .expect("planned");
@@ -2090,7 +2090,7 @@ mod tests {
         assert!(matches!(
             job.plan(&permguard_core::authz::Resource::zone(
                 crate::PLANE,
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "nothing"
             )),
             Err(GcError::NotFound(_))
@@ -2099,7 +2099,7 @@ mod tests {
             job.run(
                 &permguard_core::authz::Resource::ledger(
                     crate::PLANE,
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &fixture.zone,
                     "nothing"
                 ),
@@ -2118,7 +2118,7 @@ mod tests {
         hold(
             &fixture,
             format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 fixture.zone, fixture.ledgers[0].0
             ),
         );
@@ -2212,7 +2212,7 @@ mod tests {
         assert_eq!(
             Scope::of(&permguard_core::authz::Resource::zone(
                 crate::PLANE,
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "z"
             )),
             Ok(Scope::Zone("z".to_owned()))

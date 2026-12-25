@@ -14,8 +14,8 @@
 //! only after the caller is known to hold something here, and never discloses what lies outside
 //! its grants ([`super::gate`]).
 //!
-//! A zone belongs to the tenant it is created under, `application` when none is named, any
-//! well-formed tenant but `administration` (`tenant_forbidden`), and never changes it: a Plane
+//! A zone belongs to the tenant it is created under, `platform` when none is named, an Account ID
+//! otherwise, and never changes it: a Plane
 //! checks a tenant's form, never whether it exists (Tenants). A listing shows the zones of the
 //! tenants the caller's scopes reach, by tenant, and only those the tenant's fence serves it: a
 //! listing or a get of a zone is, under `deleting`, a step of the deletion sequence (Tenants).
@@ -26,7 +26,6 @@ use permguard_core::catalog::{Selector, Write};
 use permguard_core::fence::FencedCall;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
-use permguard_core::{AccessDenial, codes};
 
 use super::{CatalogFacade, Committed, ZoneRef, plane_resource, zone_resource};
 use crate::fences::ManagementAnswer;
@@ -65,16 +64,6 @@ pub async fn create(
     tenant: Tenant,
     idempotency: &Idempotency,
 ) -> Result<ZoneChanged, Refusal> {
-    // The platform's own tenant holds no zone: its principals reach every zone already.
-    if tenant == Tenant::Administration {
-        return Err(AccessDenial::Forbidden {
-            code: codes::iam::TENANT_FORBIDDEN,
-            message: "no zone is created under `administration`: a zone belongs to \
-                      `application` or to another tenant"
-                .to_owned(),
-        }
-        .into());
-    }
     facade
         .authorization
         .authorize_native(actor, operations::ZONES_WRITE, crate::PLANE, tenant)?;
@@ -152,7 +141,10 @@ pub fn list(
         if !reached
             || facade
                 .fences
-                .check(tenant, FencedCall::listing(actor.tenant_type()))
+                .check(
+                    tenant,
+                    FencedCall::listing(actor.tenant_type(), actor.object_kind()),
+                )
                 .is_err()
         {
             continue;

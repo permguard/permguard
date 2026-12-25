@@ -62,7 +62,7 @@ fn keep(root: &Path, id: &str) -> Keeping {
     let record = record(id);
     FileArchives::new(root)
         .keep(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             b"the archive, verbatim",
             &asked(&record),
@@ -132,14 +132,10 @@ fn an_archive_interrupted_at_every_step_is_whole_or_absent() {
             // A store opened again: the archive is listed and answered to its request, or neither.
             let store = FileArchives::new(&root);
             let listed = store
-                .archived(permguard_core::identifier::Tenant::Application, ZONE)
+                .archived(permguard_core::identifier::Tenant::Platform, ZONE)
                 .expect("the archives read");
             let answered = store
-                .kept_by(
-                    permguard_core::identifier::Tenant::Application,
-                    ZONE,
-                    REQUEST,
-                )
+                .kept_by(permguard_core::identifier::Tenant::Platform, ZONE, REQUEST)
                 .expect("the archives read");
             let first = record("archive-first");
             match (listed.as_slice(), &answered) {
@@ -162,16 +158,12 @@ fn an_archive_interrupted_at_every_step_is_whole_or_absent() {
             }
             let store = FileArchives::new(&root);
             let listed = store
-                .archived(permguard_core::identifier::Tenant::Application, ZONE)
+                .archived(permguard_core::identifier::Tenant::Platform, ZONE)
                 .expect("the archives read");
             assert_eq!(listed.len(), 1, "{point} pass {hit}");
             assert_eq!(listed[0].name, "backup");
             let kept = store
-                .kept_by(
-                    permguard_core::identifier::Tenant::Application,
-                    ZONE,
-                    REQUEST,
-                )
+                .kept_by(permguard_core::identifier::Tenant::Platform, ZONE, REQUEST)
                 .expect("the archives read")
                 .expect("the request kept one");
             assert_eq!(kept.0, listed[0]);

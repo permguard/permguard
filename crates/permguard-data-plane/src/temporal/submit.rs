@@ -3162,7 +3162,7 @@ fn window_of(checks: &[Verified<'_>], occurrence: &Occurrence) -> Option<(i64, i
 
 /// A submission, read.
 struct Read {
-    /// The tenant the store is named in, `application` when the request names none.
+    /// The tenant the store is named in, `platform` when the request names none.
     tenant: Tenant,
     zone: String,
     ledger: String,

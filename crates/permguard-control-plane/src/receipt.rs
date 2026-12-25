@@ -160,43 +160,37 @@ mod tests {
             fences: Arc::clone(&fences) as Arc<dyn FenceStore>,
         };
         let zone = catalog
-            .create_zone("billing", Tenant::Application)
+            .create_zone("billing", Tenant::Platform)
             .expect("zone");
         let held = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "orders",
             )
             .expect("ledger");
         let code = |resource: &Resource| receipt.receives(resource).err().map(|r| r.code);
 
-        assert_eq!(code(&ledger(Tenant::Application, &zone.id, &held.id)), None);
+        assert_eq!(code(&ledger(Tenant::Platform, &zone.id, &held.id)), None);
         // A ledger never created, a zone never created, a zone of another tenant.
         let not_held = Some(codes::stream::LEDGER_NOT_HELD);
-        assert_eq!(
-            code(&ledger(Tenant::Application, &zone.id, "none")),
-            not_held
-        );
-        assert_eq!(
-            code(&ledger(Tenant::Application, "none", &held.id)),
-            not_held
-        );
-        let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("tenant");
+        assert_eq!(code(&ledger(Tenant::Platform, &zone.id, "none")), not_held);
+        assert_eq!(code(&ledger(Tenant::Platform, "none", &held.id)), not_held);
+        let other = Tenant::parse("2000000000000099").expect("tenant");
         assert_eq!(code(&ledger(other, &zone.id, &held.id)), not_held);
         // Suspended, then deleting.
-        fenced(&fences, Tenant::Application, FenceState::Suspended);
+        fenced(&fences, Tenant::Platform, FenceState::Suspended);
         assert_eq!(
-            code(&ledger(Tenant::Application, &zone.id, &held.id)),
+            code(&ledger(Tenant::Platform, &zone.id, &held.id)),
             Some(codes::iam::TENANT_FENCED)
         );
-        fenced(&fences, Tenant::Application, FenceState::Deleting);
+        fenced(&fences, Tenant::Platform, FenceState::Deleting);
         assert_eq!(
-            code(&ledger(Tenant::Application, &zone.id, &held.id)),
+            code(&ledger(Tenant::Platform, &zone.id, &held.id)),
             not_held
         );
         // A deleted ledger is not held either, whatever the fence.
-        let open = Tenant::parse("0198f2aa-0000-7000-8000-000000000098").expect("tenant");
+        let open = Tenant::parse("2000000000000098").expect("tenant");
         let zone = catalog.create_zone("payments", open).expect("zone");
         let gone = catalog
             .create_ledger(open, &Selector::Id(zone.id.clone()), "refunds")

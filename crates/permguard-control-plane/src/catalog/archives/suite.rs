@@ -32,7 +32,7 @@ use crate::catalog::imports::{ArchiveRecord, ArchivedLedger};
 const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
 const OTHER: &str = "01a00000-0000-7000-8000-00000000000b";
 /// The tenant of both zones.
-const APP: Tenant = Tenant::Application;
+const APP: Tenant = Tenant::Platform;
 
 /// How many callers a concurrency case releases at once, and how many times it does.
 const TOGETHER: usize = 8;

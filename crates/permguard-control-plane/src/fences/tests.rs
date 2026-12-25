@@ -62,11 +62,24 @@ fn named(
     operations: &[&str],
     selector: &str,
 ) -> Actor {
+    pool_object("identity", name, tenant, kind, operations, selector)
+}
+
+/// The object `object_kind`/`name` of `tenant`'s pool `default`, of type `kind`, holding
+/// `operations` on `selector`.
+fn pool_object(
+    object_kind: &str,
+    name: &str,
+    tenant: Tenant,
+    kind: TenantType,
+    operations: &[&str],
+    selector: &str,
+) -> Actor {
     Actor::Authenticated(ActorContext::of_token(
         Principal::of_subject(
             "https://authority.test",
             &format!(
-                "permguard://cluster.local/global/default/authority-plane/tenants/{tenant}/identity/{name}"
+                "permguard://cluster.local/global/local-region/{tenant}/identity-pool/default/{object_kind}/{name}"
             ),
         )
         .expect("a principal"),
@@ -95,7 +108,7 @@ fn named(
 /// An administrator holding `tenants.fence` on the whole Control Plane.
 fn administrator() -> Actor {
     principal(
-        Tenant::Administration,
+        Tenant::Platform,
         TenantType::Administration,
         &[operations::TENANTS_FENCE],
         "plane/control/*",
@@ -111,7 +124,8 @@ fn code(refusal: crate::refusal::Refusal) -> &'static str {
 
 fn report(plane_id: &str, acknowledged: Vec<(Tenant, u64, bool)>) -> Report {
     Report {
-        data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
+        data_plane: "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
+            .to_owned(),
         plane_id: plane_id.to_owned(),
         expire_after: Some(600),
         acknowledged,
@@ -119,7 +133,7 @@ fn report(plane_id: &str, acknowledged: Vec<(Tenant, u64, bool)>) -> Report {
 }
 
 fn application() -> BTreeSet<Tenant> {
-    std::iter::once(Tenant::Application).collect()
+    std::iter::once(Tenant::Platform).collect()
 }
 
 /// SEC-038: `open` and `suspended` go to each other, either to `deleting`, which is final; a
@@ -135,7 +149,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     let suspended = fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Suspended,
             Some(0),
             &key("1"),
@@ -155,7 +169,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     let stale = fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Open,
             Some(0),
             &key("2"),
@@ -165,7 +179,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     let same = fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Suspended,
             None,
             &key("3"),
@@ -175,7 +189,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Open,
             Some(1),
             &key("4"),
@@ -184,7 +198,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     let deleting = fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Deleting,
             None,
             &key("5"),
@@ -193,13 +207,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     assert_eq!(deleting.record.generation, 3);
     for state in [FenceState::Open, FenceState::Suspended] {
         let refused = fences
-            .set(
-                &admin,
-                Tenant::Application,
-                state,
-                None,
-                &key(state.as_str()),
-            )
+            .set(&admin, Tenant::Platform, state, None, &key(state.as_str()))
             .expect_err("deleting is final");
         assert_eq!(code(refused), codes::iam::FENCE_TRANSITION);
     }
@@ -208,7 +216,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     let again = fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Deleting,
             None,
             &key("5"),
@@ -217,7 +225,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     assert_eq!(again.record.generation, 3);
 
     // Another tenant's principal holds nothing on this tenant.
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+    let other = Tenant::parse("2000000000000170").expect("a tenant");
     let outsider = principal(
         other,
         TenantType::Application,
@@ -227,7 +235,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
     let refused = fences
         .set(
             &outsider,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Suspended,
             None,
             &key("6"),
@@ -255,7 +263,7 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
     let changed = fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Suspended,
             None,
             &Idempotency::keyed("s"),
@@ -269,13 +277,13 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
     let answered = fences
         .round(
             &host(1),
-            &report("p1", vec![(Tenant::Application, 1, false)]),
+            &report("p1", vec![(Tenant::Platform, 1, false)]),
             &application(),
         )
         .expect("a round");
     assert_eq!(answered[0].generation, 1);
     assert_eq!(answered[0].state, FenceState::Suspended);
-    let record = fences.record(Tenant::Application).expect("read");
+    let record = fences.record(Tenant::Platform).expect("read");
     assert!(
         !record.in_force(),
         "one replica's acknowledgement is not another's"
@@ -284,11 +292,11 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
     fences
         .round(
             &host(2),
-            &report("p2", vec![(Tenant::Application, 9, false)]),
+            &report("p2", vec![(Tenant::Platform, 9, false)]),
             &application(),
         )
         .expect("a round");
-    let record = fences.record(Tenant::Application).expect("read");
+    let record = fences.record(Tenant::Platform).expect("read");
     assert!(record.in_force());
     assert!(record.participants.iter().all(|p| p.acknowledged == 1));
 
@@ -298,7 +306,7 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
         .expect("a round");
     assert_eq!(
         fences
-            .record(Tenant::Application)
+            .record(Tenant::Platform)
             .expect("read")
             .participants
             .len(),
@@ -315,9 +323,9 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
     let root = scratch("exclusions");
     let fences = fences(&root);
     let admin = administrator();
-    let dp = "permguard://cluster.local/global/default/data-plane/dp-01";
+    let dp = "permguard://cluster.local/global/local-region/platform/data-plane/dp-01";
     let host = |at: u8| format!("{at:032x}");
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+    let other = Tenant::parse("2000000000000170").expect("a tenant");
     let reached: BTreeSet<Tenant> = std::iter::once(other).collect();
     for (at, plane) in [(1, "p1"), (2, "p2"), (3, "p3")] {
         fences
@@ -465,14 +473,14 @@ fn sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal() {
     let mario = administrator();
     let lucia = named(
         "lucia",
-        Tenant::Administration,
+        Tenant::Platform,
         TenantType::Administration,
         &[operations::TENANTS_FENCE],
         "plane/control/*",
     );
-    let dp = "permguard://cluster.local/global/default/data-plane/dp-01";
+    let dp = "permguard://cluster.local/global/local-region/platform/data-plane/dp-01";
     let host = |at: u8| format!("{at:032x}");
-    let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000bb").expect("a tenant");
+    let tenant = Tenant::parse("2000000000000187").expect("a tenant");
     let reached: BTreeSet<Tenant> = std::iter::once(tenant).collect();
     for (at, plane) in [(1, "p1"), (2, "p2")] {
         fences
@@ -569,8 +577,8 @@ fn sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal() {
 }
 
 /// SEC-038: a fence is checked against the resource a call names: a selector over the whole
-/// Plane reaches a suspended tenant no further than its fence serves, reads by `administration`,
-/// audit reads, collection and `tenants.fence` only.
+/// Plane reaches a suspended tenant no further than its fence serves, reads by an identity or a
+/// workload of type `administration` (D-001), audit reads, collection and `tenants.fence` only.
 #[test]
 fn sec_038_a_fence_serves_a_call_by_what_it_is_never_by_the_selector() {
     let root = scratch("check");
@@ -579,7 +587,7 @@ fn sec_038_a_fence_serves_a_call_by_what_it_is_never_by_the_selector() {
     fences
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Suspended,
             None,
             &Idempotency::keyed("s"),
@@ -595,14 +603,52 @@ fn sec_038_a_fence_serves_a_call_by_what_it_is_never_by_the_selector() {
         (&workload, operations::TENANTS_FENCE, true),
         (&workload, operations::POLICY_PUSH, false),
     ] {
-        let answer = fences.serves(actor, operation, Tenant::Application);
+        let answer = fences.serves(actor, operation, Tenant::Platform);
         assert_eq!(answer.is_ok(), served, "{operation}");
         if let Err(refused) = answer {
             assert_eq!(code(refused), codes::iam::TENANT_FENCED);
         }
     }
+    // D-001: the reads a suspended tenant serves are an identity's or a workload's of type
+    // `administration`; an application of that type is never that principal, nor is an identity
+    // of type `application`.
+    let operator = pool_object(
+        "workload",
+        "operator",
+        Tenant::Platform,
+        TenantType::Administration,
+        &[operations::CATALOG_READ],
+        "plane/control/*",
+    );
+    let pipeline = pool_object(
+        "application",
+        "pipeline",
+        Tenant::Platform,
+        TenantType::Administration,
+        &[operations::CATALOG_READ],
+        "plane/control/*",
+    );
+    let lucia = named(
+        "lucia",
+        Tenant::Platform,
+        TenantType::Application,
+        &[operations::CATALOG_READ],
+        "plane/control/tenant/platform/profile/native/*",
+    );
+    assert!(
+        fences
+            .serves(&operator, operations::CATALOG_READ, Tenant::Platform)
+            .is_ok()
+    );
+    for refused in [&pipeline, &lucia] {
+        let answer = fences.serves(refused, operations::CATALOG_READ, Tenant::Platform);
+        assert_eq!(
+            code(answer.expect_err("not an administration principal")),
+            codes::iam::TENANT_FENCED
+        );
+    }
     // Another tenant is not fenced by this one's fence.
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+    let other = Tenant::parse("2000000000000170").expect("a tenant");
     assert!(
         fences
             .serves(&workload, operations::POLICY_PUSH, other)
@@ -610,7 +656,7 @@ fn sec_038_a_fence_serves_a_call_by_what_it_is_never_by_the_selector() {
     );
     assert!(
         fences
-            .check(Tenant::Application, FencedCall::Deletion)
+            .check(Tenant::Platform, FencedCall::Deletion)
             .is_err()
     );
 }
@@ -632,23 +678,19 @@ fn arch_003_arch_005_a_fence_is_state_read_the_same_by_another_composition() {
     first
         .set(
             &administrator(),
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Suspended,
             None,
             &Idempotency::keyed("s"),
         )
         .expect("suspended");
-    assert!(first.check(Tenant::Application, FencedCall::Other).is_err());
+    assert!(first.check(Tenant::Platform, FencedCall::Other).is_err());
     let second = Fences::testing(root.join("fences"), Arc::new(Authorization::closed()), None);
     assert_eq!(
-        second.record(Tenant::Application).expect("read"),
-        first.record(Tenant::Application).expect("read")
+        second.record(Tenant::Platform).expect("read"),
+        first.record(Tenant::Platform).expect("read")
     );
-    assert!(
-        second
-            .check(Tenant::Application, FencedCall::Other)
-            .is_err()
-    );
+    assert!(second.check(Tenant::Platform, FencedCall::Other).is_err());
 }
 
 /// What the trail of a test receives: each record's action and target.
@@ -709,7 +751,7 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
     patient
         .set(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             FenceState::Suspended,
             None,
             &Idempotency::keyed("late"),
@@ -718,14 +760,14 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
     patient
         .round(
             &host(1),
-            &report("p1", vec![(Tenant::Application, 1, false)]),
+            &report("p1", vec![(Tenant::Platform, 1, false)]),
             &application(),
         )
         .expect("p1 acknowledges");
 
     // Within `tenants.fence.ack_timeout`, five minutes by default, nobody is late.
     let within = patient
-        .status(&admin, Tenant::Application)
+        .status(&admin, Tenant::Platform)
         .await
         .expect("the status");
     assert!(within.record.participants.iter().all(|p| p.overdue == 0));
@@ -760,7 +802,7 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
             .overdue
     };
     let listed = past
-        .status(&admin, Tenant::Application)
+        .status(&admin, Tenant::Platform)
         .await
         .expect("the status");
     assert_eq!(
@@ -776,14 +818,14 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
         vec![(
             UNACKNOWLEDGED.to_owned(),
             format!(
-                "fence/application/permguard://cluster.local/global/default/data-plane/dp-01 {}/p2",
+                "fence/platform/permguard://cluster.local/global/local-region/platform/data-plane/dp-01 {}/p2",
                 host(2)
             )
         )]
     );
     // Kept with the fence: a later read lists it again, and neither counts nor records it again.
     let again = past
-        .status(&admin, Tenant::Application)
+        .status(&admin, Tenant::Platform)
         .await
         .expect("the status");
     assert_eq!(overdue(&again, "p2"), 1);
@@ -793,12 +835,12 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
     // Once it acknowledges, the fence is in force and nothing more is noted.
     past.round(
         &host(2),
-        &report("p2", vec![(Tenant::Application, 1, false)]),
+        &report("p2", vec![(Tenant::Platform, 1, false)]),
         &application(),
     )
     .expect("p2 acknowledges");
     let acknowledged = past
-        .status(&admin, Tenant::Application)
+        .status(&admin, Tenant::Platform)
         .await
         .expect("the status");
     assert!(acknowledged.record.in_force());

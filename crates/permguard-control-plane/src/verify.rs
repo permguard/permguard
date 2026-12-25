@@ -273,7 +273,7 @@ mod tests {
     }
 
     /// A ledger's directory below a plane's data.
-    const LEDGER: &str = "tenants/application/zones/zone-a/ledgers/ledger-1";
+    const LEDGER: &str = "tenants/platform/zones/zone-a/ledgers/ledger-1";
 
     fn ledger(tag: &str) -> (std::path::PathBuf, FileObjectStore) {
         let zones = std::env::temp_dir().join(format!(

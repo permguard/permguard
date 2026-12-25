@@ -816,7 +816,7 @@ mod tests {
         Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/operator",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/operator",
             )
             .expect("a principal"),
             Authentication::Certificate,
@@ -838,7 +838,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let zone = catalog
-            .create_zone("target", permguard_core::identifier::Tenant::Application)
+            .create_zone("target", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let ring = crate::handles::ring_for_tests();
         let ledgers: Arc<dyn crate::store::Ledgers> =
@@ -969,7 +969,7 @@ mod tests {
                 .root
                 .join("zones")
                 .join("tenants")
-                .join("application")
+                .join("platform")
                 .join("zones")
                 .join(&fixture.zone.id)
                 .join(ARCHIVES)
@@ -1011,7 +1011,7 @@ mod tests {
                 .root
                 .join("zones")
                 .join("tenants")
-                .join("application")
+                .join("platform")
                 .join("zones")
                 .join(&fixture.zone.id)
                 .join(ARCHIVES)
@@ -1025,7 +1025,7 @@ mod tests {
                 .target
                 .catalog
                 .list_ledgers(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &Selector::Id(fixture.zone.id.clone())
                 )
                 .expect("listed")
@@ -1054,7 +1054,7 @@ mod tests {
         .expect("another name");
         let held = FileArchives::new(fixture.root.join("zones"))
             .archived(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &fixture.zone.id,
             )
             .expect("listed");
@@ -1120,7 +1120,7 @@ mod tests {
         }
         let held = FileArchives::new(fixture.root.join("zones"))
             .archived(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &fixture.zone.id,
             )
             .expect("listed");
@@ -1156,7 +1156,7 @@ mod tests {
         assert!(
             FileArchives::new(fixture.root.join("zones"))
                 .archived(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &fixture.zone.id
                 )
                 .expect("listed")
@@ -1177,7 +1177,7 @@ mod tests {
             .target
             .catalog
             .list_ledgers(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(fixture.zone.id.clone()),
             )
             .expect("listed")
@@ -1197,7 +1197,7 @@ mod tests {
                 .target
                 .catalog
                 .list_ledgers(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &Selector::Id(fixture.zone.id.clone())
                 )
                 .expect("listed")
@@ -1226,7 +1226,7 @@ mod tests {
         let other = fixture
             .target
             .catalog
-            .create_zone("another", permguard_core::identifier::Tenant::Application)
+            .create_zone("another", permguard_core::identifier::Tenant::Platform)
             .expect("another zone");
         let import = |zone: &str, mode: Mode, name: &'static str, id: &'static str| {
             let (fixture, check, zone) = (&fixture, &check, zone.to_owned());
@@ -1247,7 +1247,7 @@ mod tests {
                 .target
                 .catalog
                 .list_ledgers(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &Selector::Id(zone.to_owned()),
                 )
                 .expect("listed")
@@ -1280,7 +1280,7 @@ mod tests {
         }
         assert!(
             archives
-                .archived(permguard_core::identifier::Tenant::Application, &other.id)
+                .archived(permguard_core::identifier::Tenant::Platform, &other.id)
                 .expect("listed")
                 .is_empty(),
             "no archive kept in the other zone"
@@ -1310,7 +1310,7 @@ mod tests {
         );
         assert!(
             archives
-                .archived(permguard_core::identifier::Tenant::Application, &other.id)
+                .archived(permguard_core::identifier::Tenant::Platform, &other.id)
                 .expect("listed")
                 .is_empty()
         );
@@ -1423,7 +1423,7 @@ mod tests {
             .target
             .catalog
             .get_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(fixture.zone.id.clone()),
                 &Selector::Id(ledger.id.clone()),
             )
@@ -1434,7 +1434,7 @@ mod tests {
                 .root
                 .join("zones")
                 .join("tenants")
-                .join("application")
+                .join("platform")
                 .join("zones")
                 .join(&fixture.zone.id)
                 .join("ledgers")
@@ -1500,7 +1500,7 @@ mod tests {
             .root
             .join("zones")
             .join("tenants")
-            .join("application")
+            .join("platform")
             .join("zones")
             .join(&fixture.zone.id)
             .join("ledgers")
@@ -1531,7 +1531,7 @@ mod tests {
             .target
             .catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(fixture.zone.id.clone()),
                 "plain",
             )
@@ -1588,7 +1588,7 @@ mod tests {
             .target
             .catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(fixture.zone.id.clone()),
                 "plain",
             )
@@ -1603,7 +1603,7 @@ mod tests {
             .root
             .join("zones")
             .join("tenants")
-            .join("application")
+            .join("platform")
             .join("zones")
             .join(&fixture.zone.id)
             .join("ledgers")
@@ -1952,7 +1952,7 @@ mod tests {
             .target
             .catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(fixture.zone.id.clone()),
                 "rules",
             )
@@ -1971,7 +1971,7 @@ mod tests {
             .target
             .catalog
             .list_ledgers(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(fixture.zone.id.clone()),
             )
             .expect("listed");
@@ -1980,7 +1980,7 @@ mod tests {
             .target
             .catalog
             .delete_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(fixture.zone.id.clone()),
                 &Selector::Id(taken.id.clone()),
             )

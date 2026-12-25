@@ -388,7 +388,7 @@ mod tests {
 
     fn marker(commitment: &Commitment, handle: Option<&ZoneHandle>) -> MarkerBody {
         let scope = (
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             [2u8; 16],
             [3u8; 16],
         );

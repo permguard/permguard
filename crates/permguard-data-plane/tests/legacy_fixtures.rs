@@ -5,7 +5,7 @@
 //! the layout (`req1-iam-community.md` Files on the volume).
 //!
 //! `tests/fixtures/legacy/v1/mirrors` is a mirrors root, the Data Plane's data in its space: one
-//! `tenants/application/zones/<zone>/ledgers/<ledger>` directory with its `FORMAT` pin, one
+//! `tenants/platform/zones/<zone>/ledgers/<ledger>` directory with its `FORMAT` pin, one
 //! content-addressed object and the `refs/main` checkpoint. A directory in a shape of an earlier
 //! release is no mirror: nothing of it is listed, served or removed. Setting
 //! `PERMGUARD_CAPTURE_LEGACY_FIXTURES=1` rewrites the fixture instead; that is done once per
@@ -51,7 +51,7 @@ fn copy_dir(from: &Path, to: &Path) {
 
 fn mirror() -> Mirror {
     Mirror {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone_id: "zone-a".to_owned(),
         ledger_id: "ledger-a".to_owned(),
     }
