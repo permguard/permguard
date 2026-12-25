@@ -461,6 +461,7 @@ fn appends_together_keep_one_chain<T: Trails + ?Sized>(trails: &T) {
 /// instance of a shared Host opens it.
 pub fn shipped(open: &dyn Fn() -> Arc<dyn super::ship::ShippedStore>) {
     use super::ship::{Acked, Shipped, Shipper};
+    use permguard_core::identifier::PermguardId;
 
     let store = open();
     assert_eq!(
@@ -469,7 +470,7 @@ pub fn shipped(open: &dyn Fn() -> Arc<dyn super::ship::ShippedStore>) {
         "none before the first"
     );
     let acked = |audit_plane: &str, through: u64| Acked {
-        audit_plane: audit_plane.to_owned(),
+        audit_plane: PermguardId::parse(audit_plane).expect("an Audit Plane"),
         through: Some(through),
         seal: Some((format!("{through:020}.cose"), [through as u8; 32])),
     };
@@ -484,8 +485,10 @@ pub fn shipped(open: &dyn Fn() -> Arc<dyn super::ship::ShippedStore>) {
         (
             (Shipper::Space([0x51; 16]), "access:plane/data".to_owned()),
             Acked {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
-                    .to_owned(),
+                audit_plane: PermguardId::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
+                )
+                .expect("an Audit Plane"),
                 through: None,
                 seal: None,
             },
