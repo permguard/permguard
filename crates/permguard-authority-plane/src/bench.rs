@@ -16,6 +16,8 @@ mod committed;
 #[cfg(test)]
 mod identities_api;
 #[cfg(test)]
+mod names;
+#[cfg(test)]
 mod oidc;
 #[cfg(test)]
 mod revocations;
