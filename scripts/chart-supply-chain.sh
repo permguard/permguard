@@ -178,10 +178,10 @@ never_ready() { # namespace
 }
 
 step "an unattested image never reaches Ready"
-install unattested_image "${unattested_image}"
-[ "$(verdict unattested_image)" = refused ] || fail "the verifier did not refuse ${unattested_image}"
-refused_for unattested_image "HTTP 404"
-never_ready unattested_image
+install no-provenance "${unattested_image}"
+[ "$(verdict no-provenance)" = refused ] || fail "the verifier did not refuse ${unattested_image}"
+refused_for no-provenance "HTTP 404"
+never_ready no-provenance
 echo "${unattested_image}: refused, the Pod never Ready, no container started"
 
 step "a wrong-source image never reaches Ready"
