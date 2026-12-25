@@ -66,6 +66,7 @@ use anyhow::{Context, Result, bail};
 use ring::rand::{SecureRandom, SystemRandom};
 use tracing::{info, warn};
 
+use permguard_core::identifier::PermguardId;
 use permguard_core::{Config, SecretProvider};
 use permguard_host::credential;
 
@@ -180,14 +181,22 @@ pub fn prepare(config: &Config) -> Result<()> {
     // Beside the development Authority Plane, the two people its local authority attests.
     if credentials.contains(&credential::AUTHORITY_PLANE) {
         for person in credential::DEVELOPMENT_PEOPLE {
+            let identifier = PermguardId::parse(person.identifier).with_context(|| {
+                format!(
+                    "the development person `{}` is no Permguard ID",
+                    person.identifier
+                )
+            })?;
+            let common_name = identifier.object_id().with_context(|| {
+                format!(
+                    "the development person `{}` names no identity",
+                    person.identifier
+                )
+            })?;
             attest(
                 &volume,
                 person.development,
-                person
-                    .identifier
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(person.identifier),
+                common_name.as_str(),
                 person.identifier,
                 &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
                 &[],
