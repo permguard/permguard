@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::{Identifier, TenantType};
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
 use permguard_host::authz::access_tokens::TokenStanding;
 use permguard_host::authz::testing::TestAuthority;
@@ -41,7 +41,8 @@ use crate::hosts::files::FileHosts;
 use crate::views::Liveness as State;
 use crate::{Inventory, Liveness, Standing};
 
-const PARTITION: &str = "permguard://acme.com/global/eu-west-1";
+/// The partition's region `eu-west-1`, and the tenant every Plane and Host of it runs under.
+const PARTITION: &str = "permguard://acme.com/global/eu-west-1/platform";
 const HOST: &str = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 const HOST_ID: [u8; 16] = [
     0x01, 0xa2, 0x64, 0x37, 0x4a, 0xf8, 0x7c, 0xdf, 0xa8, 0x62, 0x9e, 0xf8, 0xd5, 0x8f, 0x9a, 0xbf,
@@ -258,22 +259,26 @@ impl Bench {
     /// `subject` with its own certificate-bound token toward this Inventory Plane, holding
     /// `scopes`, as the listener verified it.
     fn actor(&self, subject: &str, scopes: &[(&[&str], &str)]) -> Actor {
-        let hex: String = std::iter::repeat_n("07".to_owned(), 32).collect();
-        let peer = permguard_core::PeerIdentity::new("CN=host", Some("host".to_owned()), hex, "01");
-        let token = self.authority.workload_token(
+        self.authenticated(&self.authority.workload_token(
             subject,
             &self.own.to_string(),
             serde_json::json!({ "x5t#S256": URL_SAFE_NO_PAD.encode([7u8; 32]) }),
             scopes,
             600,
-        );
+        ))
+    }
+
+    /// The call presenting `token`, bound to the certificate it names.
+    fn authenticated(&self, token: &str) -> Actor {
+        let hex: String = std::iter::repeat_n("07".to_owned(), 32).collect();
+        let peer = permguard_core::PeerIdentity::new("CN=host", Some("host".to_owned()), hex, "01");
         let authenticator = self
             .authority
             .authenticator(Arc::new(PrincipalMapper::empty()));
         let audiences = [self.own.clone()];
         authenticator
             .authenticate(
-                &Presented::new(Some(&peer), Some(&token))
+                &Presented::new(Some(&peer), Some(token))
                     .on(ListenerProfile::Credential, &audiences),
             )
             .expect("the token verifies")
@@ -292,12 +297,17 @@ impl Bench {
         )
     }
 
-    /// An administrator's token, `inventory-reader@plane/inventory/*`.
+    /// An administrator's token, `inventory-reader@plane/inventory/*`: the platform's application
+    /// `ops`, of type `administration` (D-001).
     fn reader(&self) -> Actor {
-        self.actor(
-            &format!("{PARTITION}/application/ops"),
+        self.authenticated(&self.authority.pool_token(
+            &format!("{PARTITION}/identity-pool/default/application/ops"),
+            TenantType::Administration,
+            &self.own.to_string(),
+            serde_json::json!({ "x5t#S256": URL_SAFE_NO_PAD.encode([7u8; 32]) }),
             &[(&["inventory.read"], "plane/inventory/*")],
-        )
+            600,
+        ))
     }
 }
 
@@ -317,7 +327,7 @@ fn space(path: &str, plane: u8, with: Option<&str>, decisions: u64) -> SpaceRepo
         endpoint: Some(format!("https://{plane}.acme.internal:7443")),
         state: "ready".to_owned(),
         tenants: vec![TenantServed {
-            tenant: "application".to_owned(),
+            tenant: "platform".to_owned(),
             zones: vec![ZONE.to_owned()],
             usage: Usage {
                 bytes: 1024,
@@ -535,7 +545,7 @@ fn sec_047_a_report_is_the_hosts_its_token_names() {
         vec![space("data-plane/billing-dp-01", 2, None, 0)],
     );
     foreign.spaces[0].identifier =
-        "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/data-plane/x"
+        "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/platform/data-plane/x"
             .to_owned();
     assert_eq!(
         inventory
@@ -544,6 +554,48 @@ fn sec_047_a_report_is_the_hosts_its_token_names() {
             .code(),
         codes::common::INVALID_ARGUMENT
     );
+    // Community runs every Plane under `platform`: one under an Account ID is no space a Host runs,
+    // and a tenant a space serves is `platform` or an Account ID, never a tenant of before.
+    let mut account = report(
+        4,
+        BOOT,
+        1,
+        vec![space("data-plane/billing-dp-01", 2, None, 0)],
+    );
+    account.spaces[0].identifier =
+        "permguard://acme.com/global/eu-west-1/1048293746102938/data-plane/billing-dp-01"
+            .to_owned();
+    match inventory.report(&bench.host(), &account.encode().expect("encoded")) {
+        Err(crate::Refusal::Api(error)) => {
+            assert_eq!(error.code(), codes::common::INVALID_ARGUMENT);
+            assert!(
+                error.message().contains("no Plane a Host runs in a space"),
+                "{error:?}"
+            );
+        }
+        other => panic!("refused as no Plane a Host runs: {other:?}"),
+    }
+    for before in [
+        "application",
+        "administration",
+        "0198f2aa-0000-7000-8000-000000000099",
+    ] {
+        let mut served = report(
+            4,
+            BOOT,
+            1,
+            vec![space("data-plane/billing-dp-01", 2, None, 0)],
+        );
+        served.spaces[0].tenants[0].tenant = before.to_owned();
+        assert_eq!(
+            inventory
+                .report(&bench.host(), &served.encode().expect("encoded"))
+                .expect_err("refused")
+                .code(),
+            codes::common::INVALID_ARGUMENT,
+            "{before}"
+        );
+    }
 }
 
 /// Ordered by Host: a higher generation wins, then a higher sequence of one boot, then the last to
@@ -777,7 +829,7 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
         .report(&bench.host_of(OTHER), &elsewhere.encode().expect("encoded"))
         .expect("taken");
     let reader = bench.reader();
-    let tenant = inventory.tenant(&reader, "application").expect("read");
+    let tenant = inventory.tenant(&reader, "platform").expect("read");
     let dp = tenant
         .spaces
         .iter()
@@ -794,6 +846,26 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
     assert_eq!(tenant.total.decisions, 30);
     assert_eq!(tenant.spaces.len(), 3);
     assert_eq!(dp.zones, vec![ZONE.to_owned()]);
+    // `platform` when the read names no tenant; an Account ID no space serves, nothing; a tenant
+    // of before, refused before anything is read.
+    assert_eq!(inventory.tenant(&reader, "").expect("read"), tenant);
+    let account = inventory.tenant(&reader, "1048293746102938").expect("read");
+    assert_eq!(account.tenant, "1048293746102938");
+    assert!(account.spaces.is_empty());
+    for before in [
+        "application",
+        "administration",
+        "0198f2aa-0000-7000-8000-000000000099",
+    ] {
+        assert_eq!(
+            inventory
+                .tenant(&reader, before)
+                .expect_err("refused")
+                .code(),
+            codes::common::INVALID_ARGUMENT,
+            "{before}"
+        );
+    }
 
     let partition = inventory.partition(&reader, None).expect("read");
     assert_eq!(partition.partition, "global");
@@ -998,7 +1070,7 @@ fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and
     let revoked = Revoked {
         hosts: vec![
             Identifier::parse(&format!(
-                "permguard://elsewhere.com/global/eu-west-1/host/{}",
+                "permguard://elsewhere.com/global/eu-west-1/platform/host/{}",
                 host.identity.host_id_text()
             ))
             .expect("parses"),
@@ -1136,7 +1208,7 @@ fn the_inventory_plane_authorizes_before_it_answers_whether_it_is_named() {
     );
     assert_eq!(
         inventory
-            .tenant(&host, "application")
+            .tenant(&host, "platform")
             .expect_err("refused")
             .code(),
         codes::common::FORBIDDEN

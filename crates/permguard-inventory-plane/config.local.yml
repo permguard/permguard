@@ -46,7 +46,7 @@ runtime:
 # volume's local authority.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://cluster.local/global/default/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: tls/ca.pem
 
 # Its own credential is the development one `autogenerate` writes, `…/inventory-plane`, the

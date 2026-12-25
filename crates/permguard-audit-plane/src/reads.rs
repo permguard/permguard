@@ -14,7 +14,10 @@
 //!
 //! A tenant's trails are answered whole, with their seals, never a trail filtered for it; a view
 //! across trails, or by zone, names for each record its trail and sequence, which that trail's
-//! export verifies.
+//! export verifies. The Host's trails and a Plane's, whose resource names no tenant, are filed
+//! under `platform` and opened only to a caller that may also read `plane/audit`, never one of
+//! type `application` (D-007, [`Reach`]): such a caller with `audit.read` on
+//! `plane/audit/tenant/platform` reads its tenant's trails and none of the administrators'.
 
 use serde::Serialize;
 
@@ -28,7 +31,7 @@ use permguard_host::secrets::parse_uuid;
 
 use crate::Refusal;
 use crate::plane::{AuditPlane, READ, liveness};
-use crate::store::{Position, Query, Reason};
+use crate::store::{Position, Query, Reach, Reason};
 use crate::trail::{KeptRecord, Trail};
 
 /// Items a page carries when the caller names no size.
@@ -252,12 +255,10 @@ pub(crate) fn not_found(why: impl Into<String>) -> Refusal {
     Refusal::api(ErrorClass::NotFound, codes::common::NOT_FOUND, why)
 }
 
+/// The tenant a read names: `platform` when it names none, otherwise `platform` or an Account ID,
+/// anything else `invalid_argument` before anything is authorized.
 fn tenant_of(text: &str) -> Result<Tenant, Refusal> {
-    Tenant::parse(text).ok_or_else(|| {
-        invalid(format!(
-            "`{text}` is not a tenant: `administration`, `application` or a UUID in lower case"
-        ))
-    })
+    Tenant::named(Some(text)).map_err(Refusal::Api)
 }
 
 fn page_size(asked: Option<usize>) -> Result<usize, Refusal> {
@@ -306,11 +307,29 @@ impl AuditPlane {
         Ok(tenant)
     }
 
-    /// The trail `digest` of `tenant`: not found when it is another tenant's or none.
-    fn trail_of(&self, tenant: &Tenant, digest: &str) -> Result<Trail, Refusal> {
+    /// Which of a tenant's trails `actor` reads: every trail filed under it when `actor` may also
+    /// read `plane/audit` itself, the platform read the Hosts' liveness asks, as the Host's trails
+    /// and a Plane's name no tenant; otherwise only the trails whose resource names the tenant.
+    /// A caller of type `application` is never given `plane/audit`
+    /// ([`permguard_core::authz::TokenGrant::check`] refuses it every resource that names no
+    /// tenant): it never reads the administrators' records (D-007).
+    fn reach(&self, actor: &Actor) -> Reach {
+        if self
+            .authorize(actor, READ, &Resource::plane(crate::PLANE))
+            .is_ok()
+        {
+            Reach::Filed
+        } else {
+            Reach::Named
+        }
+    }
+
+    /// The trail `digest` of `tenant` that `actor` reaches: not found when it is another
+    /// tenant's, one `actor` does not reach, or none.
+    fn trail_of(&self, actor: &Actor, tenant: &Tenant, digest: &str) -> Result<Trail, Refusal> {
         let digest = trail_digest(digest)?;
         match self.store().trail(digest).map_err(Refusal::unavailable)? {
-            Some(trail) if &trail.tenant == tenant => Ok(trail),
+            Some(trail) if &trail.tenant == tenant && self.reach(actor).admits(&trail) => Ok(trail),
             _ => Err(not_found(format!("no trail `{digest}` of the tenant"))),
         }
     }
@@ -332,7 +351,7 @@ impl AuditPlane {
             .transpose()?;
         let mut trails = self
             .store()
-            .trails(&tenant, after, size + 1)
+            .trails(&tenant, self.reach(actor), after, size + 1)
             .map_err(Refusal::unavailable)?;
         let next = if trails.len() > size {
             trails.truncate(size);
@@ -356,7 +375,7 @@ impl AuditPlane {
         args: &RecordsArgs,
     ) -> Result<RecordPage, Refusal> {
         let tenant = self.read_tenant(actor, tenant)?;
-        let trail = self.trail_of(&tenant, trail)?;
+        let trail = self.trail_of(actor, &tenant, trail)?;
         let limit = page_size(args.limit)?;
         time_range(args.from, args.to)?;
         let mut from_seq = match args.cursor.as_deref().filter(|cursor| !cursor.is_empty()) {
@@ -418,7 +437,7 @@ impl AuditPlane {
     /// The whole trail `trail` of `tenant` with its checkpoints, which verifies on its own.
     pub fn export(&self, actor: &Actor, tenant: &str, trail: &str) -> Result<TrailExport, Refusal> {
         let tenant = self.read_tenant(actor, tenant)?;
-        let trail = self.trail_of(&tenant, trail)?;
+        let trail = self.trail_of(actor, &tenant, trail)?;
         self.export_of(&trail)
     }
 
@@ -491,7 +510,13 @@ impl AuditPlane {
             .transpose()?;
         let mut found = self
             .store()
-            .query(&tenant, &query, after.as_ref(), limit + 1)
+            .query(
+                &tenant,
+                self.reach(actor),
+                &query,
+                after.as_ref(),
+                limit + 1,
+            )
             .map_err(Refusal::unavailable)?;
         let next_cursor = if found.len() > limit {
             found.truncate(limit);

@@ -9,6 +9,7 @@ CREATE TABLE permguard_audit_plane_trails (
     last_seq bigint NOT NULL CHECK (last_seq >= 0),
     seals bigint NOT NULL CHECK (seals >= 0),
     trail text NOT NULL,
+    names_tenant boolean NOT NULL,
     PRIMARY KEY (plane_id, tenant, digest)
 );
 CREATE UNIQUE INDEX permguard_audit_plane_trails_digest

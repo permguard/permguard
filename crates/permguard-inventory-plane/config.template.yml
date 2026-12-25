@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The Inventory Plane (`req1-iam-community.md` Inventory Plane): one per partition, the one its
-# Platform Plane names, `permguard://{org}/{partition}/{region}/inventory-plane`, or
+# Platform Plane names, `permguard://{org}/{partition}/{region}/platform/inventory-plane`, or
 # `…/inventory-plane/<name>` for a successor. Every Host of the partition reports there what it
 # runs, with its own token (`inventory.report`); administrators read the partition by region,
 # cluster, Host and space under `inventory.read`, at `/inventory/v1` and `permguard.inventory.v1`.
@@ -30,7 +30,7 @@ runtime:
 # Plane, which the Platform Plane names.
 platform:
   url: "https://platform.acme.com:11443"
-  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
   # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
   anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
@@ -46,7 +46,7 @@ credential:
   # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
   # spiffe:
   #   socket: unix:///run/spire/sockets/agent.sock
-  #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+  #   id: spiffe://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 # The revocation and DPoP bounds this Host keeps: the status lists and keys read every `refresh`,
 # degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed every

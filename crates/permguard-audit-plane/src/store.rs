@@ -19,6 +19,7 @@
 //! | a write commits only if the call's check passes inside the commit | `commit` of each write |
 //! | a trail moved by another writer since it was read is not written over | [`Keep::expected`] |
 //! | a tenant's read opens only that tenant's trails               | [`Store::trails`], [`Store::query`] |
+//! | a read of [`Reach::Named`] opens no trail of `host` or `plane/<plane>` | [`Store::trails`], [`Store::query`] |
 //! | the quarantine keeps within its quotas, per Host and in all   | [`Store::quarantine`] |
 //! | a batch's bytes go past its retention, unless a hold keeps them | [`Store::expire_quarantine`] |
 //!
@@ -210,6 +211,30 @@ pub struct StatedRollback {
     pub kept: Option<u64>,
 }
 
+/// Which of the trails filed under a tenant a read opens (D-007): the Host's and a Plane's, whose
+/// resource names no tenant, are filed under `platform` and read only with the reach on
+/// `plane/audit` itself, which no principal of type `application` holds, as
+/// [`permguard_core::authz::TokenGrant::check`] refuses such a principal every resource that
+/// names no tenant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Every trail filed under the tenant: a caller that may read `plane/audit` too.
+    Filed,
+    /// Only the trails whose resource names the tenant ([`crate::trail::TrailKey::names_tenant`]):
+    /// any other caller, every one of type `application` among them.
+    Named,
+}
+
+impl Reach {
+    /// Whether `trail` is one this reach opens.
+    pub fn admits(self, trail: &Trail) -> bool {
+        match self {
+            Self::Filed => true,
+            Self::Named => trail.key.names_tenant(),
+        }
+    }
+}
+
 /// Which records the query across a tenant's trails answers: each filter narrows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
@@ -261,10 +286,12 @@ pub trait Store: Send + Sync {
     /// The trail `digest` names.
     fn trail(&self, digest: &str) -> Result<Option<Trail>, StoreError>;
 
-    /// The trails of `tenant` whose digest comes after `after`, by digest, at most `limit`.
+    /// The trails of `tenant` that `reach` opens whose digest comes after `after`, by digest, at
+    /// most `limit`.
     fn trails(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Trail>, StoreError>;
@@ -286,11 +313,12 @@ pub trait Store: Send + Sync {
     /// Every seal of the trail `digest`, in order.
     fn seals(&self, digest: &str) -> Result<Vec<KeptSeal>, StoreError>;
 
-    /// The records of `tenant`'s trails `query` admits, by time, then trail and sequence, after
-    /// `after`, at most `limit`.
+    /// The records of `tenant`'s trails `reach` opens and `query` admits, by time, then trail and
+    /// sequence, after `after`, at most `limit`.
     fn query(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         query: &Query,
         after: Option<&Position>,
         limit: usize,

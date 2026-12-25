@@ -17,7 +17,7 @@
 //! | liveness             | `live`; `stale` after three `inventory.report_interval`; `dead` after `inventory.host_dead_after` |
 //! | one cluster each     | an identifier whose spaces report two Control Planes is flagged `cluster_split` |
 //! | usage                | each tenant's `bytes`, and the differences of `decisions` and `events` between reports, summed |
-//! | infrastructure       | `inventory.read`, a platform operation: a principal of `application` never sees where its zones run |
+//! | infrastructure       | `inventory.read`, a platform operation: a principal of type `application` never sees where its zones run |
 //!
 //! It is advisory and eventually consistent: never a source for authorization, revocation,
 //! uniqueness or liveness, which stay with the Authority Plane and the memberships, and nothing
