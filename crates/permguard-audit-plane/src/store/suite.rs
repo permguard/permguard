@@ -18,7 +18,10 @@ use super::{
 };
 use crate::trail::{KeptRecord, Start, Trail, TrailKey};
 
-const HOST: [u8; 16] = [1; 16];
+/// A UUID v7, as every `host_id` is, so the Host's identifier below reads.
+pub(crate) const HOST: [u8; 16] = [
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x71, 0x01, 0x81, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+];
 const OTHER_HOST: [u8; 16] = [3; 16];
 const SPACE: [u8; 16] = [2; 16];
 const ZONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
@@ -320,7 +323,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     let registered = |plane_id: Option<[u8; 16]>, generation: u64| {
         Registered {
         identifier: permguard_core::identifier::PermguardId::parse(
-            "permguard://acme.com/global/eu-west-1/platform/host/01010101-0101-0101-0101-010101010101",
+            "permguard://acme.com/global/eu-west-1/platform/host/01010101-0101-7101-8101-010101010101",
         )
         .expect("a Host's identifier"),
         host_id: HOST,

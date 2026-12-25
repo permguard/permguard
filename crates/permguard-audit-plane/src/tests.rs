@@ -735,7 +735,10 @@ fn the_file_store_keeps_the_contract() {
             .len(),
         1
     );
-    assert_eq!(reopened.contact_of(&[1; 16]).unwrap(), Some(20));
+    assert_eq!(
+        reopened.contact_of(&crate::store::suite::HOST).unwrap(),
+        Some(20)
+    );
 }
 
 #[test]

@@ -1046,7 +1046,11 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
     use permguard_audit_plane::trail::{KeptRecord, Start, Trail, TrailKey};
     use permguard_inventory_plane::hosts::HostStore as _;
 
-    const HOST: [u8; 16] = [1; 16];
+    // A UUID v7, as every `host_id` is, so the Host's identifier reads.
+    const HOST: [u8; 16] = [
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x71, 0x01, 0x81, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01,
+    ];
     const SPACE: [u8; 16] = [2; 16];
     let space = |identifier: &str| {
         spaces
