@@ -144,7 +144,7 @@ fn arch_009_the_platform_plane_serves_its_document_read_only_and_no_grpc() {
     assert_eq!(document["platform"], support::PLATFORM_PLANE);
     assert_eq!(
         document["authority"]["identifier"],
-        "permguard://cluster.local/global/default/authority-plane"
+        "permguard://cluster.local/global/local-region/platform/authority-plane"
     );
 
     // No route of the Platform Plane changes anything: any other method is refused, at both

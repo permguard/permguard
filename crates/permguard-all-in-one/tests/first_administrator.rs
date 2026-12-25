@@ -93,7 +93,7 @@ fn a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administer
     let base = format!("https://localhost:{port}");
     // The Authority Plane serves its credential, under the volume's local authority.
     let tls = dir.join("tls");
-    let administrator = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
+    let administrator = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
     let outcome = (|| {
         if !seen.contains("server.started") {
             return Err(format!("the runtime did not start: {seen}"));

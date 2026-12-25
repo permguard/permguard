@@ -369,8 +369,8 @@
               },
               "identifier": {
                 "type": "string",
-                "description": "The group's Data Plane identifier, the URI SAN of its credential; `\u2026/data-plane/<name>` of `platform.identifier` unless stated.",
-                "pattern": "^permguard://"
+                "description": "The group's Data Plane identifier, the URI SAN of its credential; `\u2026/platform/data-plane/<name>` of `platform.identifier` unless stated.",
+                "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/data-plane/[a-z0-9][a-z0-9-]{0,62})?$"
               },
               "credentials": {
                 "type": "object",
@@ -418,7 +418,9 @@
                     "type": "string"
                   },
                   "identifier": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "The Control Plane's identifier, `\u2026/platform/control-plane` or `\u2026/platform/control-plane/<name>`.",
+                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
                   }
                 }
               }
@@ -778,7 +780,9 @@
               "type": "string"
             },
             "identifier": {
-              "type": "string"
+              "type": "string",
+              "description": "The Control Plane's identifier, `\u2026/platform/control-plane` or `\u2026/platform/control-plane/<name>`.",
+              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
             }
           }
         },
@@ -874,7 +878,9 @@
           "type": "string"
         },
         "identifier": {
-          "type": "string"
+          "type": "string",
+          "description": "The partition's Platform Plane, `permguard://<org>/<partition>/<region>/platform/platform-plane`: what it proves by its credential.",
+          "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/platform-plane)?$"
         },
         "anchor": {
           "type": "object",
@@ -895,7 +901,8 @@
       "properties": {
         "identifier": {
           "type": "string",
-          "description": "The Control Plane's identifier, the URI SAN of its credential."
+          "description": "The Control Plane's identifier, the URI SAN of its credential: `\u2026/platform/control-plane` for the tenant's first, `\u2026/platform/control-plane/<name>` for a further one.",
+          "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
         },
         "credentials": {
           "type": "object",
@@ -1080,7 +1087,7 @@
         "administrator": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The bootstrap bundle's first administrator, a person of `administration` proved by a certificate of an `x509` source of the bundle.",
+          "description": "The bootstrap bundle's first administrator, a person of the platform of type `administration`, `\u2026/platform/identity-pool/default/identity/<name>`, proved by a certificate of an `x509` source of the bundle.",
           "properties": {
             "name": {
               "type": "string"
@@ -1100,9 +1107,18 @@
             "required": [
               "name",
               "kind"
-            ]
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "administration"
+                ],
+                "description": "The type of a source of `platform`: the bundle's are of type `administration`, which the chart writes when left out."
+              }
+            }
           },
-          "description": "Identity Sources of `administration` the bundle carries beside the infrastructure's, in the form `identity-sources apply` reads."
+          "description": "Identity Sources of `platform`, of type `administration`, the bundle carries beside the infrastructure's, in the form `identity-sources apply` reads."
         }
       }
     },
@@ -1151,7 +1167,8 @@
           "additionalProperties": false,
           "properties": {
             "identifier": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/authority-plane)?$"
             },
             "url": {
               "type": "string"
@@ -1163,7 +1180,8 @@
           "additionalProperties": false,
           "properties": {
             "identifier": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/audit-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
             },
             "peer": {
               "type": "string"
@@ -1182,7 +1200,8 @@
                 ],
                 "properties": {
                   "identifier": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/audit-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
                   },
                   "url": {
                     "type": "string"
@@ -1197,7 +1216,8 @@
           "additionalProperties": false,
           "properties": {
             "identifier": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/inventory-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
             },
             "peer": {
               "type": "string"
@@ -1216,7 +1236,8 @@
                 ],
                 "properties": {
                   "identifier": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/inventory-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
                   },
                   "url": {
                     "type": "string"
@@ -1243,7 +1264,7 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "The Identity Source's name at the Authority Plane, of the tenant `administration`."
+                    "description": "The Identity Source's name at the Authority Plane, a source of the tenant `platform` of type `administration`."
                   },
                   "kind": {
                     "type": "string",
@@ -1252,6 +1273,13 @@
                       "spiffe"
                     ],
                     "description": "`x509`, a private CA or an external PKI; `spiffe`, a trust domain."
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "administration"
+                    ],
+                    "description": "The type of a source of `platform`: the bundle's are of type `administration`, which the chart writes when left out."
                   }
                 },
                 "description": "One Identity Source that proves the partition's Hosts and Planes: published by `name` and `kind`; carried whole in the bootstrap bundle when it states more, in the form `identity-sources apply` reads."
@@ -1281,9 +1309,12 @@
               "type": "object",
               "additionalProperties": {
                 "type": "string",
-                "pattern": "^spiffe://"
+                "pattern": "^spiffe://[a-z0-9._-]+(/[A-Za-z0-9._-]+)+$"
               },
-              "description": "The SPIFFE ID of each Plane the bundle names exactly that proves itself by an SVID, by its identifier."
+              "description": "The SPIFFE ID of each Plane the bundle names exactly that proves itself by an SVID, by its identifier: in the lab and the examples the identifier's path under the trust domain, `spiffe://<org>/<partition>/<region>/platform/<kind>[/<name>]`.",
+              "propertyNames": {
+                "pattern": "^permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/[a-z-]+-plane(/[a-z0-9][a-z0-9-]{0,62})?$"
+              }
             }
           }
         }

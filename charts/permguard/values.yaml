@@ -69,10 +69,12 @@ cli:
 # partition uses, never from this file. Required: a Host without it does not start.
 #   url: where the Platform Plane answers, `https://…:11443`; empty, this release's own Platform
 #     Plane (`platformPlane`, or the all-in-one's), at its Service.
-#   identifier: what it proves by its credential, `permguard://<org>/<partition>/<region>/platform-plane`.
-#     Its org, partition and region also name the partition's other shared Planes where this
-#     release runs them (`…/authority-plane`, `…/audit-plane`, `…/inventory-plane`), and the
-#     identities of the bootstrap bundle, `<release>-bootstrap`.
+#   identifier: what it proves by its credential,
+#     `permguard://<org>/<partition>/<region>/platform/platform-plane`, under the tenant `platform`,
+#     the only one Community runs Planes and Hosts under. Its org, partition and region also name
+#     the partition's other shared Planes where this release runs them (`…/platform/authority-plane`,
+#     `…/platform/audit-plane`, `…/platform/inventory-plane`), and the identities of the bootstrap
+#     bundle, `<release>-bootstrap`.
 #   anchor.secretName: a Secret whose `anchor.key` (`ca.crt` unless stated) is the CA the Platform
 #     Plane's credential and the Authority Plane's chain to, mounted read-only at
 #     /etc/permguard-platform.
@@ -112,9 +114,10 @@ controlPlane:
   repository: control-plane
   # The image's digest, `sha256:<hex>`: what `imageVerification` verifies and the Pod runs.
   digest: ""
-  # The Control Plane's identifier, `permguard://<org>/<partition>/<region>/control-plane/<name>`,
-  # the URI SAN of its credential: what the data plane groups of this release follow
-  # (`dataPlane.control.identifier`) and the destination of their member rows.
+  # The Control Plane's identifier, the URI SAN of its credential:
+  # `permguard://<org>/<partition>/<region>/platform/control-plane` for the tenant's first, without
+  # a name, `…/platform/control-plane/<name>` for a further one. What the data plane groups of this
+  # release follow (`dataPlane.control.identifier`) and the destination of their member rows.
   identifier: ""
   # Its Host's, its own and the Authority Plane's, when `authorityPlane.enabled` (see `platform`
   # above).
@@ -303,18 +306,18 @@ dataPlane:
   #
   #   groups:
   #     - name: billing                        # a DNS label; it names objects and labels pods only
-  #       selector: plane/data/tenant/application/profile/native/zone/billing/*  # the membership selector its replicas enroll under
+  #       selector: plane/data/tenant/platform/profile/native/zone/billing/*  # the membership selector its replicas enroll under
   #       replicas: 3
   #       # The group's Data Plane, every replica the same identifier, the URI SAN of its
-  #       # credential; `<org>/<partition>/<region>` of `platform.identifier` and the group's
-  #       # name, `…/data-plane/billing`, unless stated.
-  #       identifier: permguard://acme.com/global/eu-west-1/data-plane/billing
+  #       # credential; `<org>/<partition>/<region>/platform` of `platform.identifier` and the
+  #       # group's name, `…/platform/data-plane/billing`, unless stated.
+  #       identifier: permguard://acme.com/global/eu-west-1/platform/data-plane/billing
   #       # Its Host's and its Data Plane's, one per replica by ordinal (see `platform` above).
   #       credentials:
   #         host: { secretName: billing-hosts }
   #         data: { secretName: billing-data-plane }
   #     - name: people
-  #       selector: plane/data/tenant/application/profile/native/zone/people/*
+  #       selector: plane/data/tenant/platform/profile/native/zone/people/*
   #       replicas: 2
   #       # From `production` up each replica's `identity` init container makes its Host identity on
   #       # the first install and prints its witness: record them by ordinal and upgrade (TS-10).
@@ -479,16 +482,16 @@ dataPlane:
   # (a forced timeout) never authorizes it. Needs the data plane's Operations API, the coordinator's
   # (`coordinator`, or this release's control plane Operations API when empty), and:
   #   credential.secretName: a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` are the
-  #     certificate of an automated operator, a workload of `administration`
-  #     (`…/authority-plane/tenants/administration/workload/<name>`) proved by an `x509` Identity
-  #     Source; its assignments name what `permguard reclaim` asks and nothing more (D-1067):
+  #     certificate of an automated operator, a workload of the platform of type `administration`
+  #     (`…/platform/identity-pool/default/workload/<name>`) proved by an `x509` Identity Source;
+  #     its assignments name what `permguard reclaim` asks and nothing more (D-1067):
   #     `membership.read` on the groups it drains, and `membership.read` and `frontier.read` on
   #     their Data Plane selector, whose frontier it reads and no record; no `members.revoke`, since revoking
   #     stays an operator's act; mounted read-only, root's and readable by the pod's group alone.
   #     Its tokens, bound to that certificate and asked for the Control Plane each group follows,
   #     are obtained at the Authority Plane the Platform Plane names (`platform`).
   #   identifier: that workload's identifier, the one URI SAN of its certificate; empty,
-  #     `…/authority-plane/tenants/administration/workload/reclaim` of the partition. The
+  #     `…/platform/identity-pool/default/workload/reclaim` of the partition. The
   #     bootstrap bundle, `<release>-bootstrap`, carries its identity and its assignments toward
   #     each group's Control Plane.
   #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Operations API; the
@@ -686,15 +689,15 @@ allInOne:
 #   enabled: whether this release runs Permguard's Authority Plane. `false` points the partition
 #     at the one `platformPlane.authority` names, its `url` stated: every Host takes its tokens
 #     there, and the bootstrap bundle, `<release>-bootstrap`, is what it imports.
-#   administrator: the bootstrap bundle's first administrator, a person of `administration`,
-#     `…/authority-plane/tenants/administration/identity/<name>`, given `authority-admin` toward
-#     the Authority Plane: `name`; `subject`, what their certificate names, their identifier when
-#     empty; `source`, the `x509` source that maps it, one of `platformPlane.infrastructure.sources`
+#   administrator: the bootstrap bundle's first administrator, a person of the platform of type
+#     `administration`, `…/platform/identity-pool/default/identity/<name>`, given
+#     `authority-admin` toward the Authority Plane: `name`; `subject`, what their certificate
+#     names, their identifier when empty; `source`, the `x509` source that maps it, one of `platformPlane.infrastructure.sources`
 #     or of `identitySources`. Empty, the bundle names none: `permguard authority bootstrap`
 #     refuses it, `identities apply` takes it.
-#   identitySources: Identity Sources of `administration` the bundle carries beside the
-#     infrastructure's, each in the form `identity-sources apply` reads: the administrator's, when
-#     no infrastructure source proves people.
+#   identitySources: Identity Sources of `platform`, of type `administration`, the bundle carries
+#     beside the infrastructure's, each in the form `identity-sources apply` reads, its `type`
+#     written by the chart: the administrator's, when no infrastructure source proves people.
 authorityPlane:
   enabled: true
   administrator:
@@ -728,9 +731,9 @@ platformPlane:
     telemetry: 5443
   # Where callers reach it, `public_url`; empty, its Service.
   publicUrl: ""
-  # The Identity Sources of `administration` that prove the partition's Hosts and Planes
-  # (`req1-iam-community.md` The infrastructure's sources), stated alike in every release of the
-  # partition, the all-in-one's included. The Platform Plane publishes each by `name` and `kind`,
+  # The Identity Sources of `platform`, of type `administration`, that prove the partition's Hosts
+  # and Planes (`req1-iam-community.md` The infrastructure's sources), stated alike in every
+  # release of the partition, the all-in-one's included. The Platform Plane publishes each by `name` and `kind`,
   # `x509` (a private CA or an external PKI) or `spiffe` (a trust domain), and every Host whose
   # credential, its own or a space's, is of a kind none of them has refuses to start. The bootstrap
   # bundle's infrastructure identities admit them, and the bundle carries a source whole when it
@@ -744,20 +747,23 @@ platformPlane:
   #     Plane or the Authority Plane, each given an exact identity that admits it.
   #   svids: the SPIFFE ID of each Plane the bundle names exactly that proves itself by an SVID,
   #     by its identifier: its identity admits the first `spiffe` source; every other admits the
-  #     first `x509` source, its subject its identifier, as the chart's credentials name it.
+  #     first `x509` source, its subject its identifier, as the chart's credentials name it. The
+  #     tenant's first Control Plane, `…/platform/control-plane`, is one of them when this release
+  #     runs it.
   infrastructure:
     sources: []
     anchor:
       pem: ""
       hosts: []
     svids: {}
-  # What it names. Each identifier empty is `<org>/<partition>/<region>` of `platform.identifier`
-  # and the kind, `…/authority-plane`, `…/audit-plane`, `…/inventory-plane`; each address empty is
-  # this release's Service of that Plane (the control plane's or the all-in-one's Authority Plane,
-  # the Audit and Inventory Planes below), else required. `peer` is where Hosts ship and report,
-  # the Plane's Peer API; `url` where readers read; `history` the Audit or Inventory Planes before
-  # the current one, newest first, `{ identifier, url }` each, read only: a change of Audit or
-  # Inventory Plane moves the one before, unchanged, to its head (Changing the Audit Plane).
+  # What it names. Each identifier empty is `<org>/<partition>/<region>/platform` of
+  # `platform.identifier` and the kind, `…/platform/authority-plane`, `…/platform/audit-plane`,
+  # `…/platform/inventory-plane`; each address empty is this release's Service of that Plane (the
+  # control plane's or the all-in-one's Authority Plane, the Audit and Inventory Planes below),
+  # else required. `peer` is where Hosts ship and report, the Plane's Peer API; `url` where readers
+  # read; `history` the Audit or Inventory Planes before the current one, newest first,
+  # `{ identifier, url }` each, read only: a change of Audit or Inventory Plane moves the one
+  # before, unchanged, to its head (Changing the Audit Plane).
   authority:
     identifier: ""
     url: ""

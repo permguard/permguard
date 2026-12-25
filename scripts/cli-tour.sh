@@ -32,13 +32,15 @@ NAME="${NAME:-permguard-tour}"
 # A template with X's: GNU mktemp needs at least three, BSD mktemp takes them too (BUG-0332).
 TMP="${TMPDIR:-/tmp}"
 WORK="${WORK:-$(mktemp -d "${TMP%/}/permguard-tour.XXXXXX")}"
-# The development partition: what the all-in-one attests its Planes as.
-PARTITION=permguard://cluster.local/global/default
+# The development partition: what the all-in-one attests its Planes as, all of the tenant
+# `platform`, the tenant's first Control Plane without a name and the Data Plane `default`; its
+# people and workloads are in the identity pool `default`.
+PARTITION=permguard://cluster.local/global/local-region/platform
 PLATFORM="${PARTITION}/platform-plane"
-CONTROL_PLANE="${PARTITION}/control-plane/local"
-DATA_PLANE="${PARTITION}/data-plane/local"
-ADMINISTRATOR="${PARTITION}/authority-plane/tenants/administration/identity/administrator"
-BILLING="${PARTITION}/authority-plane/tenants/application/workload/billing"
+CONTROL_PLANE="${PARTITION}/control-plane"
+DATA_PLANE="${PARTITION}/data-plane/default"
+ADMINISTRATOR="${PARTITION}/identity-pool/default/identity/administrator"
+BILLING="${PARTITION}/identity-pool/default/workload/billing"
 
 step() { printf '\n== %s\n' "$*"; }
 cleanup() {
@@ -98,23 +100,25 @@ admin() {
 admin authority whoami
 
 # ---------------------------------------------------------------------------------------------
-step "3. its permissions toward the Control Plane and the Host, then billing, a workload of the tenant application"
+step "3. its permissions toward the Control Plane and the Host, then billing, a workload of type application"
 # ADMINISTRATOR, the identity `administrator`, holds `authority-admin` toward the Authority Plane.
 echo "the administrator: ${ADMINISTRATOR}"
-admin authority identities permissions attach administrator --tenant administration \
+admin authority identities permissions attach administrator \
     --resource "${PARTITION}/host/" --permission "operator@host"
-native="plane/control/tenant/application/profile/native/*"
-admin authority identities permissions attach administrator --tenant administration \
+native="plane/control/tenant/platform/profile/native/*"
+admin authority identities permissions attach administrator \
     --resource "${CONTROL_PLANE}" --permission "zone-manager@plane/control/*" \
     --permission "ledger-manager@${native}" --permission "ledger-pusher@${native}" \
     --permission "evidence-reader@${native}"
-# Billing is proved by the platform's local CA, the Identity Source `local`: its identity names
-# its subject, the certificate's SAN URI, and Permguard makes no credential for it.
-admin authority identities create billing --tenant application --source administration/local \
+# Billing is proved by the platform's local CA, the Identity Source `local`, of type
+# `administration`, which vouches for an identity of either type: its identity, of type
+# `application`, names its subject, the certificate's SAN URI, and Permguard makes no credential
+# for it. Every command below is of the tenant `platform`, the default of `--tenant`.
+admin authority identities create billing --type application --source local \
     --subject "${BILLING}" --description "the billing service"
-admin authority identities permissions attach billing --tenant application \
+admin authority identities permissions attach billing \
     --resource "${PARTITION}/data-plane/" \
-    --permission "evaluator@plane/data/tenant/application/profile/native/*"
+    --permission "evaluator@plane/data/tenant/platform/profile/native/*"
 admin authority identities list
 
 # ---------------------------------------------------------------------------------------------
@@ -134,7 +138,7 @@ billing() {
 }
 billing authority whoami --resource "${DATA_PLANE}"
 billing authority token --resource "${DATA_PLANE}" --out "${WORK}/billing.jwt"
-admin authority tokens list --tenant application --identity billing
+admin authority tokens list --identity billing
 
 # ---------------------------------------------------------------------------------------------
 step "5. a zone, a ledger, and the basics workspace's policies applied to it"
@@ -156,7 +160,7 @@ ws init basics --language cedar,rego
 ws remote add origin "${CONTROL_PLANE}" --url https://localhost:6443 --identity "${IDENTITY}"
 ws validate
 ws test
-ws checkout origin/tenants/application/profile/native/zones/tour/ledgers/basics
+ws checkout origin/tenants/platform/profile/native/zones/tour/ledgers/basics
 ws plan
 ws apply -m "the basics policies"
 ws verify

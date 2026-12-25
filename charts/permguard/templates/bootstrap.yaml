@@ -9,17 +9,21 @@ The infrastructure's sources, Bootstrap), in the format `identity-sources apply`
 permissions its Hosts and Planes need, bound to the infrastructure's sources. No configuration
 holds an identity, so the chart gives none: Permguard's Authority Plane applies the bundle, by
 `permguard authority bootstrap` at first setup and by the two `apply`s when the release changes;
-an Authority Plane of another product imports it.
+an Authority Plane of another product imports it. Everything in it is of the tenant `platform`:
+each Identity Source of type `administration`, and each identity of the pool `default`, the first
+administrator and the drain controller, of type `administration` too; a Host's or a Plane's
+identity carries no type.
 
-| Identity                          | Sources                         | Permissions toward                                             |
-| --------------------------------- | ------------------------------- | -------------------------------------------------------------- |
-| `hosts`, `…/host/`                | the infrastructure's            | the Audit and Inventory Plane, and this release's Control Plane to enroll |
-| `control-planes`, `…/control-plane/` | the infrastructure's         | the Audit Plane, and the Authority Plane to report keys         |
-| `data-planes`, `…/data-plane/`    | the infrastructure's            | the Audit Plane                                                |
-| each exact Plane and data plane group | one ([`permguard.exactProof`]) | what the prefixes give it, the longest match applying alone |
-| the drain controller              | one                             | each group's Control Plane: the reads `permguard reclaim` asks |
-| the trust root, with `infrastructure.anchor` | `anchor`             | `…/platform-plane`, `…/authority-plane`, `…/host/<host_id>` |
-| the first administrator           | `authorityPlane.administrator`  | `authority-admin` toward the Authority Plane                   |
+| Identity                                                                       | Sources                        | Permissions toward                                                        |
+| ------------------------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------------------------- |
+| `hosts`, `…/host/`                                                             | the infrastructure's           | the Audit and Inventory Plane, and this release's Control Plane to enroll |
+| `control-planes`, `…/control-plane/`                                           | the infrastructure's           | the Audit Plane, and the Authority Plane to report keys                   |
+| `control-plane`, `…/control-plane`, the tenant's first, which no prefix covers | one                            | what `control-planes` gives (D-005)                                       |
+| `data-planes`, `…/data-plane/`                                                 | the infrastructure's           | the Audit Plane                                                           |
+| each exact Plane and data plane group                                          | one ([`permguard.exactProof`]) | what the prefixes give it, the longest match applying alone               |
+| the drain controller, `…/identity-pool/default/workload/reclaim`               | one                            | each group's Control Plane: the reads `permguard reclaim` asks            |
+| the trust root, with `infrastructure.anchor`                                   | `anchor`                       | `…/platform-plane`, `…/authority-plane`, `…/host/<host_id>`               |
+| the first administrator, `…/identity-pool/default/identity/<name>`             | `authorityPlane.administrator` | `authority-admin` toward the Authority Plane                              |
 */ -}}
 {{- $base := include "permguard.partitionBase" . }}
 {{- $names := include "permguard.platformNames" . | fromJson }}
@@ -33,8 +37,8 @@ an Authority Plane of another product imports it.
 {{- range $infrastructure }}
 {{- $all = append $all .name }}
 {{- /* A source stated beyond its name and kind is carried whole; otherwise it is registered at the Authority Plane on its own. */ -}}
-{{- if gt (len (keys .)) 2 }}
-{{- $sources = append $sources . }}
+{{- if gt (len (keys (omit . "type"))) 2 }}
+{{- $sources = append $sources (merge (dict "type" "administration") (omit . "type")) }}
 {{- end }}
 {{- end }}
 {{- $member := dict "audit" (dict "resource" $audit "assignments" (list "audit-member@plane/audit/*")) "keys" (dict "resource" $authority "assignments" (list "key-reporter@plane/authority")) }}
@@ -50,9 +54,21 @@ an Authority Plane of another product imports it.
 {{- $exact := list
       (list "inventory-plane" $inventory (list $member.audit $member.keys))
       (list "audit-plane" $audit (list $member.keys)) }}
+{{- /*
+The tenant's first Control Plane, `…/control-plane` with no name, which the prefix of the further
+ones does not cover (D-005): its exact identity, with the prefix's permissions. Carried when one
+of the infrastructure's sources can prove it, and required when this release runs it: the
+all-in-one, or a Control Plane whose `controlPlane.identifier` is that one or left empty.
+*/ -}}
+{{- $firstControlPlane := printf "%s/control-plane" $base }}
+{{- $firstProof := include "permguard.exactProof" (dict "root" $ "identifier" $firstControlPlane) | fromJson }}
+{{- $runsFirst := or .Values.allInOne.enabled (and .Values.controlPlane.enabled (has (toString .Values.controlPlane.identifier) (list "" $firstControlPlane))) }}
+{{- if or $firstProof.source $runsFirst }}
+{{- $exact = append $exact (list "control-plane" $firstControlPlane (list $member.audit $member.keys)) }}
+{{- end }}
 {{- if $anchor.pem }}
 {{- /* The trust root, its CA none of the infrastructure's sources: proved by `anchor` alone. */ -}}
-{{- $sources = append $sources (dict "name" "anchor" "kind" "x509" "anchor" (dict "pem" $anchor.pem)) }}
+{{- $sources = append $sources (dict "name" "anchor" "type" "administration" "kind" "x509" "anchor" (dict "pem" $anchor.pem)) }}
 {{- $trustRoot := list (list "platform-plane" (toString .Values.platform.identifier) list) (list "authority-plane" $authority (list $member.audit)) }}
 {{- range $id := $anchor.hosts | default list }}
 {{- $trustRoot = append $trustRoot (list (printf "host-%s" $id) (printf "%s/host/%s" $base $id) $hostPermissions) }}
@@ -92,16 +108,18 @@ an Authority Plane of another product imports it.
 {{- fail (printf "the bootstrap bundle proves %s by an %s source, and platformPlane.infrastructure.sources names none: name one, or, for an SVID, its SPIFFE ID in platformPlane.infrastructure.svids and a spiffe source." (index . 1) $proof.kind) }}
 {{- end }}
 {{- $identity := dict "name" (index . 0) "identifier" (index . 1) "subject" $proof.subject "sources" (list $proof.source) }}
+{{- /* The drain controller is a workload of the pool: of type `administration`. */ -}}
+{{- if contains "/identity-pool/" (index . 1) }}{{ $_ := set $identity "type" "administration" }}{{ end }}
 {{- with index . 2 }}{{ $_ := set $identity "permissions" . }}{{ end }}
 {{- $identities = append $identities $identity }}
 {{- end }}
-{{- with .Values.authorityPlane.identitySources }}
-{{- $sources = concat $sources . }}
+{{- range .Values.authorityPlane.identitySources }}
+{{- $sources = append $sources (merge (dict "type" "administration") (omit . "type")) }}
 {{- end }}
 {{- $administrator := .Values.authorityPlane.administrator }}
 {{- if $administrator.name }}
-{{- $identifier := printf "%s/tenants/administration/identity/%s" $authority $administrator.name }}
-{{- $identities = append $identities (dict "name" $administrator.name "identifier" $identifier "subject" ($administrator.subject | default $identifier) "sources" (list $administrator.source) "permissions" (list (dict "resource" $authority "assignments" (list "authority-admin@plane/authority")))) }}
+{{- $identifier := printf "%s/identity/%s" (include "permguard.platformPool" .) $administrator.name }}
+{{- $identities = append $identities (dict "name" $administrator.name "type" "administration" "identifier" $identifier "subject" ($administrator.subject | default $identifier) "sources" (list $administrator.source) "permissions" (list (dict "resource" $authority "assignments" (list "authority-admin@plane/authority")))) }}
 {{- end }}
 {{- $named := list }}
 {{- range $identities }}
@@ -110,7 +128,7 @@ an Authority Plane of another product imports it.
 {{- end }}
 {{- $named = append $named .name }}
 {{- end }}
-{{- $bundle := dict "version" 1 "tenant" "administration" "identities" $identities }}
+{{- $bundle := dict "version" 1 "tenant" "platform" "identities" $identities }}
 {{- with $sources }}{{ $_ := set $bundle "identity_sources" . }}{{ end }}
 apiVersion: v1
 kind: ConfigMap
@@ -127,8 +145,8 @@ data:
     # what its server mounts:
     #   permguard authority bootstrap {{ if not (include "permguard.authorityShared" .) }}--volume <volume> {{ end }}--server-config <configuration> --file bootstrap.yaml
     # and when the release changes, as an administrator:
-    #   permguard authority identity-sources apply --file bootstrap.yaml --tenant administration
-    #   permguard authority identities apply --file bootstrap.yaml --tenant administration
+    #   permguard authority identity-sources apply --file bootstrap.yaml --type administration
+    #   permguard authority identities apply --file bootstrap.yaml
     {{- else }}
     # This release runs no Authority Plane: the one the Platform Plane names imports it.
     {{- end }}

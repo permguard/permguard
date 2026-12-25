@@ -390,15 +390,12 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
         // The development administrator holds `authority-admin` alone: it attaches itself
         // `platform-admin` toward every Plane, as an administrator gives a person what it runs.
         let administrator = permguard_host::credential::DEVELOPMENT_PEOPLE[0].identifier;
-        let partition = "permguard://cluster.local/global/default";
+        let partition = "permguard://cluster.local/global/local-region/platform";
         for (resource, selector) in [
             (format!("{partition}/authority-plane"), "plane/authority"),
             (format!("{partition}/audit-plane"), "plane/audit/*"),
-            (
-                format!("{partition}/control-plane/local"),
-                "plane/control/*",
-            ),
-            (format!("{partition}/data-plane/local"), "plane/data/*"),
+            (format!("{partition}/control-plane"), "plane/control/*"),
+            (format!("{partition}/data-plane/default"), "plane/data/*"),
             (format!("{partition}/inventory-plane"), "plane/inventory/*"),
         ] {
             let permission = format!("platform-admin@{selector}");
@@ -425,8 +422,6 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "permissions",
                 "attach",
                 "administrator",
-                "--tenant",
-                "administration",
                 "--resource",
                 &resource,
                 "--permission",
@@ -494,14 +489,16 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "audit",
                 // Its listener serves the Audit Plane's credential, named by its own DNS name.
                 format!("https://audit-plane.localhost:{audit}"),
-                issue_once_named("permguard://cluster.local/global/default/audit-plane")?,
+                issue_once_named(
+                    "permguard://cluster.local/global/local-region/platform/audit-plane",
+                )?,
                 None,
             ),
             (
                 "control",
                 format!("http://127.0.0.1:{control}"),
                 issue(Some(
-                    "permguard://cluster.local/global/default/control-plane/local",
+                    "permguard://cluster.local/global/local-region/platform/control-plane",
                 ))?,
                 None,
             ),
@@ -509,14 +506,16 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "data",
                 format!("http://127.0.0.1:{data}"),
                 issue(Some(
-                    "permguard://cluster.local/global/default/data-plane/local",
+                    "permguard://cluster.local/global/local-region/platform/data-plane/default",
                 ))?,
                 None,
             ),
             (
                 "inventory",
                 format!("http://127.0.0.1:{inventory}"),
-                issue_once_named("permguard://cluster.local/global/default/inventory-plane")?,
+                issue_once_named(
+                    "permguard://cluster.local/global/local-region/platform/inventory-plane",
+                )?,
                 None,
             ),
             (

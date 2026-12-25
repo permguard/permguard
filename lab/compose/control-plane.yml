@@ -1,8 +1,8 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab's Control Plane Host (TD-3): `…/control-plane/main`, the Control Plane every Data
-# Plane of a profile follows, started once the partition's Platform, Authority, Audit and Inventory
+# The Compose lab's Control Plane Host (TD-3): `…/platform/control-plane`, the tenant's first
+# Control Plane, without a name, which every Data Plane of a profile follows, started once the partition's Platform, Authority, Audit and Inventory
 # Planes serve. Its Host enrolls at each of them with `hosts.enroll`, and its space registers its
 # keys under `members.join`; the Data Planes join it at its Peer API, inside the grants the lab's
 # administrator makes there.
@@ -36,7 +36,7 @@ peer: { addr: 0.0.0.0:5445, public_url: "https://control-plane:5445" }
 
 platform:
   url: "https://platform-plane:11443"
-  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: /lab/pki/ca.crt
 credential:
   cert: /var/lib/permguard/credentials/host.crt

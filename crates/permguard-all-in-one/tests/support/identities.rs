@@ -4,26 +4,41 @@
 //! Permissions attached to and detached from an identity through the CLI, as an administrator
 //! gives them (`req1-iam-community.md` Manage identities and permissions): the identity of an
 //! identifier is its own exact one, or its prefix's when the identifier ends with `/`, of the
-//! tenant its identifier names, made first, proved by the development's `local` source, when the
-//! Authority Plane holds none yet.
+//! tenant its identifier names, of the type [`type_of`] gives it, made first, proved by the
+//! development's `local` source, when the Authority Plane holds none yet.
 
 #![allow(dead_code)]
 
 use serde_json::Value;
 
-/// The source every development identity admits: the local CA, `administration`'s.
-pub const LOCAL: &str = "administration/local";
+/// The source every development identity admits: the local CA, an Identity Source of the tenant
+/// `platform` of type `administration`.
+pub const LOCAL: &str = "local";
 
-/// The tenant an identity of `identifier` belongs to: the one its identifier names under
-/// `…/authority-plane/tenants/<t>/` or `…/application/tenants/<t>/`, else `administration`.
+/// The tenant an identity of `identifier` belongs to: the one its identifier names, the segment
+/// after the region, `platform` or an Account ID.
 pub fn tenant_of(identifier: &str) -> &str {
-    ["/authority-plane/tenants/", "/application/tenants/"]
-        .iter()
-        .find_map(|branch| {
-            let (_, rest) = identifier.split_once(branch)?;
-            rest.split('/').next().filter(|tenant| !tenant.is_empty())
-        })
-        .unwrap_or("administration")
+    identifier
+        .strip_prefix("permguard://")
+        .and_then(|path| path.split('/').nth(3))
+        .filter(|tenant| !tenant.is_empty())
+        .unwrap_or("platform")
+}
+
+/// The type of the identity of `identifier` (`req1-iam-community.md` Tenants): none for a Host's
+/// or a Plane's, which carry no type; in the platform's identity pool, `administration` for a
+/// person, every one the tests make an administrator, and for an application of the platform
+/// (D-001), `application` for a workload; `application` for every principal of a tenant named by
+/// an Account ID.
+pub fn type_of(identifier: &str) -> Option<&'static str> {
+    let (_, pooled) = identifier.split_once("/identity-pool/")?;
+    let kind = pooled.split('/').nth(1);
+    match kind {
+        Some("identity" | "application") if tenant_of(identifier) == "platform" => {
+            Some("administration")
+        }
+        _ => Some("application"),
+    }
 }
 
 /// The name an identity of `identifier` is made under: its last name, the plural of it for a
@@ -39,7 +54,8 @@ fn name_of(identifier: &str) -> String {
 }
 
 /// The name of the identity whose identifier is `identifier` itself, made first, exact or a
-/// prefix, admitting [`LOCAL`], when the Authority Plane holds none. `run` runs the CLI under
+/// prefix, of the type [`type_of`] gives it, admitting [`LOCAL`], when the Authority Plane holds
+/// none. `run` runs the CLI under
 /// `-o json` and answers its report, failing the test on a refusal.
 pub fn identity(run: &dyn Fn(&[&str]) -> Value, identifier: &str) -> String {
     let tenant = tenant_of(identifier);
@@ -68,7 +84,7 @@ pub fn identity(run: &dyn Fn(&[&str]) -> Value, identifier: &str) -> String {
     } else {
         "--subject"
     };
-    run(&[
+    let mut line = vec![
         "authority",
         "identities",
         "create",
@@ -79,7 +95,11 @@ pub fn identity(run: &dyn Fn(&[&str]) -> Value, identifier: &str) -> String {
         LOCAL,
         form,
         identifier,
-    ]);
+    ];
+    if let Some(r#type) = type_of(identifier) {
+        line.extend(["--type", r#type]);
+    }
+    run(&line);
     name
 }
 

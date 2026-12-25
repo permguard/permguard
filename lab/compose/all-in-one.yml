@@ -28,7 +28,7 @@ peer: { addr: 0.0.0.0:5445, public_url: "https://all-in-one:5445" }
 
 platform:
   url: "https://all-in-one-platform:11443"
-  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: /lab/pki/ca.crt
 credential:
   cert: /var/lib/permguard/credentials/host.crt
@@ -48,15 +48,15 @@ platformPlane:
     sources:
       - { name: local, kind: x509 }
   authority:
-    identifier: "permguard://permguard.lab/global/local/authority-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/authority-plane"
     url: "https://all-in-one-authority:8443"
   audit:
-    identifier: "permguard://permguard.lab/global/local/audit-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane"
     peer: "https://all-in-one-audit:5445"
     url: "https://all-in-one-audit:9443"
     history: []
   inventory:
-    identifier: "permguard://permguard.lab/global/local/inventory-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane"
     peer: "https://all-in-one-inventory:5445"
     url: "https://all-in-one-inventory:10443"
     history: []

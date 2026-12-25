@@ -35,10 +35,10 @@ set -euo pipefail
 cluster="${CLUSTER:-permguard-cluster-e2e}"
 namespace=pg
 release=pg
-partition=permguard://cluster.local/global/default
+partition=permguard://cluster.local/global/local-region/platform
 platform="${partition}/platform-plane"
 control_plane="${partition}/control-plane/billing"
-administrator="${partition}/authority-plane/tenants/administration/identity/administrator"
+administrator="${partition}/identity-pool/default/identity/administrator"
 for tool in docker kind kubectl helm jq openssl curl; do
     command -v "${tool}" >/dev/null || { echo "chart-cluster-e2e: ${tool} is required" >&2; exit 2; }
 done
@@ -215,7 +215,7 @@ dataPlane:
   groups:
     - name: eu
       identifier: ${partition}/data-plane/eu
-      selector: plane/data/tenant/application/profile/native/zone/${1:-none}/*
+      selector: plane/data/tenant/platform/profile/native/zone/${1:-none}/*
       replicas: 1
       assurance: { profile: development }
       evidence: { mode: disabled }
@@ -223,7 +223,7 @@ dataPlane:
       credentials: { ${host_data//GROUP/eu}data: { secretName: data-eu } }
     - name: us
       identifier: ${partition}/data-plane/us
-      selector: plane/data/tenant/application/profile/native/zone/${2:-none}/*
+      selector: plane/data/tenant/platform/profile/native/zone/${2:-none}/*
       replicas: 1
       assurance: { profile: development }
       evidence: { mode: disabled }
@@ -342,15 +342,15 @@ helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "
 settle
 
 step "the administrator's permissions toward the Control Plane and the Hosts"
-pg authority identities permissions attach administrator --tenant administration --resource "${control_plane}" \
+pg authority identities permissions attach administrator --resource "${control_plane}" \
     --permission "zone-manager@plane/control/*" \
-    --permission "membership-manager@plane/control/tenant/application/*" \
-    --permission "operator@plane/control/tenant/application/*" \
-    --permission "membership-manager@plane/data/tenant/application/*" \
-    --permission "operator@plane/data/tenant/application/*" \
-    --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
-    --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" >/dev/null
-pg authority identities permissions attach administrator --tenant administration --resource "${partition}/host/" \
+    --permission "membership-manager@plane/control/tenant/platform/*" \
+    --permission "operator@plane/control/tenant/platform/*" \
+    --permission "membership-manager@plane/data/tenant/platform/*" \
+    --permission "operator@plane/data/tenant/platform/*" \
+    --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
+    --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*" >/dev/null
+pg authority identities permissions attach administrator --resource "${partition}/host/" \
     --permission "operator@host" >/dev/null
 log "the administrator manages zones, ledgers and memberships, and reads the Hosts"
 
@@ -387,7 +387,7 @@ MANIFEST
     ws() { workdir="/tmp/work/workspaces/${name}" pg "$@"; }
     ws init >/dev/null
     ws remote add origin "${control_plane}" --url "https://${cp}:6443" --identity "${identity}" >/dev/null
-    ws checkout "origin/tenants/application/profile/native/zones/${name}/ledgers/main" >/dev/null
+    ws checkout "origin/tenants/platform/profile/native/zones/${name}/ledgers/main" >/dev/null
     ws apply -m "the e2e's basics policies" >/dev/null
 done
 zone="$(control zones list | jq -er '.zones[] | select(.name == "acme") | .id')"
@@ -401,8 +401,8 @@ helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "
 settle
 k get configmap "${release}-permguard-bootstrap" -o jsonpath='{.data.bootstrap\.yaml}' >"${work}/bootstrap.yaml"
 k cp "${work}/bootstrap.yaml" operator:/tmp/work/bootstrap.yaml >/dev/null
-pg authority identity-sources apply --file /tmp/work/bootstrap.yaml --tenant administration >/dev/null
-pg authority identities apply --file /tmp/work/bootstrap.yaml --tenant administration >/dev/null
+pg authority identity-sources apply --file /tmp/work/bootstrap.yaml --type administration >/dev/null
+pg authority identities apply --file /tmp/work/bootstrap.yaml >/dev/null
 log "the bundle's $(grep -c '^- identifier:' "${work}/bootstrap.yaml") identities applied"
 
 step "each group granted by the membership its ConfigMap states; each replica joins at start"
@@ -442,12 +442,12 @@ done
 log "eu-0 and us-0 joined, active"
 
 step "a workload's token, bound to its certificate, decides on every member, its permissions alone"
-# A tenant's automation is a workload of the tenant, proved by its certificate: Permguard holds no
-# secret of it.
-workload="${partition}/authority-plane/tenants/application/workload/e2e"
-pg authority identities create e2e --tenant application --source e2e --subject "${workload}" >/dev/null
-pg authority identities permissions attach e2e --tenant application --resource "${partition}/data-plane/" \
-    --permission "evaluator@plane/data/tenant/application/profile/native/*" >/dev/null
+# An application's automation is a workload of the pool, of type `application`, proved by its
+# certificate: Permguard holds no secret of it.
+workload="${partition}/identity-pool/default/workload/e2e"
+pg authority identities create e2e --type application --source e2e --subject "${workload}" >/dev/null
+pg authority identities permissions attach e2e --resource "${partition}/data-plane/" \
+    --permission "evaluator@plane/data/tenant/platform/profile/native/*" >/dev/null
 pki_issue "${work}" e2e "URI:${workload}" clientAuth
 k cp "${work}/e2e.crt" operator:/tmp/work/e2e.pem >/dev/null
 k cp "${work}/e2e.key" operator:/tmp/work/e2e.key >/dev/null

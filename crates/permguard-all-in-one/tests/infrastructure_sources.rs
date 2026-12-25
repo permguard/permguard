@@ -49,11 +49,13 @@ use support::hosts::{self, ADMINISTRATOR, Cli, Credential, PREFIX, Running, Scra
 
 /// The test each binary runs an offline command line in ([`hosts::offline_entry`]).
 const OFFLINE: &str = "offline_line";
-const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const DATA: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
+const CONTROL: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const DATA: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
 /// The platform's applications that ask the Data Plane for decisions.
-const ORDERS: &str = "permguard://cluster.local/global/default/application/orders";
-const INVOICES: &str = "permguard://cluster.local/global/default/application/invoices";
+const ORDERS: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/application/orders";
+const INVOICES: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/application/invoices";
 /// The trust domain of the clusters with SPIFFE.
 const TRUST_DOMAIN: &str = "localhost";
 
@@ -364,14 +366,12 @@ impl Cluster {
         }
     }
 
-    /// The name of the identity whose identifier is `identifier`, of `administration`.
+    /// The name of the identity whose identifier is `identifier`, of `platform`.
     fn identity(&self, identifier: &str) -> String {
         let listed = self.cli.ok(&[
             "authority",
             "identities",
             "list",
-            "--tenant",
-            "administration",
             "--identifier",
             identifier,
         ]);
@@ -390,14 +390,7 @@ impl Cluster {
     fn infrastructure_admits(&self, sources: &[&str]) {
         for prefix in ["host", "control-plane", "data-plane"] {
             let name = self.identity(&format!("{PREFIX}/{prefix}/"));
-            let mut line = vec![
-                "authority",
-                "identities",
-                "update",
-                &name,
-                "--tenant",
-                "administration",
-            ];
+            let mut line = vec!["authority", "identities", "update", &name];
             for source in sources {
                 line.extend(["--source", source]);
             }
@@ -405,8 +398,9 @@ impl Cluster {
         }
     }
 
-    /// Creates the Identity Source the YAML `source` states, of `administration`, written as
-    /// `<name>.yml` beside the files it names below the trust root's volume.
+    /// Creates the Identity Source the YAML `source` states, of `platform` and of type
+    /// `administration`, written as `<name>.yml` beside the files it names below the trust root's
+    /// volume.
     fn source(&self, name: &str, source: &str) -> hosts::Answered {
         let file = self.root.join(format!("{name}.yml"));
         std::fs::write(&file, source).expect("written");
@@ -416,7 +410,7 @@ impl Cluster {
             "create",
             "--file",
             file.to_str().expect("UTF-8"),
-            "--tenant",
+            "--type",
             "administration",
         ])
     }
@@ -425,15 +419,20 @@ impl Cluster {
     /// partition by its path.
     fn spire(&self, ca: &Ca) {
         std::fs::write(self.root.join("spire.pem"), ca.pem()).expect("written");
-        let rules: String = ["host", "control-plane", "data-plane", "application"]
-            .iter()
-            .map(|kind| {
-                format!(
-                    "  - spiffe: \"spiffe://{TRUST_DOMAIN}/{kind}/{{name}}\"\n    \
+        let rules: String = [
+            "host",
+            "control-plane",
+            "data-plane",
+            "identity-pool/default/application",
+        ]
+        .iter()
+        .map(|kind| {
+            format!(
+                "  - spiffe: \"spiffe://{TRUST_DOMAIN}/{kind}/{{name}}\"\n    \
                      permguard: \"{PREFIX}/{kind}/{{name}}\"\n"
-                )
-            })
-            .collect();
+            )
+        })
+        .collect();
         let created = self.source(
             "spire",
             &format!(
@@ -444,15 +443,16 @@ impl Cluster {
         assert_eq!(created.status, 0, "{}", created.said);
     }
 
-    /// An application of the platform, `identifier`, admitting `source` with `subject`, given
-    /// `evaluator` on every zone of the tenant `application` toward the Data Plane.
+    /// An application of the platform, `identifier`, of type `administration`, admitting `source`
+    /// with `subject`, given `evaluator` on every zone of the tenant `platform` toward the Data
+    /// Plane.
     fn application(&self, name: &str, identifier: &str, source: &str, subject: &str) {
         self.cli.ok(&[
             "authority",
             "identities",
             "create",
             name,
-            "--tenant",
+            "--type",
             "administration",
             "--source",
             source,
@@ -462,7 +462,7 @@ impl Cluster {
         self.cli.attach(
             identifier,
             DATA,
-            &["evaluator@plane/data/tenant/application/profile/native/*"],
+            &["evaluator@plane/data/tenant/platform/profile/native/*"],
         );
     }
 
@@ -611,8 +611,6 @@ impl Cluster {
             "identities",
             "create",
             "billing-dp-01",
-            "--tenant",
-            "administration",
             "--source",
             data.source(),
             "--subject",
@@ -622,8 +620,8 @@ impl Cluster {
             DATA,
             CONTROL,
             &[
-                "data-plane-member@plane/control/tenant/application/profile/native/*",
-                "data-plane-member@plane/data/tenant/application/profile/native/*",
+                "data-plane-member@plane/control/tenant/platform/profile/native/*",
+                "data-plane-member@plane/data/tenant/platform/profile/native/*",
             ],
         );
         self.cli.attach(
@@ -631,12 +629,12 @@ impl Cluster {
             CONTROL,
             &[
                 "zone-manager@plane/control/*",
-                "ledger-manager@plane/control/tenant/application/profile/native/*",
-                "ledger-pusher@plane/control/tenant/application/profile/native/*",
-                "membership-manager@plane/control/tenant/application/*",
-                "membership.read@plane/control/tenant/application/*",
-                "membership-manager@plane/data/tenant/application/*",
-                "membership.read@plane/data/tenant/application/*",
+                "ledger-manager@plane/control/tenant/platform/profile/native/*",
+                "ledger-pusher@plane/control/tenant/platform/profile/native/*",
+                "membership-manager@plane/control/tenant/platform/*",
+                "membership.read@plane/control/tenant/platform/*",
+                "membership-manager@plane/data/tenant/platform/*",
+                "membership.read@plane/data/tenant/platform/*",
             ],
         );
 
@@ -694,15 +692,15 @@ impl Cluster {
             "-w",
             &at,
             "checkout",
-            "origin/tenants/application/profile/native/zones/main/ledgers/policies",
+            "origin/tenants/platform/profile/native/zones/main/ledgers/policies",
         ]);
         self.cli
             .ok(&["-w", &at, "apply", "-m", "the example's policies"]);
 
         // The Data Plane mirrors the zone over the control tree and holds the zone's keys over
         // the data tree, by the memberships its Host is granted.
-        let keys = format!("plane/data/tenant/application/profile/native/zone/{zone}");
-        let mirrored = format!("plane/control/tenant/application/profile/native/zone/{zone}/*");
+        let keys = format!("plane/data/tenant/platform/profile/native/zone/{zone}");
+        let mirrored = format!("plane/control/tenant/platform/profile/native/zone/{zone}/*");
         let tagged = format!("{keys}/ledger/{ledger}");
         for (tree, tasks) in [
             (
@@ -734,7 +732,7 @@ impl Cluster {
         ] {
             let file = self.scratch.0.join(format!("{tree}-tasks.json"));
             hosts::tasks(&file, &tasks);
-            let selector = format!("plane/{tree}/tenant/application/profile/native/*");
+            let selector = format!("plane/{tree}/tenant/platform/profile/native/*");
             let granted = self.cli.host(
                 operations,
                 &[
@@ -1069,7 +1067,7 @@ fn refused_by_chain(token: Result<String, String>) {
     }
 }
 
-/// `other-ca`, an `x509` source of `administration` no infrastructure source: an identity of the
+/// `other-ca`, an `x509` source of `platform` no infrastructure source: an identity of the
 /// Host `host` admitting it is refused `infrastructure_mismatch`, and a certificate it issues for
 /// `host` gets no token at `/token`, `invalid_client` naming no source (SEC-053, SEC-054).
 fn refused_from_another_ca(cluster: &Cluster, host: &str) {
@@ -1085,8 +1083,6 @@ fn refused_from_another_ca(cluster: &Cluster, host: &str) {
         "identities",
         "create",
         "stranger",
-        "--tenant",
-        "administration",
         "--source",
         "other-ca",
         "--subject",
@@ -1147,7 +1143,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
         "host",
         "control-plane",
         "data-plane",
-        "authority-plane/tenants/administration/identity",
+        "identity-pool/default/identity",
     ]
     .iter()
     .map(|kind| {
@@ -1167,7 +1163,7 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
     .chain([(
         "uri",
         "https://id.localhost.internal/app/{name}".to_owned(),
-        format!("{PREFIX}/application/{{name}}"),
+        format!("{PREFIX}/identity-pool/default/application/{{name}}"),
     )])
     .map(|(form, name, permguard)| {
         format!("  - {form}: \"{name}\"\n    permguard: \"{permguard}\"\n")
@@ -1270,13 +1266,13 @@ fn d29_an_external_pki_cluster_proves_its_hosts_through_an_intermediate_under_it
     // The command line toward the Authority Plane, which requires the intermediates: a person
     // of the PKI reaches it with the certificate and its chain, and not with the certificate
     // alone.
-    let person = format!("{PREFIX}/authority-plane/tenants/administration/identity/pki-operator");
+    let person = format!("{PREFIX}/identity-pool/default/identity/pki-operator");
     cluster.cli.ok(&[
         "authority",
         "identities",
         "create",
         "pki-operator",
-        "--tenant",
+        "--type",
         "administration",
         "--source",
         "corp-pki",
@@ -1369,7 +1365,7 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
          audience: https://localhost/authority/v1/token\n\
          jwks: { url: \"https://127.0.0.1:9/keys\" }\nalgorithms: [ ES256 ]\nmap:\n  \
          - subject: \"user/{name}\"\n    \
-         permguard: \"permguard://cluster.local/global/default/authority-plane/tenants/application/identity/{name}\"\n",
+         permguard: \"permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/{name}\"\n",
     )
     .expect("written");
     let created = cluster.cli.with(
@@ -1381,7 +1377,7 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
             "create",
             "--file",
             file.to_str().expect("UTF-8"),
-            "--tenant",
+            "--type",
             "administration",
         ],
     );
@@ -1395,14 +1391,9 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
         line.contains("; jwks not fetched yet: refused by the egress rules: 127.0.0.1 is loopback"),
         "{line}"
     );
-    let got = cluster.cli.ok(&[
-        "authority",
-        "identity-sources",
-        "get",
-        "corp-idp",
-        "--tenant",
-        "administration",
-    ]);
+    let got = cluster
+        .cli
+        .ok(&["authority", "identity-sources", "get", "corp-idp"]);
     assert_eq!(got["identity_source"]["state"], "active", "{got}");
     assert_eq!(got["jwks"]["fresh"], false, "{got}");
     // The Hosts' identity admitting it is refused: a JWT never proves a Host.
@@ -1412,8 +1403,6 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
         "identities",
         "update",
         &hosts_identity,
-        "--tenant",
-        "administration",
         "--source",
         "local",
         "--source",

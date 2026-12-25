@@ -45,10 +45,12 @@ use permguard_host::membership::registration::registrar::{
 use permguard_host::membership::registration::store::VolumeRegistrations;
 use permguard_host::spaces::PlaneId;
 
-const PREFIX: &str = "permguard://cluster.local/global/default";
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
+const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane";
 /// The sequence of the test's report: past any the Host's own reporting reaches in a run.
 const SEQUENCE: u64 = 1_000_000;
 

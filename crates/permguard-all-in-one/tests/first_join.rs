@@ -24,8 +24,10 @@ use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::store::VolumeRegistered;
 use support::hosts::{self, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const BILLING_DP: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const BILLING_DP: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
 
 /// Well inside both the minute a registering pass waits between two passes and the minute a join
 /// at start waits for its registration.
@@ -87,8 +89,8 @@ fn sec_002_a_fresh_data_plane_registers_and_joins_as_soon_as_it_can_prove_its_co
         BILLING_DP,
         BILLING,
         &[
-            "data-plane-member@plane/control/tenant/application/profile/native/*",
-            "data-plane-member@plane/data/tenant/application/profile/native/*",
+            "data-plane-member@plane/control/tenant/platform/profile/native/*",
+            "data-plane-member@plane/data/tenant/platform/profile/native/*",
         ],
     );
 

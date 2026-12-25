@@ -15,10 +15,11 @@ acknowledges every stream it names. A Job that fails, or that its deadline ends,
 
 Its ServiceAccount may do exactly that, in this namespace: read the group workloads, list and
 delete claims, create, read and delete Jobs, read Pods and their logs. On the coordinator it acts as
-a Permguard automated operator: a workload of `administration` proved by its certificate (D-962),
-its certificate and key mounted from `credential.secretName`, by the tokens bound to that
-certificate it obtains at the Authority Plane the Platform Plane names (`platform`), each asked for
-the Control Plane the group follows (`--space`), whose side coordinates its memberships.
+a Permguard automated operator: a workload of the platform, of type `administration`, proved by its
+certificate (D-962), its certificate and key mounted from `credential.secretName`, by the tokens
+bound to that certificate it obtains at the Authority Plane the Platform Plane names (`platform`),
+each asked for the Control Plane the group follows (`--space`), whose side coordinates its
+memberships.
 */}}
 {{- if and .Values.dataPlane.enabled .Values.dataPlane.drainController.enabled }}
 {{- $dp := .Values.dataPlane }}

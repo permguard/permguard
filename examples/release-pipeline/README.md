@@ -83,9 +83,9 @@ task cli -- ledgers create --zone delivery release-pipeline
 
 ```bash
 permguard -w examples/release-pipeline init release-pipeline --language cedar,rego
-permguard -w examples/release-pipeline remote add origin permguard://cluster.local/global/default/control-plane/local
+permguard -w examples/release-pipeline remote add origin permguard://cluster.local/global/local-region/platform/control-plane
 permguard -w examples/release-pipeline validate
-permguard -w examples/release-pipeline checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
+permguard -w examples/release-pipeline checkout origin/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline
 permguard -w examples/release-pipeline plan
 permguard -w examples/release-pipeline apply -m "release pipeline policies"
 ```
@@ -95,9 +95,9 @@ permguard -w examples/release-pipeline apply -m "release pipeline policies"
 
 ```bash
 task cli -- -w examples/release-pipeline init release-pipeline --language cedar,rego
-task cli -- -w examples/release-pipeline remote add origin permguard://cluster.local/global/default/control-plane/local
+task cli -- -w examples/release-pipeline remote add origin permguard://cluster.local/global/local-region/platform/control-plane
 task cli -- -w examples/release-pipeline validate
-task cli -- -w examples/release-pipeline checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
+task cli -- -w examples/release-pipeline checkout origin/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline
 task cli -- -w examples/release-pipeline plan
 task cli -- -w examples/release-pipeline apply -m "release pipeline policies"
 ```

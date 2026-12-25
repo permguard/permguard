@@ -22,9 +22,12 @@ use std::path::Path;
 
 use support::hosts::{self, ADMINISTRATOR, AUTHORITY, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
-const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000e1";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const DATA_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
+/// The tenant deleted, an Account ID.
+const TENANT: &str = "1048293746102001";
 /// The test the offline command lines run in.
 const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";
 
@@ -459,35 +462,33 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
     assert_eq!(refused.code, "tenant_deleted", "{}", refused.said);
 
     // The tenant's identities and tokens at the Authority Plane (D-885), under the deletion's
-    // permission on that tenant alone, which reaches no fixed one: refused while an assignment
+    // permission on that tenant alone, which never reaches `platform`: refused while an assignment
     // names it, the Data Plane's member permission and the administrator's own on the tenant.
     let refused = plan(Some(AUTHORITY));
     assert_eq!(refused.code, "deletion_incomplete", "{}", refused.said);
-    for fixed in ["application", "administration"] {
-        let _ = std::fs::remove_file(&plan_file);
-        let refused = cli.host(
-            operations[0],
-            &[
-                "gc",
-                "tenant",
-                "plan",
-                "--tenant",
-                fixed,
-                "--space",
-                AUTHORITY,
-                "--out",
-                plan_file.to_str().expect("UTF-8"),
-            ],
-        );
-        assert_eq!(refused.code, "forbidden", "{fixed}: {}", refused.said);
-    }
+    let _ = std::fs::remove_file(&plan_file);
+    let refused = cli.host(
+        operations[0],
+        &[
+            "gc",
+            "tenant",
+            "plan",
+            "--tenant",
+            "platform",
+            "--space",
+            AUTHORITY,
+            "--out",
+            plan_file.to_str().expect("UTF-8"),
+        ],
+    );
+    assert_eq!(refused.code, "forbidden", "platform: {}", refused.said);
     // Step 5's assignments that name the tenant detached: the Data Plane keeps its member
     // permission on the tenants it still serves, the administrator its permission on every
     // tenant's zones.
     cli.attach(
         DATA_PLANE,
         BILLING,
-        &["data-plane-member@plane/control/tenant/application/profile/native/*"],
+        &["data-plane-member@plane/control/tenant/platform/profile/native/*"],
     );
     let [member, manager, reader] = naming_the_tenant();
     cli.detach_assignment(DATA_PLANE, BILLING, &member);
@@ -536,7 +537,7 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
 #[test]
 fn sec_038_sec_039_a_stopped_exclusion_under_dual_control_takes_a_second_principal_end_to_end() {
     let world = deleting("tenant-deletion-dual-control", true);
-    let lucia = format!("{PREFIX}/authority-plane/tenants/administration/identity/lucia");
+    let lucia = format!("{PREFIX}/identity-pool/default/identity/lucia");
     hosts::issue_credential(&world.first, &world.first, "lucia", &lucia);
     world
         .cli

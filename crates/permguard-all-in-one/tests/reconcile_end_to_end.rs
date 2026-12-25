@@ -49,16 +49,19 @@ mod identities;
 #[path = "support/ports.rs"]
 mod ports;
 
-const PREFIX: &str = "permguard://cluster.local/global/default";
-const PLATFORM_PLANE: &str = "permguard://cluster.local/global/default/platform-plane";
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
+const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
+const PLATFORM_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/platform-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane";
 /// The Audit Plane that succeeds `AUDIT_PLANE`, a name under its kind (Platform Plane).
-const SUCCESSOR: &str = "permguard://cluster.local/global/default/audit-plane/2027";
-const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
-/// A tenant other than the fixed two, fenced past the snapshot.
-const FENCED: &str = "0198f2aa-0000-7000-8000-0000000000c1";
+const SUCCESSOR: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
+/// A tenant other than `platform`, an Account ID, fenced past the snapshot.
+const FENCED: &str = "1048293746102007";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -1560,7 +1563,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
             (has(None, "security:host")
                 && has(
                     Some(control_id),
-                    "security:plane/control/tenant/application/profile/native",
+                    "security:plane/control/tenant/platform/profile/native",
                 )
                 .then_some(())
                 .or_else(|| has(Some(control_id), "security:plane/control").then_some(()))
@@ -1774,7 +1777,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         .expect_err("every other read asks a token");
     assert_eq!(refused.reason, "unauthenticated", "{refused}");
     let refused = audit
-        .export("administration", "sha256:00")
+        .export("platform", "sha256:00")
         .expect_err("a trail's export asks a token");
     assert_eq!(refused.reason, "unauthenticated", "{refused}");
     let anonymous = permguard_client::audit::AuditClient::new(

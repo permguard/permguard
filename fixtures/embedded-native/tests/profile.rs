@@ -26,7 +26,7 @@ mod examples;
 const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
 const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 /// The Data Plane the configuration runs, attested as.
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
+const DATA_PLANE: &str = "permguard://cluster.local/global/local-region/platform/data-plane/default";
 
 /// A configuration file and the volume it names: the server's contract, with no listener asked
 /// for, one public grant, the Host's and the Data Plane's credential, the Platform Plane it reads
@@ -49,10 +49,10 @@ fn fixture(tag: &str, data_plane: &str, more: &str) -> (PathBuf, PathBuf) {
         format!(
             "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
              authz:\n    public:\n      - operations: [decision.evaluate]\n        selector: \
-             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
+             \"plane/data/tenant/platform/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
              credential:\n  cert: {}\n  key: {}\n\
              platform:\n  url: https://localhost:1\n  \
-             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: {}\n\
+             identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: {}\n\
              dataPlane:\n  credential:\n    cert: {}\n    key: {}\n{data_plane}{more}",
             volume.to_str().expect("a UTF-8 path"),
             path("host.pem"),

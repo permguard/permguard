@@ -174,10 +174,10 @@ A selector, parsed as the Host parses it (`permguard_core::authz::Selector`): `{
 "descendants", "data"}`. A resource is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, or on a
 Control or Data Plane `plane/<p>/tenant/<tenant>/profile/native/zone/<id>` and
 `…/zone/<id>/ledger/<id>`, each component 1 to 128 of `A-Z a-z 0-9 - _ . :`, the tenant
-`administration`, `application` or a lower-case UUID; the selector is one, optionally ending in `/*`,
-or a tenant's native resources, `plane/<p>/tenant/<tenant>/profile/native/*`. Every tenant's form,
-`plane/<p>/tenant/*`, is a management entry's, never a group's. `data` says the resource is under
-`plane/data`.
+`platform` or an Account ID, 16 decimal digits, the first not 0; the selector is one, optionally
+ending in `/*`, or a tenant's native resources, `plane/<p>/tenant/<tenant>/profile/native/*`.
+Every tenant's form, `plane/<p>/tenant/*`, is a management entry's, never a group's. `data` says
+the resource is under `plane/data`.
 */}}
 {{- define "permguard.selector" -}}
 {{- $text := toString . -}}
@@ -191,7 +191,7 @@ or a tenant's native resources, `plane/<p>/tenant/<tenant>/profile/native/*`. Ev
 {{- end -}}
 {{- end -}}
 {{- $n := len $parts -}}
-{{- $tenant := "^(administration|application|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$" -}}
+{{- $tenant := "^(platform|[1-9][0-9]{15})$" -}}
 {{- /* `and` stops at its first false argument, so no index below runs past the parts. */ -}}
 {{- $tenanted := and (ge $n 4) (eq (index $parts 0) "plane") (eq (index $parts 2) "tenant") (regexMatch $tenant (index $parts 3)) -}}
 {{- $native := and $tenanted (ge $n 6) (has (index $parts 1) (list "control" "data")) (eq (index $parts 4) "profile") (eq (index $parts 5) "native") -}}

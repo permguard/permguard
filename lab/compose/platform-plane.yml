@@ -32,7 +32,7 @@ admin:
 # The Platform Plane's own Host reads its record from the Platform Plane too: its own.
 platform:
   url: "https://platform-plane:11443"
-  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: /lab/pki/ca.crt
 credential:
   cert: /var/lib/permguard/credentials/host.crt
@@ -53,15 +53,15 @@ platformPlane:
     sources:
       - { name: local, kind: x509 }
   authority:
-    identifier: "permguard://permguard.lab/global/local/authority-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/authority-plane"
     url: "https://authority-plane:8443"
   audit:
-    identifier: "permguard://permguard.lab/global/local/audit-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane"
     peer: "https://audit-plane:5445"
     url: "https://audit-plane:9443"
     history: []
   inventory:
-    identifier: "permguard://permguard.lab/global/local/inventory-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane"
     peer: "https://inventory-plane:5445"
     url: "https://inventory-plane:10443"
     history: []

@@ -16,10 +16,10 @@
 //! | `a_caller_reads_its_own_identity_the_same_over_both` | `:whoami` without `identities.read`, the identity's own routes refused |
 //! | `the_client_s_calls_are_the_served_routes_over_both` | every read and change of `permguard-client`'s management level, its answers read |
 //!
-//! The caller is the development administrator, `administrator` of `administration`, proved by
-//! the certificate the local CA issued it, as `autogenerate` provisions it; reading its own
-//! identity, the development `developer` of `application` too, whose permissions give it nothing
-//! toward the Authority Plane.
+//! The caller is the development administrator, `administrator` of type `administration`, proved
+//! by the certificate the local CA issued it, as `autogenerate` provisions it; reading its own
+//! identity, the development `developer` of type `application` too, whose permissions give it
+//! nothing toward the Authority Plane.
 
 #![allow(clippy::expect_used)]
 
@@ -42,12 +42,16 @@ use permguard_contracts::authority::v1 as proto;
 use serde_json::{Value, json};
 
 /// The development Authority Plane, as provisioning attests it.
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// A Control Plane an assignment is attached toward.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
-/// A workload of the tenant `application`, which the local CA's source maps as its SAN URI.
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+/// The platform's identity pool, where the development people are.
+const POOL: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default";
+/// A workload of the platform's identity pool, of type `application`, which the local CA's source
+/// maps as its SAN URI.
 const BILLING: &str =
-    "permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing";
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -251,7 +255,7 @@ fn names(listed: &Value, member: &str) -> Vec<String> {
 fn identity_sources_answer_the_same_over_both() {
     let running = start("sources");
     let api = Api::of(&running);
-    let base = "/authority/v1/tenants/administration/identity-sources";
+    let base = "/authority/v1/tenants/platform/identity-sources";
 
     let listed = api.ok(200, "GET", base, None);
     let over_grpc = api
@@ -260,7 +264,7 @@ fn identity_sources_answer_the_same_over_both() {
             "ListIdentitySources",
             api.sources()
                 .list_identity_sources(proto::ListIdentitySourcesRequest {
-                    tenant: "administration".to_owned(),
+                    tenant: "platform".to_owned(),
                     ..Default::default()
                 }),
         )
@@ -277,7 +281,7 @@ fn identity_sources_answer_the_same_over_both() {
     );
     assert_eq!(listed["revision"], over_grpc.revision);
 
-    // One source: the REST body flattens its settings beside its name, kind and state; gRPC
+    // One source: the REST body flattens its settings beside its name, kind, type and state; gRPC
     // carries the same settings as one JSON object.
     let got = api.ok(200, "GET", &format!("{base}/local"), None);
     let over_grpc = api
@@ -286,17 +290,18 @@ fn identity_sources_answer_the_same_over_both() {
             "GetIdentitySource",
             api.sources()
                 .get_identity_source(proto::GetIdentitySourceRequest {
-                    tenant: "administration".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "local".to_owned(),
                 }),
         )
         .expect("the source over gRPC");
     let source = over_grpc.identity_source.expect("a source");
     assert_eq!(got["identity_source"]["kind"], "x509");
+    assert_eq!(got["identity_source"]["type"], "administration");
     assert_eq!(got["identity_source"]["kind"], source.kind.as_str());
     assert_eq!(got["identity_source"]["state"], source.state.as_str());
     let mut flattened = got["identity_source"].clone();
-    for member in ["name", "kind", "state"] {
+    for member in ["name", "kind", "type", "state"] {
         flattened.as_object_mut().expect("an object").remove(member);
     }
     let settings: Value = serde_json::from_str(&source.settings_json).expect("JSON settings");
@@ -312,7 +317,7 @@ fn identity_sources_answer_the_same_over_both() {
             "ExportIdentitySources",
             api.sources()
                 .export_identity_sources(proto::ExportIdentitySourcesRequest {
-                    tenant: "administration".to_owned(),
+                    tenant: "platform".to_owned(),
                 }),
         )
         .expect("the export over gRPC");
@@ -368,7 +373,7 @@ fn identity_sources_answer_the_same_over_both() {
 fn identities_and_assignments_answer_the_same_over_both() {
     let running = start("identities");
     let api = Api::of(&running);
-    let base = "/authority/v1/tenants/application/identities";
+    let base = "/authority/v1/tenants/platform/identities";
 
     // Created over REST: the identity, never a credential.
     let created = api.ok(
@@ -377,8 +382,9 @@ fn identities_and_assignments_answer_the_same_over_both() {
         base,
         Some(json!({
             "name": "billing",
+            "type": "application",
             "description": "the billing pipeline",
-            "sources": ["administration/local"],
+            "sources": ["local"],
             "subject": BILLING,
         })),
     );
@@ -400,7 +406,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
         .run(
             "GetIdentity",
             api.identities().get_identity(proto::GetIdentityRequest {
-                tenant: "application".to_owned(),
+                tenant: "platform".to_owned(),
                 name: "billing".to_owned(),
             }),
         )
@@ -409,7 +415,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
         .expect("an identity");
     assert_eq!(got.identifier, BILLING);
     assert_eq!(got.subject.as_deref(), Some(BILLING));
-    assert_eq!(got.sources, ["administration/local"]);
+    assert_eq!(got.sources, ["local"]);
     assert_eq!(got.description, "the billing pipeline");
     assert_eq!(identity["revision"], got.revision);
 
@@ -420,12 +426,11 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "AttachPermission",
             api.identities()
                 .attach_permission(proto::AttachPermissionRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "billing".to_owned(),
                     resource: CONTROL_PLANE.to_owned(),
                     assignments: vec![
-                        "ledger-reader@plane/control/tenant/application/profile/native/*"
-                            .to_owned(),
+                        "ledger-reader@plane/control/tenant/platform/profile/native/*".to_owned(),
                     ],
                     ..Default::default()
                 }),
@@ -448,7 +453,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
     );
     assert_eq!(
         listed["permissions"][0]["assignments"][0]["assignment"],
-        "ledger-reader@plane/control/tenant/application/profile/native/*"
+        "ledger-reader@plane/control/tenant/platform/profile/native/*"
     );
 
     // Explained over both: the same destination, assignments and elements.
@@ -464,7 +469,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "ExplainIdentity",
             api.identities()
                 .explain_identity(proto::ExplainIdentityRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "billing".to_owned(),
                     resource: CONTROL_PLANE.to_owned(),
                 }),
@@ -489,7 +494,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "ListIdentities",
             api.identities()
                 .list_identities(proto::ListIdentitiesRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     identifier: BILLING.to_owned(),
                     ..Default::default()
                 }),
@@ -511,7 +516,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "SuspendIdentity",
             api.identities()
                 .suspend_identity(proto::IdentityStateRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "billing".to_owned(),
                     ..Default::default()
                 }),
@@ -541,7 +546,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "ExportIdentities",
             api.identities()
                 .export_identities(proto::ExportIdentitiesRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                 }),
         )
         .expect("exported over gRPC");
@@ -565,7 +570,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "UpdateIdentity",
             api.identities()
                 .update_identity(proto::UpdateIdentityRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "billing".to_owned(),
                     description: Some("the nightly billing pipeline".to_owned()),
                     ..Default::default()
@@ -588,14 +593,14 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "ApplyIdentities",
             api.identities()
                 .apply_identities(proto::ApplyIdentitiesRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     document: Some(
                         api.grpc
                             .run(
                                 "ExportIdentities",
                                 api.identities().export_identities(
                                     proto::ExportIdentitiesRequest {
-                                        tenant: "application".to_owned(),
+                                        tenant: "platform".to_owned(),
                                     },
                                 ),
                             )
@@ -610,14 +615,14 @@ fn identities_and_assignments_answer_the_same_over_both() {
     assert!(dry.changes.is_empty(), "{:?}", dry.changes);
 
     // A second destination attached over REST, detached whole over gRPC by its resource.
-    let data_planes = "permguard://cluster.local/global/default/data-plane/";
+    let data_planes = "permguard://cluster.local/global/local-region/platform/data-plane/";
     let attached = api.ok(
         200,
         "POST",
         &format!("{base}/billing/permissions"),
         Some(json!({
             "resource": data_planes,
-            "assignments": ["evaluator@plane/data/tenant/application/profile/native/*"],
+            "assignments": ["evaluator@plane/data/tenant/platform/profile/native/*"],
         })),
     );
     assert_eq!(attached["resource"], data_planes, "{attached}");
@@ -626,7 +631,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "DetachPermission",
             api.identities()
                 .detach_permission(proto::DetachPermissionRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "billing".to_owned(),
                     resource: Some(data_planes.to_owned()),
                     ..Default::default()
@@ -654,7 +659,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
             "ListAssignments",
             api.identities()
                 .list_assignments(proto::ListAssignmentsRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "billing".to_owned(),
                 }),
         )
@@ -668,7 +673,7 @@ fn identities_and_assignments_answer_the_same_over_both() {
         .run(
             "GetIdentity",
             api.identities().get_identity(proto::GetIdentityRequest {
-                tenant: "application".to_owned(),
+                tenant: "platform".to_owned(),
                 name: "billing".to_owned(),
             }),
         )
@@ -746,7 +751,7 @@ fn permissions_and_tokens_answer_the_same_over_both() {
 
     // The administrator's tokens, under its identity, over both: each named by the source that
     // proved it.
-    let path = "/authority/v1/tenants/administration/identities/administrator/tokens";
+    let path = "/authority/v1/tenants/platform/identities/administrator/tokens";
     let mine = api.ok(200, "GET", path, None);
     let over_grpc = api
         .grpc
@@ -754,7 +759,7 @@ fn permissions_and_tokens_answer_the_same_over_both() {
             "ListIdentityTokens",
             api.identities()
                 .list_identity_tokens(proto::ListIdentityTokensRequest {
-                    tenant: "administration".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "administrator".to_owned(),
                     ..Default::default()
                 }),
@@ -762,15 +767,12 @@ fn permissions_and_tokens_answer_the_same_over_both() {
         .expect("the tokens over gRPC");
     let jtis = names(&mine["tokens"], "jti");
     assert!(!jtis.is_empty(), "{mine}");
-    assert_eq!(
-        mine["tokens"][0]["identity_source"], "administration/local",
-        "{mine}"
-    );
+    assert_eq!(mine["tokens"][0]["identity_source"], "local", "{mine}");
     assert!(
         over_grpc
             .tokens
             .iter()
-            .all(|token| token.identity_source == "administration/local"),
+            .all(|token| token.identity_source == "local"),
         "{over_grpc:?}"
     );
     for jti in &jtis {
@@ -794,7 +796,7 @@ fn permissions_and_tokens_answer_the_same_over_both() {
     )
     .expect("the developer's client")
     .issue_token(&permguard_client::authority::TokenAsk {
-        client_id: format!("{AUTHORITY_PLANE}/tenants/application/identity/developer"),
+        client_id: format!("{POOL}/identity/developer"),
         resource: Some(CONTROL_PLANE.to_owned()),
         ..permguard_client::authority::TokenAsk::default()
     })
@@ -836,13 +838,10 @@ fn every_route_of_before_is_gone() {
         ("GET", "/authority/v1/attestations:export"),
         ("GET", "/authority/v1/authorities"),
         ("GET", "/authority/v1/service-accounts"),
+        ("GET", "/authority/v1/tenants/platform/service-accounts"),
         (
             "GET",
-            "/authority/v1/tenants/administration/service-accounts",
-        ),
-        (
-            "GET",
-            "/authority/v1/tenants/administration/service-accounts/administrator/tokens",
+            "/authority/v1/tenants/platform/service-accounts/administrator/tokens",
         ),
         ("GET", "/authority/v1/rights"),
         ("GET", "/authority/v1/rights/entry?identifier=x"),
@@ -895,16 +894,16 @@ fn every_route_of_before_is_gone() {
 fn a_tenant_s_identity_source_changes_the_same_over_both() {
     let running = start("source-changes");
     let api = Api::of(&running);
-    let base = "/authority/v1/tenants/application/identity-sources";
+    let base = "/authority/v1/tenants/platform/identity-sources";
 
-    // The development CA is `administration`'s: a tenant never registers it, `409` naming the
-    // setting and nothing of the source that holds it (One CA, one source).
+    // The development CA is the platform's source `local`: no other source registers it, `409`
+    // naming the setting and nothing of the source that holds it (One CA, one source).
     let development =
         std::fs::read_to_string(running.dir.join("tls").join("ca.pem")).expect("the CA");
     let (status, refused) = api.rest(
         "POST",
         base,
-        Some(json!({ "identity_source": { "name": "app-ca", "kind": "x509", "anchor": { "pem": development } } })),
+        Some(json!({ "identity_source": { "name": "app-ca", "type": "application", "kind": "x509", "anchor": { "pem": development } } })),
     );
     assert_eq!(status, 409, "{refused}");
     assert_eq!(refused["code"], "conflict", "{refused}");
@@ -924,18 +923,19 @@ fn a_tenant_s_identity_source_changes_the_same_over_both() {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let ca = params.self_signed(&key).expect("self-signed").pem();
 
-    // Registered over REST in the tenant `application`: `201`, the source as written.
+    // Registered over REST in the tenant `platform`, of type `application`: `201`, the source as
+    // written.
     let created = api.ok(
         201,
         "POST",
         base,
-        Some(json!({ "identity_source": { "name": "app-ca", "kind": "x509", "anchor": { "pem": ca } } })),
+        Some(json!({ "identity_source": { "name": "app-ca", "type": "application", "kind": "x509", "anchor": { "pem": ca } } })),
     );
     assert_eq!(created["identity_source"]["name"], "app-ca", "{created}");
     assert_eq!(created["identity_source"]["state"], "active");
     assert_eq!(created["answer"]["state"], "committed");
     let action = |name: &str| proto::IdentitySourceActionRequest {
-        tenant: "application".to_owned(),
+        tenant: "platform".to_owned(),
         name: name.to_owned(),
         ..Default::default()
     };
@@ -968,7 +968,7 @@ fn a_tenant_s_identity_source_changes_the_same_over_both() {
             "GetIdentitySource",
             api.sources()
                 .get_identity_source(proto::GetIdentitySourceRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "app-ca".to_owned(),
                 }),
         )
@@ -1004,7 +1004,7 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
     let own = api.ok(
         200,
         "GET",
-        "/authority/v1/tenants/administration/identities:whoami",
+        "/authority/v1/tenants/platform/identities:whoami",
         None,
     );
     assert_eq!(own["identity"], "administrator", "{own}");
@@ -1014,7 +1014,7 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
         .run(
             "Whoami",
             api.identities().whoami(proto::WhoamiRequest {
-                tenant: "administration".to_owned(),
+                tenant: "platform".to_owned(),
                 resource: String::new(),
             }),
         )
@@ -1025,7 +1025,7 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
     // The developer's permissions give it nothing toward the Authority Plane: its token there
     // reads only itself.
     let developer = Api::as_identity(&running, "developer");
-    let path = "/authority/v1/tenants/application/identities:whoami";
+    let path = "/authority/v1/tenants/platform/identities:whoami";
     let here = developer.ok(200, "GET", path, None);
     assert_eq!(here["identity"], "developer", "{here}");
     assert_eq!(here["authorization_details"], json!([]), "{here}");
@@ -1047,18 +1047,18 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
         .run(
             "Whoami",
             developer.identities().whoami(proto::WhoamiRequest {
-                tenant: "application".to_owned(),
+                tenant: "platform".to_owned(),
                 resource: CONTROL_PLANE.to_owned(),
             }),
         )
         .expect("its own identity over gRPC");
     assert_eq!(there["destination"], over_grpc.destination.as_str());
     assert_eq!(there["permissions"], json!(over_grpc.permissions));
-    // Under another tenant no identity covers it; by its name it is read under
+    // Under another tenant, an Account ID, no identity covers it; by its name it is read under
     // `identities.read` alone, which it does not hold.
     let (status, refused) = developer.rest(
         "GET",
-        "/authority/v1/tenants/administration/identities:whoami",
+        "/authority/v1/tenants/1048293746102008/identities:whoami",
         None,
     );
     assert_eq!(
@@ -1068,7 +1068,7 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
     );
     let (status, refused) = developer.rest(
         "GET",
-        "/authority/v1/tenants/application/identities/developer",
+        "/authority/v1/tenants/platform/identities/developer",
         None,
     );
     assert_eq!(status, 403, "{refused}");
@@ -1079,7 +1079,7 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
             developer
                 .identities()
                 .get_identity(proto::GetIdentityRequest {
-                    tenant: "application".to_owned(),
+                    tenant: "platform".to_owned(),
                     name: "developer".to_owned(),
                 }),
         )
@@ -1115,15 +1115,15 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             listed
                 .identity_sources
                 .iter()
-                .any(|source| source.tenant == "administration"),
+                .any(|source| source.tenant == "platform"),
             "{transport}: {listed:?}"
         );
         let local = management
-            .identity_source("administration", "local")
+            .identity_source("platform", "local")
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert_eq!(local.identity_source.kind, "x509", "{transport}");
         let sources = management
-            .export_identity_sources("administration")
+            .export_identity_sources("platform")
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         management
             .apply_identity_sources(
@@ -1143,11 +1143,12 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
         let created = management
             .create_identity(
                 &key("create"),
-                "application",
+                "platform",
                 &NewIdentity {
                     name: name.clone(),
+                    r#type: Some("application".to_owned()),
                     description: "the billing pipeline".to_owned(),
-                    sources: vec!["administration/local".to_owned()],
+                    sources: vec!["local".to_owned()],
                     subject: Some(subject.clone()),
                     identifier: None,
                 },
@@ -1173,12 +1174,12 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             "{transport}: {found:?}"
         );
         management
-            .identity("application", &name)
+            .identity("platform", &name)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         management
             .update_identity(
                 &key("update"),
-                "application",
+                "platform",
                 &name,
                 &IdentityUpdate {
                     description: Some("the nightly billing pipeline".to_owned()),
@@ -1188,7 +1189,7 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         for (step, suspended) in [("suspend", true), ("resume", false)] {
             let changed = management
-                .set_identity_suspended(&key(step), "application", &name, suspended, None)
+                .set_identity_suspended(&key(step), "platform", &name, suspended, None)
                 .unwrap_or_else(|failure| panic!("{transport} {step}: {failure:?}"));
             assert_eq!(
                 changed.identity.state,
@@ -1199,13 +1200,12 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
         let attached = management
             .attach_permission(
                 &key("attach"),
-                "application",
+                "platform",
                 &name,
                 &Attach {
                     resource: CONTROL_PLANE.to_owned(),
                     assignments: vec![
-                        "ledger-reader@plane/control/tenant/application/profile/native/*"
-                            .to_owned(),
+                        "ledger-reader@plane/control/tenant/platform/profile/native/*".to_owned(),
                     ],
                     ..Attach::default()
                 },
@@ -1213,24 +1213,24 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert_eq!(attached.assignments.len(), 1, "{transport}: {attached:?}");
         let explained = management
-            .explain_identity("application", &name, CONTROL_PLANE)
+            .explain_identity("platform", &name, CONTROL_PLANE)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert_eq!(explained.destination, CONTROL_PLANE, "{transport}");
         let held = management
-            .assignments("application", &name)
+            .assignments("platform", &name)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert_eq!(held.permissions.len(), 1, "{transport}: {held:?}");
         management
             .detach_permission(
                 &key("detach"),
-                "application",
+                "platform",
                 &name,
                 &Detached::Destination(CONTROL_PLANE.to_owned()),
                 Removal::default(),
             )
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         let identities = management
-            .export_identities("application")
+            .export_identities("platform")
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         management
             .apply_identities(
@@ -1243,7 +1243,7 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             )
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         management
-            .delete_identity(&key("delete"), "application", &name, Removal::default())
+            .delete_identity(&key("delete"), "platform", &name, Removal::default())
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
 
         // The catalogue, its holders, the tokens, and the caller's own identity.
@@ -1255,7 +1255,7 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             .permission("ledger-reader")
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         let holders = management
-            .holders("authority-admin", Some("administration"), None)
+            .holders("authority-admin", Some("platform"), None)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert!(
             holders
@@ -1265,14 +1265,14 @@ fn the_client_s_calls_are_the_served_routes_over_both() {
             "{transport}: {holders:?}"
         );
         let mine = management
-            .identity_tokens("administration", "administrator", Some("valid"), None)
+            .identity_tokens("platform", "administrator", Some("valid"), None)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert!(!mine.tokens.is_empty(), "{transport}");
         management
             .tokens(Some("valid"), None)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         let own = management
-            .whoami("administration", None)
+            .whoami("platform", None)
             .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
         assert_eq!(own.identity, "administrator", "{transport}");
     }
