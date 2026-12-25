@@ -27,15 +27,14 @@ use std::path::Path;
 
 use support::hosts::{self, ADMINISTRATOR, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
-const BILLING_DP: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
-const PAYMENTS_DP: &str = "permguard://localhost/global/local/data-plane/payments-dp-01";
-const DEVELOPER: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer";
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
-const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
+const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
+const BILLING_DP: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
+const PAYMENTS_DP: &str = "permguard://cluster.local/global/default/data-plane/payments-dp-01";
+const DEVELOPER: &str = "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
+const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
 
 /// A public listener of a shared Plane on `port`, over HTTP and gRPC, serving `cert` under the
 /// DNS name `host`.

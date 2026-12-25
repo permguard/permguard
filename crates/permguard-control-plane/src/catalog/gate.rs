@@ -346,7 +346,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {

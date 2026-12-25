@@ -14,6 +14,7 @@ use crate::authority::Kept;
 use crate::fetcher::Read;
 use crate::identity_sources::SourceRef;
 use crate::identity_sources::settings::Material;
+use crate::identity_sources::settings::pem_of;
 use permguard_host::spiffe::Bundle;
 
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
@@ -43,7 +44,9 @@ fn rules() -> serde_json::Value {
 fn bundle_read(roots: &[&Ca], sequence: u64, age: u64) -> Option<serde_json::Value> {
     Material {
         bundle_at: Some(now() - age),
-        roots: roots.iter().map(|ca| ca.pem()).collect(),
+        // In the one form the fetcher writes a root, whatever line ends the platform's PEM
+        // writer uses: rcgen's are `\r\n` on Windows.
+        roots: roots.iter().map(|ca| pem_of(&ca.der())).collect(),
         sequence: Some(sequence),
         refresh_hint: Some(300),
         ..Material::default()
@@ -430,7 +433,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
     let material = Material::of(&partner).expect("its material");
     assert_eq!(
         material.roots,
-        [first.pem()],
+        [pem_of(&first.der())],
         "the bundle held serves, never the refused one"
     );
     assert_eq!(material.sequence, Some(1));
@@ -505,7 +508,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
     assert_eq!(refused(&partner), None);
     assert_eq!(
         Material::of(&partner).expect("its material").roots,
-        [first.pem(), next.pem()]
+        [pem_of(&first.der()), pem_of(&next.der())]
     );
     assert_eq!(
         bench

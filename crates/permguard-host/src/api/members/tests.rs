@@ -30,7 +30,7 @@ fn create(request_id: &str) -> CreateGrant {
     CreateGrant {
         idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         parent: None,
-        prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
+        prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
         selector: "plane/data/*".to_owned(),
         tasks: vec![task_view()],
         approval: "manual".to_owned(),
@@ -600,7 +600,7 @@ async fn a_grant_lies_inside_its_makers_own_members_grant() {
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
     let narrow = crate::api::testing::bearer_toward(
-        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+        "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
         vec![permguard_core::authz::AuthorizationDetail {
             actions: [operations::MEMBERS_GRANT.to_owned()].into(),
             selector: Selector::parse(zone).expect("a selector"),
@@ -3241,8 +3241,8 @@ fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
 #[tokio::test]
 async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
     use crate::api::testing::{DATA_PLANE, admin_toward};
-    const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-    const ELSEWHERE: &str = "permguard://localhost/global/local/control-plane/elsewhere";
+    const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+    const ELSEWHERE: &str = "permguard://cluster.local/global/default/control-plane/elsewhere";
 
     let root = scratch("members-by-space");
     let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);

@@ -11,7 +11,7 @@
 #
 #   source scripts/chart-pki.sh
 #   pki_init "${work}"
-#   pki_issue "${work}" platform-plane "URI:permguard://localhost/global/local/platform-plane,DNS:pg-permguard-platform-plane" serverAuth,clientAuth
+#   pki_issue "${work}" platform-plane "URI:permguard://cluster.local/global/default/platform-plane,DNS:pg-permguard-platform-plane" serverAuth,clientAuth
 #   pki_secret "${namespace}" platform-plane "${work}" platform-plane
 
 # The run's authority, `ca.crt` and `ca.key` in `$1`.

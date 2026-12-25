@@ -21,10 +21,10 @@ use std::sync::Arc;
 
 use support::hosts::{self, ADMINISTRATOR, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
-const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
-const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
+const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
+const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
 const MEMBER: &str = "data-plane-member@plane/control/tenant/application/profile/native/*";
 const MANAGER: [&str; 2] = [
     "membership-manager@plane/control/tenant/application/*",

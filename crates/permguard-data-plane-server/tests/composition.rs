@@ -532,7 +532,7 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
     // The Data Plane's space on the volume, where its temporal index is kept.
     let (space, _) = permguard_host::spaces::testing::registered(
         &working,
-        "permguard://localhost/global/local/data-plane/history",
+        "permguard://cluster.local/global/default/data-plane/history",
     )
     .expect("the Data Plane's space");
     let volume = permguard_host::storage::volume::Volume::claim(

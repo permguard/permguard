@@ -50,9 +50,9 @@ use crate::{Refusal, Standing};
 
 const START: i64 = 1_800_000_000;
 const ZONE: &str = "plane/control/tenant/application/profile/native/zone/z1";
-const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
-const SUCCESSOR: &str = "permguard://localhost/global/local/audit-plane/2027";
-const ISSUER: &str = "permguard://localhost/global/local/authority-plane";
+const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
+const SUCCESSOR: &str = "permguard://cluster.local/global/default/audit-plane/2027";
+const ISSUER: &str = "permguard://cluster.local/global/default/authority-plane";
 
 const REGISTRY: &[ActionSchema] = &[
     ActionSchema {
@@ -88,7 +88,7 @@ const REGISTRY: &[ActionSchema] = &[
 ];
 
 fn identifier(path: &str) -> Identifier {
-    Identifier::parse(&format!("permguard://localhost/global/local/{path}")).expect("parses")
+    Identifier::parse(&format!("permguard://cluster.local/global/default/{path}")).expect("parses")
 }
 
 fn scratch(tag: &str) -> std::path::PathBuf {
@@ -187,13 +187,13 @@ fn actor_at(
 }
 
 fn space_subject() -> String {
-    "permguard://localhost/global/local/control-plane/billing".to_owned()
+    "permguard://cluster.local/global/default/control-plane/billing".to_owned()
 }
 
 /// An administrator reading every tenant's records and the Hosts.
 fn auditor() -> Actor {
     actor(
-        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+        "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
         &["audit.read"],
         "plane/audit/*",
         u64::MAX,
@@ -339,7 +339,7 @@ fn world_of(
     let root = scratch(tag);
     let host = TestHost::of(
         root.join("registrant"),
-        "permguard://localhost/global/local",
+        "permguard://cluster.local/global/default",
     );
     let host_id = host.identity.host_id();
     let volume = Volume::claim(&root.join("host"), AssuranceProfile::Development).expect("claimed");
@@ -499,7 +499,7 @@ impl World {
     /// The Host's own identifier, `…/host/<host_id>`.
     fn host_subject(&self) -> String {
         format!(
-            "permguard://localhost/global/local/host/{}",
+            "permguard://cluster.local/global/default/host/{}",
             uuid_text(&self.host_id)
         )
     }
@@ -836,7 +836,7 @@ fn a_tenants_principal_reads_its_own_records_only() {
     w.write();
     w.pass(&record);
     let lucia = actor(
-        "permguard://localhost/global/local/authority-plane/tenants/application/identity/lucia",
+        "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/lucia",
         &["audit.read"],
         "plane/audit/tenant/application/*",
         u64::MAX,
@@ -1572,7 +1572,7 @@ fn sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover() {
         Shipper::Host,
         &handed_over(
             &stranger,
-            "permguard://localhost/global/local/audit-plane/elsewhere",
+            "permguard://cluster.local/global/default/audit-plane/elsewhere",
             &checkpoint,
             true,
         ),
@@ -1746,7 +1746,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
     let world = world("sec-019-register", AUDIT, record_naming(AUDIT, &[]));
     let host = TestHost::of(
         scratch("sec-019-host"),
-        "permguard://localhost/global/local",
+        "permguard://cluster.local/global/default",
     );
     let now = world.now();
     let expires = now + 600;
@@ -1764,7 +1764,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         credential,
         key,
     };
-    let data_uri = "permguard://localhost/global/local/data-plane/billing-dp-01";
+    let data_uri = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
     let (credential, key) = host.issue("data-plane", data_uri);
     let data = TestSpace {
         identifier: Identifier::parse(data_uri).unwrap(),
@@ -1928,7 +1928,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     let world = world("sec-003-revoked", AUDIT, record_naming(AUDIT, &[]));
     let host = TestHost::of(
         scratch("sec-003-host"),
-        "permguard://localhost/global/local",
+        "permguard://cluster.local/global/default",
     );
     let now = world.now();
     let expires = now + 600;
@@ -1946,7 +1946,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         credential,
         key,
     };
-    let inventory_uri = "permguard://localhost/global/local/inventory-plane";
+    let inventory_uri = "permguard://cluster.local/global/default/inventory-plane";
     let (credential, key) = host.issue("inventory-plane", inventory_uri);
     let inventory = TestSpace {
         identifier: Identifier::parse(inventory_uri).unwrap(),
@@ -2005,7 +2005,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     ))
     .unwrap();
     let stranger = Identifier::parse(
-        "permguard://localhost/global/local/host/0198f2aa-0000-7000-8000-0000000000ff",
+        "permguard://cluster.local/global/default/host/0198f2aa-0000-7000-8000-0000000000ff",
     )
     .unwrap();
     let revoked = Revoked {
@@ -3427,8 +3427,8 @@ fn sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint() {
 /// records it wrote for that one are bound by the handover too.
 #[test]
 fn sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one() {
-    const BETWEEN: &str = "permguard://localhost/global/local/audit-plane/2027";
-    const ACTIVE: &str = "permguard://localhost/global/local/audit-plane/2028";
+    const BETWEEN: &str = "permguard://cluster.local/global/default/audit-plane/2027";
+    const ACTIVE: &str = "permguard://cluster.local/global/default/audit-plane/2028";
     let record = record_naming(AUDIT, &[]);
     let w = world("handover-two", AUDIT, record.clone());
     w.register();
@@ -3916,7 +3916,7 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
     let old = w.ring.epoch() - 1;
     let stranger = permguard_host::membership::registration::testing::TestHost::of(
         scratch("earlier-stranger"),
-        "permguard://localhost/global/local",
+        "permguard://cluster.local/global/default",
     );
     let (by_another, _) = earlier_epoch(&w, old, &stranger.identity, None);
     assert_eq!(
@@ -4002,7 +4002,7 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
     let fingerprint = "ab".repeat(32);
     let host = |host_id: &[u8; 16]| {
         Identifier::parse(&format!(
-            "permguard://localhost/global/local/host/{}",
+            "permguard://cluster.local/global/default/host/{}",
             uuid_text(host_id)
         ))
         .unwrap()

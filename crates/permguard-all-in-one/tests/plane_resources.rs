@@ -29,11 +29,11 @@ use permguard_client::narrate::Silent;
 use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 /// The development Control Plane.
-const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
 /// The development Data Plane.
-const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
 /// A tenant other than `application`, which the administrator reads in.
 const OTHER_TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
 

@@ -672,7 +672,7 @@ fn build_bench(
             permguard_host::spaces::Space::new(
                 space,
                 permguard_core::identifier::Identifier::parse(
-                    "permguard://localhost/global/local/authority-plane",
+                    "permguard://cluster.local/global/default/authority-plane",
                 )
                 .expect("an identifier"),
             )

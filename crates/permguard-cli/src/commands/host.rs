@@ -2639,8 +2639,8 @@ mod about_tests {
     }
 
     const HOST: &str =
-        "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-    const SPACE: &str = "permguard://localhost/global/local/control-plane/billing";
+        "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    const SPACE: &str = "permguard://cluster.local/global/default/control-plane/billing";
 
     /// `req1-iam-community.md` APIs (a call to the Operations API carries a token for what it is
     /// about), D-WP41-5: `--host` names a Host, `--space` a Plane, one at most; the token is asked

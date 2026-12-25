@@ -28,12 +28,12 @@ use std::sync::{Arc, Mutex};
 
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
-const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
-const BILLING_DP: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
-const PAYMENTS_DP: &str = "permguard://localhost/global/local/data-plane/payments-dp-01";
-const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
-const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
+const BILLING_DP: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
+const PAYMENTS_DP: &str = "permguard://cluster.local/global/default/data-plane/payments-dp-01";
+const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -929,9 +929,8 @@ fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() 
 }
 
 /// The development Control Plane, the one a single `controlPlane` mapping runs.
-const LOCAL_CONTROL: &str = "permguard://localhost/global/local/control-plane/local";
-const DEVELOPER: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer";
+const LOCAL_CONTROL: &str = "permguard://cluster.local/global/default/control-plane/local";
+const DEVELOPER: &str = "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer";
 
 /// A client trusting the volume's local CA, presenting the certificate `stem` provisioning wrote,
 /// sending `token` when given.

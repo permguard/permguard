@@ -35,7 +35,7 @@ set -euo pipefail
 cluster="${CLUSTER:-permguard-cluster-e2e}"
 namespace=pg
 release=pg
-partition=permguard://localhost/global/local
+partition=permguard://cluster.local/global/default
 platform="${partition}/platform-plane"
 control_plane="${partition}/control-plane/billing"
 administrator="${partition}/authority-plane/tenants/administration/identity/administrator"

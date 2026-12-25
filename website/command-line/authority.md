@@ -499,10 +499,10 @@ It prints the subject, `sub`, the tenant with its type, the source and method th
 The development administrator, toward the Authority Plane:
 
 ```text
-sub:         permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator
+sub:         permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator
 tenant:      administration, type administration
 source:      local, tls_client_auth
-resource:    permguard://localhost/global/local/authority-plane
+resource:    permguard://cluster.local/global/default/authority-plane
 permissions: authority-admin@plane/authority
 operations:  identities.read, identities.write, identity-sources.read, identity-sources.write, permissions.read, tokens.read, tokens.revoke
 ```

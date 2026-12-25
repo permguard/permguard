@@ -44,10 +44,10 @@ use permguard_host::membership::registration::registrar::{
 use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
 use permguard_host::spaces::PlaneId;
 
-const PREFIX: &str = "permguard://localhost/global/local";
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
-const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
+const PREFIX: &str = "permguard://cluster.local/global/default";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
+const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));

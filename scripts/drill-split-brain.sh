@@ -61,21 +61,21 @@ host: { addr: "127.0.0.1:$2" }
 runtime: { planes: [platform, authority] }
 platform:
   url: "https://localhost:${platform_port}"
-  identifier: "permguard://localhost/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/default/platform-plane"
   anchor: tls/ca.pem
 platformPlane:
   public:
     http: { addr: "127.0.0.1:${platform_port}", public_url: "https://localhost:${platform_port}" }
   authority:
-    identifier: "permguard://localhost/global/local/authority-plane"
+    identifier: "permguard://cluster.local/global/default/authority-plane"
     url: "https://localhost:${authority_port}"
   audit:
-    identifier: "permguard://localhost/global/local/audit-plane"
+    identifier: "permguard://cluster.local/global/default/audit-plane"
     peer: "https://audit-plane.localhost:1"
     url: "https://audit-plane.localhost:1"
     history: []
   inventory:
-    identifier: "permguard://localhost/global/local/inventory-plane"
+    identifier: "permguard://cluster.local/global/default/inventory-plane"
     peer: "https://inventory-plane.localhost:1"
     url: "https://inventory-plane.localhost:1"
     history: []

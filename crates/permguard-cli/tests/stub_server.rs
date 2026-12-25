@@ -174,11 +174,11 @@ fn run(workdir: &Path, args: &[&str]) -> Output {
         // the development ones; each test reaches them at the endpoint it gives.
         .env(
             "PERMGUARD_CONTROL_PLANE",
-            "permguard://localhost/global/local/control-plane/local",
+            "permguard://cluster.local/global/default/control-plane/local",
         )
         .env(
             "PERMGUARD_DATA_PLANE",
-            "permguard://localhost/global/local/data-plane/local",
+            "permguard://cluster.local/global/default/data-plane/local",
         )
         .output()
         .expect("the binary runs")
@@ -634,11 +634,11 @@ fn remote_add_proves_the_identifier_before_remembering() {
             "--platform-endpoint",
             "https://127.0.0.1:1",
             "--platform",
-            "permguard://localhost/global/local/platform-plane",
+            "permguard://cluster.local/global/default/platform-plane",
             "remote",
             "add",
             "origin",
-            "permguard://localhost/global/local/control-plane/local",
+            "permguard://cluster.local/global/default/control-plane/local",
             "--url",
             &endpoint,
         ],
@@ -2102,7 +2102,7 @@ fn fence_json(tenant: &str, state: &str, cleanup: Option<&str>) -> String {
         format!(r#","cleanup":"{cleanup}""#)
     });
     format!(
-        r#"{{"tenant":"{tenant}","state":"{state}","generation":2,"in_force":false,"participants":[{{"data_plane":"permguard://localhost/global/local/data-plane/local","host_id":"01a26437-4af8-7cdf-a862-9ef8d58f9abf","plane_id":"0198f2aa-0000-7000-8000-000000000002","acknowledged_generation":1{cleanup}}}]}}"#
+        r#"{{"tenant":"{tenant}","state":"{state}","generation":2,"in_force":false,"participants":[{{"data_plane":"permguard://cluster.local/global/default/data-plane/local","host_id":"01a26437-4af8-7cdf-a862-9ef8d58f9abf","plane_id":"0198f2aa-0000-7000-8000-000000000002","acknowledged_generation":1{cleanup}}}]}}"#
     )
 }
 
@@ -2203,7 +2203,7 @@ fn zones_and_ledgers_name_their_tenant() {
             "--control-endpoint",
             &endpoint,
             "--control-plane",
-            "permguard://localhost/global/local/data-plane/local",
+            "permguard://cluster.local/global/default/data-plane/local",
             "zones",
             "list",
         ],
@@ -2297,7 +2297,7 @@ fn tenants_fence_sets_reads_and_excludes() {
             "exclude",
             TENANT,
             "--data-plane",
-            "permguard://localhost/global/local/data-plane/local",
+            "permguard://cluster.local/global/default/data-plane/local",
             "--host",
             "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             "--barrier",
@@ -2335,7 +2335,7 @@ fn tenants_fence_sets_reads_and_excludes() {
     assert_eq!(
         body,
         serde_json::json!({
-            "data_plane": "permguard://localhost/global/local/data-plane/local",
+            "data_plane": "permguard://cluster.local/global/default/data-plane/local",
             "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             "barrier": "expired",
         })
@@ -2366,7 +2366,7 @@ fn host_authority_trust_names_the_host_by_its_identifier() {
             "authority",
             "trust",
             "--host",
-            "permguard://localhost/global/local/data-plane/local",
+            "permguard://cluster.local/global/default/data-plane/local",
             "--identity",
             &fingerprint,
         ],
@@ -2410,7 +2410,7 @@ fn host_authority_trust_names_the_host_by_its_identifier() {
                 "trust",
                 step,
                 "--host",
-                &format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}"),
+                &format!("permguard://cluster.local/global/default/host/{TRUST_HOST_ID}"),
             ],
         );
         assert_eq!(today.status.code(), Some(64), "{}", stderr(&today));
@@ -2432,7 +2432,7 @@ fn host_authority_trust_names_the_host_by_its_identifier() {
             "authority",
             "trust",
             "--host",
-            "permguard://localhost/global/local/host/0198f2aa-0000-7000-8000-0000000000bb",
+            "permguard://cluster.local/global/default/host/0198f2aa-0000-7000-8000-0000000000bb",
             "--identity",
             &fingerprint,
         ],
@@ -2522,7 +2522,7 @@ fn host_authority_trust_acts_at_once_without_dual_control() {
             "authority",
             "trust",
             "--host",
-            &format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}"),
+            &format!("permguard://cluster.local/global/default/host/{TRUST_HOST_ID}"),
             "--identity",
             &format!("sha256:{}", "a".repeat(64)),
         ],
@@ -2551,7 +2551,7 @@ fn host_authority_trust_acts_at_once_without_dual_control() {
 /// the caller's own plan, never plans again.
 #[test]
 fn host_authority_trust_waits_for_the_approval_under_dual_control_and_resumes() {
-    let host = format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}");
+    let host = format!("permguard://cluster.local/global/default/host/{TRUST_HOST_ID}");
     let fingerprint = format!("sha256:{}", "a".repeat(64));
     let mut routes: HashMap<(String, String), Vec<(u16, String)>> = trust_routes(1, &[])
         .into_iter()
@@ -2671,7 +2671,7 @@ fn host_members_name_the_space_their_call_is_about() {
             "members",
             "list",
             "--host",
-            &format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}"),
+            &format!("permguard://cluster.local/global/default/host/{TRUST_HOST_ID}"),
         ],
     );
     assert_eq!(host.status.code(), Some(64), "{}", stderr(&host));
@@ -2687,7 +2687,7 @@ fn host_members_name_the_space_their_call_is_about() {
             "members",
             "list",
             "--space",
-            "permguard://localhost/global/local/control-plane/local",
+            "permguard://cluster.local/global/default/control-plane/local",
         ],
     );
     assert!(!stderr(&listed).contains("--space"), "{}", stderr(&listed));
@@ -2815,7 +2815,7 @@ fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
     let certificate_key = dir.join("operator.key");
     std::fs::write(&certificate, "not read before the refusal").expect("written");
     std::fs::write(&certificate_key, "not read before the refusal").expect("written");
-    let named_host = format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}");
+    let named_host = format!("permguard://cluster.local/global/default/host/{TRUST_HOST_ID}");
     for (credential, said) in [
         (
             vec![
@@ -3027,7 +3027,7 @@ fn d_880_tenants_fence_approve_sends_the_plan_the_exclusion_runs_with() {
             "exclude",
             TENANT,
             "--data-plane",
-            "permguard://localhost/global/local/data-plane/local",
+            "permguard://cluster.local/global/default/data-plane/local",
             "--host",
             HOST,
             "--barrier",

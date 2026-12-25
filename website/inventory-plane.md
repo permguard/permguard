@@ -209,16 +209,16 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
     {
       "region": "local",
       "shared": [
-        { "identifier": "permguard://localhost/global/local/authority-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] },
-        { "identifier": "permguard://localhost/global/local/platform-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] }
+        { "identifier": "permguard://cluster.local/global/default/authority-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] },
+        { "identifier": "permguard://cluster.local/global/default/platform-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] }
       ],
       "clusters": [
         {
-          "control_plane": "permguard://localhost/global/local/control-plane/local",
+          "control_plane": "permguard://cluster.local/global/default/control-plane/local",
           "tenants": [],
           "spaces": [
             {
-              "identifier": "permguard://localhost/global/local/control-plane/local",
+              "identifier": "permguard://cluster.local/global/default/control-plane/local",
               "host_id": "01a27eec-d520-728c-a2fc-cc3c6983ec39",
               "plane_id": "01a27eec-d520-7373-9048-e42dbef46c6d",
               "endpoint": "https://localhost:6443",

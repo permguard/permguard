@@ -20,8 +20,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
-const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));

@@ -100,22 +100,22 @@ permguard platform show -o json
 ```json
 {
   "version": 1,
-  "platform": "permguard://localhost/global/local/platform-plane",
-  "org": "localhost",
+  "platform": "permguard://cluster.local/global/default/platform-plane",
+  "org": "cluster.local",
   "partition": "global",
   "authority": {
-    "identifier": "permguard://localhost/global/local/authority-plane",
+    "identifier": "permguard://cluster.local/global/default/authority-plane",
     "url": "https://localhost:8443",
     "issuer": "https://localhost:8443"
   },
   "audit": {
-    "identifier": "permguard://localhost/global/local/audit-plane",
+    "identifier": "permguard://cluster.local/global/default/audit-plane",
     "peer": "https://audit-plane.localhost:5445",
     "url": "https://audit-plane.localhost:9443",
     "history": []
   },
   "inventory": {
-    "identifier": "permguard://localhost/global/local/inventory-plane",
+    "identifier": "permguard://cluster.local/global/default/inventory-plane",
     "peer": "https://inventory-plane.localhost:5445",
     "url": "https://inventory-plane.localhost:10443",
     "history": []

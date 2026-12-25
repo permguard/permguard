@@ -111,8 +111,9 @@ fn admin_grant() -> permguard_core::authz::TokenGrant {
         tenant: None,
         expires_at: u64::MAX,
         degraded: false,
-        audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
-            .to_owned(),
+        audience:
+            "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                .to_owned(),
         confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
         details: [
             Resource::host(),
@@ -147,7 +148,7 @@ impl Authenticator for Bearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
+                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -159,7 +160,7 @@ impl Authenticator for Bearers {
                         tenant: None,
                         expires_at: u64::MAX,
                         degraded: false,
-                        audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                        audience: "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                         confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                         details: Vec::new(),
                         ..admin_grant()
@@ -1074,7 +1075,7 @@ impl Transport {
                     who,
                     request_id,
                     Some(json!({
-                        "prefix": "permguard://localhost/global/local/data-plane/",
+                        "prefix": "permguard://cluster.local/global/default/data-plane/",
                         "selector": "plane/data/*",
                         "tasks": [rest],
                         "approval": "manual",
@@ -1089,7 +1090,8 @@ impl Transport {
                         who,
                         host_v1::CreateGrantRequest {
                             idempotency_key: request_id.to_owned(),
-                            prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
+                            prefix: "permguard://cluster.local/global/default/data-plane/"
+                                .to_owned(),
                             selector: "plane/data/*".to_owned(),
                             tasks: vec![grpc],
                             approval: "manual".to_owned(),
@@ -3685,7 +3687,7 @@ impl Authenticator for TokenBearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
+                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -3694,7 +3696,7 @@ impl Authenticator for TokenBearers {
                     tenant: None,
                     expires_at: u64::MAX,
                     degraded: false,
-                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    audience: "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: vec![permguard_core::authz::AuthorizationDetail {
                         actions: std::iter::once(operations::LIFECYCLE_READ.to_owned()).collect(),

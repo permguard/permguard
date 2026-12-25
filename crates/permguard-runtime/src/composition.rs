@@ -5902,7 +5902,7 @@ mod tests {
             space: permguard_host::credential::Space::of_plane("control").expect("a space"),
             config: Arc::new(Config::default()),
             identifier: permguard_core::identifier::Identifier::parse(&format!(
-                "permguard://localhost/global/local/{path}"
+                "permguard://cluster.local/global/default/{path}"
             ))
             .expect("an identifier"),
         }
@@ -6347,7 +6347,7 @@ mod tests {
     #[test]
     fn an_embedded_host_without_the_client_refuses_a_remote_shared_plane() {
         use permguard_core::identifier::Identifier;
-        let platform = Identifier::parse("permguard://localhost/global/local/platform-plane")
+        let platform = Identifier::parse("permguard://cluster.local/global/default/platform-plane")
             .expect("an identifier");
         let record =
             permguard_host::platform::testing::record("https://localhost:8443").expect("a record");

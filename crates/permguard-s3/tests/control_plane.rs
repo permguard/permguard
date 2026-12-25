@@ -848,11 +848,11 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     let database = cases.next();
     let control = deletion_space(
         [0x5c; 16],
-        "permguard://localhost/global/local/control-plane/billing",
+        "permguard://cluster.local/global/default/control-plane/billing",
     );
     let data = deletion_space(
         [0x5d; 16],
-        "permguard://localhost/global/local/data-plane/dp-01",
+        "permguard://cluster.local/global/default/data-plane/dp-01",
     );
     let deleted = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
     let kept = Tenant::Application;

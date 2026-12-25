@@ -34,7 +34,7 @@ fn holding(tenant: Tenant, kind: TenantType, ops: &[&str], selector: &str) -> Ac
         Principal::of_subject(
             "https://authority.test",
             &format!(
-                "permguard://localhost/global/local/authority-plane/tenants/{tenant}/identity/x"
+                "permguard://cluster.local/global/default/authority-plane/tenants/{tenant}/identity/x"
             ),
         )
         .expect("a principal"),

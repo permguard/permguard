@@ -94,7 +94,7 @@ runtime:
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://localhost/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/default/platform-plane"
   anchor: tls/ca.pem
 
 # The Platform Plane, first of this process's Planes: it names the partition's Authority, Audit and
@@ -107,15 +107,15 @@ platformPlane:
       addr: 127.0.0.1:11443
       public_url: "https://localhost:11443"
   authority:
-    identifier: "permguard://localhost/global/local/authority-plane"
+    identifier: "permguard://cluster.local/global/default/authority-plane"
     url: "https://localhost:8443"
   audit:
-    identifier: "permguard://localhost/global/local/audit-plane"
+    identifier: "permguard://cluster.local/global/default/audit-plane"
     peer: "https://audit-plane.localhost:5445"
     url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
-    identifier: "permguard://localhost/global/local/inventory-plane"
+    identifier: "permguard://cluster.local/global/default/inventory-plane"
     peer: "https://inventory-plane.localhost:5445"
     url: "https://inventory-plane.localhost:10443"
     history: []

@@ -109,25 +109,25 @@ A captured answer, from an all-in-one whose ports were moved:
 {
   "audit": {
     "history": [],
-    "identifier": "permguard://localhost/global/local/audit-plane",
+    "identifier": "permguard://cluster.local/global/default/audit-plane",
     "peer": "https://audit-plane.localhost:25445",
     "url": "https://audit-plane.localhost:29443"
   },
   "authority": {
-    "identifier": "permguard://localhost/global/local/authority-plane",
+    "identifier": "permguard://cluster.local/global/default/authority-plane",
     "issuer": "https://localhost:28443",
     "url": "https://localhost:28443"
   },
   "digest": "sha256:3de92e7e6f590fda65005534b4d1fc6144c5ff6cb2b40f746d773c9569e2d24d",
   "inventory": {
     "history": [],
-    "identifier": "permguard://localhost/global/local/inventory-plane",
+    "identifier": "permguard://cluster.local/global/default/inventory-plane",
     "peer": "https://inventory-plane.localhost:25445",
     "url": "https://inventory-plane.localhost:30543"
   },
-  "org": "localhost",
+  "org": "cluster.local",
   "partition": "global",
-  "platform": "permguard://localhost/global/local/platform-plane",
+  "platform": "permguard://cluster.local/global/default/platform-plane",
   "version": 1
 }
 ```
@@ -452,7 +452,7 @@ What it answers under `-o json`, from a captured run, and the refusal of a secon
 ```json
 {
   "plane_id": "01a28323-9d18-7d1f-81a6-dd825575e0d1",
-  "identifier": "permguard://localhost/global/local/data-plane/local"
+  "identifier": "permguard://cluster.local/global/default/data-plane/local"
 }
 ```
 
@@ -911,14 +911,14 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
   },
   {
     "plane_id": "01a28323-9d18-753e-87c2-42b5ab3f1201",
-    "identifier": "permguard://localhost/global/local/control-plane/local",
+    "identifier": "permguard://cluster.local/global/default/control-plane/local",
     "state": "reconciled",
     "watermark": "0.10",
     "replayed": 1
   },
   {
     "plane_id": "01a28323-9d18-7f58-8eb0-287edc65209c",
-    "identifier": "permguard://localhost/global/local/authority-plane",
+    "identifier": "permguard://cluster.local/global/default/authority-plane",
     "state": "reconciled",
     "watermark": "0.9",
     "replayed": 0
@@ -1029,7 +1029,7 @@ permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa \
     "deletion": "out_of_service",
     "participants": [
       {
-        "data_plane": "permguard://localhost/global/local/data-plane/local",
+        "data_plane": "permguard://cluster.local/global/default/data-plane/local",
         "host_id": "01a28323-9d18-714f-b2c8-f87866a768e0",
         "plane_id": "01a28323-9d18-7d1f-81a6-dd825575e0d1",
         "acknowledged_generation": 1,
@@ -1095,7 +1095,7 @@ Toward the Authority Plane's space, `--space <authority-plane>` on both, under `
 They are refused `deletion_incomplete` while an assignment still names the tenant or one of its Identity Sources is not retired, so they run last, once its grants and memberships are revoked and the member assignments that name it detached:
 
 ```json
-{"class":"conflict","code":"deletion_incomplete","message":"the gc job `tenant` planned nothing: assignments still name the tenant: permguard://localhost/global/local/data-plane/local; detach them, and the member assignments of the Data Planes' identities, first"}
+{"class":"conflict","code":"deletion_incomplete","message":"the gc job `tenant` planned nothing: assignments still name the tenant: permguard://cluster.local/global/default/data-plane/local; detach them, and the member assignments of the Data Planes' identities, first"}
 ```
 
 ```sh

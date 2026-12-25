@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The addresses an asynchronous connection of this client is opened to, as
-//! [`permguard_core::resolve`] says: a `localhost` name is the loopback without asking the system,
-//! any other name the system's, resolved on a blocking thread and never on the runtime's workers.
+//! [`permguard_core::resolve`] says: a name is the system's, and a `localhost` name it has no
+//! address for the loopback, resolved on a blocking thread and never on the runtime's workers.
 //!
 //! | Caller                                  | Through        |
 //! | --------------------------------------- | -------------- |
@@ -54,7 +54,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_localhost_name_is_the_loopback_off_the_runtime() {
+    async fn a_localhost_name_resolves_as_the_core_says_off_the_runtime() {
         assert_eq!(
             addresses("audit-plane.localhost", 8443)
                 .await
@@ -64,11 +64,11 @@ mod tests {
         );
     }
 
-    /// The connector's resolver answers a `localhost` name with the loopback at port 0, which the
-    /// connector replaces with the URI's.
+    /// The connector's resolver answers a `localhost` name as the core does, the loopback on this
+    /// system, at port 0, which the connector replaces with the URI's.
     #[cfg(feature = "grpc")]
     #[tokio::test]
-    async fn the_grpc_connector_resolves_a_localhost_name_to_the_loopback() {
+    async fn the_grpc_connector_resolves_a_localhost_name_as_the_core_says() {
         use std::str::FromStr as _;
         use tower::Service as _;
         let name =
@@ -77,10 +77,15 @@ mod tests {
         let resolved: Vec<SocketAddr> = Resolver.call(name).await.expect("the loopback").collect();
         assert_eq!(
             resolved,
-            permguard_core::resolve::LOOPBACK
-                .into_iter()
-                .map(|address| SocketAddr::new(address, 0))
-                .collect::<Vec<_>>()
+            permguard_core::resolve::addresses("inventory-plane.localhost", 0)
+                .expect("the loopback")
+        );
+        assert!(
+            !resolved.is_empty()
+                && resolved
+                    .iter()
+                    .all(|address| address.ip().is_loopback() && address.port() == 0),
+            "{resolved:?}"
         );
     }
 

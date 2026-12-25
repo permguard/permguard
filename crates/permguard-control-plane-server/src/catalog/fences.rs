@@ -366,7 +366,7 @@ async fn approve(
 pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
     use permguard_control_plane::fences::{Exclusion, Participant};
     let participant = |host: u8, cleaned: bool, exclusion: Option<Exclusion>| Participant {
-        data_plane: "permguard://localhost/global/local/data-plane/dp-01".to_owned(),
+        data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
         host_id: format!("{host:032x}"),
         plane_id: String::new(),
         acknowledged: 2,
@@ -386,12 +386,12 @@ pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
                 false,
                 Some(Exclusion {
                     barrier: Barrier::Stopped,
-                    stated_by: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario".to_owned(),
+                    stated_by: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario".to_owned(),
                     at: 1,
                     approval: Some(Approval {
                         plan_id: "0198f2b0-0000-7000-8000-000000000041".to_owned(),
-                        planned_by: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario".to_owned(),
-                        approved_by: vec!["permguard://localhost/global/local/authority-plane/tenants/administration/identity/lucia".to_owned()],
+                        planned_by: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario".to_owned(),
+                        approved_by: vec!["permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/lucia".to_owned()],
                         approved_at: 1,
                     }),
                 }),
@@ -407,12 +407,12 @@ pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
                 revision: 0,
                 digest: "sha256:00".to_owned(),
                 expires: 2,
-                principal: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario".to_owned(),
+                principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario".to_owned(),
                 kind: "tenants.fence.excluded".to_owned(),
                 receipt: String::new(),
                 approvals_required: 1,
                 approvals: vec![permguard_host::api::replay::PlanApproval {
-                    principal: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/lucia".to_owned(),
+                    principal: "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/lucia".to_owned(),
                     approved_at: 1,
                     envelope: String::new(),
                     operation_id: "0198f2b0-0000-7000-8000-000000000044".to_owned(),
@@ -424,7 +424,7 @@ pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
             },
             request: serde_json::json!({
                 "tenant": "application",
-                "data_plane": "permguard://localhost/global/local/data-plane/dp-01",
+                "data_plane": "permguard://cluster.local/global/default/data-plane/dp-01",
                 "host_id": format!("{:032x}", 3),
                 "barrier": "stopped",
             }),
@@ -451,7 +451,7 @@ pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
         (
             "ExclusionBody",
             serde_json::json!({
-                "data_plane": "permguard://localhost/global/local/data-plane/dp-01",
+                "data_plane": "permguard://cluster.local/global/default/data-plane/dp-01",
                 "host_id": format!("{:032x}", 3),
                 "barrier": "stopped",
                 "plan": "0198f2b0-0000-7000-8000-000000000043",

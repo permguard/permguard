@@ -33,16 +33,16 @@ const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 /// A second ledger of the same example, which the configuration grants nobody.
 const CLOSED_LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a38";
 /// The Data Plane the configuration runs, attested as.
-const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
 /// The partition's Audit and Inventory Plane, as the platform record names them.
 const SHARED_PLANES: [(&str, &str); 2] = [
     (
         "auditPlane",
-        "permguard://localhost/global/local/audit-plane",
+        "permguard://cluster.local/global/default/audit-plane",
     ),
     (
         "inventoryPlane",
-        "permguard://localhost/global/local/inventory-plane",
+        "permguard://cluster.local/global/default/inventory-plane",
     ),
 ];
 /// Whether this build reaches an Audit or Inventory Plane in another process. Without it the
@@ -83,7 +83,7 @@ fn fixture() -> (PathBuf, PathBuf) {
              \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
              credential:\n  cert: {}\n  key: {}\n\
              platform:\n  url: https://localhost:1\n  \
-             identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n\
+             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: {}\n\
              dataPlane:\n  credential:\n    cert: {}\n    key: {}\n{shared}",
             volume.to_str().expect("a UTF-8 path"),
             dir.join("host.pem").to_str().expect("a UTF-8 path"),

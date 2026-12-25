@@ -62,7 +62,7 @@ host:
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://localhost/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/default/platform-plane"
   anchor: tls/ca.pem
 
 controlPlane:

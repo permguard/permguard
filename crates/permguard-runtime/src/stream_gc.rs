@@ -264,11 +264,11 @@ mod tests {
         Manifest {
             membership_id: [1; 16],
             coordinator: space(
-                "permguard://localhost/global/local/control-plane/local",
+                "permguard://cluster.local/global/default/control-plane/local",
                 [2; 16],
             ),
             member: space(
-                "permguard://localhost/global/local/data-plane/local",
+                "permguard://cluster.local/global/default/data-plane/local",
                 member,
             ),
             selector: Selector::parse(selector).expect("a selector"),

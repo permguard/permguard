@@ -66,7 +66,7 @@ fn named(
         Principal::of_subject(
             "https://authority.test",
             &format!(
-                "permguard://localhost/global/local/authority-plane/tenants/{tenant}/identity/{name}"
+                "permguard://cluster.local/global/default/authority-plane/tenants/{tenant}/identity/{name}"
             ),
         )
         .expect("a principal"),
@@ -111,7 +111,7 @@ fn code(refusal: crate::refusal::Refusal) -> &'static str {
 
 fn report(plane_id: &str, acknowledged: Vec<(Tenant, u64, bool)>) -> Report {
     Report {
-        data_plane: "permguard://localhost/global/local/data-plane/dp-01".to_owned(),
+        data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
         plane_id: plane_id.to_owned(),
         expire_after: Some(600),
         acknowledged,
@@ -315,7 +315,7 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
     let root = scratch("exclusions");
     let fences = fences(&root);
     let admin = administrator();
-    let dp = "permguard://localhost/global/local/data-plane/dp-01";
+    let dp = "permguard://cluster.local/global/default/data-plane/dp-01";
     let host = |at: u8| format!("{at:032x}");
     let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
     let reached: BTreeSet<Tenant> = std::iter::once(other).collect();
@@ -470,7 +470,7 @@ fn sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal() {
         &[operations::TENANTS_FENCE],
         "plane/control/*",
     );
-    let dp = "permguard://localhost/global/local/data-plane/dp-01";
+    let dp = "permguard://cluster.local/global/default/data-plane/dp-01";
     let host = |at: u8| format!("{at:032x}");
     let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000bb").expect("a tenant");
     let reached: BTreeSet<Tenant> = std::iter::once(tenant).collect();
@@ -776,7 +776,7 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
         vec![(
             UNACKNOWLEDGED.to_owned(),
             format!(
-                "fence/application/permguard://localhost/global/local/data-plane/dp-01 {}/p2",
+                "fence/application/permguard://cluster.local/global/default/data-plane/dp-01 {}/p2",
                 host(2)
             )
         )]

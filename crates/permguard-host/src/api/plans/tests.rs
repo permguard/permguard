@@ -12,10 +12,8 @@ use crate::api::testing::{actor, admin, facade, facade_with, grant_to};
 use crate::keys::ring::HOST_OPERATIONS;
 use crate::keys::ring::testing::{CONTROL_ATTEST, DATA_ATTEST};
 
-const SECOND: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/second";
-const THIRD: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/third";
+const SECOND: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/second";
+const THIRD: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/third";
 
 fn code(refusal: &Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
@@ -487,7 +485,7 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
     assert_eq!(offline.approvals_required, 2);
     let alice = Principal::of_subject(
         "https://authority.test",
-        &format!("permguard://localhost/global/local/authority-plane/tenants/administration/workload/{ALICE}"),
+        &format!("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{ALICE}"),
     )
     .expect("a principal");
     assert_eq!(
@@ -553,7 +551,7 @@ async fn a_receipt_of_another_host_identity_runs_nothing() {
     let planner =
         Principal::of_subject(
             "https://authority.test",
-            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/planner",
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/planner",
         )
         .expect("a principal");
     let this = api.identity.as_ref().expect("an identity").host_id();

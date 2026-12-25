@@ -15,8 +15,7 @@ use crate::gc::{Entry, Kept};
 const PLANE: &str = "control";
 const OPERATOR: &str = "spiffe://acme/operators/gc";
 /// Holds `gc.manage` on the whole Control Plane.
-const SWEEPER: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/sweeper";
+const SWEEPER: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/sweeper";
 
 /// A job that answers fixed reports and remembers what it was asked.
 #[derive(Default)]

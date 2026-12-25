@@ -33,7 +33,7 @@ fn state(tag: &str) -> State {
 
 fn replica(plane: u8, acknowledged: u64) -> Participant {
     Participant {
-        data_plane: "permguard://localhost/global/local/data-plane/dp".to_owned(),
+        data_plane: "permguard://cluster.local/global/default/data-plane/dp".to_owned(),
         host_id: "01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
         plane_id: format!("0198f2aa-0000-7000-8000-0000000000{plane:02x}"),
         acknowledged,
