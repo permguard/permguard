@@ -121,6 +121,7 @@ tasks:
       - task: check:systems
       - task: check:headers
       - task: check:vocabulary
+      - task: check:identifiers
       - task: check:notices
       - task: check:boundaries
       - task: check:durability
@@ -205,6 +206,11 @@ tasks:
     desc: Check that no file names a name the CHANGELOG lists as replaced, outside the CHANGELOG; `crates/permguard-conformance/vocabulary.json` allows the words that keep another meaning, each with its reason.
     cmds:
       - cargo test -p permguard-conformance --test vocabulary --locked
+
+  check:identifiers:
+    desc: Check that no crate but `permguard-id` writes, tests or splits a Permguard ID by hand, outside test code; `crates/permguard-conformance/identifiers.json` allows a template of one, each with its reason.
+    cmds:
+      - cargo test -p permguard-conformance --test identifiers --locked
 
   check:vectors:
     desc: Check that the golden vectors are what their independent generator prints (needs Python 3 and the `cryptography` package).
