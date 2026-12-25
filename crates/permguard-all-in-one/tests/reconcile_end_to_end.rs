@@ -1429,7 +1429,7 @@ fn kept_starts(dir: &Path, host_id: &[u8; 16]) -> Option<Vec<TrailStart>> {
             .map(|trail| {
                 let before = match trail.start {
                     permguard_audit_plane::trail::Start::Handover { audit_plane, .. } => {
-                        Some(audit_plane)
+                        Some(audit_plane.to_string())
                     }
                     _ => None,
                 };

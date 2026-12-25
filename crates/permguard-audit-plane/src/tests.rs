@@ -2042,7 +2042,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         .unwrap()
         .expect("bound");
     assert_eq!(bound.host_id, host.identity.host_id());
-    assert_eq!(bound.identifier, data_uri);
+    assert_eq!(bound.identifier.as_str(), data_uri);
 
     // A live `audit.ship` stream of the space under the boot it registered with: another boot
     // beside it is a clone.
@@ -3527,7 +3527,7 @@ fn sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_a
     assert!(matches!(
         &handed.start,
         crate::trail::Start::Handover { audit_plane, checkpoint, record: Some(_) }
-            if audit_plane == AUDIT && *checkpoint == w.kept_at(&w.plane).2.last().map(|seal| {
+            if audit_plane.as_str() == AUDIT && *checkpoint == w.kept_at(&w.plane).2.last().map(|seal| {
                 permguard_host::audit::checkpoint::envelope_digest(seal).to_string()
             }).unwrap()
     ));
@@ -3620,7 +3620,7 @@ fn sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one() {
     assert_eq!(pass.released, vec![BETWEEN.to_owned(), AUDIT.to_owned()]);
     assert!(matches!(
         &w.kept_at(&active).0.start,
-        crate::trail::Start::Handover { audit_plane, .. } if audit_plane == AUDIT
+        crate::trail::Start::Handover { audit_plane, .. } if audit_plane.as_str() == AUDIT
     ));
     assert_eq!(proved(w.reconciled(&[&active, &w.plane])), (0, 4));
 }

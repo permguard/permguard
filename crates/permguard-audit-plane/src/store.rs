@@ -125,8 +125,8 @@ pub struct Quota {
 /// space to its Host, and the Host's `host.operations` keys every seal is verified with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registered {
-    /// The Host's identifier, `…/host/<host_id>`, or the space's, in its canonical form.
-    pub identifier: String,
+    /// The Host's identifier, `…/host/<host_id>`, or the space's, kept in its canonical form.
+    pub identifier: permguard_core::identifier::PermguardId,
     pub host_id: [u8; 16],
     /// The thumbprint of the Host's identity key the registration is bound to.
     pub host_key: String,

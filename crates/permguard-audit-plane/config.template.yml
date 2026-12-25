@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The Audit Plane (`req1-iam-community.md` Audit Plane): one active per partition, the one the
-# Platform Plane names, `permguard://{org}/{partition}/{region}/platform/audit-plane`. It keeps the audit
-# trails every Host of the partition ships, verified under the keys each Host registered, and
-# answers them by tenant on its public listener, port 9443. It is not ready while the Platform
+# Platform Plane names, `permguard://{org}/{partition}/{region}/platform/audit-plane/<name>`, `default`
+# as shipped. It keeps the audit trails every Host of the partition ships, verified under the keys
+# each Host registered, and answers them by tenant on its public listener, port 9443. It is not ready while the Platform
 # Plane's document names it neither as the partition's Audit Plane nor in its `history`; in the
 # `history` it answers reads only.
 development_mode: false

@@ -131,7 +131,9 @@ pub enum Start {
     /// The records from the one after that checkpoint are bound here; `record` is the handover's
     /// own sequence and digest, which the trail holds when it reaches that sequence.
     Handover {
-        audit_plane: String,
+        /// The Audit Plane before, one the record's `history` names: checked where the trail
+        /// starts, kept typed.
+        audit_plane: permguard_core::identifier::PermguardId,
         checkpoint: String,
         #[serde(default)]
         record: Option<(u64, String)>,
@@ -194,7 +196,9 @@ pub struct KeptRecord {
     pub bytes: Vec<u8>,
     /// A security mutation's place in its space's order: `(epoch, number)`.
     pub security_seq: Option<(u64, u64)>,
-    /// A handover record's Audit Plane before and checkpoint.
+    /// A handover record's Audit Plane before and checkpoint, as the record's facts state them:
+    /// evidence shown as the Host signed it, so text and not a Permguard ID; the one a trail
+    /// starts from is checked and typed in [`Start::Handover`].
     pub handover: Option<(String, String)>,
 }
 

@@ -372,7 +372,7 @@ impl Inventory {
         self.check(&reporter, &report)?;
         let digest = digest(bytes);
         let host_id = views::uuid(&reporter.host_id);
-        let taken = ReportView::of(&report);
+        let taken = ReportView::of(&report).map_err(Refusal::invalid)?;
         let generation = report.generation.value();
         self.store(&host_id, actor, &|held: Option<Kept>| {
             let now = self.time.now_secs();

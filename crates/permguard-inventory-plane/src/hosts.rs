@@ -136,6 +136,16 @@ pub(crate) mod suite {
     use super::*;
     use permguard_host::inventory::{Generation, Report};
 
+    /// Two `host_id`s, UUID v7s as every Host's is, so each names its Host's identifier.
+    const ONE: [u8; 16] = [
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x71, 0x01, 0x81, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01,
+    ];
+    const TWO: [u8; 16] = [
+        0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x72, 0x02, 0x82, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+        0x02,
+    ];
+
     fn kept(host_id: [u8; 16], sequence: u64) -> Kept {
         let report = Report {
             host: format!(
@@ -157,7 +167,7 @@ pub(crate) mod suite {
         };
         Kept {
             version: VERSION,
-            report: ReportView::of(&report),
+            report: ReportView::of(&report).expect("a report of identifiers"),
             digest: "00".repeat(32),
             generation: 2,
             boot_id: crate::views::uuid(&[0xb1; 16]),
@@ -182,14 +192,14 @@ pub(crate) mod suite {
     /// A change keeps what its step answers, given what was kept before; a refused step, or one
     /// that keeps nothing, changes nothing; every Host is read back by its `host_id`.
     pub(crate) fn contract(store: &dyn HostStore) {
-        let one = crate::views::uuid(&[1; 16]);
-        let two = crate::views::uuid(&[2; 16]);
+        let one = crate::views::uuid(&ONE);
+        let two = crate::views::uuid(&TWO);
         assert_eq!(store.get(&one).expect("read"), None);
         let answered = store
             .change(&one, &|held| {
                 assert_eq!(held, None, "nothing kept before");
                 Ok(Step {
-                    keep: Some(kept([1; 16], 1)),
+                    keep: Some(kept(ONE, 1)),
                     ack: ack(1),
                 })
             })
@@ -200,7 +210,7 @@ pub(crate) mod suite {
             .change(&one, &|held| {
                 assert_eq!(held.expect("kept").sequence, 1);
                 Ok(Step {
-                    keep: Some(kept([1; 16], 2)),
+                    keep: Some(kept(ONE, 2)),
                     ack: ack(2),
                 })
             })
@@ -221,7 +231,7 @@ pub(crate) mod suite {
             })
             .expect("stored")
             .expect("answered");
-        assert_eq!(store.get(&one).expect("read"), Some(kept([1; 16], 2)));
+        assert_eq!(store.get(&one).expect("read"), Some(kept(ONE, 2)));
         assert_eq!(
             store.get(&two).expect("read"),
             None,
@@ -230,13 +240,13 @@ pub(crate) mod suite {
         store
             .change(&two, &|_| {
                 Ok(Step {
-                    keep: Some(kept([2; 16], 7)),
+                    keep: Some(kept(TWO, 7)),
                     ack: ack(7),
                 })
             })
             .expect("stored")
             .expect("answered");
         let all = store.all().expect("read");
-        assert_eq!(all, vec![kept([1; 16], 2), kept([2; 16], 7)]);
+        assert_eq!(all, vec![kept(ONE, 2), kept(TWO, 7)]);
     }
 }

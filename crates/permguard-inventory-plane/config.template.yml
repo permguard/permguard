@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The Inventory Plane (`req1-iam-community.md` Inventory Plane): one per partition, the one its
-# Platform Plane names, `permguard://{org}/{partition}/{region}/platform/inventory-plane`, or
-# `…/inventory-plane/<name>` for a successor. Every Host of the partition reports there what it
+# Platform Plane names, `permguard://{org}/{partition}/{region}/platform/inventory-plane/<name>`,
+# `default` as shipped, the first as every successor named. Every Host of the partition reports there what it
 # runs, with its own token (`inventory.report`); administrators read the partition by region,
 # cluster, Host and space under `inventory.read`, at `/inventory/v1` and `permguard.inventory.v1`.
 # It is not ready unless the Platform Plane names it, and one in the record's `history` serves reads

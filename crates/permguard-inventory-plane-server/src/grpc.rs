@@ -132,7 +132,7 @@ fn partition_out(view: views::PartitionView) -> v1::PartitionView {
                     .shared
                     .into_iter()
                     .map(|shared| v1::SharedPlaneView {
-                        identifier: shared.identifier,
+                        identifier: shared.identifier.to_string(),
                         hosts: shared.hosts,
                     })
                     .collect(),
@@ -140,13 +140,17 @@ fn partition_out(view: views::PartitionView) -> v1::PartitionView {
                     .clusters
                     .into_iter()
                     .map(|cluster| v1::ClusterView {
-                        control_plane: cluster.control_plane,
+                        control_plane: cluster
+                            .control_plane
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
                         tenants: zones_out(cluster.tenants),
                         spaces: cluster
                             .spaces
                             .into_iter()
                             .map(|space| v1::SpaceView {
-                                identifier: space.identifier,
+                                identifier: space.identifier.to_string(),
                                 host_id: space.host_id,
                                 plane_id: space.plane_id,
                                 endpoint: space.endpoint,
@@ -162,8 +166,12 @@ fn partition_out(view: views::PartitionView) -> v1::PartitionView {
             .splits
             .into_iter()
             .map(|split| v1::ClusterSplit {
-                identifier: split.identifier,
-                control_planes: split.control_planes,
+                identifier: split.identifier.to_string(),
+                control_planes: split
+                    .control_planes
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             })
             .collect(),
     }
@@ -176,7 +184,7 @@ fn tenant_out(view: views::TenantView) -> v1::TenantView {
             .spaces
             .into_iter()
             .map(|space| v1::TenantSpace {
-                identifier: space.identifier,
+                identifier: space.identifier.to_string(),
                 host_id: space.host_id,
                 plane_id: space.plane_id,
                 zones: space.zones,
@@ -189,7 +197,7 @@ fn tenant_out(view: views::TenantView) -> v1::TenantView {
 
 fn report_out(report: views::ReportView) -> v1::Report {
     v1::Report {
-        host: report.host,
+        host: report.host.to_string(),
         host_id: report.host_id,
         boot_id: report.boot_id,
         claim_generation: report.claim_generation,
@@ -202,7 +210,7 @@ fn report_out(report: views::ReportView) -> v1::Report {
             .into_iter()
             .map(|space| v1::SpaceReport {
                 plane_id: space.plane_id,
-                identifier: space.identifier,
+                identifier: space.identifier.to_string(),
                 endpoint: space.endpoint,
                 state: space.state,
                 tenants: space
@@ -218,7 +226,7 @@ fn report_out(report: views::ReportView) -> v1::Report {
                     .memberships
                     .into_iter()
                     .map(|membership| v1::MembershipReport {
-                        with: membership.with,
+                        with: membership.with.to_string(),
                         state: membership.state,
                     })
                     .collect(),

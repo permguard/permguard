@@ -327,7 +327,7 @@ impl pb::audit_service_server::AuditService for Served {
         self.answer(answered, |export| pb::RecoveryExport {
             host_id: export.host_id,
             plane_id: export.plane_id,
-            identifier: export.identifier,
+            identifier: export.identifier.to_string(),
             trails: export.trails.into_iter().map(trail_export).collect(),
         })
     }

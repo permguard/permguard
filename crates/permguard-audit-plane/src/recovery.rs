@@ -45,7 +45,7 @@ pub struct SpaceExport {
     pub host_id: String,
     pub plane_id: String,
     /// The Authority Plane's identifier, as its registration here names it.
-    pub identifier: String,
+    pub identifier: PermguardId,
     pub trails: Vec<TrailExport>,
 }
 
@@ -108,7 +108,7 @@ impl AuditPlane {
             .find(|(_, held)| {
                 held.host_id == host && held.identifier.kind() == Kind::AuthorityPlane
             })
-            .map(|(plane_id, held)| (plane_id.clone(), held.identifier.to_string()))
+            .map(|(plane_id, held)| (plane_id.clone(), held.identifier.clone()))
             .ok_or_else(|| {
                 not_found(format!(
                     "the Host {host} registered no Authority Plane at this Audit Plane"
@@ -154,7 +154,7 @@ impl AuditPlane {
             ("trails", Fact::Uint(trails)),
         ];
         let event = AuditEvent::new(AUDIT_RECOVERY_READ, Subject::Principal(&principal))
-            .on(&export.identifier)
+            .on(export.identifier.as_str())
             .with_facts(&facts);
         audit
             .record_event(&event)

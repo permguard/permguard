@@ -392,7 +392,7 @@ impl AuditPlane {
             Some(plane_id) => self.store.registered(&batch.host_id, Some(plane_id)),
         }
         .map_err(Refusal::unavailable)?
-        .filter(|registered| registered.identifier == call.subject.to_string())
+        .filter(|registered| registered.identifier == call.subject)
         .ok_or_else(|| {
             denied(format!(
                 "a space's trail is shipped with the token of the space registered here, not \
@@ -867,7 +867,7 @@ impl AuditPlane {
                 .registered_plane(plane_id)
                 .map_err(Refusal::unavailable)?
                 && (bound.host_id != registration.host_id
-                    || bound.identifier != registration.identifier.to_string())
+                    || bound.identifier != registration.identifier)
             {
                 return Err(conflict(
                     "the space is bound to another Host or identifier at this Audit Plane"
@@ -880,7 +880,7 @@ impl AuditPlane {
             None => (None, 0),
         };
         Ok(Registered {
-            identifier: registration.identifier.to_string(),
+            identifier: registration.identifier.clone(),
             host_id: registration.host_id,
             host_key: registration.host_key.clone(),
             credential_key: registration.credential_key.clone(),

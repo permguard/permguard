@@ -1063,10 +1063,11 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
     audit
         .register(
             &Registered {
-                identifier: format!(
+                identifier: permguard_core::identifier::PermguardId::parse(&format!(
                     "permguard://cluster.local/global/local-region/platform/host/{}",
                     permguard_host::identity::record::uuid_text(&HOST)
-                ),
+                ))
+                .expect("a Host's identifier"),
                 host_id: HOST,
                 host_key: "sha256:host".to_owned(),
                 credential_key: "thumbprint".to_owned(),
@@ -1192,7 +1193,8 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
     let step = permguard_inventory_plane::hosts::Step {
         keep: Some(permguard_inventory_plane::hosts::Kept {
             version: permguard_inventory_plane::hosts::VERSION,
-            report: permguard_inventory_plane::views::ReportView::of(&report),
+            report: permguard_inventory_plane::views::ReportView::of(&report)
+                .expect("a report of identifiers"),
             digest: "00".repeat(32),
             generation: 1,
             boot_id: permguard_host::identity::record::uuid_text(&[9; 16]),

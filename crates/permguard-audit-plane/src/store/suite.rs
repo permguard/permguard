@@ -319,9 +319,10 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     // Registrations: the Host's and each space's, replaced by the next, found by space.
     let registered = |plane_id: Option<[u8; 16]>, generation: u64| {
         Registered {
-        identifier:
-            "permguard://acme.com/global/eu-west-1/platform/host/01010101-0101-0101-0101-010101010101"
-                .to_owned(),
+        identifier: permguard_core::identifier::PermguardId::parse(
+            "permguard://acme.com/global/eu-west-1/platform/host/01010101-0101-0101-0101-010101010101",
+        )
+        .expect("a Host's identifier"),
         host_id: HOST,
         host_key: "thumbprint".to_owned(),
         credential_key: "thumbprint".to_owned(),

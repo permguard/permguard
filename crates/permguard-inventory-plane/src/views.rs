@@ -78,7 +78,8 @@ pub struct TenantServed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MembershipReport {
-    pub with: String,
+    /// The coordinator, a Plane's identifier.
+    pub with: PermguardId,
     pub state: String,
 }
 
@@ -87,7 +88,7 @@ pub struct MembershipReport {
 #[serde(deny_unknown_fields)]
 pub struct SpaceReport {
     pub plane_id: String,
-    pub identifier: String,
+    pub identifier: PermguardId,
     pub endpoint: Option<String>,
     pub state: String,
     pub tenants: Vec<TenantServed>,
@@ -112,7 +113,8 @@ pub struct PlatformView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportView {
-    pub host: String,
+    /// `…/host/<host_id>`, the reporting Host's identifier.
+    pub host: PermguardId,
     pub host_id: String,
     pub boot_id: String,
     pub claim_generation: Option<u64>,
@@ -125,14 +127,18 @@ pub struct ReportView {
 }
 
 impl ReportView {
-    /// The report as it is kept and read back.
-    pub fn of(report: &Report) -> Self {
+    /// The report as it is kept and read back, its identifiers read: refused, naming the member,
+    /// when one is not a Permguard ID, which a report the Inventory Plane accepted never holds.
+    pub fn of(report: &Report) -> Result<Self, String> {
         let (claim_generation, lease_generation) = match report.generation {
             Generation::Claim(value) => (Some(value), None),
             Generation::Lease(value) => (None, Some(value)),
         };
-        Self {
-            host: report.host.clone(),
+        let identifier = |text: &str, what: &str| {
+            PermguardId::parse(text).map_err(|error| format!("{what} `{text}`: {error}"))
+        };
+        Ok(Self {
+            host: identifier(&report.host, "the Host's `host`")?,
             host_id: uuid(&report.host_id),
             boot_id: uuid(&report.boot_id),
             claim_generation,
@@ -143,40 +149,44 @@ impl ReportView {
             spaces: report
                 .spaces
                 .iter()
-                .map(|space| SpaceReport {
-                    plane_id: uuid(&space.plane_id),
-                    identifier: space.identifier.clone(),
-                    endpoint: space.endpoint.clone(),
-                    state: space.state.clone(),
-                    tenants: space
-                        .tenants
-                        .iter()
-                        .map(|served| TenantServed {
-                            tenant: served.tenant.clone(),
-                            zones: served.zones.clone(),
-                            usage: Usage {
-                                bytes: served.usage.bytes,
-                                decisions: served.usage.decisions,
-                                events: served.usage.events,
-                            },
-                        })
-                        .collect(),
-                    memberships: space
-                        .memberships
-                        .iter()
-                        .map(|membership| MembershipReport {
-                            with: membership.with.clone(),
-                            state: membership.state.clone(),
-                        })
-                        .collect(),
+                .map(|space| {
+                    Ok(SpaceReport {
+                        plane_id: uuid(&space.plane_id),
+                        identifier: identifier(&space.identifier, "a space's identifier")?,
+                        endpoint: space.endpoint.clone(),
+                        state: space.state.clone(),
+                        tenants: space
+                            .tenants
+                            .iter()
+                            .map(|served| TenantServed {
+                                tenant: served.tenant.clone(),
+                                zones: served.zones.clone(),
+                                usage: Usage {
+                                    bytes: served.usage.bytes,
+                                    decisions: served.usage.decisions,
+                                    events: served.usage.events,
+                                },
+                            })
+                            .collect(),
+                        memberships: space
+                            .memberships
+                            .iter()
+                            .map(|membership| {
+                                Ok(MembershipReport {
+                                    with: identifier(&membership.with, "a membership's `with`")?,
+                                    state: membership.state.clone(),
+                                })
+                            })
+                            .collect::<Result<_, String>>()?,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, String>>()?,
             platform: PlatformView {
                 digest: report.platform.digest.clone(),
                 changed: report.platform.changed.clone(),
                 unreachable: report.platform.unreachable.clone(),
             },
-        }
+        })
     }
 }
 
@@ -208,7 +218,7 @@ pub struct TenantZones {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceView {
-    pub identifier: String,
+    pub identifier: PermguardId,
     pub host_id: String,
     pub plane_id: String,
     pub endpoint: Option<String>,
@@ -222,7 +232,9 @@ pub struct SpaceView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterView {
-    pub control_plane: String,
+    /// The Control Plane; `None` for the spaces that follow none yet, written as an empty text.
+    #[serde(with = "empty_when_none")]
+    pub control_plane: Option<PermguardId>,
     pub tenants: Vec<TenantZones>,
     pub spaces: Vec<SpaceView>,
 }
@@ -231,7 +243,8 @@ pub struct ClusterView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedPlaneView {
-    pub identifier: String,
+    pub identifier: PermguardId,
+    /// The `host_id`s of the Hosts that run it, UUIDs.
     pub hosts: Vec<String>,
 }
 
@@ -248,8 +261,8 @@ pub struct RegionView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterSplit {
-    pub identifier: String,
-    pub control_planes: Vec<String>,
+    pub identifier: PermguardId,
+    pub control_planes: Vec<PermguardId>,
 }
 
 /// The partition, as its Hosts report it.
@@ -265,7 +278,7 @@ pub struct PartitionView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TenantSpace {
-    pub identifier: String,
+    pub identifier: PermguardId,
     pub host_id: String,
     pub plane_id: String,
     pub zones: Vec<String>,
@@ -282,13 +295,11 @@ pub struct TenantView {
 }
 
 /// The Control Planes `space` follows, read from its memberships: those whose `with` names one.
-fn followed(space: &SpaceReport) -> BTreeSet<String> {
+fn followed(space: &SpaceReport) -> BTreeSet<PermguardId> {
     space
         .memberships
         .iter()
-        .filter(|membership| {
-            PermguardId::parse(&membership.with).is_ok_and(|with| with.kind() == Kind::ControlPlane)
-        })
+        .filter(|membership| membership.with.kind() == Kind::ControlPlane)
         .map(|membership| membership.with.clone())
         .collect()
 }
@@ -304,16 +315,15 @@ fn tenants_of(space: &SpaceReport) -> Vec<TenantZones> {
         .collect()
 }
 
-/// The region segment of `identifier`; empty for one that does not parse, which acceptance never
-/// keeps.
-fn region_of(identifier: &str) -> String {
-    PermguardId::parse(identifier).map_or_else(|_| String::new(), |id| id.region().to_string())
+/// The region segment of `identifier`.
+fn region_of(identifier: &PermguardId) -> String {
+    identifier.region().to_string()
 }
 
 /// Every identifier whose spaces, on any Host, report memberships with two Control Planes or more:
 /// `cluster_split`, by identifier and the Control Planes named.
 pub fn splits(hosts: &[Kept]) -> Vec<ClusterSplit> {
-    let mut followed_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut followed_by: BTreeMap<PermguardId, BTreeSet<PermguardId>> = BTreeMap::new();
     for kept in hosts {
         for space in &kept.report.spaces {
             followed_by
@@ -335,22 +345,19 @@ pub fn splits(hosts: &[Kept]) -> Vec<ClusterSplit> {
 /// The partition `partition` as `hosts` report it, by region, cluster, Host and space; only
 /// `region`'s part when one is asked.
 pub fn partition(partition: &str, hosts: &[Kept], region: Option<&str>) -> PartitionView {
-    let mut shared: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
-    // region → Control Plane → spaces
-    let mut clusters: BTreeMap<String, BTreeMap<String, Vec<SpaceView>>> = BTreeMap::new();
+    let mut shared: BTreeMap<String, BTreeMap<PermguardId, BTreeSet<String>>> = BTreeMap::new();
+    // region → Control Plane, none for the spaces that follow none → spaces
+    let mut clusters: BTreeMap<String, BTreeMap<Option<PermguardId>, Vec<SpaceView>>> =
+        BTreeMap::new();
     for kept in hosts {
         for space in &kept.report.spaces {
-            let kind = PermguardId::parse(&space.identifier)
-                .ok()
-                .map(|id| id.kind());
+            let kind = space.identifier.kind();
             if matches!(
                 kind,
-                Some(
-                    Kind::PlatformPlane
-                        | Kind::AuthorityPlane
-                        | Kind::AuditPlane
-                        | Kind::InventoryPlane
-                )
+                Kind::PlatformPlane
+                    | Kind::AuthorityPlane
+                    | Kind::AuditPlane
+                    | Kind::InventoryPlane
             ) {
                 shared
                     .entry(region_of(&space.identifier))
@@ -371,14 +378,14 @@ pub fn partition(partition: &str, hosts: &[Kept], region: Option<&str>) -> Parti
             // A Control Plane is its own cluster; any other space shows under each Control Plane
             // it follows, a split one under both, and under its own region with none.
             let mut control_planes = followed(space);
-            if kind == Some(Kind::ControlPlane) {
+            if kind == Kind::ControlPlane {
                 control_planes.insert(space.identifier.clone());
             }
             if control_planes.is_empty() {
                 clusters
                     .entry(region_of(&space.identifier))
                     .or_default()
-                    .entry(String::new())
+                    .entry(None)
                     .or_default()
                     .push(view);
                 continue;
@@ -387,7 +394,7 @@ pub fn partition(partition: &str, hosts: &[Kept], region: Option<&str>) -> Parti
                 clusters
                     .entry(region_of(&control_plane))
                     .or_default()
-                    .entry(control_plane)
+                    .entry(Some(control_plane))
                     .or_default()
                     .push(view.clone());
             }
@@ -491,5 +498,32 @@ pub fn host(kept: &Kept, now: u64, interval: Duration, dead_after: Duration) -> 
             i64::try_from(kept.last_contact).unwrap_or(i64::MAX),
         ),
         report: kept.report.clone(),
+    }
+}
+
+/// A view's optional identifier, written as an empty text when there is none: the shape the
+/// contract serves, `""` for no Control Plane.
+mod empty_when_none {
+    use permguard_core::identifier::PermguardId;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::ref_option)]
+    pub fn serialize<S: Serializer>(
+        value: &Option<PermguardId>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.as_ref().map_or("", PermguardId::as_str))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PermguardId>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        PermguardId::parse(&text)
+            .map(Some)
+            .map_err(serde::de::Error::custom)
     }
 }

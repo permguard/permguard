@@ -873,24 +873,24 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
     let region = &partition.regions[0];
     assert_eq!(region.region, "eu-west-1");
     assert_eq!(
-        region.shared[0].identifier,
+        region.shared[0].identifier.as_str(),
         format!("{PARTITION}/inventory-plane/default"),
         "a shared Plane under its region, never under a tenant"
     );
     let billing = region
         .clusters
         .iter()
-        .find(|cluster| cluster.control_plane == format!("{PARTITION}/control-plane/billing"))
+        .find(|cluster| {
+            cluster.control_plane.as_ref().map(PermguardId::as_str)
+                == Some(format!("{PARTITION}/control-plane/billing").as_str())
+        })
         .expect("the cluster of billing");
     assert_eq!(billing.spaces.len(), 2);
     assert_eq!(
         partition.splits,
         vec![crate::views::ClusterSplit {
-            identifier: format!("{PARTITION}/data-plane/billing-dp-01"),
-            control_planes: vec![
-                format!("{PARTITION}/control-plane/billing"),
-                format!("{PARTITION}/control-plane/payments"),
-            ],
+            identifier: id("data-plane/billing-dp-01"),
+            control_planes: vec![id("control-plane/billing"), id("control-plane/payments"),],
         }]
     );
     assert!(

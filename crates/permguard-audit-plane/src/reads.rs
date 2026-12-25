@@ -75,6 +75,8 @@ pub struct SecuritySeqView {
 /// The handover that starts a trail here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HandoverView {
+    /// The Audit Plane before, as the handover record's facts state it: the record's own text,
+    /// shown as the Host signed it, not a Permguard ID read again (`trail::KeptRecord::handover`).
     pub audit_plane: String,
     pub checkpoint: String,
 }

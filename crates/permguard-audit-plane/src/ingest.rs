@@ -393,7 +393,7 @@ pub(crate) fn judge(
                         unverified(&batch.trail, "the handover is no handover record");
                     return Ok(Judged::Quarantine(reason, refusal));
                 };
-                from_before(own.as_str(), history, &audit_plane)?;
+                let audit_plane = from_before(own.as_str(), history, &audit_plane)?;
                 if read.record.seq < first.record.seq {
                     let (reason, refusal) = unverified(
                         &batch.trail,
@@ -408,7 +408,7 @@ pub(crate) fn judge(
                 }
             } else if let Some((audit_plane, checkpoint)) = handover_of(&first.record) {
                 // A handover binds what follows to this Audit Plane, only from one before it.
-                from_before(own.as_str(), history, &audit_plane)?;
+                let audit_plane = from_before(own.as_str(), history, &audit_plane)?;
                 Start::Handover {
                     audit_plane,
                     checkpoint,
@@ -710,17 +710,21 @@ pub(crate) fn judge(
 }
 
 /// Refuses a handover from `audit_plane` unless it is an Audit Plane before this one, `own`.
-fn from_before(own: &str, history: &[String], audit_plane: &str) -> Result<(), Refusal> {
-    if audit_plane == own || !history.iter().any(|before| before == audit_plane) {
-        return Err(Refusal::api(
+fn from_before(own: &str, history: &[String], audit_plane: &str) -> Result<PermguardId, Refusal> {
+    let refused = || {
+        Refusal::api(
             ErrorClass::Validation,
             codes::iam::INFRASTRUCTURE_MISMATCH,
             format!(
                 "the handover names `{audit_plane}`, which is not an Audit Plane before this one"
             ),
-        ));
+        )
+    };
+    if audit_plane == own || !history.iter().any(|before| before == audit_plane) {
+        return Err(refused());
     }
-    Ok(())
+    // Every Audit Plane the record's `history` names is an identifier already.
+    PermguardId::parse(audit_plane).map_err(|_| refused())
 }
 
 /// The handover record a batch carries, read: of the batch's trail, Host and space.
