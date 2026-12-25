@@ -17,7 +17,7 @@
 //!   credential:                   # or the one X.509-SVID the SPIFFE Workload API gives the space
 //!     spiffe:
 //!       socket: unix:///run/spire/sockets/agent.sock
-//!       id: spiffe://acme.com/eu-west-1/data-plane/payments-dp-01
+//!       id: spiffe://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01
 //! ```
 //!
 //! A relative path resolves against `working_dir`, as every file the configuration names
@@ -464,13 +464,14 @@ mod tests {
                 ("SOCKET", "unix:///run/spire/sockets/agent.sock"),
                 (
                     "ID",
-                    "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01"
+                    "spiffe://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01"
                 ),
             ])
             .expect("read"),
             Some(Credential::Spiffe {
                 socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
-                id: "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01".to_owned(),
+                id: "spiffe://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01"
+                    .to_owned(),
             })
         );
         assert!(

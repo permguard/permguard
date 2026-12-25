@@ -99,7 +99,7 @@ working_dir: /var/lib/permguard/data-plane
 #   # or, in place of the files:
 #   # spiffe:
 #   #   socket: unix:///run/spire/sockets/agent.sock
-#   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+#   #   id: spiffe://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 # The Host's Peer API: other Hosts and their Planes reach every Control, Audit and Inventory Plane
 # of this Host on one listener, `5445` by convention, beside the Operations API on `5444`: the

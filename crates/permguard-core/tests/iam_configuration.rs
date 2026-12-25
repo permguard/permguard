@@ -159,7 +159,7 @@ fn the_environment_overrides_the_file_and_states_an_svid() {
             ),
             (
                 SETTING_CREDENTIAL_SPIFFE_ID,
-                "spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                "spiffe://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             ),
             (SETTING_DPOP_JTI_CACHE, "2000"),
         ],

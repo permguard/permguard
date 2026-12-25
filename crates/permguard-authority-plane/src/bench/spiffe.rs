@@ -26,7 +26,7 @@ const SPIRE_URL: &str = "https://spire.acme.com:8443";
 fn rules() -> serde_json::Value {
     serde_json::json!([
         {
-            "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
+            "spiffe": "spiffe://acme.com/global/{region}/platform/{kind}/{name}",
             "permguard": "permguard://acme.com/global/{region}/platform/{kind}/{name}",
         },
         {
@@ -183,7 +183,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     assert!(matches!(
         bench.issue(&svid(
             &spire_ca,
-            "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01",
+            "spiffe://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01",
             PAYMENTS_CP,
         )),
         Err(TokenRefusal::InvalidClient)
@@ -677,7 +677,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     // Two SPIFFE IDs one identifier: the Kubernetes-style one by the second rule, the mirrored one
     // by the first; the exact identity is proved by the one it names (D-051).
     let by_namespace = "spiffe://acme.com/ns/payments/sa/payments-dp-01";
-    let mirrored = "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01";
+    let mirrored = "spiffe://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01";
     bench
         .issue(&svid(&spire_ca, by_namespace, PAYMENTS_CP))
         .expect("issued under the fixed root");
@@ -729,7 +729,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     assert!(issued_for(mirrored).is_empty(), "never issued");
     // A rule that maps the mirrored ID elsewhere revokes its token too.
     let elsewhere = serde_json::json!({
-        "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
+        "spiffe": "spiffe://acme.com/global/{region}/platform/{kind}/{name}",
         "permguard": "permguard://acme.com/global/{region}/platform/identity-pool/default/application/{name}",
     });
     let answer = bench
@@ -1107,17 +1107,17 @@ fn an_svid_never_proves_the_trust_root_at_token() {
         "map".to_owned(),
         serde_json::json!([
             {
-                "spiffe": "spiffe://acme.com/{region}/authority-plane",
+                "spiffe": "spiffe://acme.com/global/{region}/platform/authority-plane",
                 "permguard": "permguard://acme.com/global/{region}/platform/authority-plane",
             },
             {
-                "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
+                "spiffe": "spiffe://acme.com/global/{region}/platform/{kind}/{name}",
                 "permguard": "permguard://acme.com/global/{region}/platform/{kind}/{name}",
             },
         ]),
     );
     bench.trust(&source);
-    let svid_of = "spiffe://acme.com/eu-west-1/authority-plane";
+    let svid_of = "spiffe://acme.com/global/eu-west-1/platform/authority-plane";
     bench.seed(Identity {
         subject: Some(svid_of.to_owned()),
         ..identity_admitting(
@@ -1133,7 +1133,7 @@ fn an_svid_never_proves_the_trust_root_at_token() {
         ),
         "an SVID never proves the Authority Plane"
     );
-    let control = "spiffe://acme.com/eu-west-1/control-plane/billing";
+    let control = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
     bench.seed(Identity {
         subject: Some(control.to_owned()),
         ..identity_admitting(CP, "acme-spire", &[(DP, &["membership.read@plane/data/*"])])

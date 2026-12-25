@@ -1599,7 +1599,7 @@ mod tests {
                 .expect("the Host"),
                 source: Source::Svid {
                     socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
-                    id: "spiffe://acme.com/eu-west-1/host/h".to_owned(),
+                    id: "spiffe://acme.com/global/eu-west-1/platform/host/h".to_owned(),
                 },
             },
             SpaceCredential {
@@ -1624,7 +1624,7 @@ mod tests {
         );
         assert_eq!(
             listed[0].spiffe_id.as_deref(),
-            Some("spiffe://acme.com/eu-west-1/host/h")
+            Some("spiffe://acme.com/global/eu-west-1/platform/host/h")
         );
         assert_eq!((&listed[0].expires, &listed[0].x5t_s256), (&None, &None));
         let data = &listed[1];

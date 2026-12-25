@@ -1759,7 +1759,7 @@ mod tests {
 
         let svid = plane_settings(
             &value(
-                "credential:\n  spiffe:\n    socket: unix:///run/spire/sockets/agent.sock\n    id: spiffe://acme.com/eu-west-1/control-plane/billing\n",
+                "credential:\n  spiffe:\n    socket: unix:///run/spire/sockets/agent.sock\n    id: spiffe://acme.com/global/eu-west-1/platform/control-plane/billing\n",
             ),
             PlaneSettingKeys::CONTROL,
         )

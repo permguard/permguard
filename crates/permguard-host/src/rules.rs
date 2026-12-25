@@ -497,7 +497,7 @@ mod tests {
         vec![
             rule(
                 RuleForm::Spiffe,
-                "spiffe://acme.com/{region}/{kind}/{name}",
+                "spiffe://acme.com/global/{region}/platform/{kind}/{name}",
                 "permguard://acme.com/global/{region}/platform/{kind}/{name}",
             ),
             rule(
@@ -638,7 +638,8 @@ mod tests {
             check(&rule, ALL, Some("acme.com"), &own()).expect("a rule");
         }
         assert_eq!(
-            spiffe("spiffe://acme.com/eu-west-1/data-plane/payments-dp-01").as_deref(),
+            spiffe("spiffe://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01")
+                .as_deref(),
             Ok("permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01")
         );
         assert_eq!(
@@ -652,9 +653,9 @@ mod tests {
             )
         );
         // A name no identifier takes is refused, never normalised.
-        assert!(spiffe("spiffe://acme.com/eu-west-1/data-plane/Payments").is_err());
+        assert!(spiffe("spiffe://acme.com/global/eu-west-1/platform/data-plane/Payments").is_err());
         assert!(spiffe("spiffe://acme.com/a/b/c/d/e").is_err(), "no rule");
-        assert!(spiffe("spiffe://evil.com/eu-west-1/data-plane/x").is_err());
+        assert!(spiffe("spiffe://evil.com/global/eu-west-1/platform/data-plane/x").is_err());
         let both = [
             rule(
                 RuleForm::Spiffe,

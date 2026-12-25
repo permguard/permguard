@@ -520,7 +520,7 @@ mod tests {
         }
     }
 
-    const BILLING_SVID: &str = "spiffe://acme.com/eu-west-1/control-plane/billing";
+    const BILLING_SVID: &str = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
 
     /// An `active` identity of `identifier` admitting a trust domain: an exact one names the
     /// SPIFFE ID of billing's SVID.
@@ -794,8 +794,10 @@ mod tests {
     #[test]
     fn a_peer_with_an_svid_is_proved_by_the_mapping_of_its_spiffe_id() {
         let spire = Ca::new("acme SPIRE", None);
-        let (svid, _) =
-            spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
+        let (svid, _) = spire.issue_server(
+            "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing",
+            &["cp"],
+        );
         let spiffe = |fresh_until: u64| PublishedIdentitySource {
             r#type: permguard_authority_contract::published::SourceType::Administration,
             kind: SourceKind::Spiffe,
@@ -806,7 +808,7 @@ mod tests {
                 fresh_until: Some(fresh_until),
             }),
             map: vec![MapRule {
-                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                spiffe: Some("spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned()),
                 uri: None,
                 dns: None,
                 subject: None,
@@ -826,7 +828,7 @@ mod tests {
         .expect("its SPIFFE ID maps to the identifier expected");
         assert_eq!(proved.identifier, id(CONTROL_PLANE));
         let (elsewhere, _) = spire.issue_server(
-            "spiffe://acme.com/eu-west-1/control-plane/payments",
+            "spiffe://acme.com/global/eu-west-1/platform/control-plane/payments",
             &["cp"],
         );
         assert!(
@@ -840,8 +842,10 @@ mod tests {
             .expect_err("mapped elsewhere")
             .contains("maps to"),
         );
-        let (evil, _) =
-            spire.issue_server("spiffe://evil.com/eu-west-1/control-plane/billing", &["cp"]);
+        let (evil, _) = spire.issue_server(
+            "spiffe://evil.com/global/eu-west-1/platform/control-plane/billing",
+            &["cp"],
+        );
         assert!(
             verify_peer(
                 Some(&held),
@@ -875,8 +879,10 @@ mod tests {
     fn sec_030_an_svid_space_takes_the_identifier_its_source_maps() {
         use permguard_core::identifier::Kind;
         let spire = Ca::new("acme SPIRE", None);
-        let (svid, _) =
-            spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
+        let (svid, _) = spire.issue_server(
+            "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing",
+            &["cp"],
+        );
         let spiffe = |name: &str, identities: &[&str], fresh_until: u64| PublishedIdentitySource {
             r#type: permguard_authority_contract::published::SourceType::Administration,
             kind: SourceKind::Spiffe,
@@ -887,7 +893,7 @@ mod tests {
                 fresh_until: Some(fresh_until),
             }),
             map: vec![MapRule {
-                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                spiffe: Some("spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned()),
                 uri: None,
                 dns: None,
                 subject: None,
@@ -1024,7 +1030,7 @@ mod tests {
             kind: SourceKind::Spiffe,
             trust_domain: Some("acme.com".to_owned()),
             map: vec![MapRule {
-                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                spiffe: Some("spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned()),
                 uri: None,
                 dns: None,
                 subject: None,
@@ -1041,8 +1047,10 @@ mod tests {
             now(),
         );
         let (certificate, _) = ca.issue_server(CONTROL_PLANE, &[]);
-        let (svid, _) =
-            spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &[]);
+        let (svid, _) = spire.issue_server(
+            "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing",
+            &[],
+        );
         for (shown, chain) in [("a certificate", certificate), ("an SVID", svid)] {
             let proved = verify_peer(
                 Some(&held),
@@ -1288,7 +1296,7 @@ mod tests {
             trust_domain: Some("acme.com".to_owned()),
             map: vec![
                 rule(
-                    "spiffe://acme.com/{region}/{kind}/{name}",
+                    "spiffe://acme.com/global/{region}/platform/{kind}/{name}",
                     "permguard://acme.com/global/{region}/platform/{kind}/{name}",
                 ),
                 rule(

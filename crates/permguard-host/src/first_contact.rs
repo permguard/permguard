@@ -625,7 +625,7 @@ mod tests {
     /// without a reader of the Workload API it proves nothing.
     #[test]
     fn an_svid_space_proves_its_mapped_identifier_with_the_svid_it_holds_now() {
-        let spiffe = "spiffe://acme.com/eu-west-1/control-plane/billing";
+        let spiffe = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
         let svid = SpaceCredential {
             space: None,
             identifier: Identifier::parse(CONTROL_PLANE).expect("an identifier"),

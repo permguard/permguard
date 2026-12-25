@@ -105,7 +105,7 @@ fn an_svid_attests_the_platform_plane_and_no_credential_is_left_to_the_start() {
     let svid = parsed(|text| {
         let at = text.find("authority:").expect("an authority block");
         format!(
-            "credential:\n  spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\", id: \"spiffe://acme.com/eu-west-1/platform-plane\" }}\n{}",
+            "credential:\n  spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\", id: \"spiffe://acme.com/global/eu-west-1/platform/platform-plane\" }}\n{}",
             &text[at..]
         )
     });

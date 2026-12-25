@@ -493,7 +493,7 @@ async fn a_credential_with_a_chain_shows_its_intermediates_after_its_certificate
 #[tokio::test]
 async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_gives() {
     let dir = scratch("svid");
-    let spiffe_id = "spiffe://acme.com/eu-west-1/control-plane/billing";
+    let spiffe_id = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
     let rotated = Arc::new(std::sync::Mutex::new(None::<(Vec<u8>, Vec<u8>)>));
     let issue = |stem: &str| {
         let (cert, key) = credential(&dir, stem, spiffe_id, &["cp.billing.acme.internal"]);
