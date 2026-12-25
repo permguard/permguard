@@ -494,7 +494,8 @@ mod tests {
 
     use super::*;
 
-    const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+    const AUDIT: &str =
+        "permguard://cluster.local/global/local-region/platform/audit-plane/default";
     const BOOT: [u8; 16] = [0xb1; 16];
     const SPACE: [u8; 16] = [0x0c; 16];
 
