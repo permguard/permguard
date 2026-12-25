@@ -225,7 +225,7 @@ fn client_id_of(uris: &[&str]) -> Result<Option<String>, String> {
     let named: Vec<&str> = uris
         .iter()
         .copied()
-        .filter(|uri| uri.starts_with(permguard_core::identifier::SCHEME))
+        .filter(|uri| permguard_core::identifier::has_scheme(uri))
         .collect();
     match (named.as_slice(), uris) {
         ([one], _) => Ok(Some((*one).to_owned())),
