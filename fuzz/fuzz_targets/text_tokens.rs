@@ -39,11 +39,13 @@ fuzz_target!(|data: &[u8]| {
     let _ = Prefix::parse(text);
     let _ = Reference::parse(text);
     let _ = Tenant::parse(text);
+    let _ = permguard_core::identifier::AccountId::parse(text);
     let _ = permguard_core::fence::FenceState::parse(text);
     let _ = permguard_core::fence::Barrier::parse(text);
     let _ = permguard_authority_plane::key::Key::parse(text);
     let _ = permguard_authority_contract::published::SourceState::parse(text);
     let _ = permguard_authority_contract::published::SourceKind::parse(text);
+    let _ = permguard_authority_contract::published::SourceType::parse(text);
     let _ = ErrorClass::from_str(text);
     let _ = HostTrust::from_str(text);
     let _ = parse_namespace(text);
