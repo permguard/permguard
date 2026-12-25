@@ -738,7 +738,6 @@ dependencies = [
  "serde",
  "serde_norway",
  "sha2",
- "tracing",
 ]
 
 [[package]]
