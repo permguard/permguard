@@ -57,9 +57,26 @@ tenant `platform`, the only one Community runs Planes and Hosts under.
 {{- fail (printf "platform.identifier is %q: a Platform Plane's identifier is permguard://<org>/<partition>/<region>/platform/platform-plane, in its canonical form." .Values.platform.identifier) }}
 {{- end }}
 {{- /*
+Every Plane that is an instance is named (`req1-iam-community.md` Names): the Control, Audit and
+Inventory Plane this release names, each by a UUID v7 or a chosen name, and this release's Control
+Plane by `controlPlane.identifier`, when stated, of the form its name and the partition give: its
+name is then that identifier's last segment, checked with it.
+*/ -}}
+{{- $planeNames := include "permguard.planeNames" . | fromJson }}
+{{- range $kind, $section := dict "control-plane" "controlPlane" "audit-plane" "auditPlane" "inventory-plane" "inventoryPlane" }}
+{{- if and (not (and (eq $kind "control-plane") $.Values.controlPlane.identifier)) (not (include "permguard.isName" (get $planeNames $kind))) }}
+{{- fail (printf "%s.name is %q: %s" $section (get $planeNames $kind) (include "permguard.nameForm" $)) }}
+{{- end }}
+{{- end }}
+{{- with .Values.controlPlane.identifier }}
+{{- if not (and (regexMatch (printf "%scontrol-plane/[^/]+$" $prefix) (toString .)) (include "permguard.isName" (regexFind "[^/]+$" (toString .)))) }}
+{{- fail (printf "controlPlane.identifier is %q: a Control Plane's identifier is permguard://<org>/<partition>/<region>/platform/control-plane/<name>, always named; %s" . (include "permguard.nameForm" $)) }}
+{{- end }}
+{{- end }}
+{{- /*
 What the Platform Plane this release runs names (`req1-iam-community.md` Platform Plane): one
 Authority, Audit and Inventory Plane of its org and partition, each of its kind, its Audit and
-Inventory Plane with a name only as a successor, each reached over https. Its server refuses
+Inventory Plane always named, each reached over https. Its server refuses
 anything else at start; said here, at render.
 */ -}}
 {{- if include "permguard.runsPlatform" . }}
@@ -67,9 +84,9 @@ anything else at start; said here, at render.
 {{- $partitionOf := regexFind "^permguard://[^/]+/[^/]+/" (toString .Values.platform.identifier) }}
 {{- range $kind := list "authority" "audit" "inventory" }}
 {{- $named := get $names $kind }}
-{{- $form := ternary (printf "^%s[a-z0-9][a-z0-9-]{0,62}/platform/authority-plane$" $partitionOf) (printf "^%s[a-z0-9][a-z0-9-]{0,62}/platform/%s-plane(/[a-z0-9][a-z0-9-]{0,62})?$" $partitionOf $kind) (eq $kind "authority") }}
-{{- if not (regexMatch $form (toString $named.identifier)) }}
-{{- fail (printf "platformPlane.%s.identifier is %q: the Platform Plane names a %s-plane of its own org and partition, %s<region>/platform/%s-plane%s." $kind $named.identifier $kind $partitionOf $kind (ternary "" ", or a successor's name after it" (eq $kind "authority"))) }}
+{{- $form := ternary (printf "^%s[a-z0-9][a-z0-9-]{0,62}/platform/authority-plane$" $partitionOf) (printf "^%s[a-z0-9][a-z0-9-]{0,62}/platform/%s-plane/[^/]+$" $partitionOf $kind) (eq $kind "authority") }}
+{{- if not (and (regexMatch $form (toString $named.identifier)) (or (eq $kind "authority") (include "permguard.isName" (regexFind "[^/]+$" (toString $named.identifier))))) }}
+{{- fail (printf "platformPlane.%s.identifier is %q: the Platform Plane names a %s-plane of its own org and partition, %s<region>/platform/%s-plane%s." $kind $named.identifier $kind $partitionOf $kind (ternary "" (printf "/<name>, always named; %s" (include "permguard.nameForm" $)) (eq $kind "authority"))) }}
 {{- end }}
 {{- range $address := ternary (list "url") (list "peer" "url") (eq $kind "authority") }}
 {{- if not (hasPrefix "https://" (toString (get $named $address))) }}
@@ -77,7 +94,7 @@ anything else at start; said here, at render.
 {{- end }}
 {{- end }}
 {{- range $at, $before := ($named.history | default list) }}
-{{- if or (eq (toString $before.identifier) (toString $named.identifier)) (not (hasPrefix "https://" (toString $before.url))) (not (regexMatch $form (toString $before.identifier))) }}
+{{- if or (eq (toString $before.identifier) (toString $named.identifier)) (not (hasPrefix "https://" (toString $before.url))) (not (regexMatch $form (toString $before.identifier))) (not (include "permguard.isName" (regexFind "[^/]+$" (toString $before.identifier)))) }}
 {{- fail (printf "platformPlane.%s.history[%d] is %v: each Plane before the current one, by its identifier, of its kind and never the current one, and its url over https." $kind $at $before) }}
 {{- end }}
 {{- end }}
@@ -136,8 +153,8 @@ partition. None when this release runs none and the group names none.
 {{- if not (hasPrefix "https://" (toString $g.control.url)) }}
 {{- fail (printf "dataPlane.groups[%s] follows a Control Plane at %q: its Peer API is reached over https." $g.name $g.control.url) }}
 {{- end }}
-{{- if not (regexMatch (printf "%scontrol-plane(/%s)?$" $prefix $segment) (toString $g.control.identifier)) }}
-{{- fail (printf "dataPlane.groups[%s] follows the Control Plane %q: name it by its identifier, permguard://<org>/<partition>/<region>/platform/control-plane for the tenant's first or …/control-plane/<name> for a further one, controlPlane.identifier for this release's (dataPlane.control.identifier, or the group's control.identifier)." $g.name $g.control.identifier) }}
+{{- if not (and (regexMatch (printf "%scontrol-plane/[^/]+$" $prefix) (toString $g.control.identifier)) (include "permguard.isName" (regexFind "[^/]+$" (toString $g.control.identifier)))) }}
+{{- fail (printf "dataPlane.groups[%s] follows the Control Plane %q: name it by its identifier, permguard://<org>/<partition>/<region>/platform/control-plane/<name>, every Control Plane named, this release's when left empty (dataPlane.control.identifier, or the group's control.identifier)." $g.name $g.control.identifier) }}
 {{- end }}
 {{- end }}
 {{- end }}

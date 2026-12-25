@@ -8,6 +8,11 @@ it), and the partition's shared Planes, Platform, Audit and Inventory, each on a
 (`req1-iam-community.md` Platform Plane, Audit Plane, Inventory Plane).
 */ -}}
 {{- $names := include "permguard.platformNames" . | fromJson }}
+{{- /*
+The names of the Planes that are instances (`permguard.planeNames`): under `autogenerate` the Host
+issues each its development credential, and names it by its section's `name`.
+*/ -}}
+{{- $planeNames := include "permguard.planeNames" . | fromJson }}
 {{- /* The Platform Plane publishes the infrastructure's sources by name and kind only. */ -}}
 {{- $infrastructure := list }}
 {{- range (include "permguard.infrastructureSources" . | fromJson).sources }}
@@ -60,6 +65,9 @@ data:
     {{- $_ := set $grpc "tls" . }}
     {{- end }}
     {{- $_ := set $config $section (dict "public" (dict "http" $http "grpc" $grpc)) }}
+    {{- if $.Values.autogenerate }}
+    {{- $_ := set (get $config $section) "name" (get $planeNames $component) }}
+    {{- end }}
     {{- with $plane.tls.trustedProxies }}
     {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
     {{- end }}
@@ -152,6 +160,10 @@ data:
     {{- $_ := set $grpc "tls" . }}
     {{- end }}
     {{- $_ := set $config $section (dict "public" (dict "http" $http "grpc" $grpc)) }}
+    {{- if $.Values.autogenerate }}
+    {{- /* Its Data Plane `default`, as the Docker all-in-one names it; the others by their names. */ -}}
+    {{- $_ := set (get $config $section) "name" (get (merge (dict "dataPlane" "default") (dict "controlPlane" (get $planeNames "control-plane") "auditPlane" (get $planeNames "audit-plane") "inventoryPlane" (get $planeNames "inventory-plane"))) $section) }}
+    {{- end }}
     {{- end }}
     {{- with $aio.tls.trustedProxies }}
     {{- $_ := set $config "public" (dict "trusted_proxies" .) }}

@@ -454,6 +454,73 @@ under the tenant `platform`.
 {{- end -}}
 
 {{/*
+A UUID v7 (`req1-iam-community.md` Names): the time of the render in milliseconds, then the random
+bits of a UUID v4, laid out as RFC 9562 lays out a version 7, in its one spelling.
+*/}}
+{{- define "permguard.uuidV7" -}}
+{{- $millis := printf "%012x" ((now).UnixMilli) -}}
+{{- $random := uuidv4 | replace "-" "" -}}
+{{- printf "%s-%s-7%s-%s-%s" (substr 0 8 $millis) (substr 8 12 $millis) (substr 13 16 $random) (substr 16 20 $random) (substr 20 32 $random) -}}
+{{- end -}}
+
+{{/*
+Whether `.` is a name (`req1-iam-community.md` Names): a UUID v7 in its one spelling, lower case,
+8-4-4-4-12, version 7, RFC variant; or a chosen name, `[a-z0-9]`, then `[a-z0-9-]`, 1 to 63
+characters, ending with a letter or a digit, never shaped as a UUID and never `tenants`. Answers
+`true` or nothing.
+*/}}
+{{- define "permguard.isName" -}}
+{{- $name := toString . -}}
+{{- if regexMatch "^.{8}-.{4}-.{4}-.{4}-.{12}$" $name -}}
+{{- if regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" $name }}true{{ end -}}
+{{- else if and (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $name) (ne $name "tenants") }}true{{ end -}}
+{{- end -}}
+
+{{/*
+What a refusal of a name says it must be.
+*/}}
+{{- define "permguard.nameForm" -}}
+a name is a UUID v7 in lower case, or a chosen name, [a-z0-9] then [a-z0-9-], 1 to 63 characters, ending with a letter or a digit, never shaped as a UUID and never tenants.
+{{- end -}}
+
+{{/*
+The names of the Planes this release runs that are instances (`req1-iam-community.md` Names): the
+Control, Audit and Inventory Plane, each the last segment of its identifier. Each is its values'
+(`controlPlane.identifier`'s last segment when stated, else `<plane>.name`), the one this release
+kept at its first install in `<release>-names` when they leave it empty, else a UUID v7 generated
+now and kept from then on: no upgrade changes it. A name stated that is not the one kept is refused:
+a Plane is never renamed. Worked out once per render, so every template reads the same names.
+Answers `{"control-plane", "audit-plane", "inventory-plane"}` as JSON.
+*/}}
+{{- define "permguard.planeNames" -}}
+{{- if not (hasKey .Values "permguardPlaneNames") -}}
+{{- $kept := dig "data" dict (lookup "v1" "ConfigMap" .Release.Namespace (printf "%s-names" (include "permguard.fullname" .)) | default dict) -}}
+{{- $stated := dict
+      "control-plane" (ternary (regexFind "[^/]+$" (toString .Values.controlPlane.identifier)) (toString .Values.controlPlane.name) (ne (toString .Values.controlPlane.identifier) ""))
+      "audit-plane" (toString .Values.auditPlane.name)
+      "inventory-plane" (toString .Values.inventoryPlane.name) -}}
+{{- $names := dict -}}
+{{- range $kind, $name := $stated -}}
+{{- $held := toString (get $kept $kind) -}}
+{{- if and $held $name (ne $held $name) -}}
+{{- fail (printf "the %s of this release is named %q, kept in %s-names since its first install, and the values name it %q: a Plane is never renamed, another name is another Plane. Leave its name empty, or state %q." $kind $held (include "permguard.fullname" $) $name $held) -}}
+{{- end -}}
+{{- $_ := set $names $kind ($held | default $name | default (include "permguard.uuidV7" $)) -}}
+{{- end -}}
+{{- $_ := set .Values "permguardPlaneNames" $names -}}
+{{- end -}}
+{{- get .Values "permguardPlaneNames" | toJson -}}
+{{- end -}}
+
+{{/*
+This release's Control Plane's identifier: `controlPlane.identifier`, else
+`<org>/<partition>/<region>/platform` of `platform.identifier` and the Control Plane's name.
+*/}}
+{{- define "permguard.controlPlaneIdentifier" -}}
+{{- .Values.controlPlane.identifier | default (printf "%s/control-plane/%s" (include "permguard.partitionBase" .) (get (include "permguard.planeNames" . | fromJson) "control-plane")) -}}
+{{- end -}}
+
+{{/*
 The identity pool `default` of the tenant `platform` where the Authority Plane the Platform Plane
 names is, `permguard://<org>/<partition>/<region>/platform/identity-pool/default`: where the
 bootstrap bundle's people and automated operators are.
@@ -628,8 +695,8 @@ The Platform Plane every Host reads: `platform.url`, or this release's own at it
 
 {{/*
 What this release's Platform Plane names (`req1-iam-community.md` Platform Plane): the Authority,
-Audit and Inventory Plane, each identifier `<org>/<partition>/<region>` of `platform.identifier`
-and its kind unless stated, each address this release's Service of that Plane unless stated.
+Audit and Inventory Plane, each identifier `<org>/<partition>/<region>` of `platform.identifier`,
+its kind and, for the Audit and Inventory Plane, its name (`permguard.planeNames`) unless stated, each address this release's Service of that Plane unless stated.
 Answers `{"authority": {…}, "audit": {…}, "inventory": {…}}` as JSON, an address empty when this
 release runs no such Plane and none is stated (`checks.yaml` refuses it).
 */}}
@@ -659,7 +726,7 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- $peer = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $values.ports.peer) -}}
 {{- end -}}
 {{- $_ := set $names $kind (dict
-      "identifier" ($named.identifier | default (printf "%s/%s-plane" $base $kind))
+      "identifier" ($named.identifier | default (printf "%s/%s-plane/%s" $base $kind (get (include "permguard.planeNames" $ | fromJson) (printf "%s-plane" $kind))))
       "peer" ($named.peer | default $peer)
       "url" ($named.url | default $url)
       "history" ($named.history | default list)) -}}

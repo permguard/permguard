@@ -14,16 +14,17 @@ each Identity Source of type `administration`, and each identity of the pool `de
 administrator and the drain controller, of type `administration` too; a Host's or a Plane's
 identity carries no type.
 
-| Identity                                                                       | Sources                        | Permissions toward                                                        |
-| ------------------------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------------------------- |
-| `hosts`, `…/host/`                                                             | the infrastructure's           | the Audit and Inventory Plane, and this release's Control Plane to enroll |
-| `control-planes`, `…/control-plane/`                                           | the infrastructure's           | the Audit Plane, and the Authority Plane to report keys                   |
-| `control-plane`, `…/control-plane`, the tenant's first, which no prefix covers | one                            | what `control-planes` gives (D-005)                                       |
-| `data-planes`, `…/data-plane/`                                                 | the infrastructure's           | the Audit Plane                                                           |
-| each exact Plane and data plane group                                          | one ([`permguard.exactProof`]) | what the prefixes give it, the longest match applying alone               |
-| the drain controller, `…/identity-pool/default/workload/reclaim`               | one                            | each group's Control Plane: the reads `permguard reclaim` asks            |
-| the trust root, with `infrastructure.anchor`                                   | `anchor`                       | `…/platform-plane`, `…/authority-plane`, `…/host/<host_id>`               |
-| the first administrator, `…/identity-pool/default/identity/<name>`             | `authorityPlane.administrator` | `authority-admin` toward the Authority Plane                              |
+| Identity                                                           | Sources                        | Permissions toward                                                        |
+| ------------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------------------------- |
+| `hosts`, `…/host/`                                                 | the infrastructure's           | the Audit and Inventory Plane, and this release's Control Plane to enroll |
+| `control-planes`, `…/control-plane/`, every Control Plane          | the infrastructure's           | the Audit Plane, and the Authority Plane to report keys                   |
+| `data-planes`, `…/data-plane/`                                     | the infrastructure's           | the Audit Plane                                                           |
+| each exact shared Plane and data plane group                       | one ([`permguard.exactProof`]) | what the prefixes give it, the longest match applying alone               |
+| the drain controller, `…/identity-pool/default/workload/reclaim`   | one                            | each group's Control Plane: the reads `permguard reclaim` asks            |
+| the trust root, with `infrastructure.anchor`                       | `anchor`                       | `…/platform-plane`, `…/authority-plane`, `…/host/<host_id>`               |
+| the first administrator, `…/identity-pool/default/identity/<name>` | `authorityPlane.administrator` | `authority-admin` toward the Authority Plane                              |
+
+Every Control Plane is named, `…/control-plane/default` as shipped, so the one prefix `control-planes` covers each, and none has an exact identity (D-019).
 */ -}}
 {{- $base := include "permguard.partitionBase" . }}
 {{- $names := include "permguard.platformNames" . | fromJson }}
@@ -43,8 +44,8 @@ identity carries no type.
 {{- end }}
 {{- $member := dict "audit" (dict "resource" $audit "assignments" (list "audit-member@plane/audit/*")) "keys" (dict "resource" $authority "assignments" (list "key-reporter@plane/authority")) }}
 {{- $hostPermissions := list (dict "resource" $audit "assignments" (list "host-member@plane/audit/*")) (dict "resource" $inventory "assignments" (list "host-member@plane/inventory/*")) }}
-{{- if and .Values.controlPlane.enabled .Values.controlPlane.identifier }}
-{{- $hostPermissions = append $hostPermissions (dict "resource" .Values.controlPlane.identifier "assignments" (list "hosts.enroll@plane/control/*")) }}
+{{- if .Values.controlPlane.enabled }}
+{{- $hostPermissions = append $hostPermissions (dict "resource" (include "permguard.controlPlaneIdentifier" .) "assignments" (list "hosts.enroll@plane/control/*")) }}
 {{- end }}
 {{- $identities := list
       (dict "name" "hosts" "identifier" (printf "%s/host/" $base) "sources" $all "permissions" $hostPermissions)
@@ -54,18 +55,6 @@ identity carries no type.
 {{- $exact := list
       (list "inventory-plane" $inventory (list $member.audit $member.keys))
       (list "audit-plane" $audit (list $member.keys)) }}
-{{- /*
-The tenant's first Control Plane, `…/control-plane` with no name, which the prefix of the further
-ones does not cover (D-005): its exact identity, with the prefix's permissions. Carried when one
-of the infrastructure's sources can prove it, and required when this release runs it: the
-all-in-one, or a Control Plane whose `controlPlane.identifier` is that one or left empty.
-*/ -}}
-{{- $firstControlPlane := printf "%s/control-plane" $base }}
-{{- $firstProof := include "permguard.exactProof" (dict "root" $ "identifier" $firstControlPlane) | fromJson }}
-{{- $runsFirst := or .Values.allInOne.enabled (and .Values.controlPlane.enabled (has (toString .Values.controlPlane.identifier) (list "" $firstControlPlane))) }}
-{{- if or $firstProof.source $runsFirst }}
-{{- $exact = append $exact (list "control-plane" $firstControlPlane (list $member.audit $member.keys)) }}
-{{- end }}
 {{- if $anchor.pem }}
 {{- /* The trust root, its CA none of the infrastructure's sources: proved by `anchor` alone. */ -}}
 {{- $sources = append $sources (dict "name" "anchor" "type" "administration" "kind" "x509" "anchor" (dict "pem" $anchor.pem)) }}

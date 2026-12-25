@@ -72,9 +72,17 @@ cli:
 #   identifier: what it proves by its credential,
 #     `permguard://<org>/<partition>/<region>/platform/platform-plane`, under the tenant `platform`,
 #     the only one Community runs Planes and Hosts under. Its org, partition and region also name
-#     the partition's other shared Planes where this release runs them (`…/platform/authority-plane`,
-#     `…/platform/audit-plane`, `…/platform/inventory-plane`), and the identities of the bootstrap
-#     bundle, `<release>-bootstrap`.
+#     the partition's other Planes where this release runs them (`…/platform/authority-plane`,
+#     `…/platform/control-plane/<name>`, `…/platform/audit-plane/<name>`,
+#     `…/platform/inventory-plane/<name>`), and the identities of the bootstrap bundle,
+#     `<release>-bootstrap`.
+#
+# A Plane that is an instance, a Control, Audit or Inventory Plane, is always named
+# (`req1-iam-community.md` Names): its `name`, `default` as shipped, a chosen name (`[a-z0-9]`, then
+# `[a-z0-9-]`, 1 to 63, ending with a letter or a digit) or a UUID v7. Left empty, the chart
+# generates a UUID v7 at the first install. Either is kept in the release's ConfigMap
+# `<release>-names` and read back by every upgrade, so no upgrade changes it; a name stated later
+# that is not the one kept is refused, since a Plane is never renamed: another name is another Plane.
 #   anchor.secretName: a Secret whose `anchor.key` (`ca.crt` unless stated) is the CA the Platform
 #     Plane's credential and the Authority Plane's chain to, mounted read-only at
 #     /etc/permguard-platform.
@@ -114,9 +122,13 @@ controlPlane:
   repository: control-plane
   # The image's digest, `sha256:<hex>`: what `imageVerification` verifies and the Pod runs.
   digest: ""
-  # The Control Plane's identifier, the URI SAN of its credential:
-  # `permguard://<org>/<partition>/<region>/platform/control-plane` for the tenant's first, without
-  # a name, `…/platform/control-plane/<name>` for a further one. What the data plane groups of this
+  # Its name (see `platform` above): the last segment of its identifier, `default` as shipped,
+  # generated once and kept when empty; the all-in-one's Control Plane takes it too. Under
+  # `autogenerate` the Host names its development credential by it.
+  name: default
+  # The Control Plane's identifier, the URI SAN of its credential,
+  # `permguard://<org>/<partition>/<region>/platform/control-plane/<name>`: empty, the org,
+  # partition and region of `platform.identifier` and `name`. What the data plane groups of this
   # release follow (`dataPlane.control.identifier`) and the destination of their member rows.
   identifier: ""
   # Its Host's, its own and the Authority Plane's, when `authorityPlane.enabled` (see `platform`
@@ -747,9 +759,8 @@ platformPlane:
   #     Plane or the Authority Plane, each given an exact identity that admits it.
   #   svids: the SPIFFE ID of each Plane the bundle names exactly that proves itself by an SVID,
   #     by its identifier: its identity admits the first `spiffe` source; every other admits the
-  #     first `x509` source, its subject its identifier, as the chart's credentials name it. The
-  #     tenant's first Control Plane, `…/platform/control-plane`, is one of them when this release
-  #     runs it.
+  #     first `x509` source, its subject its identifier, as the chart's credentials name it. A
+  #     Control Plane has none: the prefix `…/platform/control-plane/` covers every one.
   infrastructure:
     sources: []
     anchor:
@@ -757,8 +768,9 @@ platformPlane:
       hosts: []
     svids: {}
   # What it names. Each identifier empty is `<org>/<partition>/<region>/platform` of
-  # `platform.identifier` and the kind, `…/platform/authority-plane`, `…/platform/audit-plane`,
-  # `…/platform/inventory-plane`; each address empty is this release's Service of that Plane (the
+  # `platform.identifier`, the kind and, for an instance, its name: `…/platform/authority-plane`,
+  # `…/platform/audit-plane/<auditPlane.name>`, `…/platform/inventory-plane/<inventoryPlane.name>`;
+  # each address empty is this release's Service of that Plane (the
   # control plane's or the all-in-one's Authority Plane, the Audit and Inventory Planes below),
   # else required. `peer` is where Hosts ship and report, the Plane's Peer API; `url` where readers
   # read; `history` the Audit or Inventory Planes before the current one, newest first,
@@ -804,6 +816,10 @@ platformPlane:
 auditPlane:
   enabled: false
   repository: audit-plane
+  # Its name (see `platform` above): `…/platform/audit-plane/<name>`, `default` as shipped,
+  # generated once and kept when empty; the all-in-one's Audit Plane takes it too. A successor is
+  # another Audit Plane, another name (Changing the Audit Plane).
+  name: default
   digest: ""
   replicaCount: 1
   assurance:
@@ -863,6 +879,9 @@ auditPlane:
 inventoryPlane:
   enabled: false
   repository: inventory-plane
+  # Its name (see `platform` above): `…/platform/inventory-plane/<name>`, `default` as shipped,
+  # generated once and kept when empty; the all-in-one's Inventory Plane takes it too.
+  name: default
   digest: ""
   replicaCount: 1
   assurance:

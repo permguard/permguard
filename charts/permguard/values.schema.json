@@ -419,8 +419,8 @@
                   },
                   "identifier": {
                     "type": "string",
-                    "description": "The Control Plane's identifier, `\u2026/platform/control-plane` or `\u2026/platform/control-plane/<name>`.",
-                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
+                    "description": "The Control Plane's identifier, `\u2026/platform/control-plane/<name>`.",
+                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
                   }
                 }
               }
@@ -781,8 +781,8 @@
             },
             "identifier": {
               "type": "string",
-              "description": "The Control Plane's identifier, `\u2026/platform/control-plane` or `\u2026/platform/control-plane/<name>`.",
-              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
+              "description": "The Control Plane's identifier, `\u2026/platform/control-plane/<name>`.",
+              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
             }
           }
         },
@@ -899,10 +899,15 @@
     "controlPlane": {
       "type": "object",
       "properties": {
+        "name": {
+          "type": "string",
+          "description": "The Control Plane's name, the last segment of its identifier: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 once and keeps it in the release's `<release>-names` ConfigMap; a name kept there is never changed by an upgrade.",
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
+        },
         "identifier": {
           "type": "string",
-          "description": "The Control Plane's identifier, the URI SAN of its credential: `\u2026/platform/control-plane` for the tenant's first, `\u2026/platform/control-plane/<name>` for a further one.",
-          "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
+          "description": "The Control Plane's identifier, the URI SAN of its credential: `\u2026/platform/control-plane/<name>`. Empty: the platform's base and `controlPlane.name`.",
+          "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/control-plane/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
         },
         "credentials": {
           "type": "object",
@@ -1181,7 +1186,7 @@
           "properties": {
             "identifier": {
               "type": "string",
-              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/audit-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
+              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/audit-plane/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
             },
             "peer": {
               "type": "string"
@@ -1201,7 +1206,7 @@
                 "properties": {
                   "identifier": {
                     "type": "string",
-                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/audit-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
+                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/audit-plane/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
                   },
                   "url": {
                     "type": "string"
@@ -1217,7 +1222,7 @@
           "properties": {
             "identifier": {
               "type": "string",
-              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/inventory-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
+              "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/inventory-plane/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
             },
             "peer": {
               "type": "string"
@@ -1237,7 +1242,7 @@
                 "properties": {
                   "identifier": {
                     "type": "string",
-                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/inventory-plane(/[a-z0-9][a-z0-9-]{0,62})?)?$"
+                    "pattern": "^(permguard://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[a-z0-9][a-z0-9-]{0,62}/platform/inventory-plane/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
                   },
                   "url": {
                     "type": "string"
@@ -1323,6 +1328,11 @@
     "auditPlane": {
       "type": "object",
       "properties": {
+        "name": {
+          "type": "string",
+          "description": "The Audit Plane's name, the last segment of `\u2026/platform/audit-plane/<name>`: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 once and keeps it in the release's `<release>-names` ConfigMap.",
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
+        },
         "credentials": {
           "type": "object",
           "additionalProperties": false,
@@ -1365,6 +1375,11 @@
     "inventoryPlane": {
       "type": "object",
       "properties": {
+        "name": {
+          "type": "string",
+          "description": "The Inventory Plane's name, the last segment of `\u2026/platform/inventory-plane/<name>`: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 once and keeps it in the release's `<release>-names` ConfigMap.",
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
+        },
         "credentials": {
           "type": "object",
           "additionalProperties": false,

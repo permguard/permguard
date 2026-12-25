@@ -1,0 +1,24 @@
+{{/*
+Copyright (c) 2022 Nitro Agility S.r.l.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- /*
+The names of this release's Control, Audit and Inventory Plane (`req1-iam-community.md` Names),
+stated by its values or generated at its first install, each a UUID v7 then: every upgrade reads
+them back (`permguard.planeNames`), so a generated name never changes, and a name stated later that
+is not the one kept is refused. Kept when the release is uninstalled, so that installing it again
+over the same volumes names its Planes as before.
+*/ -}}
+{{- $names := include "permguard.planeNames" . | fromJson }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "permguard.fullname" . }}-names
+  labels:
+    {{- include "permguard.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  {{- range $kind := list "control-plane" "audit-plane" "inventory-plane" }}
+  {{ $kind }}: {{ get $names $kind | quote }}
+  {{- end }}
