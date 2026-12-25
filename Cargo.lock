@@ -3097,6 +3097,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-id"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "permguard-inventory-plane"
 version = "0.1.0"
 dependencies = [
