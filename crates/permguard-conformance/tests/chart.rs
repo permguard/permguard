@@ -2176,7 +2176,8 @@ fn starts_verified(what: &str, pod: &Value) {
     assert_eq!(
         verify["args"],
         json!([
-            "credential",
+            // gh's own command: another word is no command, and the verifier would refuse every image.
+            "attestation", // `gh attestation verify`
             "verify",
             format!("oci://{image}"),
             "--repo",

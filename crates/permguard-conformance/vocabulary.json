@@ -198,6 +198,7 @@
         "website/how-it-works/container-images.md",
         "charts/permguard/values.yaml",
         "charts/permguard/templates/_helpers.tpl",
+        "crates/permguard-conformance/tests/chart.rs",
         "charts/permguard/templates/checks.yaml",
         "crates/permguard-conformance/tests/release_scripts.rs",
         "crates/permguard-conformance/tests/exit_gate_evidence.rs"
