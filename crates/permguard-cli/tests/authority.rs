@@ -3596,8 +3596,8 @@ fn the_identity_sources_commands_act_on_the_sources_of_one_type() {
     };
     let path = |file: &Path| file.to_str().expect("a UTF-8 path").to_owned();
 
-    // `--type` is required for `platform`, the tenant when left out, and refused for an Account
-    // ID's, before anything is sent.
+    // `--type` is required for `platform`, the tenant when left out, and refused for the tenant
+    // of an Account ID, before anything is sent.
     let said = refused(
         &["authority", "identity-sources", "get", OPERATORS],
         "usage",

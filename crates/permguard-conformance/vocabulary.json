@@ -639,6 +639,29 @@
         "contracts/vectors/selectors.json"
       ],
       "reason": "iteration 3: the selector vectors refuse the tenants of before, `administration`, `application` and a UUID, so they name them"
+    },
+    {
+      "names": [
+        "old tenants",
+        "UUID tenants"
+      ],
+      "paths": [
+        "crates/permguard-cli/src/reference.rs"
+      ],
+      "line": "^\\s*\"(permguard://acme\\.com/global/eu-west-1/|origin/)[^\"]*/profile/native/zones/delivery/ledgers/release-pipeline\",$",
+      "reason": "iteration 3 (D-WP03e-10): `a_reference_of_before_is_refused_with_the_new_form` gives the CLI a workspace reference of before, its zone of a tenant of before, and proves it refused"
+    },
+    {
+      "names": [
+        "old tenants",
+        "authority-plane/tenants/",
+        "/global/default/"
+      ],
+      "paths": [
+        "crates/permguard-conformance/tests/chart.rs"
+      ],
+      "line": "^\\s*\"permguard://(acme\\.com/global/eu-west-1/authority-plane/tenants/administration/workload/drain|cluster\\.local/global/default/platform-plane)\"",
+      "reason": "iteration 3: the chart's tests give its values an identifier of before, a drain controller and a Platform Plane, and prove the chart refuses it"
     }
   ]
 }
