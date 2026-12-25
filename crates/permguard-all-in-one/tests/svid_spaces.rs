@@ -38,9 +38,9 @@ use support::hosts::{self, Cli, Scratch};
 const PAYMENTS: &str =
     "permguard://cluster.local/global/local-region/platform/control-plane/payments";
 const PAYMENTS_SVID: &str = "spiffe://localhost/payments";
-const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const AUDIT_SVID: &str = "spiffe://localhost/planes/audit";
-const INVENTORY: &str = "permguard://cluster.local/global/local-region/platform/inventory-plane";
+const INVENTORY: &str = "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 const INVENTORY_SVID: &str = "spiffe://localhost/planes/inventory";
 
 /// The ports the first Host listens on.
@@ -214,9 +214,9 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
          map:\n  - spiffe: \"spiffe://localhost/{name}\"\n    \
          permguard: \"permguard://cluster.local/global/local-region/platform/control-plane/{name}\"\n  \
          - spiffe: \"spiffe://localhost/planes/audit\"\n    \
-         permguard: \"permguard://cluster.local/global/local-region/platform/audit-plane\"\n  \
+         permguard: \"permguard://cluster.local/global/local-region/platform/audit-plane/default\"\n  \
          - spiffe: \"spiffe://localhost/planes/inventory\"\n    \
-         permguard: \"permguard://cluster.local/global/local-region/platform/inventory-plane\"\n",
+         permguard: \"permguard://cluster.local/global/local-region/platform/inventory-plane/default\"\n",
     )
     .expect("written");
     let file = first.join("spire.yml").display().to_string();

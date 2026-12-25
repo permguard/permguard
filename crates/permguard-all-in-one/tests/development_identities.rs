@@ -31,7 +31,7 @@ use permguard_client::tls::{Secret, TlsOptions};
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane the developer's token is asked for.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The platform's identity pool, where the development people are.
 const POOL: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default";
 

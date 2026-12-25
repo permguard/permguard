@@ -41,9 +41,9 @@ use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 
 use support::hosts::{self, ADMINISTRATOR, AUTHORITY, Answered, Cli, PREFIX, Scratch};
 
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
-    "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 const BILLING: &str =
     "permguard://cluster.local/global/local-region/platform/control-plane/billing";
 const PAYMENTS: &str =

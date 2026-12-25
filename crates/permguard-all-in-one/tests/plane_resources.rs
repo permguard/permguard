@@ -32,7 +32,7 @@ use permguard_client::tls::{Secret, TlsOptions};
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The development Control Plane.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The development Data Plane.
 const DATA_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/data-plane/default";

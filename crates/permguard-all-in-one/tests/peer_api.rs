@@ -20,7 +20,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
 /// The development Control Plane, as provisioning attests it.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
 
 fn free_port() -> u16 {
     support::ports::free_port()

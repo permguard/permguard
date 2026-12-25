@@ -4,8 +4,8 @@
 //! A Control Plane reads the Authority Plane's revocations under the development configuration
 //! with no step of its own, and fails closed once it cannot (`req1-iam-community.md` Revocation:
 //! `revocation.refresh`, `revocation.max_staleness`, "Past it, the Plane runs in degraded mode";
-//! Identities and permissions: `…/platform/control-plane`, the tenant's first Control Plane, the one
-//! the development configuration runs, toward `…/authority-plane`, `key-reporter@plane/authority`;
+//! Identities and permissions: `…/platform/control-plane/default`, the tenant's first Control Plane,
+//! the one the development configuration runs, toward `…/authority-plane`, `key-reporter@plane/authority`;
 //! SEC-003, SEC-008; D-WP24a-6, D-WP88-1).
 //!
 //! The all-in-one runs the Platform, Authority, Control and Data Planes on a development volume,
@@ -31,7 +31,7 @@ const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The tenant's first Control Plane's exact identity: it applies to the unnamed Control Plane the
 /// development configuration runs, before the prefix `…/control-plane/` of the further ones.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// How often the revocations are read, and how long a coordinator may go without.
 const REFRESH: Duration = Duration::from_secs(2);
 const MAX_STALENESS: Duration = Duration::from_secs(40);

@@ -393,10 +393,10 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
         let partition = "permguard://cluster.local/global/local-region/platform";
         for (resource, selector) in [
             (format!("{partition}/authority-plane"), "plane/authority"),
-            (format!("{partition}/audit-plane"), "plane/audit/*"),
-            (format!("{partition}/control-plane"), "plane/control/*"),
+            (format!("{partition}/audit-plane/default"), "plane/audit/*"),
+            (format!("{partition}/control-plane/default"), "plane/control/*"),
             (format!("{partition}/data-plane/default"), "plane/data/*"),
-            (format!("{partition}/inventory-plane"), "plane/inventory/*"),
+            (format!("{partition}/inventory-plane/default"), "plane/inventory/*"),
         ] {
             let permission = format!("platform-admin@{selector}");
             let line = [
@@ -490,7 +490,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 // Its listener serves the Audit Plane's credential, named by its own DNS name.
                 format!("https://audit-plane.localhost:{audit}"),
                 issue_once_named(
-                    "permguard://cluster.local/global/local-region/platform/audit-plane",
+                    "permguard://cluster.local/global/local-region/platform/audit-plane/default",
                 )?,
                 None,
             ),
@@ -498,7 +498,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "control",
                 format!("http://127.0.0.1:{control}"),
                 issue(Some(
-                    "permguard://cluster.local/global/local-region/platform/control-plane",
+                    "permguard://cluster.local/global/local-region/platform/control-plane/default",
                 ))?,
                 None,
             ),
@@ -514,7 +514,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "inventory",
                 format!("http://127.0.0.1:{inventory}"),
                 issue_once_named(
-                    "permguard://cluster.local/global/local-region/platform/inventory-plane",
+                    "permguard://cluster.local/global/local-region/platform/inventory-plane/default",
                 )?,
                 None,
             ),

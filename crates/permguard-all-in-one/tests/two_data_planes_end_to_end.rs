@@ -38,9 +38,9 @@ const PAYMENTS_DP: &str =
 const DEVELOPER: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
-    "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 
 /// A public listener of a shared Plane on `port`, over HTTP and gRPC, serving `cert` under the
 /// DNS name `host`.

@@ -461,7 +461,7 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     );
     let tls = TlsOptions {
         authorizer: Some(source.toward(Some(
-            "permguard://cluster.local/global/local-region/platform/control-plane",
+            "permguard://cluster.local/global/local-region/platform/control-plane/default",
         ))),
         ..verified.clone()
     };

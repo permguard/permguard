@@ -933,7 +933,7 @@ fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() 
 }
 
 /// The development Control Plane, the one a single `controlPlane` mapping runs.
-const LOCAL_CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const LOCAL_CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
 const DEVELOPER: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer";
 
 /// A client trusting the volume's local CA, presenting the certificate `stem` provisioning wrote,

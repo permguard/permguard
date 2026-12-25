@@ -40,7 +40,7 @@ use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource}
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane the tokens are asked for.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The applications of the platform the test's authority attests, of type `administration`.
 const ATTESTED: &str =
     "permguard://cluster.local/global/local-region/platform/identity-pool/default/application/";

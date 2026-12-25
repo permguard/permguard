@@ -54,9 +54,9 @@ const PLATFORM_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/platform-plane";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
-    "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 /// The Audit Plane that succeeds `AUDIT_PLANE`, a name under its kind (Platform Plane).
 const SUCCESSOR: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
 const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
@@ -773,9 +773,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     // The permissions of the specification's table, and the administrator's: zones and fences on the
     // Control Plane, and the trails at the Audit Plane, which reconcile reads (D-635).
     let host_prefix = format!("{PREFIX}/host/");
-    // The tenant's first Control Plane, unnamed, which this Host runs, and the further ones below
-    // the prefix: the same permissions for both, as the bootstrap bundle records them.
-    let control_first = format!("{PREFIX}/control-plane");
+    // Every Control Plane, each named, below the one prefix the bootstrap bundle records (D-019).
     let control_prefix = format!("{PREFIX}/control-plane/");
     for (identifier, resource, scope) in [
         (
@@ -787,16 +785,6 @@ fn restored_through(name: &str, handover: bool) -> Restored {
             host_prefix.as_str(),
             INVENTORY_PLANE,
             "host-member@plane/inventory/*",
-        ),
-        (
-            control_first.as_str(),
-            AUDIT_PLANE,
-            "audit-member@plane/audit/*",
-        ),
-        (
-            control_first.as_str(),
-            AUTHORITY_PLANE,
-            "key-reporter@plane/authority",
         ),
         (
             control_prefix.as_str(),
@@ -936,7 +924,6 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         world._successor = Some(start(&successor_dir, true));
         for (identifier, scope) in [
             (host_prefix.as_str(), "host-member@plane/audit/*"),
-            (control_first.as_str(), "audit-member@plane/audit/*"),
             (control_prefix.as_str(), "audit-member@plane/audit/*"),
             (AUTHORITY_PLANE, "audit-member@plane/audit/*"),
             (INVENTORY_PLANE, "audit-member@plane/audit/*"),

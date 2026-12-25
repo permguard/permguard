@@ -46,7 +46,7 @@ use permguard_client::token_source::{self, AuthorityPlane, Jwt, Profile, Renewal
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane, on a TLS listener: DPoP.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The Data Plane, on a `credential` listener: mTLS.
 const DATA_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/data-plane/default";
