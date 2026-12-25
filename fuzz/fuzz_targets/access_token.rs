@@ -17,7 +17,7 @@ fn anchor() -> &'static Anchor {
     ANCHOR.get_or_init(|| Anchor {
         issuer: ISSUER.to_owned(),
         authority: permguard_core::identifier::Identifier::parse(
-            "permguard://authority.example/global/local/authority-plane",
+            "permguard://authority.example/global/local-region/platform/authority-plane",
         )
         .unwrap_or_else(|_| unreachable!("a constant identifier")),
         keys: vec![PinnedKey {
