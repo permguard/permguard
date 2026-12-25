@@ -906,15 +906,18 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
         tokens
             .issue(
                 permguard_authority_plane::tokens::TokenDraft {
-                    subject: DATA.to_owned(),
-                    audience: CONTROL.to_owned(),
                     details: vec![permguard_core::authz::AuthorizationDetail {
                         actions: std::iter::once("policy.mirror".to_owned()).collect(),
                         selector: permguard_core::authz::Selector::parse("plane/control/*")
                             .expect("a selector"),
                     }],
                     expires_at: 4_000_000_000,
-                    ..Default::default()
+                    ..permguard_authority_plane::tokens::TokenDraft::to(
+                        permguard_core::identifier::PermguardId::parse(DATA)
+                            .expect("an identifier"),
+                        permguard_core::identifier::PermguardId::parse(CONTROL)
+                            .expect("an identifier"),
+                    )
                 },
                 1_800_000_000,
             )
