@@ -2200,7 +2200,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     let pending = world.plane.registrar().pending_reports().expect("read");
     assert_eq!(pending.len(), 1);
     let (_, held) = &pending[0];
-    assert_eq!(held.host, host_identifier.to_string());
+    assert_eq!(held.host, host_identifier);
     assert_eq!(
         held.registrations.len(),
         2,
@@ -2214,7 +2214,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         fn report<'a>(&'a self, report: &'a KeyReport) -> BoxFuture<'a, Result<(), LinkRefusal>> {
             Box::pin(async move {
                 let mut seen = self.0.lock().unwrap();
-                seen.push(report.host.clone());
+                seen.push(report.host.to_string());
                 if seen.len() == 1 {
                     return Err(LinkRefusal {
                         code: codes::common::UNAVAILABLE,
