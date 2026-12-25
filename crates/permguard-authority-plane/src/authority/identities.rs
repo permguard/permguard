@@ -2722,8 +2722,8 @@ impl Authority {
                         .any(|held| held.to_string() == *source)
                 })
             };
-            let was = identities::applying_for(before, &subject, admits);
-            let is = identities::applying_for(after, &subject, admits);
+            let was = identities::applying_for(before, subject, admits);
+            let is = identities::applying_for(after, subject, admits);
             was.map(|identity| (identity.reference(), governing(identity)))
                 != is.map(|identity| (identity.reference(), governing(identity)))
         };
