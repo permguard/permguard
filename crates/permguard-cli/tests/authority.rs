@@ -188,11 +188,11 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
     use permguard_authority_plane::identity_sources::{
         self as sources, IdentitySource, SourceRef, SourceState, local::LocalSources,
     };
-    use permguard_authority_plane::key::Key;
     use permguard_authority_plane::ports::{
         IdentitiesChange, IdentityDirectory as _, IdentitySourceRegistry as _,
         IdentitySourcesChange,
     };
+    use permguard_authority_plane::subject::Subject;
     use permguard_core::identifier::{Tenant, TenantType};
     // Laid out at version 1 first, as the Authority Plane's first start lays it out.
     permguard_host::storage::layout::Layout::open(
@@ -224,7 +224,7 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
                     tenant: Tenant::Platform,
                     name: "admin".to_owned(),
                     r#type: Some(TenantType::Administration),
-                    identifier: Key::parse(ADMIN).expect("a key"),
+                    identifier: Subject::parse(ADMIN).expect("a key"),
                     subject: Some(ADMIN.to_owned()),
                     sources: vec![SourceRef {
                         tenant: Tenant::Platform,
@@ -234,7 +234,7 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
                     description: "the administrator".to_owned(),
                     assignments: vec![Assignment {
                         id: "0198f2b1-0000-7000-8000-000000000001".to_owned(),
-                        resource: Key::parse(AUTHORITY_PLANE).expect("a destination"),
+                        resource: Subject::parse(AUTHORITY_PLANE).expect("a destination"),
                         permission: "authority-admin".to_owned(),
                         selector: "plane/authority".to_owned(),
                     }],
