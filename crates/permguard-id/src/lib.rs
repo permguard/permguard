@@ -57,6 +57,13 @@ pub use scope::Scope;
 /// The scheme every Permguard ID starts with, in lower case.
 pub const SCHEME: &str = "permguard://";
 
+/// Whether `text` is written in the Permguard ID's scheme: what a caller asks to tell an identifier
+/// from another kind of name before it parses it, a URI SAN among a certificate's, a reference
+/// from an address. It says nothing of the rest: only [`PermguardId::parse`] does.
+pub fn has_scheme(text: &str) -> bool {
+    text.starts_with(SCHEME)
+}
+
 /// The scheme of the SPIFFE ID a Permguard ID maps to.
 pub const SPIFFE_SCHEME: &str = "spiffe://";
 
