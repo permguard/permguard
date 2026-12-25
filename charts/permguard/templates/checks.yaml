@@ -45,13 +45,16 @@ of its own.
 {{- if not (hasPrefix "https://" $platformUrl) }}
 {{- fail (printf "platform.url is %q: the Platform Plane is reached over https only." $platformUrl) }}
 {{- end }}
-{{- /* The canonical form (`req1-iam-community.md` Canonical form): no name, the kind last. */ -}}
+{{- /*
+The canonical form (`req1-iam-community.md` Canonical form): no name, the kind last, under the
+tenant `platform`, the only one Community runs Planes and Hosts under.
+*/ -}}
 {{- $segment := "[a-z0-9][a-z0-9-]{0,62}" }}
 {{- $org := "[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*" }}
 {{- $partition := "(global|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})" }}
-{{- $prefix := printf "^permguard://%s/%s/%s/" $org $partition $segment }}
+{{- $prefix := printf "^permguard://%s/%s/%s/platform/" $org $partition $segment }}
 {{- if not (regexMatch (printf "%splatform-plane$" $prefix) (toString .Values.platform.identifier)) }}
-{{- fail (printf "platform.identifier is %q: a Platform Plane's identifier is permguard://<org>/<partition>/<region>/platform-plane, in its canonical form." .Values.platform.identifier) }}
+{{- fail (printf "platform.identifier is %q: a Platform Plane's identifier is permguard://<org>/<partition>/<region>/platform/platform-plane, in its canonical form." .Values.platform.identifier) }}
 {{- end }}
 {{- /*
 What the Platform Plane this release runs names (`req1-iam-community.md` Platform Plane): one
@@ -64,9 +67,9 @@ anything else at start; said here, at render.
 {{- $partitionOf := regexFind "^permguard://[^/]+/[^/]+/" (toString .Values.platform.identifier) }}
 {{- range $kind := list "authority" "audit" "inventory" }}
 {{- $named := get $names $kind }}
-{{- $form := ternary (printf "^%s[a-z0-9][a-z0-9-]{0,62}/authority-plane$" $partitionOf) (printf "^%s[a-z0-9][a-z0-9-]{0,62}/%s-plane(/[a-z0-9][a-z0-9-]{0,62})?$" $partitionOf $kind) (eq $kind "authority") }}
+{{- $form := ternary (printf "^%s[a-z0-9][a-z0-9-]{0,62}/platform/authority-plane$" $partitionOf) (printf "^%s[a-z0-9][a-z0-9-]{0,62}/platform/%s-plane(/[a-z0-9][a-z0-9-]{0,62})?$" $partitionOf $kind) (eq $kind "authority") }}
 {{- if not (regexMatch $form (toString $named.identifier)) }}
-{{- fail (printf "platformPlane.%s.identifier is %q: the Platform Plane names a %s-plane of its own org and partition, %s<region>/%s-plane%s." $kind $named.identifier $kind $partitionOf $kind (ternary "" ", or a successor's name after it" (eq $kind "authority"))) }}
+{{- fail (printf "platformPlane.%s.identifier is %q: the Platform Plane names a %s-plane of its own org and partition, %s<region>/platform/%s-plane%s." $kind $named.identifier $kind $partitionOf $kind (ternary "" ", or a successor's name after it" (eq $kind "authority"))) }}
 {{- end }}
 {{- range $address := ternary (list "url") (list "peer" "url") (eq $kind "authority") }}
 {{- if not (hasPrefix "https://" (toString (get $named $address))) }}
@@ -133,8 +136,8 @@ partition. None when this release runs none and the group names none.
 {{- if not (hasPrefix "https://" (toString $g.control.url)) }}
 {{- fail (printf "dataPlane.groups[%s] follows a Control Plane at %q: its Peer API is reached over https." $g.name $g.control.url) }}
 {{- end }}
-{{- if not (regexMatch (printf "%scontrol-plane/%s$" $prefix $segment) (toString $g.control.identifier)) }}
-{{- fail (printf "dataPlane.groups[%s] follows the Control Plane %q: name it by its identifier, permguard://<org>/<partition>/<region>/control-plane/<name>, controlPlane.identifier for this release's (dataPlane.control.identifier, or the group's control.identifier)." $g.name $g.control.identifier) }}
+{{- if not (regexMatch (printf "%scontrol-plane(/%s)?$" $prefix $segment) (toString $g.control.identifier)) }}
+{{- fail (printf "dataPlane.groups[%s] follows the Control Plane %q: name it by its identifier, permguard://<org>/<partition>/<region>/platform/control-plane for the tenant's first or …/control-plane/<name> for a further one, controlPlane.identifier for this release's (dataPlane.control.identifier, or the group's control.identifier)." $g.name $g.control.identifier) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -784,7 +787,7 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- fail "dataPlane.drainController needs dataPlane.hostListener: a replica without its Operations API holds no membership and issues no drain receipt, so no claim of it could ever be reclaimed." }}
 {{- end }}
 {{- if not $dc.credential.secretName }}
-{{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as an automated operator, a workload of administration proved by the certificate and key of a kubernetes.io/tls Secret (tls.crt, tls.key)." }}
+{{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as an automated operator, a workload of type administration proved by the certificate and key of a kubernetes.io/tls Secret (tls.crt, tls.key)." }}
 {{- end }}
 {{- if not $dc.tls.secretName }}
 {{- fail "dataPlane.drainController.tls.secretName names no Secret: the controller verifies the coordinator's Operations API against the Secret's ca.crt." }}
@@ -796,8 +799,8 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- fail (printf "dataPlane.drainController.coordinator is %q: the coordinator's Operations API is reached over https only." $dc.coordinator) }}
 {{- end }}
 {{- $reclaim := include "permguard.drainControllerIdentifier" . }}
-{{- if not (regexMatch "^permguard://[^/]+/[^/]+/[^/]+/authority-plane/tenants/administration/workload/[^/]+$" $reclaim) }}
-{{- fail (printf "dataPlane.drainController.identifier is %q: the controller is an automated operator, a workload of administration, permguard://<org>/<partition>/<region>/authority-plane/tenants/administration/workload/<name>, the one URI SAN of its certificate." $reclaim) }}
+{{- if not (regexMatch "^permguard://[^/]+/[^/]+/[^/]+/platform/identity-pool/default/workload/[^/]+$" $reclaim) }}
+{{- fail (printf "dataPlane.drainController.identifier is %q: the controller is an automated operator, a workload of the platform of type administration, permguard://<org>/<partition>/<region>/platform/identity-pool/default/workload/<name>, the one URI SAN of its certificate." $reclaim) }}
 {{- end }}
 {{- range $g := (include "permguard.dataPlaneGroups" $ | fromJson).groups }}
 {{- if and $g.persistence.enabled (not $g.control.identifier) }}

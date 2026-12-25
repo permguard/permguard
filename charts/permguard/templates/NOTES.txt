@@ -89,8 +89,8 @@ administrator is lost. When the release changes, apply what changed as an admini
 certificate, through the Authority Plane the Platform Plane names, its credential proved under the
 platform's anchor ({{ if include "permguard.developmentLocal" . }}the volume's local authority, `volume/tls/ca.pem`{{ else }}the `{{ .Values.platform.anchor.key }}` of Secret `{{ .Values.platform.anchor.secretName }}`{{ end }}):
 
-  permguard --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor <anchor> --credential-cert <administrator.pem> --credential-key <administrator.key> authority identity-sources apply --file bootstrap.yaml --tenant administration
-  permguard --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor <anchor> --credential-cert <administrator.pem> --credential-key <administrator.key> authority identities apply --file bootstrap.yaml --tenant administration
+  permguard --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor <anchor> --credential-cert <administrator.pem> --credential-key <administrator.key> authority identity-sources apply --file bootstrap.yaml --type administration
+  permguard --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor <anchor> --credential-cert <administrator.pem> --credential-key <administrator.key> authority identities apply --file bootstrap.yaml
 {{- else }}
 
 This release runs no Authority Plane: the partition's is {{ (include "permguard.platformNames" . | fromJson).authority.identifier }},

@@ -34,10 +34,10 @@ use serde_json::{Value, json};
 const BASE: &str = "\
 platform:
   url: https://platform.example:11443
-  identifier: permguard://acme.com/global/eu-west-1/platform-plane
+  identifier: permguard://acme.com/global/eu-west-1/platform/platform-plane
   anchor: { secretName: platform-anchor }
 controlPlane:
-  identifier: permguard://acme.com/global/eu-west-1/control-plane/main
+  identifier: permguard://acme.com/global/eu-west-1/platform/control-plane
   tls: { secretName: control-plane-tls }
   credentials:
     host: { secretName: control-plane-host, key: \"pkcs11:control-plane-host\" }
@@ -238,8 +238,10 @@ fn infrastructure(values: &Value) -> Vec<(String, String)> {
 }
 
 /// Judges a rendered bootstrap bundle as `authority bootstrap` does (`req1-iam-community.md`
-/// Manage identities and permissions, `bootstrap`, One check): read as its `Bundle`, each identity
-/// written as the Authority Plane writes it, every assignment read against the catalog, and the
+/// Manage identities and permissions, `bootstrap`, One check): read as its `Bundle`, of the tenant
+/// `platform`, each source and each identity of a pool of type `administration` and a Host's or a
+/// Plane's of none, each identity written as the Authority Plane writes it, every assignment read
+/// against the catalog, and the
 /// identities after the change judged by the one check, offline, on the Authority Plane the
 /// bundle's Control Planes report their keys to, holding the bundle's Identity Sources and the
 /// infrastructure's, each `active`. A source's material is the deployment's, never the chart's:
@@ -251,26 +253,32 @@ fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String>
     use permguard_authority_plane::identities::{Assignment, Identity, IdentityState};
     use permguard_authority_plane::identity_sources::{IdentitySource, SourceRef, SourceState};
     use permguard_authority_plane::key::Key;
-    use permguard_core::identifier::{Identifier, Tenant};
+    use permguard_core::identifier::{Identifier, Tenant, TenantType};
 
     let bundle: Bundle = serde_norway::from_str(text).map_err(|error| error.to_string())?;
-    if bundle.version != 1 || bundle.tenant != "administration" {
-        return Err("a bundle is version 1 of the tenant `administration`".to_owned());
+    if bundle.version != 1 || bundle.tenant != "platform" {
+        return Err("a bundle is version 1 of the tenant `platform`".to_owned());
     }
     let permissions = &permguard_authority_contract::permissions::catalog().permissions;
     let source = |name: &str, kind: &str, settings| IdentitySource {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: name.trim().to_owned(),
+        r#type: Some(TenantType::Administration),
         kind: kind.to_owned(),
         state: SourceState::Active,
         settings,
         material: None,
     };
-    let mut sources: Vec<IdentitySource> = bundle
-        .identity_sources
-        .iter()
-        .map(|body| source(&body.name, &body.kind, body.settings.clone()))
-        .collect();
+    let mut sources = Vec::new();
+    for body in &bundle.identity_sources {
+        if body.r#type.as_deref() != Some("administration") {
+            return Err(format!(
+                "the source `{}` is not of type `administration`",
+                body.name
+            ));
+        }
+        sources.push(source(&body.name, &body.kind, body.settings.clone()));
+    }
     for (name, kind) in infrastructure {
         if !sources.iter().any(|held| held.name == *name) {
             sources.push(source(name, kind, Default::default()));
@@ -279,6 +287,18 @@ fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String>
     let key = |text: &str| Key::parse(text).map_err(|error| format!("{text}: {error}"));
     let mut identities = Vec::new();
     for document in &bundle.identities {
+        let pooled = document.identifier.contains("/identity-pool/");
+        let r#type = match (pooled, document.r#type.as_deref()) {
+            (true, Some("administration")) => Some(TenantType::Administration),
+            (false, None) => None,
+            (_, stated) => {
+                return Err(format!(
+                    "{}: an identity of a pool is of type `administration`, a Host's or a Plane's \
+                     of none, not {stated:?}",
+                    document.name
+                ));
+            }
+        };
         let mut assignments = Vec::new();
         for destination in &document.permissions {
             for written in &destination.assignments {
@@ -296,15 +316,16 @@ fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String>
             }
         }
         identities.push(Identity {
-            tenant: Tenant::Administration,
+            tenant: Tenant::Platform,
             name: document.name.trim().to_owned(),
+            r#type,
             identifier: key(&document.identifier)?,
             subject: document.subject.clone(),
             sources: document
                 .sources
                 .iter()
                 .map(|name| SourceRef {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: name.trim().to_owned(),
                 })
                 .collect(),
@@ -472,10 +493,10 @@ const TWO_GROUPS: &str = "\
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing/*
+      selector: plane/data/tenant/platform/profile/native/zone/billing/*
       replicas: 3
     - name: people
-      selector: plane/data/tenant/application/profile/native/zone/people/*
+      selector: plane/data/tenant/platform/profile/native/zone/people/*
       replicas: 2
       podDisruptionBudget: { budget: minAvailable, value: 1 }
 ";
@@ -486,12 +507,12 @@ fn two_groups_render_disjoint_workloads_services_memberships_and_policies() {
     let groups = [
         (
             "billing",
-            "plane/data/tenant/application/profile/native/zone/billing/*",
+            "plane/data/tenant/platform/profile/native/zone/billing/*",
             3,
         ),
         (
             "people",
-            "plane/data/tenant/application/profile/native/zone/people/*",
+            "plane/data/tenant/platform/profile/native/zone/people/*",
             2,
         ),
     ];
@@ -786,14 +807,14 @@ fn every_group_renders_its_assurance_profile() {
 dataPlane:
   groups:
     - name: lab
-      selector: plane/data/tenant/application/profile/native/zone/lab/*
+      selector: plane/data/tenant/platform/profile/native/zone/lab/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
       # A new Host at every start: proved by its SVID, never by a certificate issued before.
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
     - name: serving
-      selector: plane/data/tenant/application/profile/native/zone/serving/*
+      selector: plane/data/tenant/platform/profile/native/zone/serving/*
 ",
     );
     for (group, profile) in [("lab", "development"), ("serving", "production")] {
@@ -1337,7 +1358,7 @@ fn each_group_has_its_own_disruption_budget_and_autoscaler() {
 dataPlane:
   groups:
     - name: front
-      selector: plane/data/tenant/application/profile/native/zone/front/*
+      selector: plane/data/tenant/platform/profile/native/zone/front/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
@@ -1345,7 +1366,7 @@ dataPlane:
       extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
       autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 9 }
     - name: back
-      selector: plane/data/tenant/application/profile/native/zone/back/*
+      selector: plane/data/tenant/platform/profile/native/zone/back/*
       replicas: 4
       podDisruptionBudget: { budget: minAvailable, value: 3 }
 ",
@@ -1395,20 +1416,20 @@ fn the_membership_manifest_names_exactly_the_group_selector_and_its_tasks() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing/*
+      selector: plane/data/tenant/platform/profile/native/zone/billing/*
       tasks:
         - type: policy.mirror
-          selector: plane/control/tenant/application/profile/native/zone/billing/ledger/main
+          selector: plane/control/tenant/platform/profile/native/zone/billing/ledger/main
 ",
     );
     let membership = rendered.get("ConfigMap", "permguard-data-plane-billing-membership");
     assert_eq!(
         membership["data"]["data.selector"],
-        "plane/data/tenant/application/profile/native/zone/billing/*"
+        "plane/data/tenant/platform/profile/native/zone/billing/*"
     );
     assert_eq!(
         membership["data"]["control.selector"],
-        "plane/control/tenant/application/profile/native/zone/billing/*"
+        "plane/control/tenant/platform/profile/native/zone/billing/*"
     );
     assert_eq!(membership["data"]["min_assurance"], "production");
     let mut tasks: Vec<Value> = Vec::new();
@@ -1436,7 +1457,7 @@ dataPlane:
     let mirror = by_type["policy.mirror"];
     assert_eq!(
         mirror["selector"],
-        "plane/control/tenant/application/profile/native/zone/billing/ledger/main"
+        "plane/control/tenant/platform/profile/native/zone/billing/ledger/main"
     );
     assert_eq!(mirror["provider_role"], "coordinator");
     assert_eq!(mirror["consumer_role"], "member");
@@ -1445,7 +1466,7 @@ dataPlane:
     let ship = by_type["decisions.ship"];
     assert_eq!(
         ship["selector"],
-        "plane/data/tenant/application/profile/native/zone/billing/*"
+        "plane/data/tenant/platform/profile/native/zone/billing/*"
     );
     assert_eq!(ship["provider_role"], "member");
     assert_eq!(ship["consumer_role"], "coordinator");
@@ -1547,9 +1568,9 @@ fn duplicate_group_names_are_refused() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/a/*
+      selector: plane/data/tenant/platform/profile/native/zone/a/*
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/b/*
+      selector: plane/data/tenant/platform/profile/native/zone/b/*
 ",
         "duplicate group name",
     );
@@ -1582,19 +1603,19 @@ fn overlapping_group_selectors_are_refused() {
     for (first, second) in [
         (
             "plane/data/*",
-            "plane/data/tenant/application/profile/native/zone/people/*",
+            "plane/data/tenant/platform/profile/native/zone/people/*",
         ),
         (
-            "plane/data/tenant/application/profile/native/zone/people/*",
-            "plane/data/tenant/application/profile/native/zone/people/ledger/main",
+            "plane/data/tenant/platform/profile/native/zone/people/*",
+            "plane/data/tenant/platform/profile/native/zone/people/ledger/main",
         ),
         (
-            "plane/data/tenant/application/profile/native/zone/people",
-            "plane/data/tenant/application/profile/native/zone/people",
+            "plane/data/tenant/platform/profile/native/zone/people",
+            "plane/data/tenant/platform/profile/native/zone/people",
         ),
         (
-            "plane/data/tenant/application/profile/native/zone/people/ledger/main",
-            "plane/data/tenant/application/profile/native/zone/people/*",
+            "plane/data/tenant/platform/profile/native/zone/people/ledger/main",
+            "plane/data/tenant/platform/profile/native/zone/people/*",
         ),
     ] {
         refused(
@@ -1617,9 +1638,9 @@ dataPlane:
 dataPlane:
   groups:
     - name: first
-      selector: plane/data/tenant/application/profile/native/zone/people
+      selector: plane/data/tenant/platform/profile/native/zone/people
     - name: second
-      selector: plane/data/tenant/application/profile/native/zone/people/ledger/main
+      selector: plane/data/tenant/platform/profile/native/zone/people/ledger/main
 ",
     );
 }
@@ -1628,8 +1649,8 @@ dataPlane:
 fn a_task_selector_wider_than_its_group_is_refused() {
     for task in [
         "plane/control/*",
-        "plane/control/tenant/application/profile/native/zone/billing",
-        "plane/control/tenant/application/profile/native/zone/other/*",
+        "plane/control/tenant/platform/profile/native/zone/billing",
+        "plane/control/tenant/platform/profile/native/zone/other/*",
     ] {
         refused(
             &format!(
@@ -1637,7 +1658,7 @@ fn a_task_selector_wider_than_its_group_is_refused() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing/ledger/main
+      selector: plane/data/tenant/platform/profile/native/zone/billing/ledger/main
       tasks:
         - type: policy.mirror
           selector: {task}
@@ -1665,7 +1686,7 @@ fn a_selector_outside_the_data_plane_is_refused() {
         "host",
         "host/*",
         "plane/control/*",
-        "plane/control/tenant/application/profile/native/zone/acme",
+        "plane/control/tenant/platform/profile/native/zone/acme",
     ] {
         refused(
             &format!(
@@ -1684,10 +1705,10 @@ dataPlane:
 #[test]
 fn a_malformed_group_selector_is_refused() {
     for selector in [
-        "plane/data/tenant/application/profile/native/zone/*/ledger/main",
+        "plane/data/tenant/platform/profile/native/zone/*/ledger/main",
         "plane/data/ledger/main",
-        "plane/data/tenant/application/profile/native/zone/a b",
-        "plane/data/tenant/application/profile/native/zone//*",
+        "plane/data/tenant/platform/profile/native/zone/a b",
+        "plane/data/tenant/platform/profile/native/zone//*",
         "",
     ] {
         refused(
@@ -2105,9 +2126,9 @@ dataPlane:
   drainController: {{ enabled: true, digest: \"{DIGEST}\", credential: {{ secretName: reclaim-key }}, tls: {{ secretName: reclaim-ca }} }}
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing/*
+      selector: plane/data/tenant/platform/profile/native/zone/billing/*
     - name: edge
-      selector: plane/data/tenant/application/profile/native/zone/edge/*
+      selector: plane/data/tenant/platform/profile/native/zone/edge/*
       assurance: {{ profile: development }}
       evidence: {{ mode: disabled }}
       persistence: {{ enabled: false }}
@@ -2330,14 +2351,14 @@ fn the_blueprint_group_example_renders_as_written() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/018f/*
+      selector: plane/data/tenant/platform/profile/native/zone/018f/*
       replicas: 3
       service: { enabled: true }
       evidence: { mode: required }
       assurance: { profile: production }
       persistence: { enabled: true, retainOnScaleDown: true }
     - name: people
-      selector: plane/data/tenant/application/profile/native/zone/0190/*
+      selector: plane/data/tenant/platform/profile/native/zone/0190/*
       autoscaling: { minReplicas: 2, maxReplicas: 10 }
       evidence: { mode: required }
       assurance: { profile: production }
@@ -2350,11 +2371,11 @@ dataPlane:
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/018f/*
+      selector: plane/data/tenant/platform/profile/native/zone/018f/*
       replicas: 3
       persistence: { enabled: true, retainOnScaleDown: true }
     - name: edge
-      selector: plane/data/tenant/application/profile/native/zone/0190/*
+      selector: plane/data/tenant/platform/profile/native/zone/0190/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
@@ -2389,7 +2410,7 @@ dataPlane:
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/018f/ledger/*
+      selector: plane/data/tenant/platform/profile/native/zone/018f/ledger/*
 ",
         "is not a selector",
     );
@@ -2531,10 +2552,10 @@ fn a_descending_task_under_an_exact_membership_is_wider() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing
+      selector: plane/data/tenant/platform/profile/native/zone/billing
       tasks:
         - type: policy.mirror
-          selector: plane/control/tenant/application/profile/native/zone/billing/*
+          selector: plane/control/tenant/platform/profile/native/zone/billing/*
 ",
         "wider than its membership",
     );
@@ -2543,10 +2564,10 @@ dataPlane:
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing
+      selector: plane/data/tenant/platform/profile/native/zone/billing
       tasks:
         - type: policy.mirror
-          selector: plane/control/tenant/application/profile/native/zone/billing
+          selector: plane/control/tenant/platform/profile/native/zone/billing
 ",
     );
 }
@@ -2576,12 +2597,12 @@ fn a_group_states_its_own_network_peers() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing/*
+      selector: plane/data/tenant/platform/profile/native/zone/billing/*
       networkPolicy:
         public: { from: [{ podSelector: { matchLabels: { app: billing-pep } } }] }
         telemetry: { from: [{ namespaceSelector: { matchLabels: { team: billing-ops } } }] }
     - name: people
-      selector: plane/data/tenant/application/profile/native/zone/people/*
+      selector: plane/data/tenant/platform/profile/native/zone/people/*
 ",
     );
     let billing = &rendered.get("NetworkPolicy", "permguard-data-plane-billing")["spec"]["ingress"];
@@ -2718,9 +2739,9 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     let rendered = render(&with_controller(
         "  groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing/*
+      selector: plane/data/tenant/platform/profile/native/zone/billing/*
     - name: edge
-      selector: plane/data/tenant/application/profile/native/zone/edge/*
+      selector: plane/data/tenant/platform/profile/native/zone/edge/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
@@ -2815,10 +2836,10 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
         == [
             "reclaim",
             "--space",
-            "permguard://acme.com/global/eu-west-1/control-plane/main",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane",
             "run"
         ]));
-    // An automated operator on the coordinator (D-962): a workload of `administration` proved by
+    // An automated operator on the coordinator (D-962): a workload of type `administration` proved by
     // its certificate, its tokens from the Authority Plane the Platform Plane names, proved under
     // the platform's anchor.
     assert_eq!(
@@ -2827,7 +2848,7 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     );
     assert_eq!(
         after("--platform"),
-        "permguard://acme.com/global/eu-west-1/platform-plane"
+        "permguard://acme.com/global/eu-west-1/platform/platform-plane"
     );
     assert_eq!(after("--platform-anchor"), "/etc/permguard-platform/ca.crt");
     assert!(!args.contains(&"--authority-endpoint"));
@@ -2889,7 +2910,7 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     assert!(rendered.all("ClusterRole").is_empty());
 }
 
-/// D-962, D-WP79-5, D-1067, D16: the drain controller, an automated operator of `administration`
+/// D-962, D-WP79-5, D-1067, D16: the drain controller, an automated operator of type `administration`
 /// proved by its certificate, is an identity of the bootstrap bundle with its assignments toward
 /// the Control Plane each group that keeps a volume follows, exactly what `permguard reclaim` asks:
 /// the memberships it reads, and the Data Plane streams whose frontier it reads, and no
@@ -2897,30 +2918,31 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
 /// stated, and proved by the infrastructure's `x509` source, its subject its identifier.
 #[test]
 fn the_drain_controllers_assignments_are_in_the_bundle_toward_each_groups_control_plane() {
-    let groups = "  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n";
-    let base = "permguard://acme.com/global/eu-west-1";
+    let groups = "  groups:\n    - name: billing\n      selector: plane/data/tenant/platform/profile/native/zone/z1/*\n";
+    let base = "permguard://acme.com/global/eu-west-1/platform";
     let expected = |name: &str, identifier: &str| {
         json!({
             "name": name,
+            "type": "administration",
             "identifier": identifier,
             "subject": identifier,
             "sources": ["acme-ca"],
             "permissions": [{
-                "resource": format!("{base}/control-plane/main"),
+                "resource": format!("{base}/control-plane"),
                 "assignments": [
-                    "membership.read@plane/control/tenant/application/profile/native/zone/z1/*",
-                    "membership.read@plane/data/tenant/application/profile/native/zone/z1/*",
-                    "frontier.read@plane/data/tenant/application/profile/native/zone/z1/*"
+                    "membership.read@plane/control/tenant/platform/profile/native/zone/z1/*",
+                    "membership.read@plane/data/tenant/platform/profile/native/zone/z1/*",
+                    "frontier.read@plane/data/tenant/platform/profile/native/zone/z1/*"
                 ]
             }]
         })
     };
-    let default = format!("{base}/authority-plane/tenants/administration/workload/reclaim");
+    let default = format!("{base}/identity-pool/default/workload/reclaim");
     assert_eq!(
         render(&with_controller(groups)).identity("reclaim"),
         expected("reclaim", &default)
     );
-    let named = format!("{base}/authority-plane/tenants/administration/workload/drain");
+    let named = format!("{base}/identity-pool/default/workload/drain");
     let rendered = render(&with_controller(groups).replace(
         "drainController: { enabled: true,",
         &format!("drainController: {{ enabled: true, identifier: {named},"),
@@ -2932,16 +2954,23 @@ fn the_drain_controllers_assignments_are_in_the_bundle_toward_each_groups_contro
         !bundle.to_string().contains("workload/reclaim"),
         "{bundle:#}"
     );
-    // A person, or a workload of a tenant, is no automated operator of the platform.
-    refused(
-        &with_controller(groups).replace(
-            "drainController: { enabled: true,",
-            &format!(
-                "drainController: {{ enabled: true, identifier: {base}/authority-plane/tenants/application/workload/drain,"
+    // A person, a workload of another tenant, or an identifier of before is no automated
+    // operator of the platform.
+    for identifier in [
+        format!("{base}/identity-pool/default/identity/drain"),
+        "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/workload/drain"
+            .to_owned(),
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/drain"
+            .to_owned(),
+    ] {
+        refused(
+            &with_controller(groups).replace(
+                "drainController: { enabled: true,",
+                &format!("drainController: {{ enabled: true, identifier: {identifier},"),
             ),
-        ),
-        "a workload of administration",
-    );
+            "a workload of the platform of type administration",
+        );
+    }
 }
 
 /// D-961: the Platform Plane's listener signs with a key the Host's custody holds, so the chart runs
@@ -3276,7 +3305,7 @@ hostControls: { storage: {}, backup: {}, objectives: {} }
 /// no `host.join` setting, which a Host refuses, and the values take no `join` of a group.
 #[test]
 fn a_group_renders_no_join_from_an_invitation() {
-    let values = "dataPlane:\n  hostListener: { enabled: true, tls: { secretName: data-plane-host } }\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/billing/*\n      replicas: 2\n";
+    let values = "dataPlane:\n  hostListener: { enabled: true, tls: { secretName: data-plane-host } }\n  groups:\n    - name: billing\n      selector: plane/data/tenant/platform/profile/native/zone/billing/*\n      replicas: 2\n";
     let rendered = render(values);
     let pod =
         &rendered.get("StatefulSet", "permguard-data-plane-billing")["spec"]["template"]["spec"];
@@ -3303,14 +3332,14 @@ fn a_group_renders_no_join_from_an_invitation() {
 /// each replica's by `{ordinal}`; a group follows none when the release runs no Control Plane.
 #[test]
 fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential() {
-    let values = "dataPlane:\n  credentials:\n    host: { secretName: billing-hosts, key: \"pkcs11:billing-host-{ordinal}\" }\n    data: { secretName: billing, key: \"kms:billing-{ordinal}\" }\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/billing/*\n      replicas: 2\n";
+    let values = "dataPlane:\n  credentials:\n    host: { secretName: billing-hosts, key: \"pkcs11:billing-host-{ordinal}\" }\n    data: { secretName: billing, key: \"kms:billing-{ordinal}\" }\n  groups:\n    - name: billing\n      selector: plane/data/tenant/platform/profile/native/zone/billing/*\n      replicas: 2\n";
     let rendered = render(values);
     let config = rendered.config("permguard-data-plane-billing");
     assert_eq!(
         config["dataPlane"]["control"],
         json!({
             "url": "https://permguard-control-plane:5445",
-            "identifier": "permguard://acme.com/global/eu-west-1/control-plane/main"
+            "identifier": "permguard://acme.com/global/eu-west-1/platform/control-plane"
         })
     );
     assert!(
@@ -3381,11 +3410,11 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential()
     // Another Control Plane, by its identifier; none at all without one here.
     let other = render(&values.replace(
         "      replicas: 2\n",
-        "      replicas: 2\n      control: { url: \"https://cp.payments.acme.internal:5445\", identifier: permguard://acme.com/global/eu-west-1/control-plane/payments }\n",
+        "      replicas: 2\n      control: { url: \"https://cp.payments.acme.internal:5445\", identifier: permguard://acme.com/global/eu-west-1/platform/control-plane/payments }\n",
     ));
     assert_eq!(
         other.config("permguard-data-plane-billing")["dataPlane"]["control"]["identifier"],
-        "permguard://acme.com/global/eu-west-1/control-plane/payments"
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/payments"
     );
     let alone = render(&format!("controlPlane: {{ enabled: false }}\n{values}"));
     assert!(
@@ -3393,10 +3422,21 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential()
             .get("control")
             .is_none()
     );
-    refused(
-        &values.replace("      replicas: 2\n", "      replicas: 2\n      control: { identifier: permguard://acme.com/global/eu-west-1/data-plane/main }\n"),
-        "name it by its identifier, permguard://<org>/<partition>/<region>/control-plane/<name>",
-    );
+    // A Control Plane, the tenant's first without a name or a further one with it, under the
+    // tenant `platform`: anything else is refused by the schema.
+    for identifier in [
+        "permguard://acme.com/global/eu-west-1/platform/data-plane/main",
+        "permguard://acme.com/global/eu-west-1/control-plane/main",
+        "permguard://acme.com/global/eu-west-1/1048293746102938/control-plane",
+    ] {
+        refused_by_schema(
+            &values.replace(
+                "      replicas: 2\n",
+                &format!("      replicas: 2\n      control: {{ identifier: {identifier} }}\n"),
+            ),
+            "/control/identifier",
+        );
+    }
     refused(
         "controlPlane: { identifier: \"\" }\n",
         "follows the Control Plane \"\"",
@@ -3544,7 +3584,7 @@ inventoryPlane:
     assert_eq!(
         platform["platformPlane"]["authority"],
         json!({
-            "identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
+            "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane",
             "url": "https://permguard-control-plane:8443"
         })
     );
@@ -3552,7 +3592,7 @@ inventoryPlane:
         assert_eq!(
             platform["platformPlane"][kind],
             json!({
-                "identifier": format!("permguard://acme.com/global/eu-west-1/{kind}-plane"),
+                "identifier": format!("permguard://acme.com/global/eu-west-1/platform/{kind}-plane"),
                 "peer": format!("https://permguard-{kind}-plane:5445"),
                 "url": format!("https://permguard-{kind}-plane:{port}"),
                 "history": []
@@ -3623,22 +3663,37 @@ inventoryPlane:
     };
     render(&named(""));
     refused(
-        &named(", identifier: permguard://acme.com/dedicated/eu-west-1/audit-plane"),
+        &named(", identifier: permguard://other.com/global/eu-west-1/platform/audit-plane"),
         "the Platform Plane names a audit-plane of its own org and partition",
     );
+    for identifier in [
+        "permguard://acme.com/dedicated/eu-west-1/platform/audit-plane",
+        "permguard://acme.com/global/eu-west-1/audit-plane",
+    ] {
+        refused_by_schema(
+            &named(&format!(", identifier: {identifier}")),
+            "/platformPlane/audit/identifier",
+        );
+    }
     render(&named(
-        ", identifier: permguard://acme.com/global/eu-west-1/audit-plane/2027, history: [ { identifier: permguard://acme.com/global/eu-west-1/audit-plane, url: \"https://old:9443\" } ]",
+        ", identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane/2027, history: [ { identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane, url: \"https://old:9443\" } ]",
     ));
     refused(
         &named(
-            ", history: [ { identifier: permguard://acme.com/global/eu-west-1/audit-plane, url: \"https://old:9443\" } ]",
+            ", history: [ { identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane, url: \"https://old:9443\" } ]",
         ),
         "never the current one",
     );
-    refused(
-        "platform: { identifier: permguard://acme.com/global/eu-west-1/platform-plane/main }\n",
-        "a Platform Plane's identifier is permguard://<org>/<partition>/<region>/platform-plane",
-    );
+    for identifier in [
+        "permguard://acme.com/global/eu-west-1/platform/platform-plane/main",
+        "permguard://acme.com/global/eu-west-1/platform-plane",
+        "permguard://cluster.local/global/default/platform-plane",
+    ] {
+        refused_by_schema(
+            &format!("platform: {{ identifier: {identifier} }}\n"),
+            "/platform/identifier",
+        );
+    }
     refused(
         "controlPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, tls: { secretName: t } }\nauditPlane: { enabled: true }\n",
         "allInOne.enabled=true and auditPlane.enabled=true",
@@ -3689,7 +3744,7 @@ fn the_all_in_one_runs_every_plane_and_names_its_shared_planes() {
         config["platform"],
         json!({
             "url": "https://localhost:11443",
-            "identifier": "permguard://acme.com/global/eu-west-1/platform-plane",
+            "identifier": "permguard://acme.com/global/eu-west-1/platform/platform-plane",
             "anchor": "tls/ca.pem"
         })
     );
@@ -3816,7 +3871,7 @@ fn the_checks_judge_the_decision_log_the_development_all_in_one_composes() {
 #[test]
 fn under_development_the_control_plane_and_every_group_compose_the_ring_the_store_and_the_mirror() {
     let rendered = render(
-        "developmentMode: true\nautogenerate: true\ncontrolPlane:\n  assurance: { profile: development }\ndataPlane:\n  groupDefaults: { assurance: { profile: development } }\n  groups:\n    - { name: eu, selector: plane/data/tenant/application/profile/native/zone/eu/* }\n    - { name: us, selector: plane/data/tenant/application/profile/native/zone/us/*, evidence: { mode: disabled }, persistence: { enabled: false } }\n",
+        "developmentMode: true\nautogenerate: true\ncontrolPlane:\n  assurance: { profile: development }\ndataPlane:\n  groupDefaults: { assurance: { profile: development } }\n  groups:\n    - { name: eu, selector: plane/data/tenant/platform/profile/native/zone/eu/* }\n    - { name: us, selector: plane/data/tenant/platform/profile/native/zone/us/*, evidence: { mode: disabled }, persistence: { enabled: false } }\n",
     );
     let control = rendered.config("permguard-control-plane");
     assert_eq!(control["operations"]["keys"], docker_ring());
@@ -3883,10 +3938,10 @@ const PLATFORM_PLANE: &str = "platformPlane:
 #[test]
 fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastructures_sources() {
     let rendered = render(
-        "dataPlane:\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n",
+        "dataPlane:\n  groups:\n    - name: billing\n      selector: plane/data/tenant/platform/profile/native/zone/z1/*\n",
     );
     let bundle = rendered.bundle();
-    let base = "permguard://acme.com/global/eu-west-1";
+    let base = "permguard://acme.com/global/eu-west-1/platform";
     let toward = |plane: &str, assignments: &[&str]| json!({ "resource": format!("{base}/{plane}"), "assignments": assignments });
     let audit_member = toward("audit-plane", &["audit-member@plane/audit/*"]);
     let key_reporter = toward("authority-plane", &["key-reporter@plane/authority"]);
@@ -3911,22 +3966,24 @@ fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastr
         bundle,
         json!({
             "version": 1,
-            "tenant": "administration",
+            "tenant": "platform",
             "identities": [
                 prefix("hosts", "host/", vec![
                     toward("audit-plane", &["host-member@plane/audit/*"]),
                     toward("inventory-plane", &["host-member@plane/inventory/*"]),
-                    toward("control-plane/main", &["hosts.enroll@plane/control/*"]),
+                    toward("control-plane", &["hosts.enroll@plane/control/*"]),
                 ]),
                 prefix("control-planes", "control-plane/", vec![audit_member.clone(), key_reporter.clone()]),
                 prefix("data-planes", "data-plane/", vec![audit_member.clone()]),
                 exact("authority-plane", "authority-plane", vec![audit_member.clone()]),
                 exact("inventory-plane", "inventory-plane", vec![audit_member.clone(), key_reporter.clone()]),
                 exact("audit-plane", "audit-plane", vec![key_reporter.clone()]),
+                // The tenant's first Control Plane, which the prefix does not cover (D-005).
+                exact("control-plane", "control-plane", vec![audit_member.clone(), key_reporter.clone()]),
                 exact("billing", "data-plane/billing", vec![
-                    toward("control-plane/main", &[
-                        "data-plane-member@plane/control/tenant/application/profile/native/zone/z1/*",
-                        "data-plane-member@plane/data/tenant/application/profile/native/zone/z1/*",
+                    toward("control-plane", &[
+                        "data-plane-member@plane/control/tenant/platform/profile/native/zone/z1/*",
+                        "data-plane-member@plane/data/tenant/platform/profile/native/zone/z1/*",
                     ]),
                     audit_member,
                 ]),
@@ -3954,15 +4011,16 @@ fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastr
     assert_eq!(
         bundle["identity_sources"],
         json!([
-            { "name": "acme-ca", "kind": "x509", "anchor": { "pem": "acme" }, "crl": [{ "url": "https://pki.acme.com/acme-ca.crl" }] },
-            { "name": "people-ca", "kind": "x509", "anchor": { "pem": "people" } }
+            { "name": "acme-ca", "type": "administration", "kind": "x509", "anchor": { "pem": "acme" }, "crl": [{ "url": "https://pki.acme.com/acme-ca.crl" }] },
+            { "name": "people-ca", "type": "administration", "kind": "x509", "anchor": { "pem": "people" } }
         ])
     );
-    let mario = format!("{base}/authority-plane/tenants/administration/identity/mario");
+    let mario = format!("{base}/identity-pool/default/identity/mario");
     assert_eq!(
         rendered.identity("mario"),
         json!({
             "name": "mario",
+            "type": "administration",
             "identifier": mario,
             "subject": mario,
             "sources": ["people-ca"],
@@ -4073,18 +4131,18 @@ fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
 /// refused at render.
 #[test]
 fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
-    let base = "permguard://acme.com/global/eu-west-1";
+    let base = "permguard://acme.com/global/eu-west-1/platform";
     let host = "0198f2aa-0000-7000-8000-000000000001";
     let spiffe_only = format!(
-        "dataPlane: {{ enabled: false }}\nplatformPlane:\n  infrastructure:\n    sources:\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com, bundle: {{ url: \"https://spire.acme.com:8443\" }} }}\n    anchor: {{ pem: \"root\", hosts: [{host}] }}\n    svids:\n      \"{base}/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n      \"{base}/inventory-plane\": spiffe://acme.com/eu-west-1/inventory-plane\n"
+        "dataPlane: {{ enabled: false }}\nplatformPlane:\n  infrastructure:\n    sources:\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com, bundle: {{ url: \"https://spire.acme.com:8443\" }} }}\n    anchor: {{ pem: \"root\", hosts: [{host}] }}\n    svids:\n      \"{base}/audit-plane\": spiffe://acme.com/global/eu-west-1/platform/audit-plane\n      \"{base}/inventory-plane\": spiffe://acme.com/global/eu-west-1/platform/inventory-plane\n      \"{base}/control-plane\": spiffe://acme.com/global/eu-west-1/platform/control-plane\n"
     );
     let rendered = render(&spiffe_only);
     let bundle = rendered.bundle();
     assert_eq!(
         bundle["identity_sources"],
         json!([
-            { "name": "acme-spire", "kind": "spiffe", "trust_domain": "acme.com", "bundle": { "url": "https://spire.acme.com:8443" } },
-            { "name": "anchor", "kind": "x509", "anchor": { "pem": "root" } }
+            { "name": "acme-spire", "type": "administration", "kind": "spiffe", "trust_domain": "acme.com", "bundle": { "url": "https://spire.acme.com:8443" } },
+            { "name": "anchor", "type": "administration", "kind": "x509", "anchor": { "pem": "root" } }
         ])
     );
     assert_eq!(rendered.identity("hosts")["sources"], json!(["acme-spire"]));
@@ -4114,15 +4172,39 @@ fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
     );
     let audit = rendered.identity("audit-plane");
     assert_eq!(audit["sources"], json!(["acme-spire"]));
-    assert_eq!(audit["subject"], "spiffe://acme.com/eu-west-1/audit-plane");
+    assert_eq!(
+        audit["subject"],
+        "spiffe://acme.com/global/eu-west-1/platform/audit-plane"
+    );
 
     // No SPIFFE ID for a Plane, and no `x509` source to prove it by its certificate.
     refused(
         &spiffe_only.replace(
-            &format!("      \"{base}/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n"),
+            &format!("      \"{base}/audit-plane\": spiffe://acme.com/global/eu-west-1/platform/audit-plane\n"),
             "",
         ),
         &format!("the bootstrap bundle proves {base}/audit-plane by an x509 source"),
+    );
+    // The tenant's first Control Plane, which no prefix covers: required when this release runs
+    // it, left out when it runs a further one and nothing proves the first (D-005).
+    let no_first = spiffe_only.replace(
+        &format!("      \"{base}/control-plane\": spiffe://acme.com/global/eu-west-1/platform/control-plane\n"),
+        "",
+    );
+    refused(
+        &no_first,
+        &format!("the bootstrap bundle proves {base}/control-plane by an x509 source"),
+    );
+    let further = render(&format!(
+        "{no_first}controlPlane: {{ identifier: {base}/control-plane/billing }}\n"
+    ));
+    assert!(
+        !further
+            .bundle()
+            .to_string()
+            .contains(&format!("\"{base}/control-plane\"")),
+        "{:#}",
+        further.bundle()
     );
     refused_by_schema(
         &spiffe_only.replace("hosts: [", "hosts: [not-a-uuid, "),
@@ -4138,7 +4220,7 @@ fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
 #[test]
 fn d17_a_release_pointed_at_an_external_authority_plane_runs_none() {
     let external = format!(
-        "authorityPlane: {{ enabled: false }}\n{PLATFORM_PLANE}  authority: {{ identifier: \"permguard://acme.com/global/eu-west-1/authority-plane\", url: \"https://ap.other.example:8443\" }}\n"
+        "authorityPlane: {{ enabled: false }}\n{PLATFORM_PLANE}  authority: {{ identifier: \"permguard://acme.com/global/eu-west-1/platform/authority-plane\", url: \"https://ap.other.example:8443\" }}\n"
     );
     let external = external.as_str();
     let rendered = render(external);
@@ -4169,7 +4251,7 @@ fn d17_a_release_pointed_at_an_external_authority_plane_runs_none() {
     assert!(!policy.contains("8443"), "{policy}");
     assert_eq!(
         rendered.config("permguard-platform-plane")["platformPlane"]["authority"],
-        json!({ "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.other.example:8443" })
+        json!({ "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane", "url": "https://ap.other.example:8443" })
     );
     let bundle = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
         .as_str()
@@ -4251,7 +4333,7 @@ fn d29_the_infrastructures_sources_are_checked_at_render() {
         "dataPlane.groups[billing].credentials.host is an SVID, of kind spiffe, and platformPlane.infrastructure.sources names no source of that kind",
     );
     render(svid_group);
-    let spiffe_only = "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-spire, kind: spiffe }\n    anchor: { pem: \"root\" }\n    svids:\n      \"permguard://acme.com/global/eu-west-1/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n      \"permguard://acme.com/global/eu-west-1/inventory-plane\": spiffe://acme.com/eu-west-1/inventory-plane\n      \"permguard://acme.com/global/eu-west-1/data-plane/default\": spiffe://acme.com/eu-west-1/data-plane/default\n";
+    let spiffe_only = "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-spire, kind: spiffe }\n    anchor: { pem: \"root\" }\n    svids:\n      \"permguard://acme.com/global/eu-west-1/platform/audit-plane\": spiffe://acme.com/global/eu-west-1/platform/audit-plane\n      \"permguard://acme.com/global/eu-west-1/platform/inventory-plane\": spiffe://acme.com/global/eu-west-1/platform/inventory-plane\n      \"permguard://acme.com/global/eu-west-1/platform/data-plane/default\": spiffe://acme.com/global/eu-west-1/platform/data-plane/default\n      \"permguard://acme.com/global/eu-west-1/platform/control-plane\": spiffe://acme.com/global/eu-west-1/platform/control-plane\n";
     refused(
         spiffe_only,
         "dataPlane.groups[default].credentials.host is a certificate, of kind x509, and platformPlane.infrastructure.sources names no source of that kind",
@@ -4269,10 +4351,10 @@ fn a_mirror_on_the_data_plane_tree_is_refused() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/tenant/application/profile/native/zone/billing/*
+      selector: plane/data/tenant/platform/profile/native/zone/billing/*
       tasks:
         - type: policy.mirror
-          selector: plane/data/tenant/application/profile/native/zone/billing/ledger/main
+          selector: plane/data/tenant/platform/profile/native/zone/billing/ledger/main
 ",
         "mirrors the Control Plane's ledgers",
     );
@@ -4729,7 +4811,7 @@ fn every_workload_starts_with_the_platform_record_and_names_no_authority() {
             config["platform"],
             json!({
                 "url": "https://platform.example:11443",
-                "identifier": "permguard://acme.com/global/eu-west-1/platform-plane",
+                "identifier": "permguard://acme.com/global/eu-west-1/platform/platform-plane",
                 "anchor": "/etc/permguard-platform/ca.crt"
             })
         );
@@ -4741,7 +4823,7 @@ fn every_workload_starts_with_the_platform_record_and_names_no_authority() {
     let config = all_in_one.config("permguard-all-in-one");
     assert_eq!(
         config["platform"]["identifier"],
-        "permguard://acme.com/global/eu-west-1/platform-plane"
+        "permguard://acme.com/global/eu-west-1/platform/platform-plane"
     );
     assert!(config.get("authority").is_none(), "{config:#}");
     let pod = &rendered.get("Deployment", "permguard-control-plane")["spec"]["template"]["spec"];

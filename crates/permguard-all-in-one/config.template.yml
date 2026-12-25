@@ -138,7 +138,7 @@ log:
 # `inventory` is refused at start.
 # platform:
 #   url: "https://platform.acme.com:11443"
-#   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+#   identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
 #   anchor: /etc/permguard/credentials/chain.pem
 #   refresh: "5m"                      # the default
 
@@ -158,7 +158,7 @@ log:
 #   # space at start):
 #   # spiffe:
 #   #   socket: unix:///run/spire/sockets/agent.sock
-#   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+#   #   id: spiffe://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 # The Host's Peer API: other Hosts and their Planes reach every Control, Audit and Inventory Plane
 # of this Host on one listener, on `5445` unless its address names another port, beside the
@@ -175,12 +175,13 @@ log:
 # The revocation and DPoP bounds every Plane keeps: the status lists and keys read every
 # `refresh`, degraded mode past `max_staleness`, which is longer. The Control, Audit and Inventory
 # Planes also read the Hosts the Authority Plane revoked every `refresh`, each with its own token:
-# give `…/control-plane/`, `…/audit-plane` and `…/inventory-plane` `key-reporter@plane/authority`
-# toward `…/authority-plane`, or past `max_staleness` each fails closed (the Control Plane's Host
-# admits no enrollment and no lease, the Audit and Inventory Planes no write). A development
-# Authority Plane gives them at its first start. A replica's DPoP nonce renewed every
-# `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them. A DPoP proof
-# names the listener's `public_url` and the operation's path: set it behind a gateway.
+# give `…/control-plane`, `…/control-plane/`, `…/audit-plane` and `…/inventory-plane`
+# `key-reporter@plane/authority` toward `…/authority-plane`, or past `max_staleness` each fails
+# closed (the Control Plane's Host admits no enrollment and no lease, the Audit and Inventory
+# Planes no write). A development Authority Plane gives them at its first start. A replica's DPoP
+# nonce renewed every `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share
+# of them. A DPoP proof names the listener's `public_url` and the operation's path: set it behind a
+# gateway.
 # revocation:
 #   refresh: "30s"                     # the default
 #   max_staleness: "5m"                # the default
@@ -298,7 +299,7 @@ runtime:
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://cluster.local/global/default/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: /etc/permguard/credentials/chain.pem
 
 # The Platform Plane, first of this process's Planes: it names the partition's Authority, Audit and
@@ -310,23 +311,23 @@ platformPlane:
     http:
       addr: 127.0.0.1:11443
       public_url: "https://localhost:11443"
-  # The Identity Sources of `administration` that prove the partition's Hosts and Planes, by name
-  # and kind, `x509` or `spiffe`: required, but under `autogenerate`, where it is the development
-  # CA's, `{ name: local, kind: x509 }`. A Host whose credential is of a kind none of them has
+  # The Identity Sources of `platform`, of type `administration`, that prove the partition's Hosts
+  # and Planes, by name and kind, `x509` or `spiffe`: required, but under `autogenerate`, where it
+  # is the development CA's, `{ name: local, kind: x509 }`. A Host whose credential is of a kind none of them has
   # refuses to start.
   infrastructure:
     sources:
       - { name: local, kind: x509 }
   authority:
-    identifier: "permguard://cluster.local/global/default/authority-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/authority-plane"
     url: "https://localhost:8443"
   audit:
-    identifier: "permguard://cluster.local/global/default/audit-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane"
     peer: "https://audit-plane.localhost:5445"
     url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
-    identifier: "permguard://cluster.local/global/default/inventory-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane"
     peer: "https://inventory-plane.localhost:5445"
     url: "https://inventory-plane.localhost:10443"
     history: []
@@ -537,7 +538,7 @@ dataPlane:
   # at every rotation and every `audit.ship_interval`; of the Host's own org and partition.
   # control:
   #   url: "https://cp.billing.acme.internal:5445"
-  #   identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
+  #   identifier: "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
   # The plane's signing ring: it will sign the decision responses this plane returns. Part of
   # the model, like the control plane's ring — its own keys, never the operations ring that
   # seals the audit trail. Published as JWKS at /data-plane/v1/keys and named by

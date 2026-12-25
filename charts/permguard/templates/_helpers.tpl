@@ -445,20 +445,30 @@ credential is proved under. No workload names its Authority, Audit or Inventory 
 {{- end -}}
 
 {{/*
-`permguard://<org>/<partition>/<region>` of `platform.identifier`: where this release names the
-partition's shared Planes it runs, and the identities of its bootstrap bundle.
+`permguard://<org>/<partition>/<region>/platform` of `platform.identifier`: where this release
+names the partition's shared Planes it runs, and the identities of its bootstrap bundle, every one
+under the tenant `platform`.
 */}}
 {{- define "permguard.partitionBase" -}}
 {{- trimSuffix "/platform-plane" (toString .Values.platform.identifier) -}}
 {{- end -}}
 
 {{/*
-The drain controller's identifier (D-962): a workload of `administration` at the Authority Plane
-the Platform Plane names, `reclaim` unless stated, the one URI SAN of its certificate.
+The identity pool `default` of the tenant `platform` where the Authority Plane the Platform Plane
+names is, `permguard://<org>/<partition>/<region>/platform/identity-pool/default`: where the
+bootstrap bundle's people and automated operators are.
+*/}}
+{{- define "permguard.platformPool" -}}
+{{- $authority := (include "permguard.platformNames" . | fromJson).authority.identifier -}}
+{{- printf "%s/identity-pool/default" (trimSuffix "/authority-plane" $authority) -}}
+{{- end -}}
+
+{{/*
+The drain controller's identifier (D-962): a workload of the platform, of type `administration`,
+`reclaim` unless stated, the one URI SAN of its certificate.
 */}}
 {{- define "permguard.drainControllerIdentifier" -}}
-{{- $authority := (include "permguard.platformNames" . | fromJson).authority.identifier -}}
-{{- .Values.dataPlane.drainController.identifier | default (printf "%s/tenants/administration/workload/reclaim" $authority) -}}
+{{- .Values.dataPlane.drainController.identifier | default (printf "%s/workload/reclaim" (include "permguard.platformPool" .)) -}}
 {{- end -}}
 
 {{/*
