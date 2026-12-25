@@ -927,9 +927,10 @@ async fn endpoint(address: &str) -> Result<(Vec<SocketAddr>, ServerName<'static>
     // Never from a decision (TS-4): refused before the name leaves the process.
     permguard_core::egress::check(permguard_core::egress::Target::Resolve)
         .map_err(|error| unreachable_peer(format!("resolving `{address}`: {error}")))?;
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+    let resolved: Vec<SocketAddr> = crate::resolve::addresses(&host, port)
         .await
         .map_err(|error| unreachable_peer(format!("resolving `{address}`: {error}")))?
+        .into_iter()
         .take(ADDRESSES_TRIED)
         .collect();
     if resolved.is_empty() {
@@ -1044,6 +1045,19 @@ mod tests {
             .await
             .expect("an IPv6 address");
         assert!(addresses.iter().all(SocketAddr::is_ipv6));
+        // A name under `localhost` is the loopback, and the server is still proved by that name.
+        let (addresses, name) = endpoint("https://audit-plane.localhost:7443")
+            .await
+            .expect("the loopback");
+        assert_eq!(
+            addresses,
+            ["127.0.0.1:7443", "[::1]:7443"]
+                .map(|address| address.parse::<SocketAddr>().expect("an address"))
+        );
+        assert_eq!(
+            name,
+            ServerName::try_from("audit-plane.localhost").expect("a name")
+        );
         for refused in [
             "http://127.0.0.1:7443",
             "https://127.0.0.1",

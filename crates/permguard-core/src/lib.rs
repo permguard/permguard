@@ -60,6 +60,7 @@ pub mod platform;
 pub mod proxies;
 pub mod pseudonym;
 pub mod redact;
+pub mod resolve;
 pub mod secrets;
 pub mod security;
 pub mod server;

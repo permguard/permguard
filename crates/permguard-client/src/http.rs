@@ -23,7 +23,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -461,7 +461,7 @@ impl Client {
             .map_err(|failure| Error::Credential { failure })?
             .flatten();
         let address = endpoint.authority();
-        let tcp = connect(&address, self.timeout)?;
+        let tcp = connect(endpoint, &address, self.timeout)?;
         tcp.set_write_timeout(Some(self.timeout))
             .map_err(|source| Error::Transport { source })?;
         tcp.set_read_timeout(Some(self.timeout))
@@ -609,12 +609,14 @@ trait ReadWrite: Read + Write {}
 
 impl<T: Read + Write> ReadWrite for T {}
 
-/// Connects within the deadline, trying every address the name resolves to.
+/// Connects to `endpoint`, written `address` in a failure, within the deadline, trying every
+/// address its host resolves to as [`permguard_core::resolve`] says: a `localhost` name is the
+/// loopback whatever the system's resolver answers.
 ///
 /// A host with several addresses — a name with both an A and a AAAA record, most commonly — is a
 /// host where the first address can be the unreachable one. Giving up there would report a plane as
 /// down while it is answering perfectly well on its other address.
-fn connect(address: &str, timeout: Duration) -> Result<TcpStream, Error> {
+fn connect(endpoint: &Endpoint, address: &str, timeout: Duration) -> Result<TcpStream, Error> {
     // Never from a decision (TS-4): refused before the name is resolved, so nothing leaves the
     // process.
     permguard_core::egress::check(permguard_core::egress::Target::ControlPlane).map_err(
@@ -623,13 +625,13 @@ fn connect(address: &str, timeout: Duration) -> Result<TcpStream, Error> {
             source,
         },
     )?;
-    let resolved: Vec<SocketAddr> = address
-        .to_socket_addrs()
-        .map_err(|source| Error::Resolve {
-            address: address.to_owned(),
-            source,
-        })?
-        .collect();
+    let resolved =
+        permguard_core::resolve::addresses(endpoint.host(), endpoint.port()).map_err(|source| {
+            Error::Resolve {
+                address: address.to_owned(),
+                source,
+            }
+        })?;
 
     if resolved.is_empty() {
         return Err(Error::Resolve {

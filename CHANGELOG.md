@@ -287,6 +287,12 @@ Nothing yet.
 - The Helm chart under `developmentMode` with `autogenerate` composes what the Docker all-in-one does, so a fresh install publishes, mirrors and records decisions: the Control Plane's signing ring, `operations.keys`, and its store of shipped decisions; the Data Plane's mirror, the all-in-one's of its own Control Plane and each group's of its memberships; the all-in-one's decision log, when its volume persists, and the pseudonyms of every decision log.
   Without them `remote add` was `route_unknown`, the Data Plane answered `ledger_not_served`, `decisions list` was `route_unknown`, and a group recording decisions refused to start; an `extraConfig` of `"false"` turns each off, and nothing is composed outside development.
   `NOTES.txt` and `allInOne.ports` say that a port-forward keeps each port to itself, since a token's DPoP proof names the URL the caller dials.
+- Every connection Permguard opens dials `localhost` and a name under it, `audit-plane.localhost` among them, on `127.0.0.1` then `::1` without asking the system's resolver (RFC 6761).
+  The server's certificate is still checked against the name.
+  One function, `permguard_core::resolve`, decides for the REST and gRPC clients, the Peer API sessions and the trust refresh.
+  It decides as well for the trust fetcher, the Vault Transit custody, the S3 and PostgreSQL backends and the conformance profile.
+  Windows' resolver answers a name under `localhost` with "No such host is known".
+  On Windows a Host or the CLI could not reach the Audit and Inventory Planes the shipped configurations publish there.
 
 ### Upgrade
 

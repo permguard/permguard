@@ -74,6 +74,9 @@ pub mod grpc;
 pub mod http;
 #[cfg(feature = "http")]
 pub(crate) mod rest;
+// The names an asynchronous connection resolves.
+#[cfg(any(feature = "grpc", feature = "authority-refresh"))]
+mod resolve;
 
 // The generated contracts the gRPC transport speaks, where the surfaces name them.
 #[cfg(all(

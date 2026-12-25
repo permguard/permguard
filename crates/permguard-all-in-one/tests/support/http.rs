@@ -54,12 +54,21 @@ pub fn exchange(
     let (authority, path) = rest
         .find('/')
         .map_or((rest, "/"), |at| (&rest[..at], &rest[at..]));
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _)| host)
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    let tcp = TcpStream::connect(authority).map_err(|error| format!("{url}: {error}"))?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (
+            host,
+            port.parse::<u16>()
+                .map_err(|error| format!("{url}: the port: {error}"))?,
+        ),
+        _ => (authority, if tls { 443 } else { 80 }),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    // Resolved as Permguard's own clients resolve: a name under `localhost` is the loopback on
+    // every system, Windows' resolver included, which does not know it.
+    let addresses = permguard_core::resolve::addresses(host, port)
+        .map_err(|error| format!("{url}: {error}"))?;
+    let tcp =
+        TcpStream::connect(addresses.as_slice()).map_err(|error| format!("{url}: {error}"))?;
     tcp.set_read_timeout(Some(WAIT))
         .and_then(|()| tcp.set_write_timeout(Some(WAIT)))
         .map_err(|error| format!("{url}: {error}"))?;

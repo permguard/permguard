@@ -546,7 +546,13 @@ impl Inner {
     }
 
     async fn open(&self) -> Result<Sender, S3Error> {
-        let tcp = tokio::net::TcpStream::connect((self.config.host.as_str(), self.config.port))
+        let (host, port) = (self.config.host.clone(), self.config.port);
+        let addresses =
+            tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&host, port))
+                .await
+                .map_err(|error| unavailable(format!("resolving the store: {error}")))?
+                .map_err(|error| unavailable(format!("resolving the store: {error}")))?;
+        let tcp = tokio::net::TcpStream::connect(addresses.as_slice())
             .await
             .map_err(|error| unavailable(format!("reaching the store: {error}")))?;
         let _ = tcp.set_nodelay(true);

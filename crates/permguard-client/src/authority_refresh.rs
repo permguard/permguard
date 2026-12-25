@@ -717,10 +717,10 @@ async fn get(url: &str, tls: &tokio_rustls::TlsConnector, max: usize) -> Result<
         .trim_end_matches(']')
         .to_owned();
     let exchange = async {
-        let tcp = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio::net::TcpStream::connect((host.as_str(), port)),
-        )
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            let addresses = crate::resolve::addresses(&host, port).await?;
+            tokio::net::TcpStream::connect(addresses.as_slice()).await
+        })
         .await
         .map_err(|_| {
             format!(

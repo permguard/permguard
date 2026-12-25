@@ -233,7 +233,13 @@ async fn request(
     use http_body_util::BodyExt as _;
 
     let unreachable = CallError::Unreachable;
-    let tcp = tokio::net::TcpStream::connect((host, port))
+    let named = host.to_owned();
+    let addresses =
+        tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&named, port))
+            .await
+            .map_err(|error| unreachable(format!("resolving the KMS: {error}")))?
+            .map_err(|error| unreachable(format!("resolving the KMS: {error}")))?;
+    let tcp = tokio::net::TcpStream::connect(addresses.as_slice())
         .await
         .map_err(|error| unreachable(format!("reaching the KMS: {error}")))?;
     // hyper's own buffers are not wiped: the limit the owner accepted for library internals.

@@ -8,7 +8,7 @@
 //!
 //! | Rule        | Here                                                                             |
 //! | ----------- | -------------------------------------------------------------------------------- |
-//! | DNS         | the host resolved once, every address admitted by [`Egress`], the connection made to the first |
+//! | DNS         | the host resolved once, by [`permguard_core::resolve`], every address admitted by [`Egress`], the connection made to the first |
 //! | Redirects   | refused, as every status but 200                                                 |
 //! | Limits      | [`FETCH_TIMEOUT`] the whole fetch, [`MAX_ANSWER_BYTES`] the answer               |
 //! | Credentials | none: no client certificate, no header but `Host` and `Accept`                  |
@@ -16,7 +16,6 @@
 //! | `https_web` | the platform's roots                                                             |
 //! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the source holds      |
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use permguard_authority_plane::fetcher::{
@@ -89,13 +88,12 @@ impl HttpFetch {
             Refused::Failed(format!("{url}: {what}: {error}"))
         };
         // Resolved once, every address checked, and the connection made to one of them.
-        let addresses: Vec<SocketAddr> = match target.host.parse::<IpAddr>() {
-            Ok(address) => vec![SocketAddr::new(address, target.port)],
-            Err(_) => tokio::net::lookup_host((target.host.as_str(), target.port))
+        let (host, port) = (target.host.clone(), target.port);
+        let addresses =
+            tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&host, port))
                 .await
                 .map_err(|error| failed("resolving its host", &error))?
-                .collect(),
-        };
+                .map_err(|error| failed("resolving its host", &error))?;
         let Some(first) = addresses.first().copied() else {
             return Err(Refused::Failed(format!(
                 "{url}: its host resolves to nothing"

@@ -15,7 +15,7 @@
 //! line HTTP client a platform ships may not read them.
 
 use std::io::{Read as _, Write as _};
-use std::net::{TcpStream, ToSocketAddrs as _};
+use std::net::TcpStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -154,8 +154,7 @@ impl Wire {
         // Each address the name resolves to, in turn, until one connects.
         let mut refused = format!("{}:{} resolves to no address", self.host, self.port);
         let mut connected = None;
-        for address in (self.host.as_str(), self.port)
-            .to_socket_addrs()
+        for address in permguard_core::resolve::addresses(&self.host, self.port)
             .map_err(|error| format!("{}:{}: {error}", self.host, self.port))?
         {
             match TcpStream::connect_timeout(&address, TIMEOUT) {

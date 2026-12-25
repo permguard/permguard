@@ -464,9 +464,12 @@ impl Dial {
         Ok(endpoint.connect_with_connector_lazy(connector))
     }
 
-    /// The TCP connector every connection is made through, bounded by `connect`.
-    fn tcp(&self) -> hyper_util::client::legacy::connect::HttpConnector {
-        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+    /// The TCP connector every connection is made through, bounded by `connect`, its name
+    /// resolved as [`permguard_core::resolve`] says.
+    fn tcp(&self) -> hyper_util::client::legacy::connect::HttpConnector<crate::resolve::Resolver> {
+        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new_with_resolver(
+            crate::resolve::Resolver,
+        );
         connector.enforce_http(false);
         connector.set_nodelay(true);
         connector.set_keepalive(Some(self.limits.ping_every));
@@ -703,7 +706,6 @@ impl GrpcChannel {
         &self,
         certificate: Option<&std::sync::Arc<crate::credentials::Certificate>>,
     ) -> Result<crate::credentials::Listener, tonic::Status> {
-        use std::net::ToSocketAddrs as _;
         if !self.endpoint.is_tls() {
             return Ok(crate::credentials::Listener::Tls);
         }
@@ -720,14 +722,16 @@ impl GrpcChannel {
         let (config, showing) = crate::credentials::showing(&base, certificate).map_err(failed)?;
         let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
             .map_err(|error| failed(error.to_string()))?;
-        let address = self.endpoint.authority();
-        let mut tcp = address
-            .to_socket_addrs()
-            .map_err(|error| failed(error.to_string()))?
-            .find_map(|resolved| {
-                std::net::TcpStream::connect_timeout(&resolved, self.dial.limits.connect).ok()
-            })
-            .ok_or_else(|| failed("no address it resolves to accepted a connection".to_owned()))?;
+        let mut tcp =
+            permguard_core::resolve::addresses(self.endpoint.host(), self.endpoint.port())
+                .map_err(|error| failed(error.to_string()))?
+                .into_iter()
+                .find_map(|resolved| {
+                    std::net::TcpStream::connect_timeout(&resolved, self.dial.limits.connect).ok()
+                })
+                .ok_or_else(|| {
+                    failed("no address it resolves to accepted a connection".to_owned())
+                })?;
         let _ = tcp.set_read_timeout(Some(self.dial.limits.connect));
         let _ = tcp.set_write_timeout(Some(self.dial.limits.connect));
         let mut connection = rustls::ClientConnection::new(config, name)
