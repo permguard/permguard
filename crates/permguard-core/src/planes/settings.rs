@@ -127,6 +127,15 @@ pub const DATA_CREDENTIAL: CredentialKeys = CredentialKeys {
     spiffe_socket: "PERMGUARD_DATA_CREDENTIAL_SPIFFE_SOCKET",
     spiffe_id: "PERMGUARD_DATA_CREDENTIAL_SPIFFE_ID",
 };
+/// The name of a Plane that is an instance (`req1-iam-community.md` Names, D-019 and D-020):
+/// `controlPlane.name`, `dataPlane.name`, `auditPlane.name` and `inventoryPlane.name`. Read only
+/// where the Host names the Plane itself, under `autogenerate` before its development CA issues the
+/// Plane's certificate; anywhere else the Plane's name is the one its credential proves.
+pub const SETTING_CONTROL_NAME: &str = "PERMGUARD_CONTROL_NAME";
+pub const SETTING_DATA_NAME: &str = "PERMGUARD_DATA_NAME";
+pub const SETTING_AUDIT_PLANE_NAME: &str = "PERMGUARD_AUDIT_PLANE_NAME";
+pub const SETTING_INVENTORY_PLANE_NAME: &str = "PERMGUARD_INVENTORY_PLANE_NAME";
+
 /// The Control Plane a Data Plane follows (`req1-iam-community.md` Run a Plane with its
 /// credential): where to connect, its Peer API, and who must answer there.
 pub const SETTING_DATA_CONTROL_URL: &str = "PERMGUARD_DATA_CONTROL_URL";
@@ -322,6 +331,19 @@ impl PlaneSettingKeys {
         self.credential
     }
 
+    /// The setting that names the plane, `<plane>.name`, when it is an instance and so always
+    /// named: the Control, Data, Audit and Inventory Plane. `None` for the Authority Plane and the
+    /// Platform Plane, one per partition and never named, and for a plane of another product.
+    pub fn name(&self) -> Option<&'static str> {
+        match self.id {
+            "control" => Some(SETTING_CONTROL_NAME),
+            "data" => Some(SETTING_DATA_NAME),
+            "audit" => Some(SETTING_AUDIT_PLANE_NAME),
+            "inventory" => Some(SETTING_INVENTORY_PLANE_NAME),
+            _ => None,
+        }
+    }
+
     pub const CONTROL: Self = Self {
         id: "control",
         http: PlaneEndpointKeys {
@@ -446,6 +468,7 @@ impl PlaneSettingKeys {
             settings.extend([enabled, directory]);
         }
         settings.extend(self.credential.settings());
+        settings.extend(self.name());
         // The trust fetcher, and the operations its metadata lists, are the Authority Plane's
         // alone.
         if self.id == "authority" {
@@ -732,6 +755,19 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
             })?;
         credential.credential(&block)?;
         settings.extend(credential.settings(keys.credential));
+    }
+
+    if let Some(name) = &section.name {
+        let Some(key) = keys.name() else {
+            anyhow::bail!(
+                "`name` belongs to a Plane that is an instance, a Control, Data, Audit or Inventory \
+                 Plane: the `{}` plane is one per partition and never named",
+                keys.id
+            );
+        };
+        crate::identifier::Name::parse(name)
+            .map_err(|error| anyhow::anyhow!("`{}Plane.name`: {error}", keys.id))?;
+        settings.push((key.to_owned(), name.clone()));
     }
 
     if let Some(control) = &section.control {
@@ -1031,6 +1067,24 @@ pub fn authority_egress_allow(config: &Config) -> Result<Vec<Network>> {
         .with_context(|| format!("reading {SETTING_AUTHORITY_EGRESS_ALLOW}"))
 }
 
+/// The name the configuration gives the plane of `keys` (`<plane>.name`), checked: `None` when it
+/// states none, or when the plane is one per partition and takes no name.
+pub fn plane_name(
+    config: &Config,
+    keys: PlaneSettingKeys,
+) -> Result<Option<crate::identifier::Name>> {
+    let Some(key) = keys.name() else {
+        return Ok(None);
+    };
+    config
+        .setting(key)
+        .map(|text| {
+            crate::identifier::Name::parse(text.trim())
+                .map_err(|error| anyhow::anyhow!("reading {key}: {error}"))
+        })
+        .transpose()
+}
+
 /// The Control Plane a Data Plane follows (`req1-iam-community.md` Run a Plane with its
 /// credential, `dataPlane.control`): the URL says where to connect, its Peer API, the identifier
 /// who must answer there.
@@ -1295,6 +1349,10 @@ pub struct PlaneSectionConfig {
     /// where its trusted authorities live — see [`plane_settings`].
     #[serde(default)]
     credential: Option<Value>,
+    /// The plane's name, an instance's: read where the Host names the plane itself, under
+    /// `autogenerate` (target).
+    #[serde(default)]
+    name: Option<String>,
     /// The Control Plane a Data Plane follows (target): Data Plane only.
     #[serde(default)]
     control: Option<ControlSection>,
@@ -1691,6 +1749,58 @@ mod tests {
             .expect_err("refused at start");
             assert!(format!("{refused:#}").contains(why), "{refused:#}");
         }
+    }
+
+    /// Names (D-019, D-020): a Plane that is an instance, Control, Data, Audit or Inventory, may
+    /// be named in its section, a name of either form, read back typed; one per partition, the
+    /// Authority Plane, takes no name, and a name of neither form is refused naming the setting.
+    #[test]
+    fn an_instance_is_named_in_its_section_and_a_singleton_never() {
+        for (keys, key) in [
+            (PlaneSettingKeys::CONTROL, SETTING_CONTROL_NAME),
+            (PlaneSettingKeys::DATA, SETTING_DATA_NAME),
+            (PlaneSettingKeys::AUDIT, SETTING_AUDIT_PLANE_NAME),
+            (PlaneSettingKeys::INVENTORY, SETTING_INVENTORY_PLANE_NAME),
+        ] {
+            assert_eq!(keys.name(), Some(key));
+            assert!(keys.settings().contains(&key), "{key} is declared");
+            for name in ["default", "0198f2aa-0000-7000-8000-000000000002"] {
+                let settings = plane_settings(&value(&format!("name: {name}\n")), keys)
+                    .expect("the section reads");
+                assert_eq!(settings, vec![(key.to_owned(), name.to_owned())]);
+                let config = config_of(&[keys], &[(key, name)]);
+                assert_eq!(
+                    plane_name(&config, keys)
+                        .expect("read")
+                        .map(|name| name.to_string()),
+                    Some(name.to_owned())
+                );
+            }
+            assert_eq!(
+                plane_name(&config_of(&[keys], &[]), keys).expect("read"),
+                None
+            );
+            for wrong in [
+                "Billing",
+                "billing-",
+                "0198f2aa-0000-4000-8000-000000000002",
+            ] {
+                let refused = plane_settings(&value(&format!("name: \"{wrong}\"\n")), keys)
+                    .expect_err("no name");
+                assert!(
+                    format!("{refused:#}").contains(&format!("`{}Plane.name`", keys.id())),
+                    "{refused:#}"
+                );
+                let refused =
+                    plane_name(&config_of(&[keys], &[(key, wrong)]), keys).expect_err("no name");
+                assert!(format!("{refused:#}").contains(key), "{refused:#}");
+            }
+        }
+        assert_eq!(PlaneSettingKeys::AUTHORITY.name(), None);
+        assert_eq!(PlaneSettingKeys::PLATFORM.name(), None);
+        let refused = plane_settings(&value("name: default\n"), PlaneSettingKeys::AUTHORITY)
+            .expect_err("a singleton is never named");
+        assert!(refused.to_string().contains("never named"), "{refused}");
     }
 
     /// SEC-058 (D30): a Plane's section, and the Platform Plane's, name what the space proves

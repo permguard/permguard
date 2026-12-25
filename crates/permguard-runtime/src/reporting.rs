@@ -375,7 +375,7 @@ mod tests {
         fn ack(&self, sequence: u64, digest: [u8; 32]) -> Ack {
             Ack {
                 inventory_plane:
-                    "permguard://cluster.local/global/local-region/platform/inventory-plane"
+                    "permguard://cluster.local/global/local-region/platform/inventory-plane/default"
                         .to_owned(),
                 host_id: [1; 16],
                 sequence,

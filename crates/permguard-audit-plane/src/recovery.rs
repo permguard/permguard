@@ -106,11 +106,9 @@ impl AuditPlane {
             .spaces
             .iter()
             .find(|(_, held)| {
-                held.host_id == host
-                    && PermguardId::parse(&held.identifier)
-                        .is_ok_and(|identifier| identifier.kind() == Kind::AuthorityPlane)
+                held.host_id == host && held.identifier.kind() == Kind::AuthorityPlane
             })
-            .map(|(plane_id, held)| (plane_id.clone(), held.identifier.clone()))
+            .map(|(plane_id, held)| (plane_id.clone(), held.identifier.to_string()))
             .ok_or_else(|| {
                 not_found(format!(
                     "the Host {host} registered no Authority Plane at this Audit Plane"

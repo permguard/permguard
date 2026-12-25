@@ -2435,7 +2435,7 @@ fn a_coordinating_spaces_registration_is_recorded_in_its_own_trail_never_the_hos
     };
     let (control, audit) = (
         identifier("control-plane/billing"),
-        identifier("audit-plane"),
+        identifier("audit-plane/default"),
     );
     let opened = crate::spaces::open(
         &crate::spaces::VolumeSpaces::new(&volume),
@@ -3190,7 +3190,8 @@ mod shipping {
     /// with the seal that covers it, never a batch the Audit Plane would refuse `forged`.
     #[test]
     fn a_record_that_names_no_key_leaves_only_with_the_seal_that_covers_it() {
-        const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+        const AUDIT: &str =
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default";
         let root = scratch("ship-keyless");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         let control = identifier("control-plane/billing");
@@ -3217,7 +3218,7 @@ mod shipping {
             stamp().host_id,
         );
         let ring = operations_ring(&volume, Arc::clone(&time));
-        let record = record_naming("audit-plane", &[]);
+        let record = record_naming("audit-plane/default", &[]);
         let trail = format!("security:{ZONE_ONE}");
         // Written before the trail signs: no key.
         plain(&engine, ZONE_ONE);
@@ -3262,9 +3263,10 @@ mod shipping {
     /// keeps that acknowledgement: the loss is reported, never rebuilt.
     #[test]
     fn an_audit_plane_that_keeps_less_than_it_acknowledged_is_found_rolled_back() {
-        const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+        const AUDIT: &str =
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default";
         let f = fixture("ship-rollback");
-        let record = record_naming("audit-plane", &[]);
+        let record = record_naming("audit-plane/default", &[]);
         let trail = format!("security:{ZONE_ONE}");
         plain(&f.engine, ZONE_ONE);
         let first = StandIn::new(AUDIT, keys_of(&f.volume));
@@ -3339,10 +3341,10 @@ mod shipping {
     fn every_trail_goes_to_the_audit_plane_the_record_names_by_whoever_wrote_it() {
         let f = fixture("ship-every");
         let audit = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&f.volume),
         );
-        let record = record_naming("audit-plane", &[]);
+        let record = record_naming("audit-plane/default", &[]);
         plain(&f.engine, ZONE_ONE);
         start(&f.engine);
         f.engine.sweep().expect("sealed");
@@ -3384,7 +3386,7 @@ mod shipping {
             .expect("acknowledged");
         assert_eq!(
             acked.audit_plane,
-            "permguard://cluster.local/global/local-region/platform/audit-plane"
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default"
         );
         assert_eq!(acked.through, Some(0));
         plain(&f.engine, ZONE_ONE);
@@ -3426,10 +3428,10 @@ mod shipping {
     fn the_trails_are_measured_against_what_the_audit_plane_acknowledged() {
         let f = fixture("ship-lag");
         let audit = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&f.volume),
         );
-        let record = record_naming("audit-plane", &[]);
+        let record = record_naming("audit-plane/default", &[]);
         let started = u64::try_from(START).expect("positive");
         let lag = crate::audit::lag::ShipLag::new(
             Arc::clone(&f.engine),
@@ -3483,10 +3485,10 @@ mod shipping {
     fn sec_027_a_security_record_leaves_only_after_every_lower_number_of_its_space() {
         let f = fixture("ship-order");
         let audit = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&f.volume),
         );
-        let record = record_naming("audit-plane", &[]);
+        let record = record_naming("audit-plane/default", &[]);
         // Zone two holds 1 and 3, zone one holds 2: listed first, zone one waits for 1.
         numbered(&f.engine, ZONE_TWO, 1);
         numbered(&f.engine, ZONE_ONE, 2);
@@ -3530,10 +3532,10 @@ mod shipping {
     fn a_refused_batch_is_kept_and_sent_again_at_the_next_pass() {
         let f = fixture("ship-refused");
         let audit = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&f.volume),
         );
-        let record = record_naming("audit-plane", &[]);
+        let record = record_naming("audit-plane/default", &[]);
         plain(&f.engine, ZONE_ONE);
         *audit.refusing.lock().expect("held") = Some(permguard_core::codes::common::UNAVAILABLE);
         let pass = block_on(f.shipping.pass(&record, &audit)).expect("a pass");
@@ -3578,15 +3580,18 @@ mod shipping {
     fn sec_047_nothing_more_goes_to_an_audit_plane_in_the_history_and_its_trails_are_handed_over() {
         let f = fixture("ship-succession");
         let old = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&f.volume),
         );
         plain(&f.engine, ZONE_ONE);
-        let pass =
-            block_on(f.shipping.pass(&record_naming("audit-plane", &[]), &old)).expect("a pass");
+        let pass = block_on(
+            f.shipping
+                .pass(&record_naming("audit-plane/default", &[]), &old),
+        )
+        .expect("a pass");
         assert_eq!(pass.shipped, 1);
         // The successor is named, the old one moved to the head of `history`.
-        let succession = record_naming("audit-plane/2027", &["audit-plane"]);
+        let succession = record_naming("audit-plane/2027", &["audit-plane/default"]);
         let new = StandIn::new(
             "permguard://cluster.local/global/local-region/platform/audit-plane/2027",
             keys_of(&f.volume),
@@ -3605,7 +3610,10 @@ mod shipping {
         assert_eq!(pass.waiting, 0, "{pass:?}");
         assert_eq!(
             pass.released,
-            vec!["permguard://cluster.local/global/local-region/platform/audit-plane".to_owned()],
+            vec![
+                "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+                    .to_owned()
+            ],
             "every trail is the active one's: the old one is released"
         );
         let mut new_trails: Vec<(String, bool)> = new
@@ -3640,7 +3648,8 @@ mod shipping {
         assert_eq!(
             handover.facts.get(crate::audit::HANDOVER_AUDIT_PLANE),
             Some(&record::FactValue::Text(
-                "permguard://cluster.local/global/local-region/platform/audit-plane".to_owned()
+                "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+                    .to_owned()
             ))
         );
         assert_eq!(
@@ -3675,7 +3684,7 @@ mod shipping {
     fn a_day_is_deleted_only_once_its_seal_is_acknowledged() {
         let f = fixture("ship-retention");
         let audit = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&f.volume),
         );
         f.engine
@@ -3698,8 +3707,11 @@ mod shipping {
             trail::days(&dir).expect("days").contains(&first_day),
             "kept while its seal is not acknowledged"
         );
-        let pass =
-            block_on(f.shipping.pass(&record_naming("audit-plane", &[]), &audit)).expect("a pass");
+        let pass = block_on(
+            f.shipping
+                .pass(&record_naming("audit-plane/default", &[]), &audit),
+        )
+        .expect("a pass");
         assert_eq!(pass.behind, 0, "{pass:?}");
         f.engine.sweep().expect("swept");
         assert!(
@@ -3764,11 +3776,11 @@ mod shipping {
         plain(&engine, ZONE_ONE);
         engine.sweep().expect("sealed");
         let audit = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&volume),
         );
-        let pass =
-            block_on(shipping.pass(&record_naming("audit-plane", &[]), &audit)).expect("a pass");
+        let pass = block_on(shipping.pass(&record_naming("audit-plane/default", &[]), &audit))
+            .expect("a pass");
         assert_eq!((pass.behind, pass.waiting), (0, 0), "{pass:?}");
         let trail = format!("security:{ZONE_ONE}");
         for (shipper, plane_id, records) in [
@@ -3823,8 +3835,9 @@ mod shipping {
         shipped.0.insert(
             (Shipper::Host, "operations:host".to_owned()),
             crate::audit::ship::Acked {
-                audit_plane: "permguard://cluster.local/global/local-region/platform/audit-plane"
-                    .to_owned(),
+                audit_plane:
+                    "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+                        .to_owned(),
                 through: Some(4),
                 seal: Some(("2027-01-15.4.cose".to_owned(), [3; 32])),
             },
@@ -3832,8 +3845,9 @@ mod shipping {
         shipped.0.insert(
             (Shipper::Space([7; 16]), "security:plane/control".to_owned()),
             crate::audit::ship::Acked {
-                audit_plane: "permguard://cluster.local/global/local-region/platform/audit-plane"
-                    .to_owned(),
+                audit_plane:
+                    "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+                        .to_owned(),
                 through: None,
                 seal: None,
             },
@@ -3850,12 +3864,12 @@ mod shipping {
     fn every_record_names_its_audit_plane_key_purpose_and_epoch() {
         let f = fixture("ship-bound");
         let audit = StandIn::new(
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
             keys_of(&f.volume),
         );
-        let record = record_naming("audit-plane", &[]);
+        let record = record_naming("audit-plane/default", &[]);
         f.engine.name_audit_plane(
-            "permguard://cluster.local/global/local-region/platform/audit-plane".to_owned(),
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default".to_owned(),
         );
         plain(&f.engine, ZONE_ONE);
         f.engine.sweep().expect("sealed");
@@ -3869,7 +3883,7 @@ mod shipping {
         let shipped = record::AuditRecord::decode(&batch.records[0]).expect("a record");
         assert_eq!(
             shipped.audit_plane.as_deref(),
-            Some("permguard://cluster.local/global/local-region/platform/audit-plane")
+            Some("permguard://cluster.local/global/local-region/platform/audit-plane/default")
         );
         let key = shipped.key.expect("the sealing key");
         assert_eq!(key.purpose, crate::keys::ring::HOST_OPERATIONS);
@@ -3890,7 +3904,8 @@ mod shipping {
         use crate::restore::reconcile::{self, Exported, Outcome, Segment, reconcile as judge};
         use permguard_core::security::SecuritySeq;
 
-        const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+        const AUDIT: &str =
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default";
         const OLD_AUDIT: &str =
             "permguard://cluster.local/global/local-region/platform/audit-plane/2026";
 
@@ -3916,8 +3931,11 @@ mod shipping {
         fn sealed_and_shipped(f: &Fixture, audit: &StandIn) {
             f.wall.jump(HOUR);
             f.engine.sweep().expect("sealed");
-            let pass = block_on(f.shipping.pass(&record_naming("audit-plane", &[]), audit))
-                .expect("a pass");
+            let pass = block_on(
+                f.shipping
+                    .pass(&record_naming("audit-plane/default", &[]), audit),
+            )
+            .expect("a pass");
             assert_eq!(pass.behind, 0, "{pass:?}");
         }
 
@@ -3969,7 +3987,10 @@ mod shipping {
             sealed_and_shipped(&f, &audit);
             // Past the last seal: verified by no key, so it does not count.
             mutation(&f, ZONE_ONE, 0, 4);
-            let block = block_on(f.shipping.pass(&record_naming("audit-plane", &[]), &audit));
+            let block = block_on(
+                f.shipping
+                    .pass(&record_naming("audit-plane/default", &[]), &audit),
+            );
             assert!(block.is_ok());
             let trails = exported(&audit, AUDIT);
             let keys = keys_of(&f.volume);
@@ -4090,7 +4111,8 @@ mod shipping {
         }
 
         /// The Audit Plane before a change, and its successor, the active one after it.
-        const BEFORE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+        const BEFORE: &str =
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default";
         const SUCCESSOR: &str =
             "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
 
@@ -4128,13 +4150,13 @@ mod shipping {
             mutation(&f, ZONE_ONE, 0, 3);
             f.wall.jump(HOUR);
             f.engine.sweep().expect("sealed");
-            let before = record_naming("audit-plane", &[]);
+            let before = record_naming("audit-plane/default", &[]);
             let pass = block_on(f.shipping.pass(&before, &old)).expect("a pass");
             assert_eq!(pass.behind, 0, "{pass:?}");
 
             // The successor is named, the one before at the head of `history`.
             let audit = StandIn::new(SUCCESSOR, keys_of(&f.volume));
-            let succession = record_naming("audit-plane/2027", &["audit-plane"]);
+            let succession = record_naming("audit-plane/2027", &["audit-plane/default"]);
             let shipped_before = old.received().len();
             mutation(&f, ZONE_TWO, 0, 4);
             mutation(&f, ZONE_ONE, 0, 5);
@@ -4203,15 +4225,19 @@ mod shipping {
             mutation(&f, ZONE_ONE, 0, 1);
             f.wall.jump(HOUR);
             f.engine.sweep().expect("sealed");
-            block_on(f.shipping.pass(&record_naming("audit-plane", &[]), &old)).expect("a pass");
+            block_on(
+                f.shipping
+                    .pass(&record_naming("audit-plane/default", &[]), &old),
+            )
+            .expect("a pass");
             let audit = StandIn::new(SUCCESSOR, keys_of(&f.volume));
             mutation(&f, ZONE_ONE, 0, 2);
             f.wall.jump(HOUR);
             f.engine.sweep().expect("sealed");
-            block_on(
-                f.shipping
-                    .pass(&record_naming("audit-plane/2027", &["audit-plane"]), &audit),
-            )
+            block_on(f.shipping.pass(
+                &record_naming("audit-plane/2027", &["audit-plane/default"]),
+                &audit,
+            ))
             .expect("a pass");
             let keys = keys_of(&f.volume);
             let host_id = stamp().host_id;

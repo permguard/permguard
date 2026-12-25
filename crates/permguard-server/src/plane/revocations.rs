@@ -350,9 +350,10 @@ mod tests {
             health: permguard_core::plane::PlaneHealth::new(health.clone(), "audit"),
             metrics: permguard_core::Metrics::new(gauges.clone()),
         };
-        let audit =
-            PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
-                .expect("the Audit Plane");
+        let audit = PermguardId::parse(
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
+        )
+        .expect("the Audit Plane");
         let degraded = |component: &permguard_core::lifecycle::Component| {
             component
                 .degraded
@@ -405,9 +406,10 @@ mod tests {
             health: permguard_core::plane::PlaneHealth::new(health, "inventory"),
             metrics: permguard_core::Metrics::new(gauges.clone()),
         };
-        let inventory =
-            PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/inventory-plane")
-                .expect("the Inventory Plane");
+        let inventory = PermguardId::parse(
+            "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default",
+        )
+        .expect("the Inventory Plane");
         let gauge = || {
             gauges
                 .0

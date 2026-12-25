@@ -25,6 +25,8 @@
 //! ├── data/                                 what the server keeps
 //! ├── operations/                           the record-keeping subsystem, backed up as one unit
 //! │   ├── state/                            what the server remembers about its own configuration
+//! │   ├── state/names/<kind>                the name of each Plane that is an instance, stated or
+//! │   │                                     generated at its first start, kept for life
 //! │   ├── audit/                            the trail, when it is kept here rather than in the log
 //! │   ├── keys/                             the ring that seals the trail, which maintains itself
 //! │   ├── secrets/audit-pseudonym           32 random bytes
@@ -172,10 +174,8 @@ pub fn prepare(config: &Config) -> Result<()> {
     };
     prepare_certificates(config, &volume, !credentials.is_empty())?;
     for space in &credentials {
-        let identifier = space
-            .development_identifier
-            .context("a Plane's development identifier")?;
-        prepare_credential(&volume, space, identifier)?;
+        let identifier = name_in_development(config, space)?;
+        prepare_credential(&volume, space, identifier.as_str())?;
     }
     // Beside the development Authority Plane, the two people its local authority attests.
     if credentials.contains(&credential::AUTHORITY_PLANE) {
@@ -196,6 +196,28 @@ pub fn prepare(config: &Config) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The identifier of `space`'s development credential: a Plane never named its one identifier, an
+/// instance the name its configuration states, or the one the volume keeps, or a UUID v7 generated
+/// now and kept there (`permguard_host::credential::name_in_development`).
+fn name_in_development(
+    config: &Config,
+    space: &credential::Space,
+) -> Result<permguard_core::identifier::PermguardId> {
+    let unix_millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("reading the clock to name a Plane")?
+        .as_millis();
+    let unix_millis =
+        u64::try_from(unix_millis).context("the clock is past what a UUID v7 holds")?;
+    let mut random = [0_u8; 10];
+    SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| anyhow::anyhow!("the system random number generator refused"))
+        .context("drawing random bytes to name a Plane")?;
+    credential::name_in_development(config, space, unix_millis, random)
+        .map_err(|error| anyhow::anyhow!(error))
 }
 
 /// The Planes that run in this process with no credential of their own configured: provisioning
@@ -245,8 +267,9 @@ pub fn prepare_host_credential(config: &Config, host_id: &str) -> Result<()> {
     }
     create_directory(&volume.tls())?;
     prepare_certificates(config, &volume, true)?;
-    let identifier = format!("{}/platform/host/{host_id}", credential::DEVELOPMENT_PREFIX);
-    prepare_credential(&volume, &credential::HOST, &identifier)
+    let identifier =
+        credential::host_development_identifier(host_id).map_err(|error| anyhow::anyhow!(error))?;
+    prepare_credential(&volume, &credential::HOST, identifier.as_str())
 }
 
 /// Writes the secrets the configuration names and the store does not have.

@@ -646,40 +646,41 @@ impl HeldPlatform {
 /// works without a Platform Plane answering, as one that read it before does.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
-    use permguard_core::identifier::PermguardId;
+    use permguard_core::identifier::{Kind, Name, PermguardId, Tenant};
     use permguard_core::platform::{
         AuthorityPlane, PlatformRecord, SharedPlane, development_infrastructure,
     };
 
     use super::{PlatformStore as _, VolumePlatform};
 
-    /// The development partition's record, its Authority Plane at `authority`, its Hosts and Planes
-    /// proved by the development CA's source, `local`, as `autogenerate` names it.
+    /// The development partition's record, its Authority Plane at `authority`, its Audit and
+    /// Inventory Plane named `default`, as the shipped configurations name them, its Hosts and
+    /// Planes proved by the development CA's source, `local`, as `autogenerate` names it.
     pub fn record(authority: &str) -> Result<PlatformRecord, String> {
-        let id = |path: &str| {
-            PermguardId::parse(&format!(
-                "permguard://cluster.local/global/local-region/platform/{path}"
-            ))
-            .map_err(|error| format!("{path}: {error}"))
+        let scope = crate::credential::development_scope()?;
+        let singleton = |kind: Kind| {
+            PermguardId::singleton(&scope, kind).map_err(|error| format!("{kind}: {error}"))
         };
-        let shared = |path: &str, port: u16| -> Result<SharedPlane, String> {
+        let default = Name::parse("default").map_err(|error| error.to_string())?;
+        let shared = |kind: Kind, port: u16| -> Result<SharedPlane, String> {
             Ok(SharedPlane {
-                identifier: id(path)?,
+                identifier: PermguardId::instance(&scope, Tenant::Platform, kind, &default)
+                    .map_err(|error| format!("{kind}: {error}"))?,
                 peer: "https://localhost:5445".to_owned(),
                 url: format!("https://localhost:{port}"),
                 history: Vec::new(),
             })
         };
         super::document::sealed(
-            id("platform-plane")?,
+            singleton(Kind::PlatformPlane)?,
             development_infrastructure(),
             AuthorityPlane {
-                identifier: id("authority-plane")?,
+                identifier: singleton(Kind::AuthorityPlane)?,
                 url: authority.to_owned(),
                 issuer: authority.to_owned(),
             },
-            shared("audit-plane", 9443)?,
-            shared("inventory-plane", 10443)?,
+            shared(Kind::AuditPlane, 9443)?,
+            shared(Kind::InventoryPlane, 10443)?,
         )
     }
 

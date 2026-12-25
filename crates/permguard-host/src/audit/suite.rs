@@ -477,14 +477,14 @@ pub fn shipped(open: &dyn Fn() -> Arc<dyn super::ship::ShippedStore>) {
         (
             (Shipper::Host, "security:host".to_owned()),
             acked(
-                "permguard://acme.com/global/eu-west-1/platform/audit-plane",
+                "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
                 4,
             ),
         ),
         (
             (Shipper::Space([0x51; 16]), "access:plane/data".to_owned()),
             Acked {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 through: None,
                 seal: None,
