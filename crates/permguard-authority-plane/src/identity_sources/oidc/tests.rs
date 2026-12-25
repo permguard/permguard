@@ -161,6 +161,7 @@ pub(crate) fn source(
     };
     IdentitySource {
         tenant,
+        r#type: crate::identity_sources::test_type(tenant),
         name: name.to_owned(),
         kind: OIDC.to_owned(),
         state: SourceState::Active,
@@ -181,7 +182,7 @@ const NOW: u64 = 1_800_000_000;
 fn users() -> serde_json::Value {
     serde_json::json!([{
         "subject": "user/{name}",
-        "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+        "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}",
     }])
 }
 
@@ -419,7 +420,7 @@ fn steps_4_to_7_each_refuse_by_their_reason() {
     let ed = IssuerKey::new("k-ed", "EdDSA");
     let p384 = IssuerKey::new("k-384", "ES384");
     let corp_idp = source(
-        Tenant::Administration,
+        Tenant::Platform,
         "corp-idp",
         users(),
         held(&[&key, &ed, &p384], NOW - 60),
@@ -432,10 +433,10 @@ fn steps_4_to_7_each_refuse_by_their_reason() {
     checked(&corp_idp, &p384.jwt("user/mario", "j-3", NOW, 300), NOW).expect("ES384");
 
     // Step 4: never read, or past its max_age.
-    let unread = source(Tenant::Administration, "corp-idp", users(), None);
+    let unread = source(Tenant::Platform, "corp-idp", users(), None);
     assert_eq!(refused_by(checked(&unread, &jwt, NOW)), iam::JWKS_STALE);
     let stale = source(
-        Tenant::Administration,
+        Tenant::Platform,
         "corp-idp",
         users(),
         held(&[&key], NOW - 86_400),
@@ -571,7 +572,7 @@ fn an_rsa_key_verifies_rs256_and_ps256() {
     }
     .kept()
     .expect("kept");
-    let mut corp_idp = source(Tenant::Administration, "corp-idp", users(), material);
+    let mut corp_idp = source(Tenant::Platform, "corp-idp", users(), material);
     corp_idp
         .settings
         .insert("max_lifetime".to_owned(), serde_json::json!("10m"));

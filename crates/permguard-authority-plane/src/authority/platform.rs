@@ -12,7 +12,6 @@
 //! | audit          | every row a security mutation: the space's next `security_seq`, its record whole in the platform's trail |
 
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::Tenant;
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{Fact, security::SecuritySeq};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
@@ -159,7 +158,7 @@ impl Authority {
             applying,
             actions::SUCCESSION_RECORDED,
             principal,
-            Tenant::Administration,
+            &super::resource(),
             kind,
             &facts,
         )

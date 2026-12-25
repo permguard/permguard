@@ -61,17 +61,18 @@ fn stands(identities: &[Identity], permissions: &[Permission], token: &IssuedTok
     let Ok(subject) = Identifier::parse(&token.subject) else {
         return false;
     };
-    let Some(identity) = identities::applying_among(identities, &subject) else {
-        return false;
-    };
-    if identity.state != IdentityState::Active
-        || token.identity_source.as_ref().is_some_and(|source| {
-            !identity
+    let admits = |identity: &Identity| {
+        token.identity_source.as_ref().is_none_or(|source| {
+            identity
                 .sources
                 .iter()
                 .any(|held| held.to_string() == *source)
         })
-    {
+    };
+    let Some(identity) = identities::applying_for(identities, &subject, admits) else {
+        return false;
+    };
+    if identity.state != IdentityState::Active || !admits(identity) {
         return false;
     }
     if reads_only_its_own_identity(&token.details) {
@@ -167,11 +168,12 @@ mod tests {
     const FIRST: &str = "corporate-ca";
     const SECOND: &str = "corporate-spire";
     const WORKLOADS: &str =
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/";
-    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
-    const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/";
+    const BILLING: &str =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing";
+    const DP: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
     const ZONE: &str =
-        "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+        "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
 
     fn stores(tag: &str) -> (LocalDirectory, Arc<FileTokens>) {
         let root = std::env::temp_dir().join(format!(
@@ -194,13 +196,14 @@ mod tests {
     /// The tenant's workloads, one prefix identity admitting two of its sources.
     fn billing() -> Identity {
         Identity {
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
             name: "workloads".to_owned(),
+            r#type: Some(permguard_core::identifier::TenantType::Application),
             identifier: Key::parse(WORKLOADS).expect("a key"),
             subject: None,
             sources: [FIRST, SECOND]
                 .map(|name| SourceRef {
-                    tenant: Tenant::Application,
+                    tenant: Tenant::Platform,
                     name: name.to_owned(),
                 })
                 .into(),
@@ -208,7 +211,7 @@ mod tests {
             description: String::new(),
             assignments: vec![Assignment {
                 id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
-                resource: Key::parse("permguard://acme.com/global/eu-west-1/data-plane/")
+                resource: Key::parse("permguard://acme.com/global/eu-west-1/platform/data-plane/")
                     .expect("a destination"),
                 permission: "evaluator".to_owned(),
                 selector: ZONE.to_owned(),
@@ -244,7 +247,7 @@ mod tests {
                         actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                         selector: Selector::parse(ZONE).expect("a selector"),
                     }],
-                    identity_source: Some(format!("application/{source}")),
+                    identity_source: Some(format!("platform/{source}")),
                     expires_at: NOW + 3_600,
                     ..TokenDraft::default()
                 },
@@ -302,7 +305,7 @@ mod tests {
             &|identity: &mut Identity| identity.assignments.clear(),
             &|identity: &mut Identity| {
                 identity.sources = vec![SourceRef {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: "acme-ca".to_owned(),
                 }];
             },

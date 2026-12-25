@@ -14,7 +14,8 @@
 //! | `map`        | its rules                                                                           |
 //! | `identities` | the identities of Hosts and Planes that admit it, each its identifier or prefix, an exact one's subject, and its state: the servers it may vouch for |
 //!
-//! Only what a Host uses is published: a source of `administration`, of a kind a peer shows,
+//! Only what a Host uses is published: a source of `platform` of type `administration`, of a kind
+//! a peer shows,
 //! `x509` or `spiffe`, that an identity of a Host or a Plane admits. A tenant's source is never
 //! admitted by such an identity, so it is never published, and a kind composed in is verified at
 //! `/token` alone. Nothing is published as its writer sent it: a PEM text is written again from
@@ -23,7 +24,7 @@
 use permguard_authority_contract::published::{
     self as contract, PublishedBundle, PublishedCrl, PublishedIdentity, PublishedIdentitySource,
 };
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, TenantType};
 use permguard_host::x509;
 
 use super::check::rules;
@@ -44,7 +45,7 @@ pub fn published(
         SPIFFE => contract::SourceKind::Spiffe,
         _ => return Ok(None),
     };
-    if source.tenant != Tenant::Administration {
+    if source.tenant != Tenant::Platform || source.source_type() != TenantType::Administration {
         return Ok(None);
     }
     let reference = source.reference();
@@ -152,14 +153,15 @@ mod tests {
 
     fn identity(name: &str, identifier: &str, sources: &[&str]) -> Identity {
         Identity {
-            tenant: Tenant::Administration,
+            tenant: Tenant::Platform,
             name: name.to_owned(),
+            r#type: crate::identities::test_type(&Key::parse(identifier).expect("a key")),
             identifier: Key::parse(identifier).expect("a key"),
             subject: None,
             sources: sources
                 .iter()
                 .map(|name| crate::identity_sources::SourceRef {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: (*name).to_owned(),
                 })
                 .collect(),
@@ -185,6 +187,7 @@ mod tests {
         );
         IdentitySource {
             tenant,
+            r#type: crate::identity_sources::test_type(tenant),
             name: "acme-ca".to_owned(),
             kind: X509.to_owned(),
             state: SourceState::Active,
@@ -201,30 +204,31 @@ mod tests {
     fn a_source_is_published_with_the_hosts_and_planes_that_admit_it() {
         let ca = Ca::new("acme CA", None);
         let crl = ca.crl_pem(&[]);
-        let source = acme_ca(Tenant::Administration, &ca.pem(), &crl);
+        let source = acme_ca(Tenant::Platform, &ca.pem(), &crl);
         let mut suspended = identity(
             "billing-dp-01",
-            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
             &["acme-ca"],
         );
-        suspended.subject =
-            Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
+        suspended.subject = Some(
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01".to_owned(),
+        );
         suspended.state = IdentityState::Suspended;
         let identities = [
             identity(
                 "hosts",
-                "permguard://acme.com/global/eu-west-1/host/",
+                "permguard://acme.com/global/eu-west-1/platform/host/",
                 &["acme-ca"],
             ),
             suspended,
             identity(
                 "mario",
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario",
                 &["acme-ca"],
             ),
             identity(
                 "control-planes",
-                "permguard://acme.com/global/eu-west-1/control-plane/",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/",
                 &["acme-spire"],
             ),
         ];
@@ -242,15 +246,17 @@ mod tests {
             published.identities,
             vec![
                 PublishedIdentity {
-                    identifier: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
-                        .to_owned(),
+                    identifier:
+                        "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+                            .to_owned(),
                     subject: Some(
-                        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()
+                        "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+                            .to_owned()
                     ),
                     state: contract::IdentityState::Suspended,
                 },
                 PublishedIdentity {
-                    identifier: "permguard://acme.com/global/eu-west-1/host/".to_owned(),
+                    identifier: "permguard://acme.com/global/eu-west-1/platform/host/".to_owned(),
                     subject: None,
                     state: contract::IdentityState::Active,
                 },
@@ -273,17 +279,17 @@ mod tests {
         let crl = ca.crl_pem(&[]);
         let hosts = [identity(
             "hosts",
-            "permguard://acme.com/global/eu-west-1/host/",
+            "permguard://acme.com/global/eu-west-1/platform/host/",
             &["acme-ca"],
         )];
-        let tenant = Tenant::parse("application").expect("a tenant");
+        let tenant = crate::test_account();
         let tenants = acme_ca(tenant, &ca.pem(), &crl);
         let admitted_by_its_tenant = [Identity {
             tenant,
             sources: vec![tenants.reference()],
             ..identity(
                 "lucia",
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia",
                 &[],
             )
         }];
@@ -298,7 +304,7 @@ mod tests {
             ),
             None
         );
-        let unadmitted = acme_ca(Tenant::Administration, &ca.pem(), &crl);
+        let unadmitted = acme_ca(Tenant::Platform, &ca.pem(), &crl);
         assert_eq!(published_of(&unadmitted, &admitted_by_its_tenant), None);
         assert_eq!(published_of(&unadmitted, &[]), None);
         assert_eq!(
@@ -313,10 +319,10 @@ mod tests {
     fn an_anchor_is_published_from_its_der_never_as_the_text_sent() {
         let ca = Ca::new("acme CA", None);
         let padded = format!("{}\n{}\n{}", "x".repeat(4096), ca.pem(), "y".repeat(4096));
-        let source = acme_ca(Tenant::Administration, &padded, &ca.crl_pem(&[]));
+        let source = acme_ca(Tenant::Platform, &padded, &ca.crl_pem(&[]));
         let hosts = [identity(
             "hosts",
-            "permguard://acme.com/global/eu-west-1/host/",
+            "permguard://acme.com/global/eu-west-1/platform/host/",
             &["acme-ca"],
         )];
         let published = published(&source, &hosts)

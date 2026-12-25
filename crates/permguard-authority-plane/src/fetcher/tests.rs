@@ -147,7 +147,8 @@ fn source(name: &str, kind: &str, settings: serde_json::Value, material: Held) -
         panic!("settings are an object")
     };
     IdentitySource {
-        tenant: permguard_core::identifier::Tenant::Administration,
+        tenant: permguard_core::identifier::Tenant::Platform,
+        r#type: crate::identity_sources::test_type(permguard_core::identifier::Tenant::Platform),
         name: name.to_owned(),
         kind: kind.to_owned(),
         state: crate::identity_sources::SourceState::Active,

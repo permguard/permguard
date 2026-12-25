@@ -25,9 +25,9 @@ use permguard_host::x509;
 /// The URL a proof sent to the bench's token endpoint names.
 pub(super) const TOKEN_URL: &str = "https://authority.example:8443/authority/v1/token";
 const HOST: &str =
-    "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 const OTHER_HOST: &str =
-    "permguard://acme.com/global/eu-west-1/host/7d14c0e2-0000-7000-8000-0000000041b8";
+    "permguard://acme.com/global/eu-west-1/platform/host/7d14c0e2-0000-7000-8000-0000000041b8";
 
 /// A key that signs DPoP proofs: a P-256 key, as a workload's credential key is.
 pub(super) struct Prover(EcdsaKeyPair);
@@ -334,7 +334,7 @@ fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
         Authorization::closed(),
     );
     bench.seed(identity(
-        "permguard://acme.com/global/eu-west-1/host/",
+        "permguard://acme.com/global/eu-west-1/platform/host/",
         &[(CP, &["hosts.enroll@plane/control/*"])],
     ));
     let (certificate, _) = bench.ca.issue(HOST);
@@ -413,7 +413,7 @@ fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
     assert!(listed.next_page_token.is_empty());
 
     let records = bench.recorded(
-        "plane/authority/tenant/administration",
+        "plane/authority",
         crate::authority::actions::REVOCATION_RECORDED,
     );
     assert_eq!(records.len(), 1);
@@ -462,7 +462,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         .authority
         .update_identity_source(
             &operator(),
-            "administration",
+            "platform",
             "acme-ca",
             write(source_body(
                 "acme-ca",
@@ -492,7 +492,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         denied,
         vec![Revoked::Key {
             thumbprint: prover.jkt(),
-            identity_source: "administration/acme-ca".to_owned(),
+            identity_source: "platform/acme-ca".to_owned(),
             serial,
             at: match denied.first() {
                 Some(Revoked::Key { at, .. }) => *at,
@@ -531,11 +531,11 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
 
     // One security mutation: the source and the key it denies, under one number.
     let authority = bench.recorded(
-        "plane/authority/tenant/administration",
+        "plane/authority",
         crate::identity_sources::actions::RECORDED,
     );
     let key_record = bench.recorded(
-        "plane/authority/tenant/administration",
+        "plane/authority",
         crate::authority::actions::REVOCATION_RECORDED,
     );
     assert_eq!((authority.len(), key_record.len()), (1, 1));
@@ -579,19 +579,19 @@ fn sec_008_a_source_taken_away_ends_every_token_it_proved() {
 
     let bench = bench("revoke-source");
     let spire = Ca::new("acme spire", None);
-    bench.trust(&x509_source(Tenant::Administration, "acme-pki", &spire));
+    bench.trust(&x509_source(Tenant::Platform, "acme-pki", &spire));
     let mut workloads = identity(
-        &format!("{AP}/tenants/application/workload/"),
+        &format!("{POOL}/workload/"),
         &[(
             DP,
             &[&format!(
-                "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                "evaluator@plane/data/tenant/platform/profile/native/zone/{ZONE}/*"
             )],
         )],
     );
     workloads.name = "workloads".to_owned();
     workloads.sources.push(SourceRef {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: "acme-pki".to_owned(),
     });
     bench.seed(workloads);
@@ -618,12 +618,12 @@ fn sec_008_a_source_taken_away_ends_every_token_it_proved() {
         .authority
         .update_identity(
             &administrator,
-            Tenant::Application,
+            Tenant::Platform,
             "workloads",
             UpdateIdentity {
                 idempotency: Idempotency::keyed("bench-1".to_owned()),
                 description: None,
-                sources: Some(vec!["administration/acme-pki".to_owned()]),
+                sources: Some(vec!["acme-pki".to_owned()]),
                 expected_revision: None,
             },
         )
@@ -670,7 +670,7 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         .authority
         .set_identity_state(
             &administrator,
-            Tenant::Application,
+            Tenant::Platform,
             "billing",
             IdentityState::Suspended,
             change(1),
@@ -678,7 +678,7 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         .expect("suspended");
     bench
         .authority
-        .delete_identity(&administrator, Tenant::Application, "billing", change(2))
+        .delete_identity(&administrator, Tenant::Platform, "billing", change(2))
         .expect("deleted");
     bench
         .authority
@@ -686,15 +686,15 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         .expect("revoked");
 
     let tenant = bench.recorded(
-        "plane/authority/tenant/application",
+        "plane/authority/tenant/platform",
         crate::authority::actions::REVOCATION_RECORDED,
     );
     let identities = bench.recorded(
-        "plane/authority/tenant/application",
+        "plane/authority/tenant/platform",
         crate::identities::actions::RECORDED,
     );
     let platform = bench.recorded(
-        "plane/authority/tenant/administration",
+        "plane/authority",
         crate::authority::actions::REVOCATION_RECORDED,
     );
     assert_eq!((tenant.len(), identities.len(), platform.len()), (1, 2, 1));
@@ -766,12 +766,13 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
         .authority
         .create_identity(
             &administrator,
-            Tenant::Application,
+            Tenant::Platform,
             CreateIdentity {
                 idempotency: idempotency(1),
                 name: "billing".to_owned(),
                 description: "the billing job".to_owned(),
                 sources: vec!["acme-ca".to_owned()],
+                r#type: Some("application".to_owned()),
                 subject: Some(BILLING.to_owned()),
                 identifier: None,
             },
@@ -782,7 +783,7 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
         .authority
         .update_identity(
             &administrator,
-            Tenant::Application,
+            Tenant::Platform,
             "billing",
             UpdateIdentity {
                 idempotency: idempotency(2),
@@ -797,13 +798,13 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
         .authority
         .attach_permission(
             &administrator,
-            Tenant::Application,
+            Tenant::Platform,
             "billing",
             AttachPermission {
                 idempotency: idempotency(3),
                 resource: DP.to_owned(),
                 assignments: vec![format!(
-                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                    "evaluator@plane/data/tenant/platform/profile/native/zone/{ZONE}/*"
                 )],
                 expected_revision: None,
                 barrier: None,
@@ -818,7 +819,7 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
             .authority
             .set_identity_state(
                 &administrator,
-                Tenant::Application,
+                Tenant::Platform,
                 "billing",
                 state,
                 change(at),
@@ -829,7 +830,7 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
         .authority
         .detach_permission(
             &administrator,
-            Tenant::Application,
+            Tenant::Platform,
             "billing",
             DetachPermission {
                 idempotency: idempotency(6),
@@ -842,11 +843,11 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
         .expect("detached");
     bench
         .authority
-        .delete_identity(&administrator, Tenant::Application, "billing", change(7))
+        .delete_identity(&administrator, Tenant::Platform, "billing", change(7))
         .expect("deleted");
 
     let records = bench.recorded(
-        "plane/authority/tenant/application",
+        "plane/authority/tenant/platform",
         crate::identities::actions::RECORDED,
     );
     let numbers: Vec<u64> = records
@@ -894,7 +895,7 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
     assert!(
         bench
             .recorded(
-                "plane/authority/tenant/application",
+                "plane/authority/tenant/platform",
                 crate::authority::actions::REVOCATION_RECORDED,
             )
             .is_empty()
@@ -908,7 +909,7 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
 fn a_start_completes_the_tokens_a_revocation_left() {
     let bench = bench("revoke-completion");
     bench.seed(identity(
-        "permguard://acme.com/global/eu-west-1/host/",
+        "permguard://acme.com/global/eu-west-1/platform/host/",
         &[(CP, &["hosts.enroll@plane/control/*"])],
     ));
     let (certificate, _) = bench.ca.issue(HOST);
@@ -1047,7 +1048,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     let enrollment = Enrollment::sign(&identity, &challenge, now()).expect("enrolled");
     Registered {
         host: format!(
-            "permguard://acme.com/global/eu-west-1/host/{}",
+            "permguard://acme.com/global/eu-west-1/platform/host/{}",
             identity.host_id_text()
         ),
         enrollment: URL_SAFE_NO_PAD.encode(enrollment.bytes()),
@@ -1153,7 +1154,7 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
         .expect("acknowledged again");
     assert!(again.denied.is_empty());
     let records = bench.recorded(
-        "plane/authority/tenant/administration",
+        "plane/authority",
         crate::authority::actions::REVOCATION_RECORDED,
     );
     assert_eq!(
@@ -1171,7 +1172,7 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
 fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_the_hosts_alone() {
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
 
-    let planes = "permguard://acme.com/global/eu-west-1";
+    let planes = "permguard://acme.com/global/eu-west-1/platform";
     let inventory = format!("{planes}/inventory-plane");
     let shared = |identifier: &str| SharedPlane {
         identifier: Identifier::parse(identifier).expect("parses"),

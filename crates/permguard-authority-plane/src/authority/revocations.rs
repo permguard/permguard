@@ -13,9 +13,10 @@
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
 use permguard_authority_contract::revocations::{HOST, KEY, RevocationList, RevocationView};
+use permguard_core::authz::Resource;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{Identifier, Kind, Tenant};
+use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::security::SecuritySeq;
 use permguard_core::{ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
@@ -126,7 +127,7 @@ impl Authority {
         &self,
         applying: &Applying<'_>,
         principal: &str,
-        tenant: Tenant,
+        resource: &Resource,
         revocation: &Revocation,
         taken: SecuritySeq,
         part: u64,
@@ -149,7 +150,7 @@ impl Authority {
             applying,
             actions::REVOCATION_RECORDED,
             principal,
-            tenant,
+            resource,
             revocation.kind(),
             &facts,
         )
@@ -161,11 +162,11 @@ impl Authority {
         &self,
         applying: &Applying<'_>,
         principal: &str,
-        tenant: Tenant,
+        resource: &Resource,
         revocation: &Revocation,
     ) -> Result<(), Failure<ChangeError>> {
         let taken = self.counter.next(applying).map_err(state_failure)?;
-        self.record_revocation(applying, principal, tenant, revocation, taken, 1, 1)?;
+        self.record_revocation(applying, principal, resource, revocation, taken, 1, 1)?;
         Ok(())
     }
 
@@ -301,7 +302,7 @@ impl Authority {
                 self.revocation_recorded(
                     applying,
                     &principal,
-                    Tenant::Administration,
+                    &super::resource(),
                     &Revocation::from(&item),
                 )?;
                 let revision = self
@@ -423,7 +424,7 @@ impl Authority {
                         self.record_revocation(
                             applying,
                             &principal,
-                            Tenant::Administration,
+                            &super::resource(),
                             &Revocation::from(item),
                             taken,
                             part,

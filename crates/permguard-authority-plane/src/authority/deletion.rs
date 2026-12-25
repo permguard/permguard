@@ -125,7 +125,7 @@ impl Authority {
     /// token of the tenant revoked in one operation, then the tenant's tokens forgotten. The caller
     /// checked [`Self::tenant_deletion_blocked`] under the deletion's right.
     pub fn delete_tenant(&self, tenant: Tenant, by: &str) -> Result<TenantRemoved, Refusal> {
-        if matches!(tenant, Tenant::Administration | Tenant::Application) {
+        if tenant == Tenant::Platform {
             return Err(Refusal::Api(ApiError::new(
                 ErrorClass::Validation,
                 codes::common::INVALID_ARGUMENT,

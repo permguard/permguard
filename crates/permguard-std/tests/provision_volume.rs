@@ -223,8 +223,8 @@ fn attested(path: &Path) -> (String, (bool, bool)) {
 }
 
 /// `req1-iam-community.md` What goes away: beside a development Authority Plane, the local
-/// authority attests two people, the administrator of `administration` and the developer of
-/// `application`, each by the one URI SAN of a certificate it signed, for client authentication
+/// authority attests two people of `platform`, the administrator of type `administration` and the
+/// developer of type `application`, each by the one URI SAN of a certificate it signed, for client authentication
 /// only, where a space's credential serves too; their keys are their owner's alone, and a
 /// certificate the volume holds is kept.
 #[test]
@@ -234,8 +234,8 @@ fn test_the_local_authority_attests_the_administrator_and_the_developer() {
     let (authority, usage) = attested(&root.join("tls/authority-plane.pem"));
     assert_eq!(usage, (true, true), "a space's: client and server");
     let expected = [
-        "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator",
-        "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer",
+        "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator",
+        "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer",
     ];
     for (person, expected) in permguard_host::credential::DEVELOPMENT_PEOPLE
         .iter()
@@ -293,15 +293,15 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
     for (file, identifier) in [
         (
             "tls/authority-plane.pem",
-            "permguard://cluster.local/global/default/authority-plane",
+            "permguard://cluster.local/global/local-region/platform/authority-plane",
         ),
         (
             "tls/control-plane.pem",
-            "permguard://cluster.local/global/default/control-plane/local",
+            "permguard://cluster.local/global/local-region/platform/control-plane",
         ),
         (
             "tls/data-plane.pem",
-            "permguard://cluster.local/global/default/data-plane/local",
+            "permguard://cluster.local/global/local-region/platform/data-plane/default",
         ),
     ] {
         assert_eq!(
@@ -319,7 +319,7 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
         permguard_host::credential::identifier_of(&root.join("tls/host.pem"))
             .expect("one identifier")
             .to_string(),
-        format!("permguard://cluster.local/global/default/host/{host_id}")
+        format!("permguard://cluster.local/global/local-region/platform/host/{host_id}")
     );
     let made = fs::read(root.join("tls/authority-plane.pem")).expect("the credential reads");
     prepare(&generating(&root, &[])).expect("prepared again");

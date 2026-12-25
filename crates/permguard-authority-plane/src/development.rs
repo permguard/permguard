@@ -3,21 +3,22 @@
 
 //! The development Authority Plane's first start (`req1-iam-community.md` What goes away, The
 //! infrastructure's sources): the local CA provisioning wrote, `tls/ca.pem` with its `tls/ca.crl`,
-//! registered as the `x509` Identity Source `local` of `administration`, which writes Permguard
-//! IDs and so maps by no rule; the two people it proves made identities admitting it, and the Hosts
+//! registered as the `x509` Identity Source `local` of `platform`, of type `administration`, which
+//! writes Permguard IDs and so maps by no rule; the two people it proves made identities admitting
+//! it, and the Hosts
 //! and Planes it proves made the member identities of the specification's Identities and
 //! permissions, so a development process that runs the Audit, Inventory and Control Planes
 //! registers, ships and reads the revocations with no step of its own.
 //!
-//! | Identity                                              | Destination                     | Assignments |
-//! | ----------------------------------------------------- | ------------------------------- | ------ |
-//! | `…/authority-plane/tenants/administration/identity/administrator` | the Authority Plane | `authority-admin@plane/authority`, what `authority bootstrap` gives |
-//! | `…/authority-plane/tenants/application/identity/developer` | every Plane of the partition | every zone permission on `plane/<plane>/tenant/application/…` |
-//! | `…/host/` | the Audit and the Inventory Plane | `host-member@plane/audit/*`, `host-member@plane/inventory/*` |
-//! | `…/control-plane/` | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority` |
-//! | `…/data-plane/`, `…/authority-plane` | the Audit Plane | `audit-member@plane/audit/*` |
-//! | `…/inventory-plane` | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority` |
-//! | `…/audit-plane` | the Authority Plane | `key-reporter@plane/authority` |
+//! | Identity                                                      | Type             | Destination                       | Assignments                                                          |
+//! | ------------------------------------------------------------- | ---------------- | --------------------------------- | -------------------------------------------------------------------- |
+//! | `…/platform/identity-pool/default/identity/administrator`     | `administration` | the Authority Plane               | `authority-admin@plane/authority`, what `authority bootstrap` gives  |
+//! | `…/platform/identity-pool/default/identity/developer`         | `application`    | every Plane of the partition      | every zone permission on `plane/<plane>/tenant/platform/…`           |
+//! | `…/platform/host/`                                            | none             | the Audit and the Inventory Plane | `host-member@plane/audit/*`, `host-member@plane/inventory/*`         |
+//! | `…/platform/control-plane`, `…/platform/control-plane/`       | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
+//! | `…/platform/data-plane/`, `…/platform/authority-plane`        | none             | the Audit Plane                   | `audit-member@plane/audit/*`                                         |
+//! | `…/platform/inventory-plane`                                  | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
+//! | `…/platform/audit-plane`                                      | none             | the Authority Plane               | `key-reporter@plane/authority`                                       |
 //!
 //! Seeded once, through the store, never through the API: the first start is the one whose state
 //! holds no `local` source. The identities are written first and the source last, so a start a
@@ -27,7 +28,7 @@
 
 use std::sync::Arc;
 
-use permguard_core::identifier::{Identifier, SCHEME, Tenant};
+use permguard_core::identifier::{Identifier, SCHEME, Tenant, TenantType};
 
 use crate::identities::{Assignment, Identity, IdentityState};
 use crate::identity_sources::settings::{Anchor, Crl, X509Settings, written};
@@ -40,8 +41,8 @@ use crate::ports::{
 use crate::state::StateError;
 use permguard_host::x509;
 
-/// The local CA's source, of `administration`: the one `infrastructure.sources` names under
-/// `autogenerate`.
+/// The local CA's source, of `platform`, of type `administration`: the one
+/// `infrastructure.sources` names under `autogenerate`.
 pub const LOCAL: &str = permguard_core::platform::DEVELOPMENT_SOURCE;
 /// The local CA's certificate and CRL, below the working directory, as provisioning writes them.
 pub const LOCAL_CA: (&str, &str) = ("tls/ca.pem", "tls/ca.crl");
@@ -59,8 +60,8 @@ const ZONE_PERMISSIONS: [&str; 7] = [
 ];
 
 /// The two people the local source proves, as provisioning wrote their certificates
-/// (`permguard_host::credential::DEVELOPMENT_PEOPLE`): the administrator of `administration`,
-/// then the developer of `application`.
+/// (`permguard_host::credential::DEVELOPMENT_PEOPLE`): the administrator, of type
+/// `administration`, then the developer, of type `application`, both of `platform`.
 pub fn identities() -> [Identifier; 2] {
     permguard_host::credential::DEVELOPMENT_PEOPLE.map(|person| {
         Identifier::parse(person.identifier)
@@ -71,16 +72,17 @@ pub fn identities() -> [Identifier; 2] {
 /// The source every development identity admits: the platform's `local` authority.
 fn local() -> SourceRef {
     SourceRef {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: LOCAL.to_owned(),
     }
 }
 
-/// An identity of the development partition, active, admitting `local`, its assignments each
-/// `(destination, <permission>@<selector>)`: exact, its subject its own identifier, as the local
-/// CA writes it in its SAN URI; a prefix, none.
+/// An identity of the development partition, active, admitting `local`, of `tenant_type` when it
+/// lies in a pool, its assignments each `(destination, <permission>@<selector>)`: exact, its
+/// subject its own identifier, as the local CA writes it in its SAN URI; a prefix, none.
 fn identity(
     name: &str,
+    tenant_type: Option<TenantType>,
     identifier: &str,
     assignments: &[(String, String)],
     now: u64,
@@ -104,6 +106,7 @@ fn identity(
     Ok(Identity {
         tenant: crate::identities::owner_of(&identifier),
         name: name.to_owned(),
+        r#type: tenant_type,
         subject: match &identifier {
             Key::Identifier(exact) => Some(exact.to_string()),
             Key::Prefix(_) => None,
@@ -118,19 +121,20 @@ fn identity(
     })
 }
 
-/// The identities of the two people: the administrator `authority-admin@plane/authority` toward
-/// the Authority Plane, as `authority bootstrap` gives it; the developer every zone permission on
-/// each Plane's `application` tenant, toward every Plane of the partition, its Control and Data
-/// Plane selectors in the native form (Resource profile: a zone operation outside
-/// `administration` names `profile/native`).
+/// The identities of the two people: the administrator, of type `administration`,
+/// `authority-admin@plane/authority` toward the Authority Plane, as `authority bootstrap` gives
+/// it; the developer, of type `application`, every zone permission on each Plane's tenant
+/// `platform`, toward every Plane of the partition, its Control and Data Plane selectors in the
+/// native form (Resource profile: a zone operation outside type `administration` names
+/// `profile/native`).
 pub fn people(own: &Identifier, now: u64) -> Result<[Identity; 2], StateError> {
     let [administrator, developer] = identities();
     let partition = format!("{SCHEME}{}/{}/", own.org(), own.partition());
-    let application = Tenant::Application;
+    let platform = Tenant::Platform;
     let selectors = [
-        format!("plane/control/tenant/{application}/profile/native/*"),
-        format!("plane/data/tenant/{application}/profile/native/*"),
-        format!("plane/audit/tenant/{application}/*"),
+        format!("plane/control/tenant/{platform}/profile/native/*"),
+        format!("plane/data/tenant/{platform}/profile/native/*"),
+        format!("plane/audit/tenant/{platform}/*"),
     ];
     let zone: Vec<(String, String)> = selectors
         .iter()
@@ -144,6 +148,7 @@ pub fn people(own: &Identifier, now: u64) -> Result<[Identity; 2], StateError> {
     Ok([
         identity(
             "administrator",
+            Some(TenantType::Administration),
             &administrator.to_string(),
             &[(
                 own.to_string(),
@@ -151,7 +156,13 @@ pub fn people(own: &Identifier, now: u64) -> Result<[Identity; 2], StateError> {
             )],
             now,
         )?,
-        identity("developer", &developer.to_string(), &zone, now)?,
+        identity(
+            "developer",
+            Some(TenantType::Application),
+            &developer.to_string(),
+            &zone,
+            now,
+        )?,
     ])
 }
 
@@ -161,15 +172,33 @@ pub fn people(own: &Identifier, now: u64) -> Result<[Identity; 2], StateError> {
 /// Plane, where their spaces register their keys; and each coordinator that reads the
 /// revocations, every Control Plane, the Audit and the Inventory Plane, toward the Authority Plane
 /// (D-WP24a-6, D-WP88-3). A prefix that covers Data Planes names no Control Plane: that is each
-/// Data Plane's own exact identity.
+/// Data Plane's own exact identity. The first Control Plane, `…/platform/control-plane`, is
+/// covered by an exact identity, the further ones by the prefix, each with the same assignments
+/// (D-005). Each is `platform`'s and carries no type.
 pub fn members(own: &Identifier, now: u64) -> Result<Vec<Identity>, StateError> {
-    let base = format!("{SCHEME}{}/{}/{}", own.org(), own.partition(), own.region());
+    let base = format!(
+        "{SCHEME}{}/{}/{}/{}",
+        own.org(),
+        own.partition(),
+        own.region(),
+        Tenant::Platform
+    );
     let toward = |plane: &str, written: &str| (format!("{base}/{plane}"), written.to_owned());
     let (audit_member, key_reporter) =
         ("audit-member@plane/audit/*", "key-reporter@plane/authority");
     let member = |name: &str, identifier: &str, assignments: &[(String, String)]| {
-        identity(name, &format!("{base}/{identifier}"), assignments, now)
+        identity(
+            name,
+            None,
+            &format!("{base}/{identifier}"),
+            assignments,
+            now,
+        )
     };
+    let control_plane = [
+        toward("audit-plane", audit_member),
+        toward("authority-plane", key_reporter),
+    ];
     Ok(vec![
         member(
             "hosts",
@@ -179,14 +208,8 @@ pub fn members(own: &Identifier, now: u64) -> Result<Vec<Identity>, StateError> 
                 toward("inventory-plane", "host-member@plane/inventory/*"),
             ],
         )?,
-        member(
-            "control-planes",
-            "control-plane/",
-            &[
-                toward("audit-plane", audit_member),
-                toward("authority-plane", key_reporter),
-            ],
-        )?,
+        member("control-plane", "control-plane", &control_plane)?,
+        member("control-planes", "control-plane/", &control_plane)?,
         member(
             "data-planes",
             "data-plane/",
@@ -240,10 +263,7 @@ pub fn seed(
     crl: &str,
     now: u64,
 ) -> Result<Seeded, StateError> {
-    let local = SourceRef {
-        tenant: Tenant::Administration,
-        name: LOCAL.to_owned(),
-    };
+    let local = local();
     if sources.get(&local).map_err(unavailable)?.is_some() {
         return Ok(Seeded::Before);
     }
@@ -293,8 +313,9 @@ pub fn seed(
             None,
             IdentitySourcesChange {
                 written: vec![IdentitySource {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: LOCAL.to_owned(),
+                    r#type: Some(TenantType::Administration),
                     kind: X509.to_owned(),
                     state: SourceState::Active,
                     settings,
@@ -318,7 +339,10 @@ mod tests {
     use crate::state::files::FileTable;
     use permguard_host::x509::testing::Ca;
 
-    const AP: &str = "permguard://cluster.local/global/default/authority-plane";
+    const AP: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
+    /// The pool `default` of `platform`, where its people, workloads and applications live.
+    const POOL: &str =
+        "permguard://cluster.local/global/local-region/platform/identity-pool/default";
 
     /// The first start seeds the local source, its CA with its CRL and no rule, and the two
     /// people's identities admitting it; a later start seeds nothing, even an identity an
@@ -359,7 +383,7 @@ mod tests {
         );
         let local = sources
             .get(&SourceRef {
-                tenant: Tenant::Administration,
+                tenant: Tenant::Platform,
                 name: LOCAL.to_owned(),
             })
             .expect("read")
@@ -379,17 +403,21 @@ mod tests {
         let [administrator, developer] = identities();
         assert_eq!(
             administrator.to_string(),
-            format!("{AP}/tenants/administration/identity/administrator")
+            format!("{POOL}/identity/administrator")
         );
         let reference = |tenant, name: &str| crate::identities::IdentityRef {
             tenant,
             name: name.to_owned(),
         };
         let given = directory
-            .get(&reference(Tenant::Administration, "administrator"))
+            .get(&reference(Tenant::Platform, "administrator"))
             .expect("read")
             .expect("the administrator");
         assert_eq!(given.identifier.to_string(), administrator.to_string());
+        assert_eq!(
+            given.r#type,
+            Some(permguard_core::identifier::TenantType::Administration)
+        );
         assert_eq!(given.sources, vec![local_source()]);
         assert_eq!(given.assignments[0].resource.to_string(), AP);
         assert_eq!(
@@ -397,15 +425,19 @@ mod tests {
             "authority-admin@plane/authority"
         );
         let given = directory
-            .get(&reference(Tenant::Application, "developer"))
+            .get(&reference(Tenant::Platform, "developer"))
             .expect("read")
             .expect("the developer");
         assert_eq!(given.identifier.to_string(), developer.to_string());
+        assert_eq!(
+            given.r#type,
+            Some(permguard_core::identifier::TenantType::Application)
+        );
         assert!(
             given
                 .assignments
                 .iter()
-                .all(|assignment| assignment.selector.contains("/tenant/application/"))
+                .all(|assignment| assignment.selector.contains("/tenant/platform/"))
         );
 
         // An administrator removes the developer: a later start brings nothing back.
@@ -446,7 +478,7 @@ mod tests {
         let own = Identifier::parse(AP).expect("an identifier");
         let shared = |kind: &str| permguard_core::platform::SharedPlane {
             identifier: Identifier::parse(&format!(
-                "permguard://cluster.local/global/default/{kind}"
+                "permguard://cluster.local/global/local-region/platform/{kind}"
             ))
             .expect("an identifier"),
             peer: "https://localhost:5445".to_owned(),
@@ -455,8 +487,10 @@ mod tests {
         };
         let record = permguard_core::platform::PlatformRecord::new(
             permguard_core::platform::PlatformRecord::VERSION,
-            Identifier::parse("permguard://cluster.local/global/default/platform-plane")
-                .expect("an identifier"),
+            Identifier::parse(
+                "permguard://cluster.local/global/local-region/platform/platform-plane",
+            )
+            .expect("an identifier"),
             permguard_core::platform::development_infrastructure(),
             permguard_core::platform::AuthorityPlane {
                 identifier: own.clone(),
@@ -469,7 +503,8 @@ mod tests {
         )
         .expect("a record");
         let sources = [IdentitySource {
-            tenant: Tenant::Administration,
+            tenant: Tenant::Platform,
+            r#type: crate::identity_sources::test_type(Tenant::Platform),
             name: LOCAL.to_owned(),
             kind: X509.to_owned(),
             state: SourceState::Active,
@@ -502,14 +537,35 @@ mod tests {
                 })
         };
         for coordinator in [
-            "permguard://cluster.local/global/default/control-plane/",
-            "permguard://cluster.local/global/default/audit-plane",
-            "permguard://cluster.local/global/default/inventory-plane",
+            "permguard://cluster.local/global/local-region/platform/control-plane",
+            "permguard://cluster.local/global/local-region/platform/control-plane/",
+            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/inventory-plane",
         ] {
             assert!(reporter(coordinator), "{coordinator} reads the revocations");
         }
         assert!(!reporter(
-            "permguard://cluster.local/global/default/data-plane/"
+            "permguard://cluster.local/global/local-region/platform/data-plane/"
         ));
+        // The first Control Plane by its exact identity, the further ones by the prefix, each
+        // with the same assignments; no member carries a type (D-005).
+        let assignments_of = |identifier: &str| {
+            members
+                .iter()
+                .find(|identity| identity.identifier.to_string() == identifier)
+                .map(|identity| {
+                    identity
+                        .assignments
+                        .iter()
+                        .map(|assignment| (assignment.resource.to_string(), assignment.written()))
+                        .collect::<Vec<_>>()
+                })
+                .expect("a Control Planes' identity")
+        };
+        assert_eq!(
+            assignments_of("permguard://cluster.local/global/local-region/platform/control-plane"),
+            assignments_of("permguard://cluster.local/global/local-region/platform/control-plane/")
+        );
+        assert!(members.iter().all(|identity| identity.r#type.is_none()));
     }
 }

@@ -17,9 +17,9 @@ use crate::identity_sources::settings::Material;
 use crate::identity_sources::settings::pem_of;
 use permguard_host::spiffe::Bundle;
 
-const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
-const PAYMENTS_CP: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
-const SPIRE: &str = "administration/acme-spire";
+const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01";
+const PAYMENTS_CP: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
+const SPIRE: &str = "platform/acme-spire";
 const SPIRE_URL: &str = "https://spire.acme.com:8443";
 
 /// The specification's rules (Why a mapping).
@@ -27,15 +27,15 @@ fn rules() -> serde_json::Value {
     serde_json::json!([
         {
             "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
-            "permguard": "permguard://acme.com/global/{region}/{kind}/{name}",
+            "permguard": "permguard://acme.com/global/{region}/platform/{kind}/{name}",
         },
         {
             "spiffe": "spiffe://acme.com/ns/payments/sa/{name}",
-            "permguard": "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}",
         },
         {
             "spiffe": "spiffe://acme.com/ns/checkout/sa/{name}",
-            "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
         },
     ])
 }
@@ -59,7 +59,8 @@ fn bundle_read(roots: &[&Ca], sequence: u64, age: u64) -> Option<serde_json::Val
 /// read `age` seconds ago.
 fn spire(roots: &[&Ca], sequence: u64, age: u64) -> IdentitySource {
     IdentitySource {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
+        r#type: crate::identity_sources::test_type(Tenant::Platform),
         name: "acme-spire".to_owned(),
         kind: crate::identity_sources::SPIFFE.to_owned(),
         state: SourceState::Active,
@@ -122,9 +123,9 @@ fn partner_entry(partner_app: &str) -> Identity {
             partner_app,
             "partner-spire",
             &[(
-                "permguard://acme.com/global/eu-west-1/data-plane/",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/",
                 &[&format!(
-                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                    "evaluator@plane/data/tenant/platform/profile/native/zone/{ZONE}/*"
                 )],
             )],
         )
@@ -154,7 +155,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
         token["permguard_identity_source"],
         serde_json::json!({
             "name": "acme-spire",
-            "tenant": "administration",
+            "tenant": "platform",
             "method": "tls_client_auth",
             "subject": "spiffe://acme.com/ns/payments/sa/payments-dp-01",
         })
@@ -170,7 +171,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     let recorded = recorded.first().expect("recorded");
     assert_eq!(
         recorded.identity_source.as_deref(),
-        Some("administration/acme-spire")
+        Some("platform/acme-spire")
     );
     assert_eq!(
         recorded.anchor.as_deref(),
@@ -223,7 +224,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     let mut map = rules();
     map.as_array_mut().expect("rules").push(serde_json::json!({
         "spiffe": "spiffe://acme.com/people/{name}",
-        "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+        "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}",
     }));
     people.settings.insert("map".to_owned(), map);
     bench.trust(&people);
@@ -231,7 +232,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
         LUCIA,
         &[(
             CP,
-            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+            &["ledger-reader@plane/control/tenant/platform/profile/native/*"],
         )],
     ));
     refused(
@@ -344,7 +345,7 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
         .issue(&svid(&next, id, PAYMENTS_CP))
         .expect("issued under the new root");
     let records = bench.recorded(
-        "plane/authority/tenant/administration",
+        "plane/authority",
         crate::identity_sources::actions::RECORDED,
     );
     assert!(
@@ -388,18 +389,19 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
 /// clears it.
 #[test]
 fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
-    const PARTNER: &str = "application/partner-spire";
+    const PARTNER: &str = "1048293746102938/partner-spire";
     const PARTNER_URL: &str = "https://spire.partner.example:8443";
-    let bench = bench("fetched-roots");
+    let bench = bench("fetched-roots").with_account();
     let root = Ca::root("corp root");
     let issuing = root.intermediate("corp issuing");
     let (first, next) = (
         Ca::new("partner root 1", None),
         Ca::new("partner root 2", None),
     );
-    bench.trust(&x509_source(Tenant::Administration, "corp-pki", &root));
+    bench.trust(&x509_source(Tenant::Platform, "corp-pki", &root));
     bench.trust(&IdentitySource {
-        tenant: Tenant::Application,
+        tenant: crate::test_account(),
+        r#type: None,
         name: "partner-spire".to_owned(),
         kind: crate::identity_sources::SPIFFE.to_owned(),
         state: SourceState::Active,
@@ -408,7 +410,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
             "bundle": { "url": PARTNER_URL },
             "map": [{
                 "spiffe": "spiffe://partner.example/{name}",
-                "permguard": format!("{AP}/tenants/application/workload/{{name}}"),
+                "permguard": "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/workload/{name}",
             }],
         })),
         material: bundle_read(&[&first], 1, 0),
@@ -442,13 +444,13 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
     assert!(revision() > before, "the refusal is a change of the source");
     let got = bench
         .authority
-        .get_identity_source(&operator(), "application", "partner-spire")
+        .get_identity_source(&operator(), "1048293746102938", "partner-spire")
         .expect("read");
     assert_eq!(got.refused_material, Some(marked.clone()));
     // Recorded whole in the tenant's trail, as every change of a source.
     let after = bench
         .recorded(
-            "plane/authority/tenant/application",
+            "plane/authority/tenant/1048293746102938",
             crate::identity_sources::actions::RECORDED,
         )
         .last()
@@ -484,7 +486,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
     );
     for refusal in [one_ca, chain] {
         assert!(
-            !refusal.contains("administration") && !refusal.contains("corp-pki"),
+            !refusal.contains("platform") && !refusal.contains("corp-pki"),
             "{refusal}"
         );
     }
@@ -513,7 +515,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
     assert_eq!(
         bench
             .authority
-            .get_identity_source(&operator(), "application", "partner-spire")
+            .get_identity_source(&operator(), "1048293746102938", "partner-spire")
             .expect("read")
             .refused_material,
         None
@@ -529,7 +531,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
 fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
     let bench = bench("sec-013-crl");
     let url = "https://pki.acme.com/acme-ca.crl";
-    let mut fetched = x509_source(Tenant::Administration, "acme-ca", &bench.ca);
+    let mut fetched = x509_source(Tenant::Platform, "acme-ca", &bench.ca);
     fetched
         .settings
         .insert("crl".to_owned(), serde_json::json!([{ "url": url }]));
@@ -549,7 +551,7 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
                 .expect("a CRL"),
         )
     };
-    let key = "administration/acme-ca";
+    let key = "platform/acme-ca";
     let keep = |read: Read| bench.authority.keep_fetched(&held(&bench, key), url, read);
     assert!(
         keep(crl(&Ca::new("another CA", None), &[], 2020))
@@ -596,7 +598,7 @@ fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_source() {
     let bench = bench("sec-034-max-age");
     let (acme, partner) = (Ca::new("acme SPIRE", None), Ca::new("partner SPIRE", None));
     bench.trust(&spire(&[&acme], 42, 0));
-    let partner_app = "permguard://acme.com/global/eu-west-1/application/partner-app";
+    let partner_app = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/partner-app";
     let partner_url = "https://spire.partner.example:8443";
     let stale = IdentitySource {
         name: "partner-spire".to_owned(),
@@ -605,7 +607,7 @@ fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_source() {
             "bundle": { "url": partner_url, "max_age": 60 },
             "map": [{
                 "spiffe": "spiffe://partner.example/{name}",
-                "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+                "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
             }],
         })),
         material: bundle_read(&[&partner], 7, 61),
@@ -632,7 +634,7 @@ fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_source() {
     bench
         .authority
         .keep_fetched(
-            &held(&bench, "administration/partner-spire"),
+            &held(&bench, "platform/partner-spire"),
             partner_url,
             Read::Bundle(Bundle {
                 roots: vec![partner.der()],
@@ -670,7 +672,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     let rule = |at: usize| rules()[at].clone();
     bench
         .authority
-        .create_identity_source(&operator(), "administration", fixed("acme-spire", rules()))
+        .create_identity_source(&operator(), "platform", fixed("acme-spire", rules()))
         .expect("a fixed root");
     // Two SPIFFE IDs one identifier: the Kubernetes-style one by the second rule, the mirrored one
     // by the first; the exact identity is proved by the one it names (D-051).
@@ -706,7 +708,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     );
     let twice = bench
         .authority
-        .create_identity_source(&operator(), "administration", fixed("other-spire", rules()))
+        .create_identity_source(&operator(), "platform", fixed("other-spire", rules()))
         .expect_err("the trust domain is a source of the tenant already");
     assert!(format!("{twice:?}").contains("trust domain"), "{twice:?}");
     // The second rule goes: the Kubernetes-style ID maps nowhere now, the mirrored one as before.
@@ -714,7 +716,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
         .authority
         .update_identity_source(
             &operator(),
-            "administration",
+            "platform",
             "acme-spire",
             fixed("acme-spire", serde_json::json!([rule(0), rule(2)])),
         )
@@ -728,13 +730,13 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     // A rule that maps the mirrored ID elsewhere revokes its token too.
     let elsewhere = serde_json::json!({
         "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
-        "permguard": "permguard://acme.com/global/{region}/application/{name}",
+        "permguard": "permguard://acme.com/global/{region}/platform/identity-pool/default/application/{name}",
     });
     let answer = bench
         .authority
         .update_identity_source(
             &operator(),
-            "administration",
+            "platform",
             "acme-spire",
             fixed("acme-spire", serde_json::json!([elsewhere, rule(2)])),
         )
@@ -746,7 +748,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     assert_eq!(valid_tokens(&bench, PAYMENTS), 0);
     let exported = bench
         .authority
-        .export_identity_sources(&operator(), "administration")
+        .export_identity_sources(&operator(), "platform", Some("administration"))
         .expect("exported");
     let spire = exported
         .identity_sources
@@ -775,14 +777,14 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     };
     let refused = bench
         .authority
-        .update_identity_source(&operator(), "administration", "acme-spire", endpoint(None))
+        .update_identity_source(&operator(), "platform", "acme-spire", endpoint(None))
         .expect_err("no first bundle");
     assert!(format!("{refused:?}").contains("initial"), "{refused:?}");
     let answer = bench
         .authority
         .update_identity_source(
             &operator(),
-            "administration",
+            "platform",
             "acme-spire",
             endpoint(Some(permguard_host::spiffe::testing::bundle_json(
                 &[spire_ca.der()],
@@ -805,7 +807,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
     again.identity_source.settings["bundle"]["max_age"] = serde_json::json!(7_200);
     bench
         .authority
-        .update_identity_source(&operator(), "administration", "acme-spire", again)
+        .update_identity_source(&operator(), "platform", "acme-spire", again)
         .expect("the same endpoint, another max_age");
     assert_eq!(
         sequence(&held(&bench, SPIRE)),
@@ -833,7 +835,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
         .insert("map".to_owned(), serde_json::json!([rule(0), rule(1)]));
     bench
         .authority
-        .update_identity_source(&operator(), "administration", "acme-spire", again)
+        .update_identity_source(&operator(), "platform", "acme-spire", again)
         .expect("its rules changed");
     assert_eq!(
         sequence(&held(&bench, SPIRE)),
@@ -876,7 +878,7 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
             "bundle".to_owned(),
             serde_json::json!({ "url": "https://spire.acme.com/bundle" }),
         );
-        let partner_app = "permguard://acme.com/global/eu-west-1/application/partner-app";
+        let partner_app = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/partner-app";
         let other = IdentitySource {
             name: "partner-spire".to_owned(),
             settings: settings(serde_json::json!({
@@ -884,7 +886,7 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
                 "bundle": { "url": "https://spire.partner.example/bundle" },
                 "map": [{
                     "spiffe": "spiffe://partner.example/{name}",
-                    "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
                 }],
             })),
             ..spire(&[&partner], 7, 400)
@@ -928,7 +930,7 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
             ))
             .expect("the new root, read from the endpoint, proves");
         assert_eq!(
-            sequence(&held(&bench, "administration/partner-spire")),
+            sequence(&held(&bench, "platform/partner-spire")),
             Some(7),
             "the failing endpoint's source keeps its last good bundle"
         );
@@ -957,7 +959,7 @@ fn a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names() {
     bench
         .authority
         .read_platform(Arc::new(permguard_host::platform::HeldPlatform::in_memory(
-            identifier("permguard://acme.com/global/eu-west-1/platform-plane"),
+            identifier("permguard://acme.com/global/eu-west-1/platform/platform-plane"),
         )));
     let unheld = bench.issue(&asked).expect_err("no record held yet");
     assert!(
@@ -990,11 +992,12 @@ fn a_host_or_a_plane_is_proved_only_by_a_source_the_record_in_force_names() {
 /// IDs, `client_id` its SPIFFE ID naming neither, is refused, never given to one of them.
 #[test]
 fn a_tenant_s_source_never_takes_nor_blocks_the_infrastructure_s_svids() {
-    let bench = bench("spiffe-tenant-taken");
+    let bench = bench("spiffe-tenant-taken").with_account();
     let spire_ca = Ca::new("acme SPIRE", None);
     bench.trust(&spire(&[&spire_ca], 42, 0));
     bench.seed(payments_entry());
-    let workloads = format!("{AP}/tenants/application/workload/");
+    let workloads =
+        "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/workload/";
     let tenant_rules = serde_json::json!([
         {
             "spiffe": "spiffe://acme.com/ns/payments/sa/{name}",
@@ -1014,8 +1017,8 @@ fn a_tenant_s_source_never_takes_nor_blocks_the_infrastructure_s_svids() {
         .authority
         .create_identity_source(
             &operator(),
-            "application",
-            write(source_body(
+            "1048293746102938",
+            write(account_body(
                 "their-spire",
                 "spiffe",
                 tenant_settings.clone(),
@@ -1034,7 +1037,8 @@ fn a_tenant_s_source_never_takes_nor_blocks_the_infrastructure_s_svids() {
 
     // Held anyway, and admitted by the tenant's workloads.
     let theirs = IdentitySource {
-        tenant: Tenant::Application,
+        tenant: crate::test_account(),
+        r#type: None,
         name: "their-spire".to_owned(),
         kind: crate::identity_sources::SPIFFE.to_owned(),
         state: SourceState::Active,
@@ -1043,11 +1047,11 @@ fn a_tenant_s_source_never_takes_nor_blocks_the_infrastructure_s_svids() {
     };
     bench.trust(&theirs);
     let mut taking = identity_admitting(
-        &workloads,
+        workloads,
         "unused",
         &[(
             PAYMENTS_CP,
-            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+            &["ledger-reader@plane/control/tenant/1048293746102938/profile/native/*"],
         )],
     );
     taking.sources = vec![theirs.reference()];
@@ -1077,7 +1081,7 @@ fn a_tenant_s_source_never_takes_nor_blocks_the_infrastructure_s_svids() {
     let mut map = rules();
     map.as_array_mut().expect("rules").push(serde_json::json!({
         "spiffe": "spiffe://acme.com/ns/shop/sa/{name}",
-        "permguard": format!("{AP}/tenants/administration/workload/{{name}}"),
+        "permguard": format!("{POOL}/workload/{{name}}"),
     }));
     both.settings.insert("map".to_owned(), map);
     bench.trust(&both);
@@ -1104,11 +1108,11 @@ fn an_svid_never_proves_the_trust_root_at_token() {
         serde_json::json!([
             {
                 "spiffe": "spiffe://acme.com/{region}/authority-plane",
-                "permguard": "permguard://acme.com/global/{region}/authority-plane",
+                "permguard": "permguard://acme.com/global/{region}/platform/authority-plane",
             },
             {
                 "spiffe": "spiffe://acme.com/{region}/{kind}/{name}",
-                "permguard": "permguard://acme.com/global/{region}/{kind}/{name}",
+                "permguard": "permguard://acme.com/global/{region}/platform/{kind}/{name}",
             },
         ]),
     );

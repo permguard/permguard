@@ -28,7 +28,7 @@ use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::authz::TenantClaim;
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
 use permguard_core::extension::{AdmissionRequest, Presented, TenantState};
-use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
+use permguard_core::identifier::{Identifier, Kind, ObjectKind, Tenant, TenantType};
 use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
 
@@ -431,10 +431,10 @@ impl Authority {
             );
             return Err(TokenRefusal::InvalidClient);
         }
-        // A tenant's identifiers take their permissions only from identities under its own
-        // branch.
+        // An identifier of a tenant's pool takes its permissions only from an identity of its
+        // tenant's pool, never from a key above the pool's object kinds, which no write leaves.
         if let Some(claim) = tenant
-            && identity.tenant != claim.id
+            && (identity.tenant != claim.id || !identity.identifier.in_pool())
         {
             return Err(TokenRefusal::TenantForbidden(format!(
                 "the identity {} that applies to {identifier} lies outside its tenant",
@@ -445,8 +445,9 @@ impl Authority {
         // caller's own identity when its assignments give nothing there (Identities and
         // permissions, Its own identity): a person's, a workload's or an application's,
         // never a Host's or a Plane's, whose credential reaches nothing outside its memberships.
-        let reads_itself = identifier.kind() == Kind::Application
-            || (identifier.kind() == Kind::AuthorityPlane && identifier.principal().is_some());
+        let reads_itself = identifier
+            .object_kind()
+            .is_some_and(|kind| kind != ObjectKind::IdentitySource);
         let own_identity_only = reads_itself
             && *resource == self.own
             && request
@@ -633,7 +634,7 @@ impl Authority {
         for candidate in proved {
             match self.admitting(&candidate) {
                 Ok(identity) => {
-                    let tenant = self.tenant_claim(&candidate.identifier)?;
+                    let tenant = self.tenant_claim(&candidate.identifier, &identity)?;
                     return Ok((candidate, identity, tenant));
                 }
                 Err(TokenRefusal::InvalidClient) => continue,
@@ -643,13 +644,20 @@ impl Authority {
         Err(TokenRefusal::InvalidClient)
     }
 
-    /// The tenant of `identifier` the directory holds, for a `sub` under a tenant's branch, and
-    /// its type: none for any other workload; `tenant_unknown` when the directory does not hold
-    /// it, `tenant_fenced` when it holds it suspended.
-    fn tenant_claim(&self, identifier: &Identifier) -> Result<Option<TenantClaim>, TokenRefusal> {
-        let Some(tenant) = identifier.tenant() else {
+    /// The tenant of `identifier` the directory holds, for a `sub` in a tenant's identity pool, a
+    /// person's, a workload's or an application's, with the type of `identity`, the record that
+    /// applies to it, never one the credential says: none for a Host or a Plane;
+    /// `tenant_unknown` when the directory does not hold the tenant, `tenant_fenced` when it holds
+    /// it suspended, `tenant_forbidden` when the record carries no type the tenant admits.
+    fn tenant_claim(
+        &self,
+        identifier: &Identifier,
+        identity: &Identity,
+    ) -> Result<Option<TenantClaim>, TokenRefusal> {
+        if identifier.object_kind().is_none() {
             return Ok(None);
-        };
+        }
+        let tenant = identifier.tenant();
         let entry = self
             .directory
             .tenant(tenant)
@@ -660,9 +668,19 @@ impl Authority {
         if entry.state != TenantState::Active {
             return Err(TokenRefusal::TenantFenced);
         }
+        let tenant_type = identity
+            .r#type
+            .filter(|tenant_type| entry.admits(*tenant_type))
+            .ok_or_else(|| {
+                TokenRefusal::TenantForbidden(format!(
+                    "the identity {} that applies to {identifier} carries no type the tenant \
+                     `{tenant}` admits",
+                    identity.identifier
+                ))
+            })?;
         Ok(Some(TenantClaim {
             id: tenant,
-            r#type: entry.tenant_type,
+            r#type: tenant_type,
         }))
     }
 
@@ -685,9 +703,11 @@ impl Authority {
             .identities
             .covering(&proved.identifier)
             .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-        let identity = identities::applying_among(&covering, &proved.identifier)
-            .cloned()
-            .ok_or_else(|| refused("no identity covers the Permguard ID it proves"))?;
+        let identity = identities::applying_for(&covering, &proved.identifier, |identity| {
+            identity.admits(&proved.source)
+        })
+        .cloned()
+        .ok_or_else(|| refused("no identity covers the Permguard ID it proves"))?;
         if identity.state != IdentityState::Active {
             return Err(refused("the identity of its longest match is suspended"));
         }
@@ -703,11 +723,15 @@ impl Authority {
         let Some(source) = source.filter(|source| source.state == SourceState::Active) else {
             return Err(refused("the source that proved it is not active"));
         };
+        // A source of type `application` vouches for an identity of that type alone (D-014): a
+        // record that says otherwise, which no write leaves, admits nothing.
+        if !source.vouches_for(identity.r#type) {
+            return Err(refused(
+                "the source that proved it does not vouch for the type of its identity",
+            ));
+        }
         // An SVID never proves a person, whatever identity covers the Permguard ID.
-        if source.kind == SPIFFE
-            && proved.identifier.principal()
-                == Some(permguard_core::identifier::Principal::Identity)
-        {
+        if source.kind == SPIFFE && identities::is_person(&proved.identifier) {
             return Err(refused("an SVID never proves a person"));
         }
         // Nor the trust root, which proves itself by a certificate under `platform.anchor`
@@ -720,8 +744,8 @@ impl Authority {
         // Before a record is held, `anchor` alone proves the trust root, and no other source a
         // Host or a Plane: that is not refused but not yet answered.
         if identity.identifier.reaches_host_or_plane() {
-            let platform_s =
-                proved.source.tenant == permguard_core::identifier::Tenant::Administration;
+            let platform_s = source.tenant == Tenant::Platform
+                && source.source_type() == TenantType::Administration;
             let admitted = if platform_s && proved.source.name == crate::identity_sources::ANCHOR {
                 identities::check::trust_root(&identity)
             } else {
@@ -817,7 +841,7 @@ fn proof_thumbprint(proof: &str) -> Option<String> {
 pub fn tenant_of(subject: &str) -> Option<Tenant> {
     Identifier::parse(subject)
         .ok()
-        .and_then(|identifier| identifier.tenant())
+        .map(|identifier| identifier.tenant())
 }
 
 #[cfg(test)]
@@ -835,20 +859,21 @@ mod tests {
         }
     }
 
-    const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    const ZONE: &str =
+        "plane/control/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
 
     #[test]
     fn a_request_narrows_by_operation_or_by_element_and_never_widens() {
         let granted = vec![detail(
             &["catalog.read", "catalog.write"],
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/profile/native/*",
         )];
         let by_scope = asked(granted.clone(), Some("catalog.read"), None).expect("narrowed");
         assert_eq!(
             by_scope,
             vec![detail(
                 &["catalog.read"],
-                "plane/control/tenant/application/profile/native/*"
+                "plane/control/tenant/platform/profile/native/*"
             )]
         );
         assert!(matches!(
@@ -885,20 +910,21 @@ mod tests {
 
     #[test]
     fn a_resource_is_a_plane_or_a_host_of_the_partition() {
-        let own = Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
-            .expect("an identifier");
+        let own =
+            Identifier::parse("permguard://acme.com/global/eu-west-1/platform/authority-plane")
+                .expect("an identifier");
         assert_eq!(destination(&own, None).expect("itself"), own);
         destination(
             &own,
-            Some("permguard://acme.com/global/us-east-1/control-plane/billing"),
+            Some("permguard://acme.com/global/us-east-1/platform/control-plane/billing"),
         )
         .expect("a Control Plane in any region");
         for refused in [
-            "permguard://pluto.com/global/eu-west-1/control-plane/billing",
-            "permguard://acme.com/global/us-east-1/authority-plane",
-            "permguard://acme.com/global/eu-west-1/application/orders",
-            "permguard://acme.com/global/eu-west-1/data-plane/",
-            "permguard://acme.com/global/eu-west-1/platform-plane",
+            "permguard://pluto.com/global/eu-west-1/platform/control-plane/billing",
+            "permguard://acme.com/global/us-east-1/platform/authority-plane",
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/",
+            "permguard://acme.com/global/eu-west-1/platform/platform-plane",
             "permguard",
         ] {
             assert!(

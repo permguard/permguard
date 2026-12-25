@@ -4,8 +4,9 @@
 //! The identities at runtime (`req1-iam-community.md` Manage identities and permissions, A
 //! tenant's workloads): each identity of its tenant with its assignments, the permission catalogue
 //! read-only, and `authority bootstrap`. Reads under `identities.read`, changes under
-//! `identities.write`, the catalogue under `permissions.read`: on `plane/authority` for
-//! `administration`'s identities, on `plane/authority/tenant/<t>` for those t owns.
+//! `identities.write`, the catalogue under `permissions.read`: on `plane/authority` for the
+//! identities of type `administration` and those outside a pool, a Host's or a Plane's, on
+//! `plane/authority/tenant/<t>` too for those of type `application` of t.
 //!
 //! | Rule                 | Where                                                                |
 //! | -------------------- | -------------------------------------------------------------------- |
@@ -24,7 +25,7 @@ use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::Principal as Caller;
 use permguard_core::authz::{Actor, AuthorizationDetail};
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{Identifier, Kind, Tenant};
+use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
@@ -85,12 +86,16 @@ pub struct DestinationView {
 pub struct IdentityView {
     pub tenant: String,
     pub name: String,
+    /// Its type, `administration` or `application`, when it lies in an identity pool.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     /// Its Permguard ID, or its prefix ending with `/`.
     pub identifier: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// The sources it admits: a bare name for its tenant's, `administration/<name>` for the
-    /// platform's in another tenant's identity.
+    /// The sources it admits: a bare name for its tenant's, the source's identifier,
+    /// `…/platform/identity-pool/default/identity-source/<name>`, for the platform's in another
+    /// tenant's identity.
     pub sources: Vec<String>,
     /// `active` or `suspended`.
     pub state: String,
@@ -106,6 +111,8 @@ pub struct IdentityView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySummary {
     pub name: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub identifier: String,
     pub sources: Vec<String>,
     pub state: String,
@@ -139,6 +146,10 @@ pub struct CreateIdentity {
     #[serde(skip)]
     pub idempotency: Idempotency,
     pub name: String,
+    /// Its type, `administration` or `application`: required for an identity whose identifier or
+    /// prefix lies in an identity pool, refused for any other, never changed afterwards.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     #[serde(default)]
     pub description: String,
     pub sources: Vec<String>,
@@ -243,6 +254,9 @@ pub struct DestinationDocument {
 #[serde(deny_unknown_fields)]
 pub struct IdentityDocument {
     pub name: String,
+    /// Its type, for an identity of a pool: as `create` gives it, never changed by `apply`.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub identifier: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
@@ -455,9 +469,10 @@ fn destination_views(identity: &Identity) -> Vec<DestinationView> {
         .collect()
 }
 
-/// The sources an identity admits, as it names them: bare for its tenant's own,
-/// `administration/<name>` for the platform's in another tenant's identity.
-fn source_names(identity: &Identity) -> Vec<String> {
+/// The sources an identity admits, as it names them (D-012): bare for its tenant's own, by its
+/// identifier, `…/platform/identity-pool/default/identity-source/<name>`, for the platform's in
+/// another tenant's identity.
+fn source_names(own: &Identifier, identity: &Identity) -> Vec<String> {
     identity
         .sources
         .iter()
@@ -465,10 +480,43 @@ fn source_names(identity: &Identity) -> Vec<String> {
             if source.tenant == identity.tenant {
                 source.name.clone()
             } else {
-                source.to_string()
+                identity_sources::identifier_of(own, source)
             }
         })
         .collect()
+}
+
+/// A type as a request names it: `None` when it names none, `invalid_argument` for any other
+/// spelling than `administration` or `application`.
+pub(super) fn type_named(text: Option<&str>) -> Result<Option<TenantType>, Refusal> {
+    match text.map(str::trim).filter(|text| !text.is_empty()) {
+        None => Ok(None),
+        Some(text) => identities::tenant_type(text).map(Some).ok_or_else(|| {
+            invalid(format!(
+                "`{text}` is not a type: `administration` or `application`"
+            ))
+        }),
+    }
+}
+
+/// How far a caller reaches the identities of one tenant (Manage identities and permissions,
+/// Who): every one, holding the operation on `plane/authority` for `platform`, or on the tenant
+/// for a tenant named by an Account ID; or those of type `application` alone, holding it on
+/// `plane/authority/tenant/platform` only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Every,
+    Application,
+}
+
+impl Reach {
+    /// Whether `identity` lies within this reach.
+    fn admits(self, identity: &Identity) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Application => identity.r#type == Some(TenantType::Application),
+        }
+    }
 }
 
 /// The written assignments of `document` toward one destination, read and kept as the state holds
@@ -581,7 +629,9 @@ impl Authority {
 
     fn giver(actor: &Actor) -> Result<Giver, Refusal> {
         match actor.principal()? {
-            Caller::Identifier { identifier, .. } => Ok(Giver::Principal(identifier)),
+            Caller::Identifier { identifier, .. } => {
+                Ok(Giver::Principal(identifier, actor.tenant_type()))
+            }
             other => Err(Refusal::Denied(AccessDenial::Forbidden {
                 code: codes::iam::OWNER_FORBIDDEN,
                 message: format!("`{other}` holds no identity to give from"),
@@ -589,30 +639,78 @@ impl Authority {
         }
     }
 
-    /// Whether `actor` may `operation` the identities of `tenant`.
-    fn may(&self, actor: &Actor, operation: &str, tenant: Tenant) -> bool {
-        self.authorization
-            .authorize(actor, operation, &identities_resource(tenant))
+    /// How far `actor` may `operation` the identities of `tenant`: every one, or those of type
+    /// `application` alone; refused as the narrower resource refuses it when neither.
+    fn reach(&self, actor: &Actor, operation: &str, tenant: Tenant) -> Result<Reach, Refusal> {
+        let on = |tenant_type| identities_resource(tenant, Some(tenant_type));
+        if self
+            .authorization
+            .authorize(actor, operation, &on(TenantType::Administration))
             .is_ok()
+        {
+            return Ok(Reach::Every);
+        }
+        self.admit_on(actor, operation, &on(TenantType::Application))?;
+        Ok(Reach::Application)
     }
 
-    /// Admits `operation` on the identities of `tenant`, and answers the principal.
-    fn admit_identities(
+    /// Admits `operation` on `identity`, on the resource its tenant and type name, and answers
+    /// the principal.
+    fn admit_identity(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        identity: &Identity,
+    ) -> Result<String, Refusal> {
+        self.admit_on(
+            actor,
+            operation,
+            &identities_resource(identity.tenant, identity.r#type),
+        )
+    }
+
+    /// The tenants whose identities `actor` may `operation`, each with how far: `platform` and
+    /// every tenant of the directory an identity is held for.
+    fn tenants_managed(
+        &self,
+        actor: &Actor,
+        operation: &str,
+    ) -> Result<Vec<(Tenant, Reach)>, Refusal> {
+        let mut tenants: BTreeSet<Tenant> = self
+            .committed()?
+            .iter()
+            .map(|identity| identity.tenant)
+            .collect();
+        tenants.insert(Tenant::Platform);
+        Ok(tenants
+            .into_iter()
+            .filter(|tenant| self.directory.tenant(*tenant).is_some())
+            .filter_map(|tenant| {
+                self.reach(actor, operation, tenant)
+                    .ok()
+                    .map(|reach| (tenant, reach))
+            })
+            .collect())
+    }
+
+    /// The identity `name` of `tenant` as `actor` reaches it for `operation`: one beyond its reach
+    /// is answered as one that does not exist. Answers the principal with it.
+    pub(super) fn reached_identity(
         &self,
         actor: &Actor,
         operation: &str,
         tenant: Tenant,
-    ) -> Result<String, Refusal> {
-        self.admit_on(actor, operation, &identities_resource(tenant))
-    }
-
-    /// The tenants whose identities `actor` may `operation`: those of the directory it manages.
-    fn tenants_managed(&self, actor: &Actor, operation: &str) -> Vec<Tenant> {
-        [Tenant::Administration, Tenant::Application]
-            .into_iter()
-            .filter(|tenant| self.directory.tenant(*tenant).is_some())
-            .filter(|tenant| self.may(actor, operation, *tenant))
-            .collect()
+        name: &str,
+    ) -> Result<(String, Identity), Refusal> {
+        let reach = self.reach(actor, operation, tenant)?;
+        let identity = self.held_identity(tenant, name)?;
+        if !reach.admits(&identity) {
+            return Err(not_found(format!(
+                "no identity `{}` in the tenant `{tenant}`",
+                name.trim()
+            )));
+        }
+        Ok((self.admit_identity(actor, operation, &identity)?, identity))
     }
 
     /// The identity `name` of `tenant`.
@@ -638,9 +736,10 @@ impl Authority {
         IdentityView {
             tenant: identity.tenant.to_string(),
             name: identity.name.clone(),
+            r#type: identity.r#type.map(|tenant_type| tenant_type.to_string()),
             identifier: identity.identifier.to_string(),
             subject: identity.subject.clone(),
-            sources: source_names(identity),
+            sources: source_names(&self.own, identity),
             state: identity.state.as_str().to_owned(),
             description: identity.description.clone(),
             permissions: destination_views(identity),
@@ -651,34 +750,39 @@ impl Authority {
     }
 
     /// The sources `names` name for an identity of `tenant` (Identities and permissions, Sources
-    /// admitted): `administration/<name>` the platform's; a bare name the tenant's own source,
-    /// else `administration`'s, resolved now and kept by tenant and name.
+    /// admitted; D-012): a bare name a source of the tenant's own, never another tenant's of the
+    /// same name; a source of `platform` by its identifier,
+    /// `…/platform/identity-pool/default/identity-source/<name>`; resolved now and kept by tenant
+    /// and name.
     fn sources_named(&self, tenant: Tenant, names: &[String]) -> Result<Vec<SourceRef>, Refusal> {
         let held = self.identity_sources.all().map_err(unavailable)?;
         names
             .iter()
             .map(|text| {
                 let text = text.trim();
-                if let Some((owner, name)) = text.split_once('/') {
-                    let owner = Tenant::parse(owner)
-                        .filter(|owner| *owner == Tenant::Administration || *owner == tenant);
-                    return owner
-                        .map(|owner| SourceRef {
-                            tenant: owner,
-                            name: name.to_owned(),
-                        })
+                if text.starts_with(permguard_core::identifier::SCHEME) {
+                    return identity_sources::named_by_identifier(&self.own, text)
+                        .filter(|named| named.tenant == tenant || named.tenant == Tenant::Platform)
                         .ok_or_else(|| {
                             invalid(format!(
-                                "`{text}`: an identity admits its own tenant's sources and \
-                                 `administration`'s"
+                                "`{text}`: an identity admits its own tenant's sources, by name, \
+                                 and `platform`'s, by their identifier \
+                                 `…/platform/identity-pool/default/identity-source/<name>`"
                             ))
                         });
                 }
-                let own = held
+                if !held
                     .iter()
-                    .any(|source| source.tenant == tenant && source.name == text);
+                    .any(|source| source.tenant == tenant && source.name == text)
+                {
+                    return Err(invalid(format!(
+                        "`{text}` is no Identity Source of the tenant `{tenant}`: a bare name is \
+                         a source of the identity's own tenant; `platform`'s is named by its \
+                         identifier, `…/platform/identity-pool/default/identity-source/<name>`"
+                    )));
+                }
                 Ok(SourceRef {
-                    tenant: if own { tenant } else { Tenant::Administration },
+                    tenant,
                     name: text.to_owned(),
                 })
             })
@@ -754,10 +858,12 @@ impl Authority {
                 "it maps to an identifier of another trust domain or partition",
             ));
         }
-        if source.tenant != Tenant::Administration
+        if source.source_type() == TenantType::Application
             && !Key::Identifier(identifier.clone()).within_tenant(&self.own, source.tenant)
         {
-            return Err(outside("it maps outside the source's tenant"));
+            return Err(outside(
+                "it maps outside the source's tenant's identity pool",
+            ));
         }
         Ok(identifier)
     }
@@ -836,18 +942,20 @@ impl Authority {
         if size == 0 || size > MAX_PAGE {
             return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
         }
-        let tenants = match tenant {
-            Some(tenant) => {
-                self.admit_identities(actor, op::READ, tenant)?;
-                vec![tenant]
-            }
+        let tenants: BTreeMap<Tenant, Reach> = match tenant {
+            Some(tenant) => BTreeMap::from([(tenant, self.reach(actor, op::READ, tenant)?)]),
             None => {
-                let tenants = self.tenants_managed(actor, op::READ);
+                let tenants = self.tenants_managed(actor, op::READ)?;
                 if tenants.is_empty() {
-                    self.admit_identities(actor, op::READ, Tenant::Administration)?;
+                    self.reach(actor, op::READ, Tenant::Platform)?;
                 }
-                tenants
+                tenants.into_iter().collect()
             }
+        };
+        let reached = |identity: &Identity| {
+            tenants
+                .get(&identity.tenant)
+                .is_some_and(|reach| reach.admits(identity))
         };
         let covered = identifier
             .map(str::trim)
@@ -855,15 +963,16 @@ impl Authority {
             .map(key_of)
             .transpose()?;
         let all = self.committed()?;
-        let longest = match &covered {
-            Some(Key::Identifier(asked)) => {
-                identities::applying_among(&all, asked).map(Identity::reference)
-            }
-            _ => None,
+        let longest: Vec<IdentityRef> = match &covered {
+            Some(Key::Identifier(asked)) => identities::longest_among(&all, asked)
+                .into_iter()
+                .map(Identity::reference)
+                .collect(),
+            _ => Vec::new(),
         };
         let mut listed: Vec<&Identity> = all
             .iter()
-            .filter(|identity| tenants.contains(&identity.tenant))
+            .filter(|identity| reached(identity))
             .filter(|identity| {
                 covered
                     .as_ref()
@@ -874,8 +983,9 @@ impl Authority {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                     .is_none_or(|text| {
-                        source_names(identity).iter().any(|named| named == text)
-                            || identity.sources.iter().any(|held| held.to_string() == text)
+                        source_names(&self.own, identity)
+                            .iter()
+                            .any(|named| named == text)
                     })
             })
             .collect();
@@ -907,7 +1017,7 @@ impl Authority {
             String::new()
         };
         let mut by_tenant: BTreeMap<String, TenantIdentities> = BTreeMap::new();
-        for tenant in &tenants {
+        for tenant in tenants.keys() {
             by_tenant.insert(
                 tenant.to_string(),
                 TenantIdentities {
@@ -921,11 +1031,12 @@ impl Authority {
             if let Some(held) = by_tenant.get_mut(&identity.tenant.to_string()) {
                 held.identities.push(IdentitySummary {
                     name: identity.name.clone(),
+                    r#type: identity.r#type.map(|tenant_type| tenant_type.to_string()),
                     identifier: identity.identifier.to_string(),
-                    sources: source_names(identity),
+                    sources: source_names(&self.own, identity),
                     state: identity.state.as_str().to_owned(),
                     assignments: identity.assignments.len(),
-                    longest_match: longest.as_ref() == Some(&identity.reference()),
+                    longest_match: longest.contains(&identity.reference()),
                 });
             }
         }
@@ -942,8 +1053,7 @@ impl Authority {
         tenant: Tenant,
         name: &str,
     ) -> Result<IdentityView, Refusal> {
-        self.admit_identities(actor, op::READ, tenant)?;
-        let identity = self.held_identity(tenant, name)?;
+        let (_, identity) = self.reached_identity(actor, op::READ, tenant, name)?;
         Ok(self.view(&identity, self.tenant_revision(tenant)?))
     }
 
@@ -965,7 +1075,7 @@ impl Authority {
             }));
         };
         let covering = self.identities.covering(&identifier).map_err(unavailable)?;
-        let identity = identities::applying_among(&covering, &identifier)
+        let identity = identities::applying_typed(&covering, &identifier, actor.tenant_type())
             .filter(|identity| identity.tenant == tenant)
             .ok_or_else(|| {
                 not_found(format!(
@@ -989,8 +1099,8 @@ impl Authority {
         name: &str,
         resource: &str,
     ) -> Result<Explained, Refusal> {
-        self.admit_identities(actor, op::READ, tenant)?;
-        self.explained(&self.held_identity(tenant, name)?, resource)
+        let (_, identity) = self.reached_identity(actor, op::READ, tenant, name)?;
+        self.explained(&identity, resource)
     }
 
     /// Which destination of `identity` covers `resource`, the longest, the permissions a token
@@ -1041,12 +1151,13 @@ impl Authority {
     }
 
     /// The document `export` writes of `identity`: no credential.
-    fn document_of(identity: &Identity) -> IdentityDocument {
+    fn document_of(&self, identity: &Identity) -> IdentityDocument {
         IdentityDocument {
             name: identity.name.clone(),
+            r#type: identity.r#type.map(|tenant_type| tenant_type.to_string()),
             identifier: identity.identifier.to_string(),
             subject: identity.subject.clone(),
-            sources: source_names(identity),
+            sources: source_names(&self.own, identity),
             state: Some(identity.state),
             description: (!identity.description.is_empty()).then(|| identity.description.clone()),
             permissions: identity
@@ -1063,22 +1174,30 @@ impl Authority {
         }
     }
 
-    /// `GET …/identities:export`: every identity of `tenant`, with the tenant's revision `apply`
-    /// compares, in the format `apply` reads; no credential.
+    /// `GET …/identities:export`: every identity of `tenant` the caller reaches, with its type,
+    /// and the tenant's revision `apply` compares, in the format `apply` reads; no credential.
     pub fn export_identities(
         &self,
         actor: &Actor,
         tenant: Tenant,
     ) -> Result<IdentitiesDocument, Refusal> {
-        self.admit_identities(actor, op::READ, tenant)?;
-        let mut identities: Vec<Identity> =
-            self.identities.of_tenant(tenant).map_err(unavailable)?;
+        let reach = self.reach(actor, op::READ, tenant)?;
+        let mut identities: Vec<Identity> = self
+            .identities
+            .of_tenant(tenant)
+            .map_err(unavailable)?
+            .into_iter()
+            .filter(|identity| reach.admits(identity))
+            .collect();
         identities.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(IdentitiesDocument {
             version: 1,
             tenant: tenant.to_string(),
             revision: Some(self.tenant_revision(tenant)?),
-            identities: identities.iter().map(Self::document_of).collect(),
+            identities: identities
+                .iter()
+                .map(|identity| self.document_of(identity))
+                .collect(),
         })
     }
 
@@ -1089,8 +1208,7 @@ impl Authority {
         tenant: Tenant,
         name: &str,
     ) -> Result<AssignmentList, Refusal> {
-        self.admit_identities(actor, op::READ, tenant)?;
-        let identity = self.held_identity(tenant, name)?;
+        let (_, identity) = self.reached_identity(actor, op::READ, tenant, name)?;
         Ok(AssignmentList {
             identity: identity.name.clone(),
             identifier: identity.identifier.to_string(),
@@ -1103,7 +1221,7 @@ impl Authority {
     /// tenant.
     fn admit_catalog(&self, actor: &Actor) -> Result<(), Refusal> {
         let tenant = match actor.principal() {
-            Ok(Caller::Identifier { identifier, .. }) => identifier.tenant(),
+            Ok(Caller::Identifier { identifier, .. }) => Some(identifier.tenant()),
             _ => None,
         };
         if tenant.is_some_and(|tenant| {
@@ -1188,17 +1306,18 @@ impl Authority {
     ) -> Result<HolderList, Refusal> {
         self.admit_catalog(actor)?;
         let permission = self.permission_held(name)?;
-        let tenants = match tenant {
-            Some(tenant) => {
-                self.admit_identities(actor, op::READ, tenant)?;
-                vec![tenant]
-            }
-            None => self.tenants_managed(actor, op::READ),
+        let tenants: BTreeMap<Tenant, Reach> = match tenant {
+            Some(tenant) => BTreeMap::from([(tenant, self.reach(actor, op::READ, tenant)?)]),
+            None => self.tenants_managed(actor, op::READ)?.into_iter().collect(),
         };
         let holders: Vec<HolderView> = self
             .committed()?
             .iter()
-            .filter(|identity| tenants.contains(&identity.tenant))
+            .filter(|identity| {
+                tenants
+                    .get(&identity.tenant)
+                    .is_some_and(|reach| reach.admits(identity))
+            })
             .flat_map(|identity| {
                 identity
                     .assignments
@@ -1239,7 +1358,9 @@ impl Authority {
         tenant: Tenant,
         create: CreateIdentity,
     ) -> Result<IdentityAnswer, Refusal> {
-        let principal = self.admit_identities(actor, op::WRITE, tenant)?;
+        let tenant_type = type_named(create.r#type.as_deref())?;
+        let principal =
+            self.admit_on(actor, op::WRITE, &identities_resource(tenant, tenant_type))?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
         let name = create.name.trim().to_owned();
@@ -1254,6 +1375,7 @@ impl Authority {
         let identity = Identity {
             tenant,
             name: name.clone(),
+            r#type: tenant_type,
             identifier,
             subject,
             sources,
@@ -1362,10 +1484,9 @@ impl Authority {
         expected: Option<u64>,
         change: &dyn Fn(&Identity, u64) -> Result<Identity, ChangeError>,
     ) -> Result<(IdentityAnswer, bool), Refusal> {
-        let principal = self.admit_identities(actor, op::WRITE, tenant)?;
+        let (principal, _) = self.reached_identity(actor, op::WRITE, tenant, name)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
-        self.held_identity(tenant, name)?;
         let now = self.now();
         let reference = IdentityRef {
             tenant,
@@ -1517,10 +1638,9 @@ impl Authority {
         name: &str,
         delete: IdentityChange,
     ) -> Result<IdentitiesAnswer, Refusal> {
-        let principal = self.admit_identities(actor, op::WRITE, tenant)?;
+        let (principal, _) = self.reached_identity(actor, op::WRITE, tenant, name)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
-        self.held_identity(tenant, name)?;
         let now = self.now();
         let reference = IdentityRef {
             tenant,
@@ -1610,10 +1730,9 @@ impl Authority {
         name: &str,
         attach: AttachPermission,
     ) -> Result<AttachAnswer, Refusal> {
-        let principal = self.admit_identities(actor, op::WRITE, tenant)?;
+        let (principal, attached) = self.reached_identity(actor, op::WRITE, tenant, name)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
-        self.held_identity(tenant, name)?;
         if attach.assignments.is_empty() {
             return Err(invalid(
                 "attach names at least one `<permission>@<selector>`",
@@ -1650,7 +1769,7 @@ impl Authority {
                 Controlled {
                     action: actions::PERMISSIONS_ATTACHED,
                     operation: op::WRITE,
-                    resource: identities_resource(tenant),
+                    resource: identities_resource(tenant, attached.r#type),
                     target: &target,
                     request: plans::asked(&attach)?,
                     plan: attach.plan.as_deref(),
@@ -1776,10 +1895,9 @@ impl Authority {
         name: &str,
         detach: DetachPermission,
     ) -> Result<IdentitiesAnswer, Refusal> {
-        let principal = self.admit_identities(actor, op::WRITE, tenant)?;
+        let (principal, _) = self.reached_identity(actor, op::WRITE, tenant, name)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
-        self.held_identity(tenant, name)?;
         let id = detach
             .id
             .as_deref()
@@ -1909,6 +2027,7 @@ impl Authority {
             if !named.insert(name.clone()) {
                 return Err(invalid(format!("the file names `{name}` twice")));
             }
+            let tenant_type = type_named(document.r#type.as_deref())?;
             let sources = self.sources_named(tenant, &document.sources)?;
             let identifier = key_of(&document.identifier)?;
             let (derived, subject) = match (&identifier, document.subject.as_deref()) {
@@ -1942,6 +2061,7 @@ impl Authority {
             let identity = Identity {
                 tenant,
                 name: name.clone(),
+                r#type: tenant_type,
                 identifier,
                 subject,
                 sources,
@@ -1971,18 +2091,23 @@ impl Authority {
     }
 
     /// The identities after `documents` apply to `before`, for `tenant`: each replaced whole, and
-    /// with `prune` every one of the tenant the file lacks removed.
+    /// with `prune` every one of the tenant within `reach` the file lacks removed, never one
+    /// beyond it, of the other type.
     fn applied_to(
         before: &[Identity],
         tenant: Tenant,
         documents: Vec<Identity>,
         prune: bool,
+        reach: Reach,
     ) -> Vec<Identity> {
         let named: BTreeSet<IdentityRef> = documents.iter().map(Identity::reference).collect();
         let mut after: BTreeMap<IdentityRef, Identity> = before
             .iter()
             .filter(|identity| {
-                !(prune && identity.tenant == tenant && !named.contains(&identity.reference()))
+                !(prune
+                    && identity.tenant == tenant
+                    && reach.admits(identity)
+                    && !named.contains(&identity.reference()))
             })
             .map(|identity| (identity.reference(), identity.clone()))
             .collect();
@@ -2010,7 +2135,8 @@ impl Authority {
                 apply.document.tenant
             )));
         }
-        let principal = self.admit_identities(actor, op::WRITE, tenant)?;
+        let reach = self.reach(actor, op::WRITE, tenant)?;
+        let principal = actor.principal()?.to_string();
         let giver = Self::giver(actor)?;
         let now = self.now();
         let decide = |before: &[Identity]| -> Result<(Plan, check::Checked), ChangeError> {
@@ -2030,7 +2156,7 @@ impl Authority {
             let documents = self
                 .documented(tenant, &apply.document.identities, before, now)
                 .map_err(Self::change_error)?;
-            let after = Self::applied_to(before, tenant, documents, apply.prune);
+            let after = Self::applied_to(before, tenant, documents, apply.prune, reach);
             let checked = self.judge(&giver, before, &after, apply.allow_widen)?;
             let plan = self.plan_moves(before, after, None, now)?;
             Ok((plan, checked))
@@ -2085,22 +2211,36 @@ impl Authority {
     /// `permguard authority bootstrap`, offline, every replica stopped (Manage identities and
     /// permissions, `bootstrap`): the bootstrap bundle in one change, each Identity Source and
     /// each identity in it new or replaced whole, every check of the two `apply`s run but
-    /// `admin_lockout`. The bundle holds at least one person of `administration` given
-    /// `authority-admin@plane/authority` toward this Authority Plane, proved by a certificate
-    /// source of the bundle that maps its subject to its identifier; never a workload.
+    /// `admin_lockout`. The bundle is `platform`'s; each source in it of type `administration`,
+    /// and each identity of a pool in it of type `administration`. It holds at least one person
+    /// of type `administration` given `authority-admin@plane/authority` toward this Authority
+    /// Plane, proved by a certificate source of the bundle that maps its subject to its
+    /// identifier; never a workload.
     pub fn bootstrap(&self, bundle: crate::bootstrap::Bundle) -> Result<Bootstrapped, Refusal> {
         if bundle.version != 1 {
             return Err(invalid("the bootstrap bundle is version 1"));
         }
-        if bundle.tenant.trim() != Tenant::Administration.to_string() {
+        if bundle.tenant.trim() != Tenant::Platform.to_string() {
             return Err(invalid(
-                "the bootstrap bundle is the tenant `administration`'s: the platform's own",
+                "the bootstrap bundle is the tenant `platform`'s: the platform's own",
             ));
         }
-        let tenant = Tenant::Administration;
+        for identity in &bundle.identities {
+            let in_pool = key_of(&identity.identifier)?.in_pool();
+            if in_pool
+                && type_named(identity.r#type.as_deref())? != Some(TenantType::Administration)
+            {
+                return Err(invalid(format!(
+                    "`{}`: each identity of a pool in the bootstrap bundle is of type \
+                     `administration`",
+                    identity.name.trim()
+                )));
+            }
+        }
+        let tenant = Tenant::Platform;
         let by = permguard_host::operations::plan::OFFLINE_PLANNER;
         let now = self.now();
-        let target = "administration/bootstrap".to_owned();
+        let target = "platform/bootstrap".to_owned();
         let (answer, _) = self.transact(
             by,
             identities::DOMAIN,
@@ -2123,7 +2263,7 @@ impl Authority {
                     .iter()
                     .map(|identity| identity.name.clone())
                     .collect();
-                let after = Self::applied_to(&before, tenant, documents, false);
+                let after = Self::applied_to(&before, tenant, documents, false, Reach::Every);
                 let (wrote, _) = self.commit(
                     applying,
                     by,
@@ -2157,9 +2297,9 @@ impl Authority {
 
     /// What `bootstrap` gives (Manage identities and permissions, SEC-061): at least one
     /// administrator, and every administrator of the bundle, an identity it gives `identities.write`
-    /// on `plane/authority` toward this Authority Plane, a person of `administration`, exact,
-    /// proved by an `x509` source of the bundle with its certificate: never a workload, never by
-    /// a source of another kind.
+    /// on `plane/authority` toward this Authority Plane, a person of `platform` of type
+    /// `administration`, exact, proved by an `x509` source of the bundle with its certificate:
+    /// never a workload, never by a source of another kind.
     fn bootstrap_holds_an_administrator(
         &self,
         identities: &[Identity],
@@ -2169,7 +2309,7 @@ impl Authority {
         let permissions = self.permissions.permissions().map_err(unavailable)?;
         let certified = |identity: &Identity| {
             identity.sources.iter().all(|admitted| {
-                admitted.tenant == Tenant::Administration
+                admitted.tenant == Tenant::Platform
                     && sources.iter().any(|source| {
                         source.name.trim() == admitted.name && source.kind == identity_sources::X509
                     })
@@ -2193,13 +2333,14 @@ impl Authority {
             let person = matches!(&identity.identifier, Key::Identifier(identifier)
                 if identities::is_person(identifier)
                     && identities::is_principal_of(&self.own, identifier)
-                    && identifier.tenant() == Some(Tenant::Administration));
+                    && identifier.tenant() == Tenant::Platform)
+                && identity.r#type == Some(TenantType::Administration);
             if !person || !certified(identity) {
                 return Err(invalid(format!(
-                    "`{}` is given administration: bootstrap gives it only to a person under \
-                     {}/tenants/administration/identity/, proved with a certificate by an `x509` \
-                     source of the bundle",
-                    identity.name, self.own
+                    "`{}` is given administration: bootstrap gives it only to a person of type \
+                     `administration` under …/platform/identity-pool/default/identity/, proved \
+                     with a certificate by an `x509` source of the bundle",
+                    identity.name
                 )));
             }
             administrators += 1;
@@ -2208,10 +2349,10 @@ impl Authority {
             Ok(())
         } else {
             Err(invalid(format!(
-                "the bootstrap bundle holds no administrator: a person under {}/tenants/\
-                 administration/identity/, proved by an `x509` source of the bundle, given \
-                 `authority-admin@plane/authority` toward {}",
-                self.own, self.own
+                "the bootstrap bundle holds no administrator: a person of type `administration` \
+                 under …/platform/identity-pool/default/identity/, proved by an `x509` source of \
+                 the bundle, given `authority-admin@plane/authority` toward {}",
+                self.own
             )))
         }
     }
@@ -2453,6 +2594,10 @@ impl Authority {
                 .find(|recorded| recorded.data_plane.to_string() == identifier)
                 .map(|recorded| (recorded.control_plane.to_string(), recorded.at));
             let tenant = reference.tenant.to_string();
+            let tenant_type = is
+                .get(reference)
+                .or_else(|| was.get(reference))
+                .and_then(|identity| identity.r#type);
             let mut facts: Vec<(&str, Fact<'_>)> = vec![
                 ("tenant", Fact::Text(&tenant)),
                 ("name", Fact::Text(&reference.name)),
@@ -2498,7 +2643,7 @@ impl Authority {
                 applying,
                 actions::RECORDED,
                 principal,
-                reference.tenant,
+                &identities_resource(reference.tenant, tenant_type),
                 &reference.to_string(),
                 &facts,
             )?;
@@ -2560,8 +2705,16 @@ impl Authority {
             let Ok(subject) = Identifier::parse(&token.subject) else {
                 return false;
             };
-            let was = identities::applying_among(before, &subject);
-            let is = identities::applying_among(after, &subject);
+            let admits = |identity: &Identity| {
+                token.identity_source.as_ref().is_some_and(|source| {
+                    identity
+                        .sources
+                        .iter()
+                        .any(|held| held.to_string() == *source)
+                })
+            };
+            let was = identities::applying_for(before, &subject, admits);
+            let is = identities::applying_for(after, &subject, admits);
             was.map(|identity| (identity.reference(), governing(identity)))
                 != is.map(|identity| (identity.reference(), governing(identity)))
         };

@@ -12,9 +12,9 @@
 //! | --------------------------------------------------------- | --------------------------- |
 //! | Owner                                                     | `owner_forbidden`           |
 //! | Name, namespace, destination, sources, subject, never an `oidc` source for the infrastructure | `invalid_argument` |
-//! | One identifier, one identity                              | `conflict`                  |
-//! | A tenant's source admitted outside its tenant             | `identity_source_forbidden` |
-//! | Tenant branches, Tenant bound, containment, applications  | `tenant_forbidden`          |
+//! | One key, one identity of each type in `platform` (D-015)  | `conflict`                  |
+//! | A tenant's source outside its tenant, a source's type     | `identity_source_forbidden` |
+//! | Tenant branches, a type the tenant does not admit, Tenant bound, containment, applications | `tenant_forbidden` |
 //! | Host and Plane identities, management identities          | `permission_forbidden`      |
 //! | Above the profile, `tenant/*`, a selector off its destination | `invalid_selector`      |
 //! | One partition, one set; the infrastructure's sources, `anchor` the trust root's only | `infrastructure_mismatch` |
@@ -31,22 +31,25 @@ use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{AuthorizationDetail, Resource, Selector, contained};
 use permguard_core::codes;
 use permguard_core::extension::{PermissionPolicy, TenantDirectory};
-use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
+use permguard_core::identifier::{
+    Identifier, Kind, ObjectKind, Tenant, TenantType, administration_principal,
+};
 use permguard_core::platform::PlatformRecord;
 
 use super::{
-    Assignment, Identity, IdentityRef, IdentityState, applying_among, check_description,
+    Assignment, Identity, IdentityRef, IdentityState, applying_typed, check_description,
     check_name, effective, fits, is_person, owner_of, plane_of, resolved,
 };
 use crate::identity_sources::{self, IdentitySource, SourceRef, SourceState};
 use crate::key::Key;
 
-/// Who makes a change: a principal by its identifier, or `authority bootstrap`, offline, every
-/// replica stopped, which is the platform's root.
+/// Who makes a change: a principal by its identifier and the type its token's claim names, none
+/// for a Host or a Plane, or `authority bootstrap`, offline, every replica stopped, which is the
+/// platform's root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Giver {
     Offline,
-    Principal(Identifier),
+    Principal(Identifier, Option<TenantType>),
 }
 
 /// Why a change is refused: the refusal's class and its stable code.
@@ -109,13 +112,12 @@ pub struct Checked {
 pub fn trust_root(identity: &Identity) -> bool {
     match &identity.identifier {
         Key::Identifier(identifier) => {
-            identifier.principal().is_none()
+            identifier.object_kind().is_none()
                 && (matches!(
                     identifier.kind(),
                     Kind::PlatformPlane | Kind::AuthorityPlane
                 ) || identity.sources.iter().any(|source| {
-                    source.tenant == Tenant::Administration
-                        && source.name == identity_sources::ANCHOR
+                    source.tenant == Tenant::Platform && source.name == identity_sources::ANCHOR
                 }))
         }
         Key::Prefix(_) => false,
@@ -136,12 +138,17 @@ pub fn privileged(operation: &str) -> bool {
         )
 }
 
-/// The resource a giver changes the identities of `tenant` on: `administration`'s on
-/// `plane/authority`, any other's on `plane/authority/tenant/<t>`.
-pub fn identities_resource(tenant: Tenant) -> Resource {
-    match tenant {
-        Tenant::Administration => Resource::plane(crate::PLANE),
-        tenant => Resource::plane_tenant(crate::PLANE, tenant),
+/// The resource a giver changes an identity of `tenant`, of `tenant_type`, on (Manage identities
+/// and permissions, Owner): one of type `application` on `plane/authority/tenant/<t>`, which
+/// `plane/authority` covers; one of type `administration`, and every identity outside a pool, a
+/// Host's or a Plane's, the platform's, on `plane/authority` alone. A tenant named by an Account
+/// ID admits type `application` only (D-008), so its identities are all on its own resource.
+pub fn identities_resource(tenant: Tenant, tenant_type: Option<TenantType>) -> Resource {
+    match (tenant, tenant_type) {
+        (Tenant::Platform, Some(TenantType::Application)) | (Tenant::Account(_), _) => {
+            Resource::plane_tenant(crate::PLANE, tenant)
+        }
+        (Tenant::Platform, _) => Resource::plane(crate::PLANE),
     }
 }
 
@@ -181,14 +188,12 @@ fn management_allows(operation: &str, permissions: &[Permission]) -> bool {
         .any(|permission| permission.operations.iter().any(|held| held == operation))
 }
 
-/// Whether `selector` names a tenant other than `administration`, or every tenant but it.
+/// Whether `selector` names a tenant, or every tenant: never one that names none, such as
+/// `plane/authority` or `plane/control/*`.
 fn names_a_managed_tenant(selector: &Selector) -> bool {
     match selector {
-        Selector::EveryTenant { .. } => true,
-        Selector::Native { tenant, .. } => *tenant != Tenant::Administration,
-        Selector::Exactly(resource) | Selector::Under(resource) => resource
-            .tenant()
-            .is_some_and(|tenant| tenant != Tenant::Administration),
+        Selector::EveryTenant { .. } | Selector::Native { .. } => true,
+        Selector::Exactly(resource) | Selector::Under(resource) => resource.tenant().is_some(),
     }
 }
 
@@ -197,16 +202,23 @@ fn is_management(key: &Key) -> bool {
 }
 
 impl Rules<'_> {
-    fn tenant_type(&self, tenant: Tenant) -> Result<TenantType, Refused> {
-        self.directory
-            .tenant(tenant)
-            .map(|entry| entry.tenant_type)
-            .ok_or_else(|| {
-                Refused::Invalid(
-                    codes::iam::TENANT_UNKNOWN,
-                    format!("`{tenant}` is not a tenant of this Authority Plane"),
-                )
-            })
+    /// Whether the directory holds `tenant` and admits `tenant_type` for its identities (D-008):
+    /// `tenant_unknown` for a tenant it does not hold, `tenant_forbidden` for a type it does not
+    /// admit.
+    fn admits_type(&self, tenant: Tenant, tenant_type: Option<TenantType>) -> Result<(), Refused> {
+        let entry = self.directory.tenant(tenant).ok_or_else(|| {
+            Refused::Invalid(
+                codes::iam::TENANT_UNKNOWN,
+                format!("`{tenant}` is not a tenant of this Authority Plane"),
+            )
+        })?;
+        match tenant_type {
+            Some(tenant_type) if !entry.admits(tenant_type) => Err(Refused::Forbidden(
+                codes::iam::TENANT_FORBIDDEN,
+                format!("the tenant `{tenant}` admits no identity of type `{tenant_type}`"),
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn in_namespace(&self, key: &Key) -> bool {
@@ -236,7 +248,7 @@ impl Rules<'_> {
                         _ => mismatch("is not the Platform Plane the platform record names"),
                     };
                 }
-                Kind::AuthorityPlane if identifier.principal().is_none() => {
+                Kind::AuthorityPlane => {
                     let named = self
                         .platform
                         .as_ref()
@@ -260,9 +272,7 @@ impl Rules<'_> {
             )));
         }
         let plane = match resource {
-            Key::Identifier(identifier) => {
-                identifier.principal().is_none() && plane_of(identifier.kind()).is_some()
-            }
+            Key::Identifier(identifier) => plane_of(identifier.kind()).is_some(),
             Key::Prefix(_) => resource.reaches_host_or_plane(),
         };
         if plane {
@@ -275,8 +285,9 @@ impl Rules<'_> {
     }
 
     /// The sources an identity admits (Identities and permissions, Sources admitted): each held,
-    /// of its own tenant or of `administration`, exactly one for an exact identity; a subject for
-    /// an exact identity, never for a prefix.
+    /// of its own tenant or of `platform`, of a type that vouches for the identity's (D-014,
+    /// D-018), exactly one for an exact identity; a subject for an exact identity, never for a
+    /// prefix.
     fn sources_admitted(&self, identity: &Identity) -> Result<(), Refused> {
         let named = &identity.identifier;
         if identity.sources.is_empty() {
@@ -301,7 +312,7 @@ impl Rules<'_> {
         }
         let mut kinds = Vec::new();
         for reference in &identity.sources {
-            if reference.tenant != identity.tenant && reference.tenant != Tenant::Administration {
+            if reference.tenant != identity.tenant && reference.tenant != Tenant::Platform {
                 return Err(Refused::Forbidden(
                     codes::iam::IDENTITY_SOURCE_FORBIDDEN,
                     format!(
@@ -316,6 +327,30 @@ impl Rules<'_> {
                     "{reference} is no Identity Source of this Authority Plane"
                 ))
             })?;
+            // A source of type `application` vouches only for an identity of type `application`
+            // of its own tenant: never for an administrator, a Host or a Plane, nor for another
+            // tenant's (D-014, D-018).
+            if !source.vouches_for(identity.r#type)
+                || (source.source_type() == TenantType::Application
+                    && source.tenant != identity.tenant)
+            {
+                return Err(Refused::Forbidden(
+                    codes::iam::IDENTITY_SOURCE_FORBIDDEN,
+                    format!(
+                        "the Identity Source {reference} is of type `application`: it vouches \
+                         only for identities of type `application` of its tenant, and `{}` is \
+                         {}",
+                        identity.name,
+                        match identity.r#type {
+                            Some(tenant_type) => format!(
+                                "of type `{tenant_type}` of the tenant `{}`",
+                                identity.tenant
+                            ),
+                            None => "a Host's or a Plane's".to_owned(),
+                        }
+                    ),
+                ));
+            }
             kinds.push(source.kind.as_str());
         }
         // Never the infrastructure: an identity of a Host or a Plane admits the sources of
@@ -373,7 +408,7 @@ impl Rules<'_> {
         let trust_root = matches!(
             named,
             Key::Identifier(identifier)
-                if identifier.principal().is_none()
+                if identifier.object_kind().is_none()
                     && matches!(
                         identifier.kind(),
                         Kind::PlatformPlane | Kind::AuthorityPlane | Kind::Host
@@ -386,7 +421,7 @@ impl Rules<'_> {
             ))
         };
         for reference in &identity.sources {
-            let platform_s = reference.tenant == Tenant::Administration;
+            let platform_s = reference.tenant == Tenant::Platform;
             if platform_s && reference.name == identity_sources::ANCHOR {
                 if !trust_root {
                     return mismatch(format!(
@@ -437,14 +472,25 @@ impl Rules<'_> {
                 "{key} is outside this Authority Plane's trust domain and partition"
             )));
         }
-        if key.above_tenants() {
+        if key.above_pool() {
             return Err(Refused::Forbidden(
                 codes::iam::TENANT_FORBIDDEN,
                 format!(
-                    "{key} covers a tenant's identifiers from above its branch: a tenant's \
-                     identifiers take their permissions only from identities under its own branch"
+                    "{key} covers identifiers of a tenant's pool from above its object kinds: an \
+                     identifier of a pool takes its permissions only from an identity of its \
+                     object kind"
                 ),
             ));
+        }
+        if key.kind() == Some(Kind::IdentityPool) && !key.in_pool() {
+            return Err(invalid(format!(
+                "{key} is an identity pool, never a caller: an identity names an object of it"
+            )));
+        }
+        if key.object_kind() == Some(ObjectKind::IdentitySource) {
+            return Err(invalid(format!(
+                "{key} is an Identity Source, never a caller: no identity names one"
+            )));
         }
         if owner_of(key) != identity.tenant {
             return Err(Refused::Forbidden(
@@ -456,7 +502,25 @@ impl Rules<'_> {
                 ),
             ));
         }
-        let tenant_type = self.tenant_type(identity.tenant)?;
+        // The type: on the record of every identity whose key lies in a pool, never on another
+        // (D-002), and one its tenant admits (D-008).
+        match (key.in_pool(), identity.r#type) {
+            (true, None) => {
+                return Err(invalid(format!(
+                    "`{}` lies in an identity pool: it is created with its type, `administration` \
+                     or `application`",
+                    identity.name
+                )));
+            }
+            (false, Some(_)) => {
+                return Err(invalid(format!(
+                    "`{}` is a Host's or a Plane's identity, outside every pool: it carries no type",
+                    identity.name
+                )));
+            }
+            _ => {}
+        }
+        self.admits_type(identity.tenant, identity.r#type)?;
         let management = is_management(key);
         if management && !matches!(giver_type, None | Some(TenantType::Administration)) {
             return Err(Refused::Forbidden(
@@ -465,10 +529,12 @@ impl Rules<'_> {
             ));
         }
         self.sources_admitted(identity)?;
-        let tenant = key.tenant().map(|tenant| (tenant, tenant_type));
-        // A principal of `administration`: a person or a workload, or a prefix of them.
-        let administration_principal = matches!(tenant, Some((_, TenantType::Administration)))
-            && key.kind() == Some(Kind::AuthorityPlane);
+        let tenant = identity
+            .r#type
+            .map(|tenant_type| (identity.tenant, tenant_type));
+        // A principal of type `administration`: a person or a workload, or a prefix of them
+        // (D-001); never an application, whatever its type.
+        let administration_principal = administration_principal(identity.r#type, key.object_kind());
         let mut ids = BTreeSet::new();
         for assignment in &identity.assignments {
             if !ids.insert(assignment.id.as_str()) {
@@ -516,7 +582,7 @@ impl Rules<'_> {
                     codes::host::INVALID_SELECTOR,
                     format!(
                         "`{read}`: a zone operation on a selector above the profile is given only \
-                         to a principal of `administration` and to the management identity; name \
+                         to a principal of type `administration` and to the management identity; name \
                          `profile/native`"
                     ),
                 ));
@@ -553,8 +619,8 @@ impl Rules<'_> {
                     codes::iam::PERMISSION_FORBIDDEN,
                     format!(
                         "the management identity {key} holds `{operation}` on `{selector}` \
-                         outside its bounds: the operations of its allowlist, on tenants other \
-                         than `administration`"
+                         outside its bounds: the operations of its allowlist, on selectors that \
+                         name a tenant"
                     ),
                 ));
             }
@@ -575,7 +641,7 @@ impl Rules<'_> {
                 ));
             }
         }
-        if key.reaches(Kind::Application) && operations::reach(operation) != Some(Reach::Zone) {
+        if key.reaches_applications() && operations::reach(operation) != Some(Reach::Zone) {
             return Err(Refused::Forbidden(
                 codes::iam::TENANT_FORBIDDEN,
                 format!(
@@ -589,9 +655,9 @@ impl Rules<'_> {
                 return Err(Refused::Forbidden(
                     codes::iam::TENANT_FORBIDDEN,
                     format!(
-                        "`{operation}` on `{selector}` is not a permission the tenant `{tenant}` \
-                         may hold: a principal of a tenant of type {} holds only zone \
-                         permissions, inside its tenant",
+                        "`{operation}` on `{selector}` is not a permission an identity of the \
+                         tenant `{tenant}` of type `{}` may hold: one of type `application` holds \
+                         only zone permissions, inside its tenant",
                         tenant_type.as_str()
                     ),
                 ));
@@ -603,7 +669,7 @@ impl Rules<'_> {
                 ));
             }
         }
-        // An automated operator is a tenant's workload, `…/workload/<name>`, proved by a
+        // An automated operator is a workload of a pool, `…/workload/<name>`, proved by a
         // certificate or an SVID, which in `production` holds the narrow privileged operations
         // its own exact identity names: a prefix reaching workloads gives none to all of them
         // (Configure).
@@ -684,8 +750,9 @@ fn one_cluster(before: Option<&Identity>, after: &Identity) -> Result<(), Refuse
     }
 }
 
-/// How many identities of `administration` keep the Authority Plane administered (Never locked
-/// out): a person's exact identity, `…/tenants/administration/identity/…`, `active`, holding
+/// How many identities of type `administration` keep the Authority Plane administered (Never
+/// locked out): a person's exact identity of `platform`, `…/platform/identity-pool/default/
+/// identity/…`, of type `administration`, `active`, holding
 /// `identities.write` on `plane/authority` toward `own`, and admitting an `active` source of
 /// `sources` of kind `x509`: a certificate is what holds that operation in `production`, and what
 /// `bootstrap` gives.
@@ -710,7 +777,8 @@ pub fn administrators(
             let Key::Identifier(identifier) = &identity.identifier else {
                 return false;
             };
-            identity.tenant == Tenant::Administration
+            identity.tenant == Tenant::Platform
+                && identity.r#type == Some(TenantType::Administration)
                 && is_person(identifier)
                 && identity.state == IdentityState::Active
                 && identity.sources.iter().any(active)
@@ -723,8 +791,8 @@ pub fn administrators(
         .count()
 }
 
-/// What `giver` stands on: its tenant's type when it has one, whether it is the platform's root,
-/// and its own identity as committed before the change.
+/// What `giver` stands on: its tenant and its type, its own identity record's, when it has one,
+/// whether it is the platform's root, and its own identity as committed before the change.
 struct Standing<'a> {
     offline: bool,
     tenant: Option<(Tenant, TenantType)>,
@@ -735,13 +803,13 @@ struct Standing<'a> {
 }
 
 impl Standing<'_> {
-    /// Whether the giver changes the identities of `tenant`: `administration`'s on
-    /// `plane/authority`, a tenant's on `plane/authority/tenant/<t>`.
-    fn manages(&self, own: &Identifier, tenant: Tenant) -> bool {
+    /// Whether the giver changes the identities of `tenant` of `tenant_type`: on the resource
+    /// [`identities_resource`] names.
+    fn manages(&self, own: &Identifier, tenant: Tenant, tenant_type: Option<TenantType>) -> bool {
         if self.offline {
             return true;
         }
-        let resource = identities_resource(tenant);
+        let resource = identities_resource(tenant, tenant_type);
         self.identity
             .filter(|identity| identity.state == IdentityState::Active)
             .and_then(|identity| identity.destination(own))
@@ -805,38 +873,40 @@ pub fn check(
             identity: None,
             permissions: rules.permissions,
         },
-        Giver::Principal(identifier) => {
-            let tenant = match identifier.tenant() {
-                Some(tenant) => Some((tenant, rules.tenant_type(tenant)?)),
-                None => None,
-            };
+        Giver::Principal(identifier, tenant_type) => {
+            // Its own identity, of the type its token names, as committed before the change: its
+            // type is its record's, never read from its identifier.
+            let identity = applying_typed(before, identifier, *tenant_type);
+            let tenant = identity
+                .and_then(|identity| identity.r#type)
+                .map(|tenant_type| (identifier.tenant(), tenant_type));
+            if let Some((tenant, tenant_type)) = tenant {
+                rules.admits_type(tenant, Some(tenant_type))?;
+            }
             let mut standing = Standing {
                 offline: false,
                 tenant,
                 root: false,
-                identity: applying_among(before, identifier),
+                identity,
                 permissions: rules.permissions,
             };
-            standing.root = matches!(tenant, Some((_, TenantType::Administration)))
-                && standing.manages(rules.own, Tenant::Administration);
+            // The platform's root: a principal of type `administration`, a person or a workload
+            // (D-001), with `identities.write` on `plane/authority`.
+            standing.root = administration_principal(
+                tenant.map(|(_, tenant_type)| tenant_type),
+                identifier.object_kind(),
+            ) && standing.manages(
+                rules.own,
+                Tenant::Platform,
+                Some(TenantType::Administration),
+            );
             standing
         }
     };
     let giver_type = standing.tenant.map(|(_, tenant_type)| tenant_type);
     let was = super::by_reference(before);
     let is = super::by_reference(after);
-    let mut identifiers: BTreeMap<String, &IdentityRef> = BTreeMap::new();
-    for (reference, identity) in &is {
-        if let Some(other) = identifiers.insert(identity.identifier.to_string(), reference) {
-            return Err(Refused::Conflict(
-                codes::common::CONFLICT,
-                format!(
-                    "{} is already the identity {other}: one identifier or prefix, one identity",
-                    identity.identifier
-                ),
-            ));
-        }
-    }
+    one_key_each(&is)?;
     let references: BTreeSet<&IdentityRef> = was.keys().chain(is.keys()).collect();
     let mut changes = Vec::new();
     for reference in references {
@@ -845,23 +915,32 @@ pub fn check(
         if before_identity == after_identity {
             continue;
         }
-        if !standing.manages(rules.own, reference.tenant) {
+        let tenant_type = after_identity
+            .or(before_identity)
+            .and_then(|identity| identity.r#type);
+        let manages = standing.manages(rules.own, reference.tenant, tenant_type)
+            && before_identity
+                .is_none_or(|before| standing.manages(rules.own, reference.tenant, before.r#type));
+        if !manages {
             return Err(Refused::Forbidden(
                 codes::iam::OWNER_FORBIDDEN,
                 format!(
-                    "the giver does not manage the identities of `{}`",
-                    reference.tenant
+                    "the giver does not manage the identity {reference}{}",
+                    tenant_type
+                        .map(|tenant_type| format!(", of type `{tenant_type}`"))
+                        .unwrap_or_default()
                 ),
             ));
         }
         if let (Some(before), Some(after)) = (before_identity, after_identity)
-            && (before.identifier != after.identifier
+            && (before.r#type != after.r#type
+                || before.identifier != after.identifier
                 || before.subject != after.subject
                 || (!before.is_prefix() && before.sources != after.sources))
         {
             return Err(invalid(format!(
-                "the identity {reference} keeps its identifier, its subject and, exact, its \
-                 source: another one is another identity, created beside it"
+                "the identity {reference} keeps its type, its identifier, its subject and, exact, \
+                 its source: another one is another identity, created beside it"
             )));
         }
         if let Some(identity) = after_identity {
@@ -907,7 +986,7 @@ pub fn check(
             }
         }
         if let Some(before) = before_identity {
-            let applying = after_identity.or_else(|| shorter(after, &before.identifier));
+            let applying = after_identity.or_else(|| shorter(after, before));
             let removal = Removal {
                 before,
                 after: after_identity,
@@ -957,13 +1036,75 @@ pub fn check(
     Ok(Checked { changes })
 }
 
-/// The identity of `identities` that applies in place of `key` once it is gone: the longest whose
-/// identifier covers it, shorter than it.
-fn shorter<'a>(identities: &'a [Identity], key: &Key) -> Option<&'a Identity> {
-    identities
+/// One key, one identity (Identities and permissions, Exact or prefix; D-015): in `platform` at
+/// most two identities share a key, one of each type, with different names; in a tenant named by
+/// an Account ID, and for a key outside a pool, one.
+fn one_key_each(identities: &BTreeMap<IdentityRef, &Identity>) -> Result<(), Refused> {
+    let mut by_key: BTreeMap<String, Vec<&Identity>> = BTreeMap::new();
+    for identity in identities.values() {
+        by_key
+            .entry(identity.identifier.to_string())
+            .or_default()
+            .push(identity);
+    }
+    for (key, sharing) in by_key {
+        let allowed = match sharing.as_slice() {
+            [_] => true,
+            [one, other] => {
+                one.tenant == Tenant::Platform
+                    && other.tenant == Tenant::Platform
+                    && one.r#type.is_some()
+                    && other.r#type.is_some()
+                    && one.r#type != other.r#type
+            }
+            _ => false,
+        };
+        if !allowed {
+            let names: Vec<String> = sharing
+                .iter()
+                .map(|identity| identity.reference().to_string())
+                .collect();
+            return Err(Refused::Conflict(
+                codes::common::CONFLICT,
+                format!(
+                    "{key} is already the identity {}: one identifier or prefix, one identity, \
+                     but in `platform` one of each type",
+                    names.join(" and ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The identity of `identities` that applies in place of `before` once it is gone: the longest
+/// whose identifier covers it, shorter than it; of two sharing that key, the one of `before`'s
+/// type, or else of type `administration`.
+fn shorter<'a>(identities: &'a [Identity], before: &Identity) -> Option<&'a Identity> {
+    let key = &before.identifier;
+    let covering: Vec<&Identity> = identities
         .iter()
         .filter(|identity| identity.identifier != *key && identity.identifier.covers_key(key))
-        .max_by_key(|identity| identity.identifier.depth())
+        .collect();
+    let depth = covering
+        .iter()
+        .map(|identity| identity.identifier.depth())
+        .max()?;
+    let longest: Vec<&Identity> = covering
+        .into_iter()
+        .filter(|identity| identity.identifier.depth() == depth)
+        .collect();
+    longest
+        .iter()
+        .copied()
+        .find(|identity| identity.r#type == before.r#type)
+        .or_else(|| {
+            longest
+                .iter()
+                .copied()
+                .find(|identity| identity.r#type == Some(TenantType::Administration))
+        })
+        .or_else(|| longest.first().copied())
 }
 
 /// Every (operation, selector) `assignments` put in a token toward what `destination` covers:
@@ -1140,18 +1281,22 @@ impl Reached<'_> {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_core::extension::{FixedTenants, TenantBound};
+    use permguard_core::extension::TenantBound;
 
     use super::*;
     use crate::identity_sources::Settings;
 
-    const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
-    const LUCIA: &str =
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
+    const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
+    /// The tests' tenant named by an Account ID, below the partition.
+    const ACCOUNT: &str = "permguard://acme.com/global/eu-west-1/1048293746102938";
+    /// The pool `default` of `platform`, where its people, workloads and applications live.
+    const POOL: &str = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default";
+    const LUCIA: &str = "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/identity/lucia";
 
     fn source(tenant: Tenant, name: &str, kind: &str) -> IdentitySource {
         IdentitySource {
             tenant,
+            r#type: crate::identity_sources::test_type(tenant),
             name: name.to_owned(),
             kind: kind.to_owned(),
             state: SourceState::Active,
@@ -1172,6 +1317,7 @@ mod tests {
         Identity {
             tenant,
             name: name.to_owned(),
+            r#type: crate::identities::test_type(&key),
             subject: matches!(key, Key::Identifier(_)).then(|| identifier.to_owned()),
             identifier: key,
             sources,
@@ -1191,23 +1337,23 @@ mod tests {
     fn judge_on(platform: Option<PlatformRecord>, after: &[Identity]) -> Result<Checked, Refused> {
         let own = Identifier::parse(AP).expect("an identifier");
         let sources = [
-            source(Tenant::Administration, "acme-ca", identity_sources::X509),
+            source(Tenant::Platform, "acme-ca", identity_sources::X509),
+            source(Tenant::Platform, "acme-spire", identity_sources::SPIFFE),
+            source(Tenant::Platform, "corp-pki", identity_sources::X509),
             source(
-                Tenant::Administration,
-                "acme-spire",
-                identity_sources::SPIFFE,
-            ),
-            source(Tenant::Administration, "corp-pki", identity_sources::X509),
-            source(
-                Tenant::Administration,
+                Tenant::Platform,
                 identity_sources::ANCHOR,
                 identity_sources::X509,
             ),
-            source(Tenant::Application, "corporate-ca", identity_sources::X509),
+            source(
+                crate::test_account(),
+                "corporate-ca",
+                identity_sources::X509,
+            ),
         ];
         let rules = Rules {
             own: &own,
-            directory: &FixedTenants,
+            directory: &crate::TestTenants,
             policy: &TenantBound,
             platform,
             profile: AssuranceProfile::Development,
@@ -1237,18 +1383,18 @@ mod tests {
     fn an_identity_admits_the_sources_its_kind_and_its_tenant_allow() {
         let lucia = || {
             identity(
-                Tenant::Application,
+                crate::test_account(),
                 "lucia",
                 LUCIA,
-                vec![reference(Tenant::Administration, "acme-ca")],
+                vec![reference(Tenant::Platform, "acme-ca")],
             )
         };
         judge(&[lucia()]).expect("a tenant's person admits the platform's source");
-        let mario = format!("{AP}/tenants/administration/identity/mario");
-        let platform = |sources| identity(Tenant::Administration, "mario", &mario, sources);
+        let mario = format!("{POOL}/identity/mario");
+        let platform = |sources| identity(Tenant::Platform, "mario", &mario, sources);
         assert_eq!(
             refused_with(judge(&[platform(vec![reference(
-                Tenant::Application,
+                crate::test_account(),
                 "corporate-ca"
             )])])),
             codes::iam::IDENTITY_SOURCE_FORBIDDEN,
@@ -1256,15 +1402,15 @@ mod tests {
         );
         assert_eq!(
             refused_with(judge(&[platform(vec![
-                reference(Tenant::Administration, "acme-ca"),
-                reference(Tenant::Administration, "acme-spire"),
+                reference(Tenant::Platform, "acme-ca"),
+                reference(Tenant::Platform, "acme-spire"),
             ])])),
             codes::common::INVALID_ARGUMENT,
             "an exact identity admits exactly one source"
         );
         assert_eq!(
             refused_with(judge(&[platform(vec![reference(
-                Tenant::Administration,
+                Tenant::Platform,
                 "acme-spire"
             )])])),
             codes::common::INVALID_ARGUMENT,
@@ -1272,25 +1418,22 @@ mod tests {
         );
         assert_eq!(
             refused_with(judge(&[platform(vec![reference(
-                Tenant::Administration,
+                Tenant::Platform,
                 "nowhere"
             )])])),
             codes::common::INVALID_ARGUMENT,
             "a source the Authority Plane does not hold"
         );
-        let billing = format!("{AP}/tenants/application/workload/billing");
-        let workload = |sources| identity(Tenant::Application, "billing", &billing, sources);
+        let billing = format!("{ACCOUNT}/identity-pool/default/workload/billing");
+        let workload = |sources| identity(crate::test_account(), "billing", &billing, sources);
         judge(&[workload(vec![reference(
-            Tenant::Application,
+            crate::test_account(),
             "corporate-ca",
         )])])
         .expect("a tenant's workload proved by its tenant's CA");
-        judge(&[workload(vec![reference(
-            Tenant::Administration,
-            "acme-spire",
-        )])])
-        .expect("an SVID may prove a workload, never a person");
-        let mut unnamed = workload(vec![reference(Tenant::Application, "corporate-ca")]);
+        judge(&[workload(vec![reference(Tenant::Platform, "acme-spire")])])
+            .expect("an SVID may prove a workload, never a person");
+        let mut unnamed = workload(vec![reference(crate::test_account(), "corporate-ca")]);
         unnamed.subject = None;
         assert_eq!(
             refused_with(judge(&[unnamed])),
@@ -1298,16 +1441,16 @@ mod tests {
             "an exact identity names the subject its source vouches for"
         );
         let mut prefix = identity(
-            Tenant::Administration,
+            Tenant::Platform,
             "hosts",
-            "permguard://acme.com/global/eu-west-1/host/",
+            "permguard://acme.com/global/eu-west-1/platform/host/",
             vec![
-                reference(Tenant::Administration, "acme-ca"),
-                reference(Tenant::Administration, "acme-spire"),
+                reference(Tenant::Platform, "acme-ca"),
+                reference(Tenant::Platform, "acme-spire"),
             ],
         );
         judge(std::slice::from_ref(&prefix)).expect("a prefix admits several sources");
-        prefix.subject = Some("permguard://acme.com/global/eu-west-1/host/x".to_owned());
+        prefix.subject = Some("permguard://acme.com/global/eu-west-1/platform/host/x".to_owned());
         assert_eq!(
             refused_with(judge(&[prefix])),
             codes::common::INVALID_ARGUMENT
@@ -1329,7 +1472,7 @@ mod tests {
 
     /// The partition's record, its Hosts and Planes proved by `sources`.
     fn record(sources: &[(&str, permguard_core::platform::SourceKind)]) -> PlatformRecord {
-        let planes = "permguard://acme.com/global/eu-west-1";
+        let planes = "permguard://acme.com/global/eu-west-1/platform";
         let id = |path: &str| Identifier::parse(&format!("{planes}/{path}")).expect("an id");
         let shared = |path: &str| permguard_core::platform::SharedPlane {
             identifier: id(path),
@@ -1369,24 +1512,24 @@ mod tests {
         use permguard_core::platform::SourceKind::{Spiffe, X509};
         let spiffe_only = || Some(record(&[("acme-spire", Spiffe)]));
         let both = || Some(record(&[("acme-ca", X509), ("acme-spire", Spiffe)]));
-        let planes = "permguard://acme.com/global/eu-west-1";
+        let planes = "permguard://acme.com/global/eu-west-1/platform";
         let hosts = |sources: &[&str]| {
             identity(
-                Tenant::Administration,
+                Tenant::Platform,
                 "hosts",
                 &format!("{planes}/host/"),
                 sources
                     .iter()
-                    .map(|name| reference(Tenant::Administration, name))
+                    .map(|name| reference(Tenant::Platform, name))
                     .collect(),
             )
         };
         let exact = |name: &str, path: &str, source: &str| {
             identity(
-                Tenant::Administration,
+                Tenant::Platform,
                 name,
                 &format!("{planes}/{path}"),
-                vec![reference(Tenant::Administration, source)],
+                vec![reference(Tenant::Platform, source)],
             )
         };
 
@@ -1397,7 +1540,7 @@ mod tests {
         assert!(
             matches!(&refused, Refused::Invalid(code, message)
                 if *code == codes::iam::INFRASTRUCTURE_MISMATCH
-                    && message.contains("admits administration/acme-ca, which is none of the platform's `infrastructure.sources`, acme-spire")),
+                    && message.contains("admits platform/acme-ca, which is none of the platform's `infrastructure.sources`, acme-spire")),
             "{refused:?}"
         );
         assert_eq!(
@@ -1437,10 +1580,7 @@ mod tests {
         for (name, path) in [
             ("audit-plane", "audit-plane"),
             ("billing-dp-01", "data-plane/billing-dp-01"),
-            (
-                "mario",
-                "authority-plane/tenants/administration/identity/mario",
-            ),
+            ("mario", "identity-pool/default/identity/mario"),
         ] {
             let refused = judge_on(
                 spiffe_only(),
@@ -1465,7 +1605,7 @@ mod tests {
             spiffe_only(),
             &[exact(
                 "mario",
-                "authority-plane/tenants/administration/identity/mario",
+                "identity-pool/default/identity/mario",
                 "corp-pki",
             )],
         )
@@ -1478,17 +1618,13 @@ mod tests {
     /// either (SEC-050); a prefix of a tenant's workloads may.
     #[test]
     fn an_identity_of_people_or_of_the_trust_root_admits_no_spiffe_source() {
-        let spire = || vec![reference(Tenant::Administration, "acme-spire")];
+        let spire = || vec![reference(Tenant::Platform, "acme-spire")];
         for (tenant, prefix) in [
             (
-                Tenant::Application,
-                format!("{AP}/tenants/application/identity/"),
+                crate::test_account(),
+                format!("{ACCOUNT}/identity-pool/default/identity/"),
             ),
-            (Tenant::Application, format!("{AP}/tenants/application/")),
-            (
-                Tenant::Administration,
-                format!("{AP}/tenants/administration/identity/"),
-            ),
+            (Tenant::Platform, format!("{POOL}/identity/")),
         ] {
             let refused = judge(&[identity(tenant, "people", &prefix, spire())])
                 .expect_err("a prefix that covers people");
@@ -1499,18 +1635,34 @@ mod tests {
                 "{prefix}: {refused:?}"
             );
         }
+        // A prefix above a pool's object kinds, the tenant's or its pool's, is no identity at all.
+        for prefix in [
+            format!("{ACCOUNT}/"),
+            format!("{ACCOUNT}/identity-pool/default/"),
+        ] {
+            assert_eq!(
+                refused_with(judge(&[identity(
+                    crate::test_account(),
+                    "everyone",
+                    &prefix,
+                    spire()
+                )])),
+                codes::iam::TENANT_FORBIDDEN,
+                "{prefix}"
+            );
+        }
         judge(&[identity(
-            Tenant::Application,
+            crate::test_account(),
             "pipelines",
-            &format!("{AP}/tenants/application/workload/"),
+            &format!("{ACCOUNT}/identity-pool/default/workload/"),
             spire(),
         )])
         .expect("a tenant's workloads may be proved by an SVID");
         for path in ["platform-plane", "authority-plane"] {
             let refused = judge(&[identity(
-                Tenant::Administration,
+                Tenant::Platform,
                 path,
-                &format!("permguard://acme.com/global/eu-west-1/{path}"),
+                &format!("permguard://acme.com/global/eu-west-1/platform/{path}"),
                 spire(),
             )])
             .expect_err("the trust root");
@@ -1531,15 +1683,15 @@ mod tests {
     /// would leave out of the token.
     #[test]
     fn toward_a_control_plane_the_data_planes_tree_fits_the_drain_controllers_reads() {
-        let control = "permguard://acme.com/global/eu-west-1/control-plane/main";
-        let audit = "permguard://acme.com/global/eu-west-1/audit-plane";
-        let data = "plane/data/tenant/application/profile/native/zone/z1/*";
+        let control = "permguard://acme.com/global/eu-west-1/platform/control-plane/main";
+        let audit = "permguard://acme.com/global/eu-west-1/platform/audit-plane";
+        let data = "plane/data/tenant/platform/profile/native/zone/z1/*";
         let reclaim = |toward: &str, assignments: &[&str]| {
             let mut identity = identity(
-                Tenant::Administration,
+                Tenant::Platform,
                 "reclaim",
-                &format!("{AP}/tenants/administration/workload/reclaim"),
-                vec![reference(Tenant::Administration, "acme-ca")],
+                &format!("{POOL}/workload/reclaim"),
+                vec![reference(Tenant::Platform, "acme-ca")],
             );
             identity.assignments = assignments
                 .iter()
@@ -1558,7 +1710,7 @@ mod tests {
         };
 
         let reads = [
-            "membership.read@plane/control/tenant/application/profile/native/zone/z1/*".to_owned(),
+            "membership.read@plane/control/tenant/platform/profile/native/zone/z1/*".to_owned(),
             format!("membership.read@{data}"),
             format!("frontier.read@{data}"),
         ];
@@ -1572,7 +1724,7 @@ mod tests {
             |_, _| true,
         );
         let ledger =
-            Resource::parse("plane/data/tenant/application/profile/native/zone/z1/ledger/main")
+            Resource::parse("plane/data/tenant/platform/profile/native/zone/z1/ledger/main")
                 .expect("a ledger");
         for operation in [operations::FRONTIER_READ, operations::MEMBERSHIP_READ] {
             assert!(

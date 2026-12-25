@@ -54,6 +54,12 @@ pub trait Item: Clone + Serialize + DeserializeOwned + Send + Sync + std::fmt::D
     fn tenant(&self) -> Option<Tenant>;
     /// The terms it is found by.
     fn terms(&self) -> Vec<String>;
+    /// Its type, `administration` or `application`, for an identity in a pool or a source of
+    /// `platform`: a column of its row on PostgreSQL beside the item stored whole; none for any
+    /// other item.
+    fn tenant_type(&self) -> Option<permguard_core::identifier::TenantType> {
+        None
+    }
 }
 
 /// What a store refuses, and what it could not do.

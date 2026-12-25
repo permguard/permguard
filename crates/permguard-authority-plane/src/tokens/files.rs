@@ -1015,7 +1015,8 @@ mod tests {
     fn draft(subject: &str) -> TokenDraft {
         TokenDraft {
             subject: subject.to_owned(),
-            audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+                .to_owned(),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -1046,7 +1047,12 @@ mod tests {
         let (store, _) = FileTokens::open(&dir, Options::default()).expect("opened");
         store
             .issue(
-                asserted("application/application-idp", tenant_idp, "j-1", NOW + 360),
+                asserted(
+                    "1048293746102938/application-idp",
+                    tenant_idp,
+                    "j-1",
+                    NOW + 360,
+                ),
                 NOW,
             )
             .expect("spent");
@@ -1054,26 +1060,26 @@ mod tests {
         let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
         assert_eq!(
             store
-                .spending("application/application-idp", tenant_idp, "j-1", NOW)
+                .spending("1048293746102938/application-idp", tenant_idp, "j-1", NOW)
                 .expect("read"),
             Spending::Spent
         );
         assert_eq!(
             store
-                .remove_tenant(Tenant::Application, NOW + 7_200)
+                .remove_tenant(crate::test_account(), NOW + 7_200)
                 .expect("removed"),
             0
         );
         assert_eq!(
             store
-                .spending("application/application-idp", tenant_idp, "j-1", NOW)
+                .spending("1048293746102938/application-idp", tenant_idp, "j-1", NOW)
                 .expect("read"),
             Spending::Spent,
             "the space's own: removing a tenant forgets none"
         );
         // A tenant's source of `corp`'s issuer at its bound.
         let corp = "https://idp.acme.com";
-        let (copied, ours) = ("application/copied-idp", "administration/corp-idp");
+        let (copied, ours) = ("1048293746102938/copied-idp", "platform/corp-idp");
         {
             let mut state = store.state.write().unwrap_or_else(PoisonError::into_inner);
             for at in 0..MAX_SPENT_PER_SOURCE {
@@ -1204,11 +1210,11 @@ mod tests {
     #[test]
     fn sec_023_and_arch_010_each_tenants_tokens_are_filed_apart_and_the_lists_stay_the_spaces() {
         let dir = scratch("by-tenant");
-        let tenant = "0198f2aa-0000-7000-8000-000000000077";
+        let tenant = "4048293746102938";
         let principal = format!(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/workload/billing"
+            "permguard://acme.com/global/eu-west-1/{tenant}/identity-pool/default/workload/billing"
         );
-        let workload = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+        let workload = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
         let (registry, _) = FileTokens::open(&dir, Options::default()).expect("opens");
         let theirs: Vec<IssuedToken> = (0..OPEN_LISTS)
             .map(|_| registry.issue(draft(&principal), NOW).expect("issued"))
@@ -1228,7 +1234,7 @@ mod tests {
         );
         assert!(
             dir.path()
-                .join(format!("tenants/administration/{DIRECTORY}/journal"))
+                .join(format!("tenants/platform/{DIRECTORY}/journal"))
                 .is_dir(),
             "a workload's token is the platform's"
         );
@@ -1299,8 +1305,9 @@ mod tests {
         transition.jti = Some([2; 16]);
         transition.subject = Some("billing".to_owned());
         transition.details = Some(draft("billing").details);
-        transition.audience = Some("permguard://acme.com/global/eu-west-1/data-plane/x".to_owned());
-        transition.identity_source = Some("administration/acme-ca".to_owned());
+        transition.audience =
+            Some("permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned());
+        transition.identity_source = Some("platform/acme-ca".to_owned());
         transition.certificate = Some("x5t".to_owned());
         transition.key = Some("jkt".to_owned());
         transition.serial = Some("0a1b".to_owned());

@@ -1160,7 +1160,7 @@ mod verifier_tests {
     /// none, or another kind's, it does not start.
     #[test]
     fn the_authority_plane_knows_its_identifier_from_its_credential() {
-        const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+        const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
         let own = credential("own", AP);
         let pairs: Vec<(&str, &str)> = own
             .iter()
@@ -1175,7 +1175,7 @@ mod verifier_tests {
         assert!(own_identifier(&config_with(&[])).is_err(), "no credential");
         let other = credential(
             "other",
-            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
         );
         let pairs: Vec<(&str, &str)> = other
             .iter()
@@ -1203,7 +1203,7 @@ mod verifier_tests {
     fn a_listener_requiring_a_client_certificate_is_refused_naming_its_setting() {
         let own = credential(
             "listener",
-            "permguard://acme.com/global/eu-west-1/authority-plane",
+            "permguard://acme.com/global/eu-west-1/platform/authority-plane",
         );
         let mut listeners = LISTENERS.to_vec();
         listeners.extend(own.iter().map(|(key, value)| (*key, value.as_str())));

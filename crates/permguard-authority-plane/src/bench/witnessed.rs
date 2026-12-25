@@ -20,7 +20,7 @@ use super::*;
 use crate::authority::AttachPermission;
 
 const ADMIN: &str =
-    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/root";
+    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/root";
 
 /// A bench under `profile`, its answers witnessed by a witness over its trails whose nudge
 /// acknowledges when `acknowledging`, its active Audit Plane one of this Host's spaces when
@@ -80,7 +80,7 @@ fn answered(tag: &str, profile: AssuranceProfile, acknowledging: bool, own: bool
         .authority
         .attach_permission(
             &giver(ADMIN),
-            Tenant::Administration,
+            Tenant::Platform,
             &mario,
             attach(AP, "authority-admin@plane/authority"),
         )
@@ -89,11 +89,11 @@ fn answered(tag: &str, profile: AssuranceProfile, acknowledging: bool, own: bool
         .authority
         .attach_permission(
             &giver(MARIO),
-            Tenant::Application,
+            Tenant::Platform,
             &lucia,
             attach(
                 CP,
-                "ledger-reader@plane/control/tenant/application/profile/native/*",
+                "ledger-reader@plane/control/tenant/platform/profile/native/*",
             ),
         )
         .expect("attached");

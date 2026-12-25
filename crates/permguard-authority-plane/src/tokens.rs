@@ -78,13 +78,11 @@ pub mod status {
 }
 
 /// The tenant a token is filed under (`req1-iam-community.md` Tenants on the volume, The
-/// platform's): the one its `sub` names, a tenant's principal or application; `administration`
-/// for any other workload, a Host or a Plane.
+/// platform's): the one its `sub` names, every identifier names one; `platform` for a Host or a
+/// Plane, and for a subject that does not parse.
 pub fn tenant_of(subject: &str) -> Tenant {
     permguard_core::identifier::Identifier::parse(subject)
-        .ok()
-        .and_then(|identifier| identifier.tenant())
-        .unwrap_or(Tenant::Administration)
+        .map_or(Tenant::Platform, |identifier| identifier.tenant())
 }
 
 /// Whether `token` still works at `now`: `VALID`, and not expired.

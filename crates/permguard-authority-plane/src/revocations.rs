@@ -19,8 +19,8 @@
 //! is the tokens' own state, and only its record carries it.
 //!
 //! Every revocation is a security mutation: it takes the space's next `security_seq` and its record,
-//! [`Revocation`], carries it whole in the trail of the tenant it is about, `administration` for
-//! the platform's, so `restore reconcile` replays it. A credential revoked, or an identity
+//! [`Revocation`], carries it whole in the trail of what it is about, `plane/authority` for a Host,
+//! a key or a token of an administrator, so `restore reconcile` replays it. A credential revoked, or an identity
 //! suspended, resumed or deleted, is a change of the identities, recorded as one
 //! (`crate::identities::actions::RECORDED`).
 
@@ -362,7 +362,7 @@ mod tests {
     use super::*;
 
     const HOST: &str =
-        "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+        "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 
     #[test]
     fn a_revocation_reads_back_whole_and_nothing_else() {
@@ -384,10 +384,10 @@ mod tests {
             record
         );
         for refused in [
-            r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/host/x","at":1}"#,
-            r#"{"revoked":"host","identifier":"permguard://ACME.com/global/eu-west-1/host/x","at":1}"#,
+            r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/platform/host/x","at":1}"#,
+            r#"{"revoked":"host","identifier":"permguard://ACME.com/global/eu-west-1/platform/host/x","at":1}"#,
             r#"{"revoked":"tenant","identifier":"x","at":1}"#,
-            r#"{"revoked":"key","thumbprint":"t","identity_source":"administration/a","serial":"01","at":1,"x":2}"#,
+            r#"{"revoked":"key","thumbprint":"t","identity_source":"platform/a","serial":"01","at":1,"x":2}"#,
         ] {
             assert!(
                 serde_json::from_str::<Revoked>(refused).is_err(),

@@ -612,22 +612,18 @@ mod tests {
             .change(
                 None,
                 vec![
-                    Written::put(Thing::new("a", Some(Tenant::Administration), &["x"])),
-                    Written::put(Thing::new("b", Some(Tenant::Application), &["y"])),
+                    Written::put(Thing::new("a", Some(Tenant::Platform), &["x"])),
+                    Written::put(Thing::new("b", Some(crate::test_account()), &["y"])),
                 ],
                 "t",
                 1,
             )
             .expect("written");
         drop(table);
+        assert!(dir.path().join("tenants/platform/things/journal").is_dir());
         assert!(
             dir.path()
-                .join("tenants/administration/things/journal")
-                .is_dir()
-        );
-        assert!(
-            dir.path()
-                .join("tenants/application/things/journal")
+                .join("tenants/1048293746102938/things/journal")
                 .is_dir()
         );
         assert!(dir.path().join("trust/things/journal").is_dir());
@@ -635,13 +631,14 @@ mod tests {
             FileTable::<Thing>::of_tenants(&dir, "things", Options::default()).expect("again");
         assert_eq!(table.revision().expect("a revision"), 1);
         assert_eq!(
-            table
-                .tenant_revision(Tenant::Administration)
-                .expect("a revision"),
+            table.tenant_revision(Tenant::Platform).expect("a revision"),
             1
         );
         assert!(table.get("a").expect("read").is_some());
-        assert_eq!(table.of_tenant(Tenant::Application).expect("read").len(), 1);
+        assert_eq!(
+            table.of_tenant(crate::test_account()).expect("read").len(),
+            1
+        );
     }
 
     /// A tenant's directory removed takes its items and nothing else: the other tenants' items
@@ -654,11 +651,7 @@ mod tests {
         table
             .change(
                 None,
-                vec![Written::put(Thing::new(
-                    "a",
-                    Some(Tenant::Administration),
-                    &[],
-                ))],
+                vec![Written::put(Thing::new("a", Some(Tenant::Platform), &[]))],
                 "t",
                 1,
             )
@@ -667,15 +660,15 @@ mod tests {
             .change(
                 None,
                 vec![
-                    Written::put(Thing::new("b", Some(Tenant::Application), &[])),
-                    Written::put(Thing::new("c", Some(Tenant::Administration), &[])),
+                    Written::put(Thing::new("b", Some(crate::test_account()), &[])),
+                    Written::put(Thing::new("c", Some(Tenant::Platform), &[])),
                 ],
                 "t",
                 2,
             )
             .expect("written");
         drop(table);
-        std::fs::remove_dir_all(dir.path().join("tenants/application")).expect("removed");
+        std::fs::remove_dir_all(dir.path().join("tenants/1048293746102938")).expect("removed");
         let (table, _) =
             FileTable::<Thing>::of_tenants(&dir, "things", Options::default()).expect("again");
         assert_eq!(table.revision().expect("read"), 2);
@@ -690,11 +683,7 @@ mod tests {
         let revised = table
             .change(
                 None,
-                vec![Written::put(Thing::new(
-                    "d",
-                    Some(Tenant::Administration),
-                    &[],
-                ))],
+                vec![Written::put(Thing::new("d", Some(Tenant::Platform), &[]))],
                 "t",
                 3,
             )
@@ -712,11 +701,7 @@ mod tests {
         table
             .change(
                 None,
-                vec![Written::put(Thing::new(
-                    "a",
-                    Some(Tenant::Administration),
-                    &[],
-                ))],
+                vec![Written::put(Thing::new("a", Some(Tenant::Platform), &[]))],
                 "t",
                 1,
             )
@@ -733,14 +718,14 @@ mod tests {
             items: vec![(
                 "b".to_owned(),
                 Some(
-                    serde_json::to_vec(&Thing::new("b", Some(Tenant::Application), &[]))
+                    serde_json::to_vec(&Thing::new("b", Some(crate::test_account()), &[]))
                         .expect("JSON"),
                 ),
             )],
         };
         journals
             .append(
-                Tenant::Application,
+                crate::test_account(),
                 FRAME_CHANGE,
                 &orphan.encode().expect("encodes"),
             )
@@ -750,13 +735,16 @@ mod tests {
             FileTable::<Thing>::of_tenants(&dir, "things", Options::default()).expect("again");
         assert_eq!(table.revision().expect("read"), 1);
         assert_eq!(table.get("b").expect("read"), None);
-        assert_eq!(table.tenant_revision(Tenant::Application).expect("read"), 0);
+        assert_eq!(
+            table.tenant_revision(crate::test_account()).expect("read"),
+            0
+        );
         let revised = table
             .change(
                 None,
                 vec![Written::put(Thing::new(
                     "c",
-                    Some(Tenant::Application),
+                    Some(crate::test_account()),
                     &[],
                 ))],
                 "t",
@@ -791,7 +779,7 @@ mod tests {
         );
         let commit = Commit {
             revision: 3,
-            tenants: vec![Tenant::Administration, Tenant::Application],
+            tenants: vec![Tenant::Platform, crate::test_account()],
         };
         assert_eq!(
             Commit::decode(&commit.encode().expect("encodes")).expect("decodes"),

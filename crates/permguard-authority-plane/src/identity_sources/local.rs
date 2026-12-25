@@ -106,6 +106,7 @@ mod tests {
         IdentitySource {
             tenant,
             name: name.to_owned(),
+            r#type: crate::identity_sources::test_type(tenant),
             kind: kind.to_owned(),
             state: SourceState::Active,
             settings: crate::identity_sources::Settings::new(),
@@ -130,14 +131,14 @@ mod tests {
         .expect("a table");
         let sources = LocalSources::new(table);
         assert_eq!(sources.revision().expect("read"), 0);
-        let mut disabled = source(Tenant::Application, "corporate-ca", X509);
+        let mut disabled = source(crate::test_account(), "corporate-ca", X509);
         disabled.state = SourceState::Disabled;
         let revision = sources
             .change(
                 None,
                 IdentitySourcesChange {
                     written: vec![
-                        source(Tenant::Administration, "acme-spire", SPIFFE),
+                        source(Tenant::Platform, "acme-spire", SPIFFE),
                         disabled.clone(),
                     ],
                     removed: Vec::new(),
@@ -148,7 +149,9 @@ mod tests {
             .expect("written");
         assert_eq!(revision, 1);
         assert_eq!(
-            sources.tenant_revision(Tenant::Application).expect("read"),
+            sources
+                .tenant_revision(crate::test_account())
+                .expect("read"),
             1
         );
         assert_eq!(
@@ -159,7 +162,10 @@ mod tests {
             Some(SourceState::Disabled)
         );
         assert_eq!(
-            sources.of_tenant(Tenant::Application).expect("read").len(),
+            sources
+                .of_tenant(crate::test_account())
+                .expect("read")
+                .len(),
             1
         );
         sources
@@ -174,12 +180,7 @@ mod tests {
             )
             .expect("removed");
         assert_eq!(sources.revision().expect("read"), 2);
-        assert_eq!(
-            sources
-                .tenant_revision(Tenant::Administration)
-                .expect("read"),
-            1
-        );
+        assert_eq!(sources.tenant_revision(Tenant::Platform).expect("read"), 1);
         let held = sources.all().expect("read");
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].kind, SPIFFE);
