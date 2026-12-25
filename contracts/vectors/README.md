@@ -69,13 +69,13 @@ Beside them: the audience, the clock, the advertised validity and skew, and the 
 `status_list.py` checks each with the standard library: its `lst` decodes to exactly the statuses listed, every other entry 0, and ZLIB at level 9 encodes those bytes back to the same `lst`.
 `crates/permguard-objects/tests/status_list_vectors.rs` decodes them with the token status list codec and round-trips its own encoding; its bytes differ from the draft's, since its DEFLATE backend is not zlib, and the draft asks only that a list decode to its entries.
 
-`identifiers.json` freezes the canonical form of Permguard IDs, `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`, their prefixes and the references below a Plane (iteration 3, WP-02).
-Each accepted text carries the parts it reads as, its tenant, kind, name, pool, object kind and object id among them, and a prefix the identifiers it covers and does not cover.
-Each refused text carries its code, `invalid_argument`, and the reason in prose, never a reason a parser must name; every form before Permguard IDs is among them.
-Beside them: every kind with its naming, `always`, `never` or `successor`, the port it owns for resolution and whether it is only ever `platform`'s, the four object kinds, and the bound of 2048 bytes.
-`identifiers.py` reads every input with a parser of its own, written from the specification with Python's standard library alone, and stops when it disagrees with the outcome written by hand beside the input.
-It also checks that a text accepted as one form is refused as the other two.
-`crates/permguard-conformance/tests/identifier_vectors.rs` reads them with `permguard_core::identifier` and writes every accepted text back unchanged; the SDKs read the same file.
+`identifiers.json` freezes the canonical form of Permguard IDs, `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`, their names, their prefixes, their SPIFFE IDs, their construction from parts and the references below a Plane (iteration 3, WP-02, WP-06b).
+Each accepted text carries the parts it reads as, its tenant, kind, name, pool, object kind, object id, parent and SPIFFE ID among them, a name whether it is a UUID v7, and a prefix the identifiers it covers and does not cover.
+Each refused text carries its code, `invalid_argument`, its reason in prose, `why`, and the token of the reason, `reason`, written by hand: the one the Rust crate `permguard-id` names it by; every form before Permguard IDs is among them, the unnamed first Control, Audit and Inventory Plane included.
+Beside them: every kind with its naming, `never` for a singleton or `always` for an instance, the port it owns for resolution and whether it is only ever `platform`'s, every object kind of the grammar and the four Community serves, and the bound of 2048 bytes.
+`identifiers.py` reads every input with a parser of its own, written from the specification with Python's standard library alone, and stops when it disagrees with the outcome written by hand beside the input; it checks a refusal, never its token.
+It also checks that a text accepted as one form is refused as the other two, and that every accepted identifier's SPIFFE ID reads back as it.
+`crates/permguard-id/tests/vectors.rs` reads the names, identifiers, prefixes, SPIFFE IDs and constructions with `permguard-id`, and `crates/permguard-conformance/tests/identifier_vectors.rs` the references with `permguard_core::identifier`; each writes every accepted text back unchanged and checks every refusal's token; the SDKs read the same file.
 
 `selectors.json` freezes the resources and selectors of the Planes in the native form (iteration 1, SEC-048): every row of the selector table of Partitions and tenants, and every rule of Resource profile.
 Each accepted resource carries its type and parts, and each accepted selector its form, `exactly`, `under`, `native` or `every_tenant`, its parts, and the resources it covers and does not cover, compared segment by segment, so `…/zone/app/*` never covers `…/zone/application2`.
