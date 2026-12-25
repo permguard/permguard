@@ -11,8 +11,10 @@
 //! | --------------- | --------------------------- | ---------------------------------------------------------- |
 //! | Host            | `credential`                | `tls/host.pem`, `…/local-region/platform/host/<host_id>`   |
 //! | Authority Plane | `authorityPlane.credential` | `tls/authority-plane.pem`, `…/platform/authority-plane`    |
-//! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/platform/control-plane`        |
-//! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/platform/data-plane/default`      |
+//! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/platform/control-plane/<name>` |
+//! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/platform/data-plane/<name>`       |
+//! | Audit Plane     | `auditPlane.credential`     | `tls/audit-plane.pem`, `…/platform/audit-plane/<name>`     |
+//! | Inventory Plane | `inventoryPlane.credential` | `tls/inventory-plane.pem`, `…/platform/inventory-plane/<name>` |
 //! | Platform Plane  | `platformPlane.credential`  | `tls/platform-plane.pem`, `…/platform/platform-plane`      |
 //!
 //! `…` is [`DEVELOPMENT_PREFIX`], `permguard://cluster.local/global/local-region`: every space is
@@ -20,6 +22,11 @@
 //!
 //! The development credential is written by provisioning (`permguard-std` `provision.rs`), signed
 //! by the volume's local authority, only under `autogenerate` and only when none is configured.
+//! The Authority and Platform Plane are one per partition and never named. Every other Plane is an
+//! instance, always named (`req1-iam-community.md` Names, D-019 and D-020): `<name>` is its
+//! `<plane>.name` when the configuration states one, the shipped configurations `default`, else a
+//! UUID v7 the Host generates at the Plane's first start. Either is written once on the volume, in
+//! [`NAMES`], and read back at every start, so no restart changes it ([`name_in_development`]).
 //!
 //! Beside the development Authority Plane, the same authority issues the credentials of two
 //! people (`req1-iam-community.md` What goes away), [`DEVELOPMENT_PEOPLE`]: identities, never
@@ -34,8 +41,13 @@ use std::path::{Path, PathBuf};
 
 use permguard_core::Config;
 use permguard_core::credential::{Credential, CredentialKeys};
-use permguard_core::identifier::{Kind, PermguardId, Tenant, TenantType};
-use permguard_core::planes::settings::{AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL};
+use permguard_core::identifier::{
+    Kind, Name, Org, Partition, PermguardId, Scope, Segment, Tenant, TenantType,
+};
+use permguard_core::planes::settings::{
+    AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL, SETTING_AUDIT_PLANE_NAME,
+    SETTING_CONTROL_NAME, SETTING_DATA_NAME, SETTING_INVENTORY_PLANE_NAME,
+};
 use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
 /// A space's credential warned of before it expires, a third of its validity left: recorded in
@@ -47,6 +59,11 @@ pub const AUDIT_CREDENTIAL_EXPIRED: &str = "host.credential_expired";
 
 /// The trust domain, partition and region of every identifier provisioning gives in development.
 pub const DEVELOPMENT_PREFIX: &str = "permguard://cluster.local/global/local-region";
+
+/// Where the Host keeps the names of the Planes it names itself, below the working directory: one
+/// file a kind, `operations/state/names/<kind>`, holding the name and a newline. Written once, never
+/// replaced, and backed up with the rest of `operations/`.
+pub const NAMES: &str = "operations/state/names";
 
 /// One space whose identifier its credential gives: the Host's, or a Plane's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +79,13 @@ pub struct Space {
     /// Where provisioning writes its credential in development, below the working directory: the
     /// certificate and the key.
     pub development: (&'static str, &'static str),
-    /// Its identifier in development; `None` for the Host, whose name is its `host_id`.
+    /// Its identifier in development, a Plane's that is one per partition and never named; `None`
+    /// for the Host, whose name is its `host_id`, and for a Plane that is an instance, whose name
+    /// the Host gives it ([`name_in_development`]).
     pub development_identifier: Option<&'static str>,
+    /// The setting that names it, a Plane's that is an instance, `<plane>.name`: `None` for the
+    /// Host and for a Plane never named.
+    pub name: Option<&'static str>,
 }
 
 /// The Host's own space.
@@ -74,6 +96,7 @@ pub const HOST: Space = Space {
     kind: Kind::Host,
     development: ("tls/host.pem", "tls/host.key"),
     development_identifier: None,
+    name: None,
 };
 
 /// The Authority Plane's space.
@@ -86,6 +109,7 @@ pub const AUTHORITY_PLANE: Space = Space {
     development_identifier: Some(
         "permguard://cluster.local/global/local-region/platform/authority-plane",
     ),
+    name: None,
 };
 
 /// The Control Plane's space.
@@ -95,9 +119,8 @@ pub const CONTROL_PLANE: Space = Space {
     keys: CONTROL_CREDENTIAL,
     kind: Kind::ControlPlane,
     development: ("tls/control-plane.pem", "tls/control-plane.key"),
-    development_identifier: Some(
-        "permguard://cluster.local/global/local-region/platform/control-plane",
-    ),
+    development_identifier: None,
+    name: Some(SETTING_CONTROL_NAME),
 };
 
 /// The Data Plane's space.
@@ -107,9 +130,8 @@ pub const DATA_PLANE: Space = Space {
     keys: DATA_CREDENTIAL,
     kind: Kind::DataPlane,
     development: ("tls/data-plane.pem", "tls/data-plane.key"),
-    development_identifier: Some(
-        "permguard://cluster.local/global/local-region/platform/data-plane/default",
-    ),
+    development_identifier: None,
+    name: Some(SETTING_DATA_NAME),
 };
 
 /// The Platform Plane's space: its credential is also the certificate its one listener serves,
@@ -123,6 +145,7 @@ pub const PLATFORM_PLANE: Space = Space {
     development_identifier: Some(
         "permguard://cluster.local/global/local-region/platform/platform-plane",
     ),
+    name: None,
 };
 
 /// The Audit Plane's space: its credential is the certificate its public listener serves, and
@@ -133,9 +156,8 @@ pub const AUDIT_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::AUDIT.credential(),
     kind: Kind::AuditPlane,
     development: ("tls/audit-plane.pem", "tls/audit-plane.key"),
-    development_identifier: Some(
-        "permguard://cluster.local/global/local-region/platform/audit-plane",
-    ),
+    development_identifier: None,
+    name: Some(SETTING_AUDIT_PLANE_NAME),
 };
 
 /// The Inventory Plane's space: the partition's Inventory Plane, where every Host reports what it
@@ -146,9 +168,8 @@ pub const INVENTORY_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::INVENTORY.credential(),
     kind: Kind::InventoryPlane,
     development: ("tls/inventory-plane.pem", "tls/inventory-plane.key"),
-    development_identifier: Some(
-        "permguard://cluster.local/global/local-region/platform/inventory-plane",
-    ),
+    development_identifier: None,
+    name: Some(SETTING_INVENTORY_PLANE_NAME),
 };
 
 /// A person the local authority issues a credential to beside the development Authority Plane.
@@ -193,6 +214,164 @@ impl Space {
             _ => None,
         }
     }
+}
+
+/// The scope of every identifier provisioning gives in development, [`DEVELOPMENT_PREFIX`]'s:
+/// `cluster.local`, `global`, `local-region`.
+fn development_scope() -> Result<Scope, String> {
+    let org = Org::parse("cluster.local").ok_or("the development org does not read")?;
+    let region = Segment::parse("local-region").ok_or("the development region does not read")?;
+    Ok(Scope::new(org, Partition::Global, region))
+}
+
+/// The name the configuration states for `space`, `<plane>.name`, checked; `None` when it states
+/// none or the space takes no name.
+fn stated_name(config: &Config, space: &Space) -> Result<Option<Name>, String> {
+    let Some(key) = space.name else {
+        return Ok(None);
+    };
+    config
+        .setting(key)
+        .map(|text| Name::parse(text.trim()).map_err(|error| format!("reading {key}: {error}")))
+        .transpose()
+}
+
+/// The file below `working_dir` that keeps the name of a Plane of `kind`.
+fn kept_file(working_dir: &Path, kind: Kind) -> PathBuf {
+    working_dir.join(NAMES).join(kind.as_str())
+}
+
+/// The name kept on the volume for `space`, written at its first start; `None` before it.
+fn kept_name(working_dir: &Path, space: &Space) -> Result<Option<Name>, String> {
+    let path = kept_file(working_dir, space.kind);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    };
+    Name::parse(text.trim_end_matches('\n'))
+        .map(Some)
+        .map_err(|error| format!("{}: the name kept there {error}", path.display()))
+}
+
+/// The identifier `space` has in development, when it is known before provisioning writes its
+/// credential: a Plane's that is never named, or an instance's whose name the configuration states
+/// or the volume keeps. `None` for the Host, whose name is its `host_id`, and for an instance not
+/// named yet, which [`name_in_development`] names at its first start.
+pub fn development_identifier(
+    config: &Config,
+    space: &Space,
+) -> Result<Option<PermguardId>, String> {
+    if let Some(text) = space.development_identifier {
+        return PermguardId::parse(text)
+            .map(Some)
+            .map_err(|error| format!("{}'s development identifier {error}", space.what));
+    }
+    if space.name.is_none() {
+        return Ok(None);
+    }
+    let name = match stated_name(config, space)? {
+        Some(name) => Some(name),
+        None => kept_name(config.working_dir(), space)?,
+    };
+    name.map(|name| instance(space, &name)).transpose()
+}
+
+/// The Host's identifier in development, `…/platform/host/<host_id>`, its name its `host_id`.
+pub fn host_development_identifier(host_id: &str) -> Result<PermguardId, String> {
+    let name = Name::parse(host_id).map_err(|error| format!("the Host's `host_id` {error}"))?;
+    instance(&HOST, &name)
+}
+
+/// The identifier of the instance `space` named `name`, in the development scope.
+fn instance(space: &Space, name: &Name) -> Result<PermguardId, String> {
+    PermguardId::instance(&development_scope()?, Tenant::Platform, space.kind, name)
+        .map_err(|error| format!("{}'s development identifier {error}", space.what))
+}
+
+/// The identifier provisioning writes into `space`'s development credential, its name written
+/// once on the volume, in [`NAMES`], and read back at every later start (`req1-iam-community.md`
+/// Names, Generated once): the name `<plane>.name` states, or the one kept, or a UUID v7 of
+/// `unix_millis` and `random` generated now. A Plane never named takes its one identifier, the
+/// Host none here: its name is its `host_id`.
+///
+/// Refused, naming the setting: a stated name other than the one kept, since a name is never
+/// changed and another name is another Plane; and on `postgresql-s3` a Plane the configuration
+/// does not name, since its replicas share no volume and each would generate a name of its own.
+pub fn name_in_development(
+    config: &Config,
+    space: &Space,
+    unix_millis: u64,
+    random: [u8; 10],
+) -> Result<PermguardId, String> {
+    if let Some(text) = space.development_identifier {
+        return PermguardId::parse(text)
+            .map_err(|error| format!("{}'s development identifier {error}", space.what));
+    }
+    let Some(key) = space.name else {
+        return Err(format!(
+            "{} is named by its `host_id`, never in development",
+            space.what
+        ));
+    };
+    let stated = stated_name(config, space)?;
+    let kept = kept_name(config.working_dir(), space)?;
+    let name = match (stated, kept) {
+        (Some(stated), Some(kept)) if stated != kept => {
+            return Err(format!(
+                "{key} names {} `{stated}`, but this volume keeps it as `{kept}` ({}): a name is \
+                 never changed, another name is another Plane, on a volume of its own",
+                space.what,
+                kept_file(config.working_dir(), space.kind).display()
+            ));
+        }
+        (_, Some(kept)) => return instance(space, &kept),
+        (Some(stated), None) => stated,
+        (None, None) => {
+            if config.storage_backend() != permguard_core::volume::Backend::Files {
+                return Err(format!(
+                    "{key} is required on `{}`: the replicas of {} share no volume to keep a \
+                     generated name on, so its configuration names it",
+                    config.storage_backend().as_str(),
+                    space.what
+                ));
+            }
+            Name::generate_v7(unix_millis, random)
+        }
+    };
+    keep_name(config.working_dir(), space, &name)?;
+    // Another start may have kept a name first: the one kept is the Plane's.
+    let kept = kept_name(config.working_dir(), space)?
+        .ok_or_else(|| format!("{}'s name was not kept", space.what))?;
+    instance(space, &kept)
+}
+
+/// Writes `name` as the one kept for `space`, unless a name is kept already: never replaced, so
+/// two starts that race keep the first, and each reads that one back.
+fn keep_name(working_dir: &Path, space: &Space, name: &Name) -> Result<(), String> {
+    let path = kept_file(working_dir, space.kind);
+    let directory = path
+        .parent()
+        .ok_or_else(|| format!("{} has no directory", path.display()))?;
+    let dir = crate::storage::Dir::create_root(directory)
+        .map_err(|error| format!("opening {}: {error}", directory.display()))?;
+    crate::storage::write::publish_immutable(
+        &dir,
+        space.kind.as_str(),
+        format!("{name}\n").as_bytes(),
+        &|_| true,
+        &|_| true,
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        format!(
+            "keeping {}'s name in {}: {error}",
+            space.what,
+            path.display()
+        )
+    })?;
+    permguard_owner_only::restrict_to_owner(&path)
+        .map_err(|error| format!("restricting {} to its owner: {error}", path.display()))
 }
 
 /// The credential `space` states: the Host's own is one of the configuration's typed settings, a
@@ -894,11 +1073,7 @@ pub mod testing {
         if cert.exists() {
             return Ok(());
         }
-        write_credential(
-            &cert,
-            &key,
-            &format!("{DEVELOPMENT_PREFIX}/platform/host/{host_id}"),
-        )
+        write_credential(&cert, &key, host_development_identifier(host_id)?.as_str())
     }
 
     /// Writes a self-signed credential of `identifier` at `cert` and `key`, the key owner-only,
@@ -987,24 +1162,183 @@ mod tests {
 
         let own = certificate(
             &scratch("start-own"),
-            &["permguard://acme.com/global/eu-west-1/platform/inventory-plane"],
+            &["permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"],
         );
         check_at_start(&config_with(INVENTORY_PLANE.keys, &own), &INVENTORY_PLANE)
             .expect("its own kind's");
 
         let other = certificate(
             &scratch("start-other"),
-            &["permguard://acme.com/global/eu-west-1/platform/audit-plane"],
+            &["permguard://acme.com/global/eu-west-1/platform/audit-plane/default"],
         );
         let refused = check_at_start(&config_with(INVENTORY_PLANE.keys, &other), &INVENTORY_PLANE)
             .expect_err("another kind's");
         assert_eq!(
             refused,
             format!(
-                "{}: its URI SAN `permguard://acme.com/global/eu-west-1/platform/audit-plane` is not the \
+                "{}: its URI SAN `permguard://acme.com/global/eu-west-1/platform/audit-plane/default` is not the \
                  identifier of the Inventory Plane",
                 other.display()
             )
+        );
+    }
+
+    /// A development configuration on `working_dir`, with `settings` beside it.
+    fn development(working_dir: &Path, settings: &[(&str, &str)]) -> Config {
+        let mut file: Vec<(String, String)> = vec![
+            (
+                permguard_core::config::SETTING_WORKING_DIR.to_owned(),
+                working_dir.display().to_string(),
+            ),
+            (
+                permguard_core::config::SETTING_AUTOGENERATE.to_owned(),
+                "true".to_owned(),
+            ),
+        ];
+        file.extend(
+            settings
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+        );
+        Config::from_layers(
+            permguard_core::BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+            vec![
+                SETTING_DATA_NAME.to_owned(),
+                SETTING_AUDIT_PLANE_NAME.to_owned(),
+            ],
+            permguard_core::config::Layers {
+                file: file.into_iter().collect(),
+                ..Default::default()
+            },
+        )
+        .expect("the test configuration builds")
+    }
+
+    /// Names, Generated once (D-019, D-020): a Plane that is an instance is named in development
+    /// by its configuration, or takes a UUID v7 generated at its first start; either is kept on the
+    /// volume and read back at every later start, whatever the clock and the randomness then; a
+    /// Plane never named keeps its one identifier.
+    #[test]
+    fn sec_068_a_plane_s_name_is_stated_or_generated_once_and_kept_on_the_volume() {
+        let dir = scratch("names-generated");
+        let config = development(&dir, &[]);
+        assert_eq!(development_identifier(&config, &DATA_PLANE), Ok(None));
+        let first =
+            name_in_development(&config, &DATA_PLANE, 1_767_225_600_000, [7; 10]).expect("named");
+        assert_eq!(first.kind(), Kind::DataPlane);
+        assert_eq!(first.tenant(), Tenant::Platform);
+        let name = first.name().expect("an instance is named");
+        assert!(name.is_uuid(), "{first}");
+        assert_eq!(
+            name,
+            &Name::generate_v7(1_767_225_600_000, [7; 10]),
+            "the UUID v7 of the time and the randomness given"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(NAMES).join("data-plane")).expect("kept"),
+            format!("{name}\n")
+        );
+        let again =
+            name_in_development(&config, &DATA_PLANE, 1_800_000_000_000, [9; 10]).expect("named");
+        assert_eq!(again, first, "read back, never generated again");
+        assert_eq!(
+            development_identifier(&config, &DATA_PLANE),
+            Ok(Some(first.clone()))
+        );
+
+        // A Plane never named keeps its one identifier, and nothing is kept for it.
+        assert_eq!(
+            name_in_development(&config, &AUTHORITY_PLANE, 1, [0; 10])
+                .expect("named")
+                .to_string(),
+            "permguard://cluster.local/global/local-region/platform/authority-plane"
+        );
+        assert!(!dir.join(NAMES).join("authority-plane").exists());
+
+        // Stated: the name the configuration gives, kept; another one later is refused, naming
+        // the setting, since a name is never changed.
+        let dir = scratch("names-stated");
+        let stated = development(&dir, &[(SETTING_AUDIT_PLANE_NAME, "default")]);
+        assert_eq!(
+            development_identifier(&stated, &AUDIT_PLANE)
+                .expect("read")
+                .map(|identifier| identifier.to_string()),
+            Some(
+                "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+                    .to_owned()
+            )
+        );
+        let named = name_in_development(&stated, &AUDIT_PLANE, 1, [1; 10]).expect("named");
+        assert_eq!(
+            named.to_string(),
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+        );
+        let unstated = development(&dir, &[]);
+        assert_eq!(
+            name_in_development(&unstated, &AUDIT_PLANE, 2, [2; 10]),
+            Ok(named),
+            "the name kept, once nothing states it"
+        );
+        let renamed = development(&dir, &[(SETTING_AUDIT_PLANE_NAME, "2027")]);
+        let refused = name_in_development(&renamed, &AUDIT_PLANE, 3, [3; 10]).expect_err("renamed");
+        assert!(
+            refused.starts_with("PERMGUARD_AUDIT_PLANE_NAME names the Audit Plane `2027`")
+                && refused.contains("keeps it as `default`")
+                && refused.contains("a name is never changed"),
+            "{refused}"
+        );
+
+        // A name of neither form is refused as the setting's.
+        let wrong = development(&scratch("names-wrong"), &[(SETTING_DATA_NAME, "Billing")]);
+        let refused = name_in_development(&wrong, &DATA_PLANE, 1, [1; 10]).expect_err("no name");
+        assert!(
+            refused.starts_with("reading PERMGUARD_DATA_NAME"),
+            "{refused}"
+        );
+    }
+
+    /// Names, Generated once: replicas on `postgresql-s3` share no volume, so a Plane nothing
+    /// names is refused at start, naming the setting, rather than each replica naming its own.
+    #[test]
+    fn sec_068_a_plane_without_a_volume_to_keep_its_name_is_refused_unless_named() {
+        let dir = scratch("names-shared");
+        let refused = name_in_development(
+            &development(
+                &dir,
+                &[(
+                    permguard_core::config::SETTING_STORAGE_BACKEND,
+                    "postgresql-s3",
+                )],
+            ),
+            &DATA_PLANE,
+            1,
+            [1; 10],
+        )
+        .expect_err("no volume");
+        assert!(
+            refused.starts_with("PERMGUARD_DATA_NAME is required on `postgresql-s3`"),
+            "{refused}"
+        );
+        assert!(!dir.join(NAMES).exists(), "nothing generated");
+        let named = name_in_development(
+            &development(
+                &dir,
+                &[
+                    (
+                        permguard_core::config::SETTING_STORAGE_BACKEND,
+                        "postgresql-s3",
+                    ),
+                    (SETTING_DATA_NAME, "billing-dp-01"),
+                ],
+            ),
+            &DATA_PLANE,
+            1,
+            [1; 10],
+        )
+        .expect("named by its configuration");
+        assert_eq!(
+            named.to_string(),
+            "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01"
         );
     }
 
