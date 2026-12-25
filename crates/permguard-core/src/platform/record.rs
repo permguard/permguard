@@ -90,12 +90,12 @@ pub enum PlatformError {
     /// Plane's.
     Plane {
         field: &'static str,
-        identifier: String,
+        identifier: PermguardId,
     },
     /// A `history` that names the active Plane, one Plane twice, or one of another kind.
     History {
         field: &'static str,
-        identifier: String,
+        identifier: PermguardId,
     },
     /// A `digest` that is not `sha256:` and 64 lower-case hex characters.
     Digest,
@@ -178,15 +178,21 @@ pub enum Followed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unfollowed {
     /// Another Platform Plane than the one held.
-    Platform { held: String, offered: String },
+    Platform {
+        held: PermguardId,
+        offered: PermguardId,
+    },
     /// Another Authority Plane: another installation, never followed.
-    Authority { held: String, offered: String },
+    Authority {
+        held: PermguardId,
+        offered: PermguardId,
+    },
     /// Another active Audit or Inventory Plane that is no succession of the held one, or the same
     /// one with another `history`.
     Succession {
         kind: Kind,
-        held: String,
-        offered: String,
+        held: PermguardId,
+        offered: PermguardId,
     },
 }
 
@@ -258,7 +264,7 @@ impl PlatformRecord {
                 .then_some(())
                 .ok_or_else(|| PlatformError::Plane {
                     field,
-                    identifier: identifier.to_string(),
+                    identifier: identifier.clone(),
                 })
         };
         named("platform", &platform, Kind::PlatformPlane)?;
@@ -280,7 +286,7 @@ impl PlatformRecord {
             }) {
                 return Err(PlatformError::History {
                     field,
-                    identifier: before.identifier.to_string(),
+                    identifier: before.identifier.clone(),
                 });
             }
             let history: Vec<&PermguardId> = plane
@@ -291,7 +297,7 @@ impl PlatformRecord {
             if let Err(NamedAgain { at }) = check_succession(&plane.identifier, &history) {
                 return Err(PlatformError::History {
                     field,
-                    identifier: history[at].to_string(),
+                    identifier: history[at].clone(),
                 });
             }
         }
@@ -359,14 +365,14 @@ impl PlatformRecord {
     pub fn follow(&self, offered: &PlatformRecord) -> Result<Followed, Unfollowed> {
         if offered.platform != self.platform {
             return Err(Unfollowed::Platform {
-                held: self.platform.to_string(),
-                offered: offered.platform.to_string(),
+                held: self.platform.clone(),
+                offered: offered.platform.clone(),
             });
         }
         if offered.authority.identifier != self.authority.identifier {
             return Err(Unfollowed::Authority {
-                held: self.authority.identifier.to_string(),
-                offered: offered.authority.identifier.to_string(),
+                held: self.authority.identifier.clone(),
+                offered: offered.authority.identifier.clone(),
             });
         }
         let mut succeeded = Vec::new();
@@ -394,8 +400,8 @@ impl PlatformRecord {
             if !followed {
                 return Err(Unfollowed::Succession {
                     kind: held.identifier.kind(),
-                    held: held.identifier.to_string(),
-                    offered: offered.identifier.to_string(),
+                    held: held.identifier.clone(),
+                    offered: offered.identifier.clone(),
                 });
             }
             if offered.identifier != held.identifier {
@@ -561,7 +567,7 @@ mod tests {
                 record(audit, shared("inventory-plane/default", &[])),
                 Err(PlatformError::History {
                     field: "audit.history",
-                    identifier: id(refused).to_string(),
+                    identifier: id(refused),
                 })
             );
         }
