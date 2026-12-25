@@ -660,14 +660,48 @@ impl TestAuthority {
         self.token_with_index(workload, scopes).0
     }
 
-    /// A workload's token, as the Authority Plane issues a Host, a Plane or an application: for
-    /// `subject` toward `audience`, bound by `cnf` (`{"jkt": …}` or `{"x5t#S256": …}`), with no
-    /// tenant, holding `scopes`, each operations on a selector, and living `lifetime` seconds.
+    /// A workload's token, as the Authority Plane issues a Host or a Plane: for `subject` toward
+    /// `audience`, bound by `cnf` (`{"jkt": …}` or `{"x5t#S256": …}`), with no tenant, holding
+    /// `scopes`, each operations on a selector, and living `lifetime` seconds.
     pub fn workload_token(
         &self,
         subject: &str,
         audience: &str,
         cnf: serde_json::Value,
+        scopes: &[(&[&str], &str)],
+        lifetime: u64,
+    ) -> String {
+        self.access_token(subject, audience, cnf, None, scopes, lifetime)
+    }
+
+    /// The token of an identity, a workload or an application of an identity pool, as
+    /// [`TestAuthority::workload_token`] issues a Host's, carrying the `permguard_tenant` step 7
+    /// requires of it: the tenant of `subject` and `type`, its identity record's.
+    pub fn pool_token(
+        &self,
+        subject: &str,
+        r#type: permguard_core::identifier::TenantType,
+        audience: &str,
+        cnf: serde_json::Value,
+        scopes: &[(&[&str], &str)],
+        lifetime: u64,
+    ) -> String {
+        let identifier =
+            permguard_core::identifier::Identifier::parse(subject).expect("an identifier");
+        let tenant = permguard_core::authz::TenantClaim::required_for(&identifier)
+            .expect("a caller")
+            .expect("an object of an identity pool");
+        let claim = serde_json::to_value(permguard_core::authz::TenantClaim { id: tenant, r#type })
+            .expect("a claim");
+        self.access_token(subject, audience, cnf, Some(claim), scopes, lifetime)
+    }
+
+    fn access_token(
+        &self,
+        subject: &str,
+        audience: &str,
+        cnf: serde_json::Value,
+        tenant: Option<serde_json::Value>,
         scopes: &[(&[&str], &str)],
         lifetime: u64,
     ) -> String {
@@ -683,17 +717,18 @@ impl TestAuthority {
                 })
             })
             .collect();
-        self.sign(
-            permguard_core::domains::jwt::ACCESS_TOKEN,
-            &serde_json::json!({
-                "iss": ISSUER, "sub": subject, "client_id": subject,
-                "aud": audience, "scope": "", "authorization_details": details,
-                "iat": issued, "nbf": issued, "exp": issued + lifetime,
-                "jti": format!("test-{index}"),
-                "status": {"status_list": {"idx": index, "uri": Self::uri()}},
-                "cnf": cnf,
-            }),
-        )
+        let mut claims = serde_json::json!({
+            "iss": ISSUER, "sub": subject, "client_id": subject,
+            "aud": audience, "scope": "", "authorization_details": details,
+            "iat": issued, "nbf": issued, "exp": issued + lifetime,
+            "jti": format!("test-{index}"),
+            "status": {"status_list": {"idx": index, "uri": Self::uri()}},
+            "cnf": cnf,
+        });
+        if let (Some(tenant), Some(claims)) = (tenant, claims.as_object_mut()) {
+            claims.insert("permguard_tenant".to_owned(), tenant);
+        }
+        self.sign(permguard_core::domains::jwt::ACCESS_TOKEN, &claims)
     }
 
     /// Revokes the token of `index`: `INVALID` in the list, the trust holding the new list.
