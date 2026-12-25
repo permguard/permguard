@@ -56,14 +56,14 @@ The Identity Sources of a tenant, each what proves a caller: an `x509` source, a
 
 ```sh
 permguard authority identity-sources list [OPTIONS]
-permguard authority identity-sources get [OPTIONS] --type <TYPE> <NAME>
-permguard authority identity-sources create [OPTIONS] --type <TYPE> --file <FILE>
-permguard authority identity-sources update [OPTIONS] --type <TYPE> --file <FILE>
-permguard authority identity-sources disable [OPTIONS] --type <TYPE> <NAME>
-permguard authority identity-sources enable [OPTIONS] --type <TYPE> <NAME>
-permguard authority identity-sources retire [OPTIONS] --type <TYPE> <NAME>
-permguard authority identity-sources export [OPTIONS] --type <TYPE> --out <FILE>
-permguard authority identity-sources apply [OPTIONS] --type <TYPE> --file <FILE>
+permguard authority identity-sources get [OPTIONS] [--type <TYPE>] <NAME>
+permguard authority identity-sources create [OPTIONS] [--type <TYPE>] --file <FILE>
+permguard authority identity-sources update [OPTIONS] [--type <TYPE>] --file <FILE>
+permguard authority identity-sources disable [OPTIONS] [--type <TYPE>] <NAME>
+permguard authority identity-sources enable [OPTIONS] [--type <TYPE>] <NAME>
+permguard authority identity-sources retire [OPTIONS] [--type <TYPE>] <NAME>
+permguard authority identity-sources export [OPTIONS] [--type <TYPE>] --out <FILE>
+permguard authority identity-sources apply [OPTIONS] [--type <TYPE>] --file <FILE>
 ```
 
 | Command   | What it does                                                                                                                                                                 | Asks                     |
@@ -528,7 +528,7 @@ permissions: none: permguard://acme.com/global/eu-west-1/platform/identity-pool/
 operations:  authority.whoami
 ```
 
-A Host or a Plane, no object of an identity pool, has no tenant claim: `tenant` then reads `none: a workload`.
+A Host or a Plane, no object of an identity pool, has no tenant claim: `tenant` then reads `none: a Host or a Plane`.
 `tokens list` asks `tokens.read`, `tokens revoke` `tokens.revoke`; a caller may always revoke its own token with `token revoke`.
 `tokens list` prints a token a line, never the token itself: its `jti`, subject, destination, the Identity Source that proved it, its status and when it expires.
 `tokens revoke` and `token revoke` print `token <jti> revoked; revision …; tokens revoked: 1`, and `token --out` where it wrote the token and when it expires.
