@@ -15,7 +15,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::identifier::{Kind, PermguardId, PermguardIdPrefix, Tenant};
+use crate::identifier::{Kind, Name, PermguardId, PermguardIdPrefix, Scope, Tenant};
 
 /// What a Host is: `federated` unless the configuration says otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -69,7 +69,7 @@ impl FromStr for HostTrust {
 /// tenant is no part of it: an unfederated Host is always `platform`'s.
 pub fn parse_namespace(text: &str) -> Result<PermguardIdPrefix, String> {
     let prefix = PermguardIdPrefix::parse(text.trim()).map_err(|error| error.to_string())?;
-    if prefix.segments().len() != 1 {
+    if prefix.depth() != 1 {
         return Err(format!(
             "`{text}` is not `permguard://<org>/<partition>/<region>/`: a Host's namespace names \
              its org, its partition and its region, and nothing below them"
@@ -84,12 +84,17 @@ pub fn infrastructure_host(
     namespace: &PermguardIdPrefix,
     host_id: &str,
 ) -> Result<PermguardId, String> {
-    let text = format!(
-        "{namespace}{}/{}/{host_id}",
-        Tenant::Platform,
-        Kind::InfrastructureHost.as_str()
+    let region = namespace
+        .region()
+        .ok_or_else(|| format!("`{namespace}` names no region"))?;
+    let scope = Scope::new(
+        namespace.org().clone(),
+        namespace.partition(),
+        region.clone(),
     );
-    PermguardId::parse(&text).map_err(|error| error.to_string())
+    let name = Name::parse(host_id).map_err(|error| error.to_string())?;
+    PermguardId::instance(&scope, Tenant::Platform, Kind::InfrastructureHost, &name)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

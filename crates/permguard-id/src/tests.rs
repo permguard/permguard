@@ -774,7 +774,7 @@ fn a_prefix_covers_whole_segments_below_it_and_never_part_of_a_name() {
     ))));
 
     let partition = prefix("permguard://acme.com/global/");
-    assert!(partition.segments().is_empty());
+    assert_eq!(partition.depth(), 0);
     assert!(partition.covers(&identifier(&format!("{P}/authority-plane"))));
     assert!(!partition.covers(&identifier(&format!(
         "permguard://acme.com/{UUID}/eu-west-1/platform/authority-plane"

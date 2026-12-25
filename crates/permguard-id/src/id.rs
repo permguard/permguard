@@ -388,21 +388,6 @@ impl PermguardId {
             })
             .collect()
     }
-
-    /// The segments after the partition, as the canonical form writes them: what an identity's
-    /// key is matched by, segment for segment, with a prefix's.
-    pub fn path(&self) -> Vec<String> {
-        let mut path = vec![
-            self.parts.scope.region().to_string(),
-            self.parts.tenant.to_string(),
-            self.parts.kind.to_string(),
-        ];
-        path.extend(self.parts.name.as_ref().map(Name::to_string));
-        if let Some((kind, id)) = &self.parts.object {
-            path.extend([kind.to_string(), id.to_string()]);
-        }
-        path
-    }
 }
 
 /// The canonical text of these parts.

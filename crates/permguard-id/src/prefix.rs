@@ -166,12 +166,6 @@ impl PermguardIdPrefix {
         self.partition
     }
 
-    /// The segments after the partition: the region, the tenant, the kind, the pool and the object
-    /// kind, as far as the prefix reaches.
-    pub fn segments(&self) -> &[Segment] {
-        &self.segments
-    }
-
     /// The region, the first segment after the partition, when the prefix reaches it.
     pub fn region(&self) -> Option<&Segment> {
         self.segments.first()

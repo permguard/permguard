@@ -453,10 +453,10 @@ fn admitting<'a>(
 fn depth_covering(identity: &str, identifier: &PermguardId) -> Option<usize> {
     if identity.ends_with('/') {
         let prefix = PermguardIdPrefix::parse(identity).ok()?;
-        prefix.covers(identifier).then(|| prefix.segments().len())
+        prefix.covers(identifier).then(|| prefix.depth())
     } else {
         let one = PermguardId::parse(identity).ok()?;
-        (one == *identifier).then(|| one.path().len())
+        (one == *identifier).then(|| one.depth())
     }
 }
 

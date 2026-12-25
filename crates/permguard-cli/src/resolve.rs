@@ -110,11 +110,11 @@ pub fn address(
 fn depth_covering(key: &str, identifier: &PermguardId) -> Option<usize> {
     if key.ends_with('/') {
         let prefix = PermguardIdPrefix::parse(key).ok()?;
-        prefix.covers(identifier).then(|| prefix.segments().len())
+        prefix.covers(identifier).then(|| prefix.depth())
     } else {
         let one = PermguardId::parse(key).ok()?;
-        // An identifier is longer than every prefix that covers it.
-        (one == *identifier).then(|| one.path().len() + 1)
+        // An identifier is deeper than every prefix that covers it.
+        (one == *identifier).then(|| one.depth())
     }
 }
 

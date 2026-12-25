@@ -220,7 +220,19 @@ fn the_accepted_prefixes_cover_exactly_what_the_generator_says_and_write_back_un
             text(&entry["partition"]),
             "{input}"
         );
-        let segments: Vec<&str> = parsed.segments().iter().map(Segment::as_str).collect();
+        // Its parts, read through the typed accessors, are the segments the generator splits.
+        let segments: Vec<String> = [
+            parsed.region().map(Segment::to_string),
+            parsed.tenant().map(|tenant| tenant.to_string()),
+            parsed.kind().map(|kind| kind.to_string()),
+            parsed.pool().map(|pool| pool.to_string()),
+            parsed
+                .object_kind()
+                .map(|object_kind| object_kind.to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let expected: Vec<&str> = entry["segments"]
             .as_array()
             .expect("segments")
@@ -228,6 +240,7 @@ fn the_accepted_prefixes_cover_exactly_what_the_generator_says_and_write_back_un
             .map(text)
             .collect();
         assert_eq!(segments, expected, "{input}");
+        assert_eq!(parsed.depth(), expected.len(), "{input}");
         assert_eq!(parsed.to_string(), input);
         let json = serde_json::to_string(&parsed).expect("written");
         assert_eq!(
