@@ -4187,7 +4187,10 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
                     fingerprint: "cd".repeat(32),
                 },
                 permguard_core::planes::settings::RecoveryPrincipal {
-                    host: host(&[0x11; 16]),
+                    // Another Host, never registered here: a UUID v7 like every `host_id`.
+                    host: host(&[
+                        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x11,
+                    ]),
                     fingerprint: fingerprint.clone(),
                 },
             ],
