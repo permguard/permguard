@@ -105,7 +105,7 @@ impl Ports {
 }
 
 /// The identifiers of the development partition `autogenerate` provisions.
-const PARTITION: &str = "permguard://cluster.local/global/default";
+const PARTITION: &str = "permguard://cluster.local/global/local-region/platform";
 
 /// The configuration the run writes: the development profile on loopback, every Plane in one
 /// process, the Platform Plane first; the Platform, Authority, Audit, Inventory and Control Planes
@@ -402,10 +402,12 @@ fn cli(binaries: &Binaries, directory: &Path, args: &[&str]) -> Result<String, S
 /// to.
 #[derive(Debug, Clone, Copy)]
 enum Person {
-    /// `…/tenants/administration/identity/administrator`, given `authority-admin` as
+    /// `…/platform/identity-pool/default/identity/administrator`, of type `administration`, given
+    /// `authority-admin` as
     /// `authority bootstrap` gives one.
     Administrator,
-    /// `…/tenants/application/identity/developer`, with every zone permission of `application`.
+    /// `…/platform/identity-pool/default/identity/developer`, of type `application`, with every
+    /// zone permission of `platform`.
     Developer,
 }
 
@@ -440,7 +442,7 @@ fn configure(binaries: &Binaries, server: &Server) -> Result<(), String> {
         ("tls.ca_file", ca),
         (
             "control-plane.identifier",
-            format!("{PARTITION}/control-plane/local"),
+            format!("{PARTITION}/control-plane"),
         ),
         (
             "control-plane.endpoint",
@@ -479,7 +481,7 @@ pub fn apply(
     languages: &str,
 ) -> Result<(), String> {
     let directory = &server.directory;
-    let control = format!("{PARTITION}/control-plane/local");
+    let control = format!("{PARTITION}/control-plane");
     configure(binaries, server)?;
     let run = |person: Person, rest: &[&str]| -> Result<String, String> {
         let mut args = as_person(server, person);
@@ -496,7 +498,7 @@ pub fn apply(
             "attach",
             "administrator",
             "--tenant",
-            "administration",
+            "platform",
             "--resource",
             &control,
             "--permission",
@@ -533,7 +535,7 @@ pub fn apply(
             "--accept-identity",
             &server.identity,
             "checkout",
-            &format!("origin/tenants/application/profile/native/zones/{ZONE}/ledgers/{LEDGER}"),
+            &format!("origin/tenants/platform/profile/native/zones/{ZONE}/ledgers/{LEDGER}"),
         ]),
         w(&["apply", "-m", "the benchmark's dataset"]),
     ] {

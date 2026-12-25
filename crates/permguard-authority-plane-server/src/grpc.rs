@@ -147,6 +147,7 @@ fn change_of<T>(
 fn explained_out(explained: Explained) -> v1::ExplainIdentityResponse {
     v1::ExplainIdentityResponse {
         identity: explained.identity,
+        r#type: explained.r#type,
         identifier: explained.identifier,
         destination: explained.destination,
         permissions: explained.permissions,
@@ -223,6 +224,7 @@ fn source_out(source: IdentitySourceBody) -> v1::IdentitySource {
         name: source.name,
         kind: source.kind,
         state: source.state.unwrap_or_default(),
+        r#type: source.r#type,
     }
 }
 
@@ -245,6 +247,7 @@ fn source_in(source: Option<v1::IdentitySource>) -> Result<IdentitySourceBody, S
     Ok(IdentitySourceBody {
         name: source.name,
         kind: source.kind,
+        r#type: source.r#type,
         state: (!source.state.is_empty()).then_some(source.state),
         settings,
     })
@@ -283,6 +286,7 @@ fn sources_document_out(document: IdentitySourcesDocument) -> v1::IdentitySource
     v1::IdentitySourcesDocument {
         version: document.version,
         tenant: document.tenant,
+        r#type: document.r#type,
         revision: document.revision,
         identity_sources: document
             .identity_sources
@@ -300,6 +304,7 @@ fn sources_document_in(
     Ok(IdentitySourcesDocument {
         version: document.version,
         tenant: document.tenant,
+        r#type: document.r#type,
         revision: document.revision,
         identity_sources: document
             .identity_sources
@@ -331,6 +336,7 @@ fn identity_out(identity: IdentityView) -> v1::Identity {
     v1::Identity {
         tenant: identity.tenant,
         name: identity.name,
+        r#type: identity.r#type,
         identifier: identity.identifier,
         subject: identity.subject,
         sources: identity.sources,
@@ -383,6 +389,7 @@ fn identities_document_out(document: IdentitiesDocument) -> v1::IdentitiesDocume
             .into_iter()
             .map(|identity| v1::IdentityDocument {
                 name: identity.name,
+                r#type: identity.r#type,
                 identifier: identity.identifier,
                 subject: identity.subject,
                 sources: identity.sources,
@@ -431,6 +438,7 @@ fn identities_document_in(
                 Ok(IdentityDocument {
                     state: identity_state_in(&identity.name, identity.state)?,
                     name: identity.name,
+                    r#type: identity.r#type,
                     identifier: identity.identifier,
                     subject: identity.subject,
                     sources: identity.sources,
@@ -795,6 +803,7 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
             self.authority.list_identity_sources(
                 &actor,
                 tenant,
+                given(asked.r#type).as_deref(),
                 page_size_of(asked.page_size),
                 page_token_of(&asked.page_token),
             ),
@@ -811,6 +820,7 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
                             kind: source.kind,
                             state: source.state,
                             settings_json: source.settings_json,
+                            r#type: source.r#type,
                         }
                     })
                     .collect(),
@@ -942,9 +952,13 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
         request: Request<v1::ExportIdentitySourcesRequest>,
     ) -> Answer<v1::IdentitySourcesDocument> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let tenant = request.into_inner().tenant;
+        let asked = request.into_inner();
         self.read(
-            self.authority.export_identity_sources(&actor, &tenant),
+            self.authority.export_identity_sources(
+                &actor,
+                &asked.tenant,
+                given(asked.r#type).as_deref(),
+            ),
             sources_document_out,
         )
     }
@@ -1080,6 +1094,7 @@ impl v1::identity_service_server::IdentityService for Served {
                             .into_iter()
                             .map(|identity| v1::IdentitySummary {
                                 name: identity.name,
+                                r#type: identity.r#type,
                                 identifier: identity.identifier,
                                 sources: identity.sources,
                                 state: identity.state,
@@ -1119,6 +1134,7 @@ impl v1::identity_service_server::IdentityService for Served {
         let create = CreateIdentity {
             idempotency,
             name: asked.name,
+            r#type: asked.r#type,
             description: asked.description,
             sources: asked.sources,
             subject: asked.subject,

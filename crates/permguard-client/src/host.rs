@@ -1615,11 +1615,11 @@ mod tests {
         let stream = StreamName {
             plane: "data",
             stream_type: "decisions",
-            resource: "plane/data/tenant/application/profile/native/zone/z%1/ledger/l#1?x=&y",
+            resource: "plane/data/tenant/platform/profile/native/zone/z%1/ledger/l#1?x=&y",
         };
         assert_eq!(
             stream_path(&stream, "frontier").expect("a path"),
-            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Ftenant%2Fapplication%2Fprofile%2Fnative%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
+            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Ftenant%2Fplatform%2Fprofile%2Fnative%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
         );
         for plane in ["a/b", "..", "", "a%2Fb", "a?b", "a b", "a\r\nX: y", "à"] {
             let bad = StreamName { plane, ..stream };

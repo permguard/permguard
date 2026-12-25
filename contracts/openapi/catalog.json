@@ -39,9 +39,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ],
@@ -234,9 +235,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -331,9 +333,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -470,9 +473,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -599,9 +603,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ],
@@ -658,9 +663,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ],
@@ -876,9 +882,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -983,9 +990,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -1122,9 +1130,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -1251,9 +1260,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ],
@@ -1420,9 +1430,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -1582,9 +1593,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -1721,9 +1733,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -1850,9 +1863,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -2008,9 +2022,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under; on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
             "x-grpc-field": "tenant"
           }
         ]
@@ -2027,9 +2042,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "description": "`platform` or an Account ID, 16 decimal digits, the first not `0`: a tenant's form is checked, never whether it exists.",
             "x-grpc-field": "tenant"
           }
         ],
@@ -2101,9 +2117,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "description": "`platform` or an Account ID, 16 decimal digits, the first not `0`: a tenant's form is checked, never whether it exists.",
             "x-grpc-field": "tenant"
           },
           {
@@ -2224,9 +2241,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "description": "`platform` or an Account ID, 16 decimal digits, the first not `0`: a tenant's form is checked, never whether it exists.",
             "x-grpc-field": "tenant"
           },
           {
@@ -2359,9 +2377,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "description": "`platform` or an Account ID, 16 decimal digits, the first not `0`: a tenant's form is checked, never whether it exists.",
             "x-grpc-field": "tenant"
           },
           {
@@ -2533,7 +2552,8 @@
           },
           "tenant": {
             "type": "string",
-            "description": "The tenant the zone belongs to, given at its creation and never changed: `application`, or a UUID in lower case; never `administration`.",
+            "pattern": "^(platform|[1-9][0-9]{15})$",
+            "description": "The tenant the zone belongs to, given at its creation and never changed: `platform` or an Account ID, 16 decimal digits, the first not `0`.",
             "x-grpc-field": "tenant"
           }
         },
@@ -3331,7 +3351,7 @@
         "properties": {
           "data_plane": {
             "type": "string",
-            "description": "The Data Plane's identifier, `permguard://{org}/{partition}/{region}/data-plane/{name}`.",
+            "description": "The Data Plane's identifier, `permguard://{org}/{partition}/{region}/platform/data-plane/{name}`.",
             "x-grpc-field": "data_plane"
           },
           "host_id": {
@@ -3459,7 +3479,8 @@
         "properties": {
           "tenant": {
             "type": "string",
-            "description": "The tenant.",
+            "pattern": "^(platform|[1-9][0-9]{15})$",
+            "description": "The tenant: `platform` or an Account ID, 16 decimal digits, the first not `0`.",
             "x-grpc-field": "tenant"
           },
           "state": {

@@ -18,9 +18,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "description": "The tenant: `platform` or an Account ID, 16 decimal digits, the first not `0`; its form only is checked.",
             "x-grpc-field": "tenant"
           },
           {
@@ -126,9 +127,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "description": "The tenant: `platform` or an Account ID, 16 decimal digits, the first not `0`; its form only is checked.",
             "x-grpc-field": "tenant"
           },
           {
@@ -286,9 +288,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "description": "The tenant: `platform` or an Account ID, 16 decimal digits, the first not `0`; its form only is checked.",
             "x-grpc-field": "tenant"
           },
           {
@@ -392,9 +395,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
-            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "description": "The tenant: `platform` or an Account ID, 16 decimal digits, the first not `0`; its form only is checked.",
             "x-grpc-field": "tenant"
           },
           {
@@ -897,7 +901,7 @@
           },
           "resource": {
             "type": "string",
-            "description": "The resource it covers, which names one tenant: `plane/<plane>/tenant/<tenant>[/…]`, a Control or Data Plane resource below the tenant in the native form, `…/profile/native/zone/<zone id>[/ledger/<ledger id>]`, or `host` and `plane/<plane>`, which are `administration`'s.",
+            "description": "The resource it covers, which names one tenant: `plane/<plane>/tenant/<tenant>[/…]`, a Control or Data Plane resource below the tenant in the native form, `…/profile/native/zone/<zone id>[/ledger/<ledger id>]`, or `host` and `plane/<plane>`, which are `platform`'s.",
             "x-grpc-field": "resource"
           },
           "last_seq": {
@@ -979,7 +983,8 @@
           },
           "tenant": {
             "type": "string",
-            "description": "`administration` when nothing else names one.",
+            "pattern": "^(platform|[1-9][0-9]{15})$",
+            "description": "`platform` when nothing else names one, else an Account ID.",
             "x-grpc-field": "tenant"
           },
           "zone": {

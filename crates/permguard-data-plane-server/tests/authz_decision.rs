@@ -334,7 +334,7 @@ fn provision(
     .expect("the checkpoint is written");
 
     let identity = Identity {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         task: Some(MIRROR_TASK.to_owned()),
         authority: Some(MIRROR_AUTHORITY.to_owned()),
         zone_id: uuid_of(zone),
@@ -358,7 +358,7 @@ const AUTHORITY: &str = "01937000-0000-7000-8000-00000000a0a0";
 /// Data Plane's data in its space.
 fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
     permguard_mirror::layout::Mirror {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone_id: zone_id.to_owned(),
         ledger_id: ledger_id.to_owned(),
     }
@@ -1211,7 +1211,7 @@ async fn a_decision_addressed_by_identity_is_recorded_under_the_public_names() {
     let expected = subjects()
         .expect("a handle")
         .pseudonym(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             "subject",
             "alice",
@@ -1347,7 +1347,7 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     permguard_data_plane::authz::store::record(
         &path,
         &Identity {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: uuid_of("acme"),
@@ -1674,7 +1674,7 @@ mod surface {
             payload
         };
 
-        for tenant in [None, Some("application")] {
+        for tenant in [None, Some("platform")] {
             let (status, body, _) = post(&root, "/access/v1/evaluation", asked(tenant)).await;
             assert_eq!(status, StatusCode::OK, "{tenant:?}");
             assert_eq!(body["decision"], json!(true));
@@ -1682,7 +1682,7 @@ mod surface {
         let (status, body, _) = post(
             &root,
             "/access/v1/evaluation",
-            asked(Some("0198f2aa-0000-7000-8000-000000000077")),
+            asked(Some("2000000000000077")),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -2946,7 +2946,7 @@ mod adversarial_ids {
         permguard_data_plane::authz::store::record(
             &mirror.path,
             &Identity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: uuid_of("acme"),
@@ -3812,7 +3812,7 @@ mod host_log {
     pub(super) fn ledger(zone_id: &str, ledger_id: &str) -> Resource {
         Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             zone_id,
             ledger_id,
         )
@@ -3841,7 +3841,7 @@ mod host_log {
 
     fn decided(id: &str, permit: bool) -> Decided<'_> {
         Decided {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             id,
             at: "2026-10-18T10:00:00Z".to_owned(),
             zone: "acme",
@@ -4625,18 +4625,14 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
         (
             subjects
                 .pseudonym(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &zone,
                     "subject",
                     "alice",
                 )
                 .expect("a pseudonym"),
             subjects
-                .fingerprint(
-                    permguard_core::identifier::Tenant::Application,
-                    &zone,
-                    &zone,
-                )
+                .fingerprint(permguard_core::identifier::Tenant::Platform, &zone, &zone)
                 .expect("a fingerprint"),
         )
     };
@@ -4908,7 +4904,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
     let authenticated = Actor::Authenticated(ActorContext::new(
         Principal::of_subject(
             "https://authority.test",
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pep",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/pep",
         )
         .expect("a principal"),
         Authentication::Certificate,
@@ -4920,7 +4916,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         assert_eq!(
             handed.actor.as_deref(),
             Some(
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pep"
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/pep"
             )
         );
         let handed = asker(&Actor::Anonymous, request, None).expect("handed on");
@@ -4943,7 +4939,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         let tokened = Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
             )
             .expect("a principal"),
             permguard_core::authz::TokenGrant {
@@ -4964,7 +4960,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         assert_eq!(
             handed.actor.as_deref(),
             Some(
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing"
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing"
             )
         );
         let status = handed.token_status.expect("the list version");
@@ -5485,7 +5481,8 @@ mod signed_response {
     use permguard_data_plane::authz::signing::{ResponseSigner, ResponseSigning};
     use permguard_languages::attestation::{Attestation, Payload};
 
-    pub(super) const AUDIENCE: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pep";
+    pub(super) const AUDIENCE: &str =
+        "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/pep";
     pub(super) const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
     pub(super) const NOW: i64 = 1_790_000_000;
 
@@ -6814,7 +6811,7 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
@@ -6870,7 +6867,7 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     assert_eq!(
         ask(actor(
             "decision.evaluate",
-            &format!("plane/data/tenant/application/profile/native/zone/{zone}/*")
+            &format!("plane/data/tenant/platform/profile/native/zone/{zone}/*")
         ))
         .await,
         StatusCode::OK,
@@ -6885,7 +6882,7 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
         ask(actor(
             "decision.evaluate",
             &format!(
-                "plane/data/tenant/application/profile/native/zone/{}/*",
+                "plane/data/tenant/platform/profile/native/zone/{}/*",
                 uuid_of("other")
             )
         ))
@@ -6922,7 +6919,7 @@ async fn a_ledger_not_served_yet_is_not_found_to_a_token_covering_the_tenant() {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator",
             )
             .expect("a principal"),
             TokenGrant {
@@ -6991,7 +6988,7 @@ async fn a_ledger_not_served_yet_is_not_found_to_a_token_covering_the_tenant() {
     let (status, anonymous) = ask(public(), Arc::new(Actor::Anonymous), "new-ledger").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(anonymous["code"], json!("ledger_not_served"));
-    let native = token("plane/data/tenant/application/profile/native/*");
+    let native = token("plane/data/tenant/platform/profile/native/*");
     let (status, tokened) = ask(Authorization::closed(), Arc::clone(&native), "new-ledger").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(
@@ -7002,7 +6999,7 @@ async fn a_ledger_not_served_yet_is_not_found_to_a_token_covering_the_tenant() {
     assert_eq!(status, StatusCode::OK, "{decided}");
 
     let zone = token(&format!(
-        "plane/data/tenant/application/profile/native/zone/{}/*",
+        "plane/data/tenant/platform/profile/native/zone/{}/*",
         uuid_of("other")
     ));
     let (status, unserved) = ask(Authorization::closed(), Arc::clone(&zone), "new-ledger").await;

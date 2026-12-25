@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The Authority Plane (`req1-iam-community.md` Authority Plane): one per partition, the one its
-# Platform Plane names, `permguard://{org}/{partition}/{region}/authority-plane`. It turns a
+# Platform Plane names, `permguard://{org}/{partition}/{region}/platform/authority-plane`. It turns a
 # certificate, an SVID or a JWT of an issuer into a token for one destination, signed with its own
 # keys, and is the only one that signs tokens. Recommended in production: alone on its Host, two
 # replicas over one PostgreSQL database. What it trusts and who may do what is its runtime state,
@@ -32,7 +32,7 @@ runtime:
 # and Inventory Planes it issues write tokens toward.
 platform:
   url: "https://platform.acme.com:11443"
-  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
   # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
   anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated.

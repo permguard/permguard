@@ -48,7 +48,7 @@ fn zones_outside_the_profile(text: &str) -> Vec<String> {
 fn the_reader_tells_a_native_reference_from_another() {
     for held in [
         "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>",
-        "plane/data/tenant/application/profile/native/zone/0198/ledger/0199",
+        "plane/data/tenant/platform/profile/native/zone/0198/ledger/0199",
         "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]",
         "the zone, `zones/{zone}`",
     ] {
@@ -56,9 +56,9 @@ fn the_reader_tells_a_native_reference_from_another() {
     }
     for refused in [
         "plane/control/zone/<zone_id>",
-        "plane/data/tenant/application/zone/0198/*",
+        "plane/data/tenant/platform/zone/0198/*",
         "plane/<p>/zone/<z>/ledger/<l>",
-        "plane/data/tenant/application/profile/iam/zone/0198",
+        "plane/data/tenant/platform/profile/iam/zone/0198",
     ] {
         assert_eq!(zones_outside_the_profile(refused).len(), 1, "{refused}");
     }

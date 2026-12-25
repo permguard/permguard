@@ -36,9 +36,10 @@
             "name": "tenant",
             "in": "query",
             "required": false,
-            "description": "The tenant whose runs the producer's run is looked for among: `administration`, `application` or a UUID in lower case; `application` when absent.",
+            "description": "The tenant whose runs the producer's run is looked for among: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
             "x-grpc-field": "tenant"
           },
@@ -241,9 +242,10 @@
             "name": "tenant",
             "in": "query",
             "required": false,
-            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "description": "The tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
             "x-grpc-field": "tenant"
           },
@@ -446,9 +448,10 @@
             "name": "tenant",
             "in": "query",
             "required": false,
-            "description": "The tenant whose runs the producer's run is looked for among: `administration`, `application` or a UUID in lower case; `application` when absent.",
+            "description": "The tenant whose runs the producer's run is looked for among: `platform` or an Account ID, 16 decimal digits, the first not `0`; `platform` when absent.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(platform|[1-9][0-9]{15})$"
             },
             "x-grpc-field": "tenant"
           },

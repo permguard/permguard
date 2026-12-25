@@ -38,9 +38,9 @@ use permguard_host::authz::testing::{ISSUER, TestAuthority};
 use permguard_transport::Surface;
 
 /// The Plane the tokens are for.
-const PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
-/// The workload the test's authority issues a credential to.
-const WORKLOAD: &str = "permguard://cluster.local/global/default/application/orders";
+const PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/local";
+/// The platform's application, of type `administration`, the test's authority issues a credential to.
+const WORKLOAD: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/application/orders";
 
 /// A scratch directory, removed at the end.
 struct Scratch(PathBuf);
@@ -193,8 +193,9 @@ impl Endpoint {
         match self.replica.check(proof, &expected, now) {
             Ok(proved) => {
                 self.issued.fetch_add(1, Ordering::SeqCst);
-                Issued::Token(self.authority.workload_token(
+                Issued::Token(self.authority.pool_token(
                     subject,
+                    permguard_core::identifier::TenantType::Administration,
                     resource,
                     serde_json::json!({ "jkt": proved.jkt }),
                     &[(&["identities.read"], "plane/authority")],
@@ -870,8 +871,9 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
             .expect("the key")
             .jkt()
             .to_owned();
-        let token = authority.workload_token(
+        let token = authority.pool_token(
             WORKLOAD,
+            permguard_core::identifier::TenantType::Administration,
             PLANE,
             serde_json::json!({ "jkt": jkt }),
             &[(&["identities.read"], "plane/authority")],

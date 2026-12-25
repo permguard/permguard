@@ -93,7 +93,7 @@ fn zone(id: &str, name: &str) -> proto::Zone {
     proto::Zone {
         id: id.into(),
         name: name.into(),
-        tenant: "application".into(),
+        tenant: "platform".into(),
         created_at: 1,
         updated_at: 1,
         revision: 1,

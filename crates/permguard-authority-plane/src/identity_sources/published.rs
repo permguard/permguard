@@ -7,7 +7,7 @@
 //!
 //! | Member       | What it carries                                                                     |
 //! | ------------ | ----------------------------------------------------------------------------------- |
-//! | `tenant`, `name`, `kind`, `state` | the source                                                     |
+//! | `tenant`, `name`, `type`, `kind`, `state` | the source, of type `administration`                    |
 //! | `anchors`    | the CA certificates in force, each written again from its DER: an `x509` source's anchor, a `spiffe` one's fixed root or the roots of the bundle it last read |
 //! | `crls`       | an `x509` source's CRLs, as given and as the fetcher read them, written again from their DER |
 //! | `trust_domain`, `bundle` | a `spiffe` source's, with the bundle held and until when it is fresh    |
@@ -120,6 +120,7 @@ pub fn published(
     Ok(Some(PublishedIdentitySource {
         tenant: source.tenant.to_string(),
         name: source.name.clone(),
+        r#type: contract::SourceType::Administration,
         kind,
         state: source.state,
         anchors,

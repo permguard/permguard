@@ -187,11 +187,11 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
 
     // The Control Plane's and the Authority Plane's spaces, in the Host's registry.
     let control = permguard_core::identifier::Identifier::parse(
-        "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
     )
     .expect("an identifier");
     let identifier = permguard_core::identifier::Identifier::parse(
-        "permguard://acme.com/global/eu-west-1/authority-plane",
+        "permguard://acme.com/global/eu-west-1/platform/authority-plane",
     )
     .expect("an identifier");
     let opened = permguard_host::spaces::open(
@@ -212,17 +212,17 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
             .to_path_buf();
     let catalog = permguard_std::catalog::FileCatalog::new(&zones);
     let zone = catalog
-        .create_zone("payments", permguard_core::identifier::Tenant::Application)
+        .create_zone("payments", permguard_core::identifier::Tenant::Platform)
         .expect("created");
     let ledger = catalog
         .create_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &Named::Id(zone.id.clone()),
             "orders",
         )
         .expect("created");
     let files = FileLedgers::new(&zones).file(
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         &zone.id,
         &ledger.id,
     );
@@ -273,8 +273,8 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     let issued = tokens
         .issue(
             TokenDraft {
-                subject: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+                subject: "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing".to_owned(),
+                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01".to_owned(),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -304,7 +304,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     let runs = FileRuns::new(consumer, volume.generation(), 64 * 1024);
     let mut held = runs
         .open(
-            &format!("tenants/application/{}", "a1".repeat(32)),
+            &format!("tenants/platform/{}", "a1".repeat(32)),
             &"b2".repeat(16),
             &"c3".repeat(16),
             true,
@@ -326,7 +326,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         .expect("kept");
     let registered = Registered {
         coordinators: std::iter::once((
-            "permguard://acme.com/global/eu-west-1/platform-plane".to_owned(),
+            "permguard://acme.com/global/eu-west-1/platform/platform-plane".to_owned(),
             AtCoordinator {
                 enrolled_epoch: Some(1),
                 ..AtCoordinator::default()
@@ -341,7 +341,8 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         std::iter::once((
             (Shipper::Host, "security/host".to_owned()),
             Acked {
-                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                    .to_owned(),
                 through: Some(2),
                 seal: None,
             },
@@ -456,10 +457,10 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     );
     assert_eq!(
         (shared.catalog)(control_space)
-            .list_zones(permguard_core::identifier::Tenant::Application)
+            .list_zones(permguard_core::identifier::Tenant::Platform)
             .expect("listed"),
         catalog
-            .list_zones(permguard_core::identifier::Tenant::Application)
+            .list_zones(permguard_core::identifier::Tenant::Platform)
             .expect("listed")
     );
     let zones = (shared
@@ -467,7 +468,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         .expect("the zones' stores")
         .0)(control_space);
     let served = zones.ledgers.ledger(
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         &zone.id,
         &ledger.id,
     );
@@ -535,7 +536,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
                 .plane_id()
                 .as_bytes()
                 .to_vec(),
-            "application".to_owned()
+            "platform".to_owned()
         ),
         "the token is kept under its space and the tenant its sub names"
     );

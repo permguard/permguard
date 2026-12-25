@@ -5716,7 +5716,7 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
         .iter()
         .filter_map(|held| {
             let named = format!(
-                "plane/data/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/data/tenant/platform/profile/native/zone/{}/ledger/{}",
                 held.zone, held.ledger
             );
             match permguard_core::authz::Resource::parse(&named) {
@@ -5902,7 +5902,7 @@ mod tests {
             space: permguard_host::credential::Space::of_plane("control").expect("a space"),
             config: Arc::new(Config::default()),
             identifier: permguard_core::identifier::Identifier::parse(&format!(
-                "permguard://cluster.local/global/default/{path}"
+                "permguard://cluster.local/global/local-region/platform/{path}"
             ))
             .expect("an identifier"),
         }
@@ -5996,7 +5996,10 @@ mod tests {
     #[test]
     fn sec_050_an_svid_on_a_space_of_the_trust_root_is_refused() {
         let said = refuse_svid_on_trust_root(&[
-            space_of(HOST, Some("spiffe://acme.com/eu-west-1/host/01a26437")),
+            space_of(
+                HOST,
+                Some("spiffe://acme.com/global/eu-west-1/platform/host/01a26437"),
+            ),
             space_of("authority", None),
         ])
         .expect_err("the Host's own SVID beside the Authority Plane")
@@ -6013,7 +6016,10 @@ mod tests {
         let said = refuse_svid_on_trust_root(&[
             space_of(HOST, None),
             space_of("platform", None),
-            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01")),
+            space_of(
+                "data",
+                Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
+            ),
         ])
         .expect_err("a Data Plane's SVID beside the Platform Plane")
         .to_string();
@@ -6041,7 +6047,10 @@ mod tests {
         use permguard_host::platform::{HeldCredential, check_credentials, held_credentials};
         let spaces = [
             space_of(HOST, None),
-            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01")),
+            space_of(
+                "data",
+                Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
+            ),
         ];
         let held = held_credentials(
             spaces
@@ -6107,8 +6116,10 @@ mod tests {
         permguard_host::platform::VolumePlatform::new(volume.root())
             .store(&record)
             .expect("held");
-        let (_, space, config) =
-            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01"));
+        let (_, space, config) = space_of(
+            "data",
+            Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
+        );
         let mapped = MappedIdentifiers {
             client: None,
             config: &config,
@@ -6121,7 +6132,7 @@ mod tests {
             .svid(
                 &space,
                 "unix:///run/spire/sockets/agent.sock",
-                "spiffe://acme.com/eu-west-1/data-plane/dp-01",
+                "spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01",
             )
             .expect_err("no `spiffe` source in the record")
             .to_string();
@@ -6140,12 +6151,18 @@ mod tests {
     #[test]
     fn sec_050_svids_are_taken_wherever_the_trust_root_does_not_run() {
         refuse_svid_on_trust_root(&[
-            space_of(HOST, Some("spiffe://acme.com/eu-west-1/host/01a26437")),
+            space_of(
+                HOST,
+                Some("spiffe://acme.com/global/eu-west-1/platform/host/01a26437"),
+            ),
             space_of(
                 "control",
-                Some("spiffe://acme.com/eu-west-1/control-plane/billing"),
+                Some("spiffe://acme.com/global/eu-west-1/platform/control-plane/billing"),
             ),
-            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01")),
+            space_of(
+                "data",
+                Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
+            ),
         ])
         .expect("no trust root on this Host");
         refuse_svid_on_trust_root(&[
@@ -6159,7 +6176,7 @@ mod tests {
             space_of(HOST, None),
             space_of(
                 "authority",
-                Some("spiffe://acme.com/eu-west-1/authority-plane"),
+                Some("spiffe://acme.com/global/eu-west-1/platform/authority-plane"),
             ),
         ])
         .expect("the Authority Plane's own SVID is refused by its own rule");
@@ -6231,19 +6248,20 @@ mod tests {
         trust
             .accept_keys(&publisher.key_set(), now, Contact::Attested)
             .expect("the key sets");
-        let planes = "permguard://acme.com/global/eu-west-1/control-plane/";
+        let planes = "permguard://acme.com/global/eu-west-1/platform/control-plane/";
         let spire = Ca::new("acme SPIRE", None);
         let spiffe = |name: &str, identities: &[&str]| PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             name: name.to_owned(),
             kind: SourceKind::Spiffe,
             anchors: vec![spire.pem()],
             trust_domain: Some("acme.com".to_owned()),
             map: vec![MapRule {
-                spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                spiffe: Some("spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned()),
                 uri: None,
                 dns: None,
                 subject: None,
-                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+                permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
             }],
             identities: identities
                 .iter()
@@ -6281,7 +6299,7 @@ mod tests {
                 .store(&held)
                 .expect("held");
         }
-        let id = "spiffe://acme.com/eu-west-1/control-plane/billing";
+        let id = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
         let (svid, _) = spire.issue_server(id, &[]);
         let (_, space, config) = space_of("control", Some(id));
         let identifier = |sources: Vec<PublishedIdentitySource>, revision: u64| {
@@ -6309,10 +6327,11 @@ mod tests {
             )
             .expect("mapped")
             .to_string(),
-            "permguard://acme.com/global/eu-west-1/control-plane/billing"
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
         );
         // The identity of `billing` admits the CA alone: the trust domain proves nothing for it.
         let carved = PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             identities: vec![
                 PublishedIdentity {
                     identifier: planes.to_owned(),
@@ -6320,10 +6339,12 @@ mod tests {
                     state: IdentityState::Active,
                 },
                 PublishedIdentity {
-                    identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
-                        .to_owned(),
+                    identifier:
+                        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
+                            .to_owned(),
                     subject: Some(
-                        "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+                        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
+                            .to_owned(),
                     ),
                     state: IdentityState::Active,
                 },
@@ -6347,8 +6368,10 @@ mod tests {
     #[test]
     fn an_embedded_host_without_the_client_refuses_a_remote_shared_plane() {
         use permguard_core::identifier::Identifier;
-        let platform = Identifier::parse("permguard://cluster.local/global/default/platform-plane")
-            .expect("an identifier");
+        let platform = Identifier::parse(
+            "permguard://cluster.local/global/local-region/platform/platform-plane",
+        )
+        .expect("an identifier");
         let record =
             permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
         let local = vec![record.audit().identifier.clone()];

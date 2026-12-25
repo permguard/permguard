@@ -220,6 +220,10 @@
       "reason": "the PostgreSQL implementation of `audit::store::Trails` and `audit::trail::TrailStore`, whose errors are the storage library's: it names the error type and reaches no file"
     },
     {
+      "path": "crates/permguard-host-postgres/src/deployment.rs",
+      "reason": "the deployment a database keeps, whose layout version is the storage library's `storage::volume::LAYOUT_VERSION`, any other refused: it names the constant and reaches no file"
+    },
+    {
       "path": "crates/permguard-host-postgres/src/mutations.rs",
       "reason": "the mutation engine on PostgreSQL, the other implementation of `operations::mutation::Engine`: it names the storage library's crash points on both sides of its commit and reaches no file"
     },

@@ -141,6 +141,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
         1,
         permguard_core::time::unix_now(),
         vec![PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             tenant: "administration".to_owned(),
             name: "local".to_owned(),
             kind: SourceKind::X509,

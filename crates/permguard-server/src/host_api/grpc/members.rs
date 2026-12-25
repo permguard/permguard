@@ -1051,7 +1051,8 @@ mod tests {
             }]
         );
         let host = SpaceView {
-            identifier: "permguard://cluster.local/global/default/data-plane/local".to_owned(),
+            identifier: "permguard://cluster.local/global/local-region/platform/data-plane/local"
+                .to_owned(),
             plane_id: "0190a5c3-0000-7000-8000-000000000012".to_owned(),
             host_id: "0190a5c3-0000-7000-8000-000000000011".to_owned(),
             epoch: 1,

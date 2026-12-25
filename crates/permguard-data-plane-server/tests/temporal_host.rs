@@ -207,7 +207,7 @@ fn an_event_names_the_host_and_its_run_on_the_real_engine() {
     }
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE_ID,
         LEDGER_ID,
     );
@@ -261,7 +261,7 @@ fn the_history_reads_back_across_a_restart_and_a_rollover_on_the_real_engine() {
     drop(streams);
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE_ID,
         LEDGER_ID,
     );
@@ -368,7 +368,7 @@ fn the_floor_the_plane_measures_is_per_run() {
     }
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE_ID,
         LEDGER_ID,
     );

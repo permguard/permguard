@@ -1204,7 +1204,7 @@ mod tests {
     #[test]
     fn a_hint_travels_whole_to_the_other_instances() {
         let resource = permguard_core::authz::Resource::parse(
-            "plane/control/tenant/application/profile/native/zone/z1",
+            "plane/control/tenant/platform/profile/native/zone/z1",
         )
         .expect("a resource");
         let hint = WatchHint {

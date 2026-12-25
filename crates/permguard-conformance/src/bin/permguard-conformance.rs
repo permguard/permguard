@@ -8,7 +8,7 @@
 //! ```text
 //! permguard-conformance authority-plane --url https://ap.acme.com:8443 \
 //!     --credential-cert lucia.pem --credential-key lucia.key \
-//!     --resource permguard://acme.com/global/eu-west-1/authority-plane --tls-ca-file acme-ca.pem
+//!     --resource permguard://acme.com/global/eu-west-1/platform/authority-plane --tls-ca-file acme-ca.pem
 //! ```
 //!
 //! Each check prints one line, `ok` or `FAILED`, with what it found or why. The program exits 0

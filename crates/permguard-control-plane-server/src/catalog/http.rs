@@ -1248,7 +1248,7 @@ mod tests {
         let id = created["id"].as_str().expect("an id").to_owned();
         let stored = catalog
             .get_zone(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &permguard_core::Selector::Id(id.clone()),
             )
             .expect("stored");
@@ -1281,9 +1281,9 @@ mod tests {
         assert_eq!(status, 200, "{deleted}");
 
         // Every target names the zone's tenant: the catalog reads a record only in its tenant.
-        let zone = format!("zone/application/{id}");
+        let zone = format!("zone/platform/{id}");
         let expected: Vec<(String, &str, Option<String>)> = [
-            ("catalog.zone.created", "intent", "zone-new/application"),
+            ("catalog.zone.created", "intent", "zone-new/platform"),
             ("catalog.zone.created", "applied", zone.as_str()),
             ("catalog.zone.renamed", "intent", zone.as_str()),
             ("catalog.zone.renamed", "applied", zone.as_str()),
@@ -1686,7 +1686,7 @@ mod tests {
         let actor = Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/operator",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/operator",
             )
             .expect("a principal"),
             Authentication::Certificate,
@@ -1715,7 +1715,7 @@ mod tests {
 
         let node = facade(
             operations::CATALOG_READ,
-            format!("plane/control/tenant/application/profile/native/zone/{zone}"),
+            format!("plane/control/tenant/platform/profile/native/zone/{zone}"),
         );
         let refused = exports::zone(&node, &actor, &zone)
             .await
@@ -1728,7 +1728,7 @@ mod tests {
 
         let one = facade(
             operations::CATALOG_READ,
-            format!("plane/control/tenant/application/profile/native/zone/{zone}/ledger/{ledger}"),
+            format!("plane/control/tenant/platform/profile/native/zone/{zone}/ledger/{ledger}"),
         );
         exports::ledger(&one, &actor, &zone, &ledger)
             .await
@@ -2551,11 +2551,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let catalog = FileCatalog::new(root);
         let zone = catalog
-            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
             .expect("a zone is created");
         let ledger = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::parse("delivery"),
                 "policies",
             )
@@ -2802,7 +2802,7 @@ mod tests {
         assert_eq!(
             named.0.lock().expect("lock").clone(),
             Some(super::super::ledger_resource(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 zone["id"].as_str().expect("an id"),
                 ledger["id"].as_str().expect("an id")
             )),

@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn a_proto_request_means_the_same_as_the_json_one() {
         let proto = EvaluateRequest {
-            tenant: "0198f2aa-0000-7000-8000-000000000077".to_owned(),
+            tenant: "2000000000000077".to_owned(),
             zone: "acme".to_owned(),
             ledger: "main-ledger".to_owned(),
             profile: None,
@@ -461,11 +461,8 @@ mod tests {
         };
 
         let payload = request_from_proto(proto).expect("the semantic is one this build defines");
-        // The tenant crosses as written; an empty one is absent, `application`'s.
-        assert_eq!(
-            payload.tenant.as_deref(),
-            Some("0198f2aa-0000-7000-8000-000000000077")
-        );
+        // The tenant crosses as written; an empty one is absent, `platform`'s.
+        assert_eq!(payload.tenant.as_deref(), Some("2000000000000077"));
         // The nonce crosses as written: the digest a verifier recomputes covers it (WP-6.6).
         assert_eq!(
             payload.request_nonce.as_deref(),

@@ -30,7 +30,7 @@ fn listening_as(dir: &Path, identifier: &str) -> permguard_core::Config {
          autogenerate: false\n\
          working_dir: {dir}\n\
          platform:\n  url: \"https://platform.acme.com:11443\"\n  \
-         identifier: \"permguard://acme.com/global/eu-west-1/platform-plane\"\n  \
+         identifier: \"permguard://acme.com/global/eu-west-1/platform/platform-plane\"\n  \
          anchor: {cert}\n\
          auditPlane:\n  credential:\n    cert: {cert}\n    key: {key}\n  \
          public:\n    grpc:\n      addr: 127.0.0.1:9443\n",
@@ -63,13 +63,13 @@ fn an_audit_plane_does_not_start_with_another_kind_s_credential() {
     let refused = module
         .startup_check(&listening_as(
             &dir,
-            "permguard://acme.com/global/eu-west-1/inventory-plane",
+            "permguard://acme.com/global/eu-west-1/platform/inventory-plane",
         ))
         .expect_err("another kind's identifier is refused");
     assert_eq!(
         refused.to_string(),
         format!(
-            "{}: its URI SAN `permguard://acme.com/global/eu-west-1/inventory-plane` is not the \
+            "{}: its URI SAN `permguard://acme.com/global/eu-west-1/platform/inventory-plane` is not the \
              identifier of the Audit Plane",
             dir.join("audit-plane.pem").display()
         )
@@ -79,7 +79,7 @@ fn an_audit_plane_does_not_start_with_another_kind_s_credential() {
     module
         .startup_check(&listening_as(
             &dir,
-            "permguard://acme.com/global/eu-west-1/audit-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
         ))
         .expect("its own kind's identifier starts it");
 }

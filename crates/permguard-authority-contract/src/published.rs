@@ -13,14 +13,19 @@
 use serde::{Deserialize, Serialize};
 
 /// One Identity Source as the Authority Plane publishes it: a source of `platform`, of type
-/// `administration`, that an identity of a Host or a Plane admits, by its name, with its state, the
-/// CA certificates in force, its CRLs, a SPIFFE trust domain's bundle, its rules and those
-/// identities. Any other source is never published: no identity of a Host or a Plane admits one.
+/// `administration`, that an identity of a Host or a Plane admits, by its name, with its type, its
+/// state, the CA certificates in force, its CRLs, a SPIFFE trust domain's bundle, its rules and
+/// those identities. Any other source is never published: no identity of a Host or a Plane admits
+/// one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishedIdentitySource {
     pub tenant: String,
     pub name: String,
+    /// The type it vouches for: `administration` for every source published, the only type that
+    /// vouches for a Host or a Plane (D-014). A reader takes no other as a server's.
+    #[serde(rename = "type")]
+    pub r#type: SourceType,
     /// The kind a peer's certificate or SVID is verified under.
     pub kind: SourceKind,
     /// A source that is not `active` proves nothing, and what only it proved is refused, never
@@ -79,6 +84,41 @@ impl SourceKind {
 }
 
 impl std::fmt::Display for SourceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The type of a source of `platform`, the type of the identities it vouches for: `administration`
+/// vouches for an identity of either type, a Host and a Plane; `application` for an identity of
+/// type `application` alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceType {
+    Administration,
+    Application,
+}
+
+impl SourceType {
+    /// Its name, as the API and the document write it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Administration => "administration",
+            Self::Application => "application",
+        }
+    }
+
+    /// The type `text` names; `None` for any other.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "administration" => Some(Self::Administration),
+            "application" => Some(Self::Application),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for SourceType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -311,6 +351,7 @@ mod tests {
             identity_sources: vec![PublishedIdentitySource {
                 tenant: "platform".to_owned(),
                 name: "acme-spire".to_owned(),
+                r#type: SourceType::Administration,
                 kind: SourceKind::Spiffe,
                 state: SourceState::Active,
                 anchors: vec![],
@@ -322,7 +363,9 @@ mod tests {
                     fresh_until: Some(86_500),
                 }),
                 map: vec![MapRule {
-                    spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
+                    spiffe: Some(
+                        "spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
+                    ),
                     uri: None,
                     dns: None,
                     subject: None,
@@ -340,7 +383,10 @@ mod tests {
                         identifier:
                             "permguard://acme.com/global/eu-west-1/platform/authority-plane"
                                 .to_owned(),
-                        subject: Some("spiffe://acme.com/eu-west-1/authority-plane".to_owned()),
+                        subject: Some(
+                            "spiffe://acme.com/global/eu-west-1/platform/authority-plane"
+                                .to_owned(),
+                        ),
                         state: IdentityState::Suspended,
                     },
                 ],
@@ -356,10 +402,27 @@ mod tests {
             written["identity_sources"][0]["identities"][1],
             serde_json::json!({
                 "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane",
-                "subject": "spiffe://acme.com/eu-west-1/authority-plane",
+                "subject": "spiffe://acme.com/global/eu-west-1/platform/authority-plane",
                 "state": "suspended",
             })
         );
+        assert_eq!(
+            written["identity_sources"][0]["type"],
+            serde_json::json!("administration")
+        );
+        for refused in [serde_json::Value::Null, serde_json::json!("platform")] {
+            let mut typed = written.clone();
+            match refused {
+                serde_json::Value::Null => {
+                    typed["identity_sources"][0]
+                        .as_object_mut()
+                        .expect("an object")
+                        .remove("type");
+                }
+                other => typed["identity_sources"][0]["type"] = other,
+            }
+            assert!(serde_json::from_value::<IdentitySources>(typed).is_err());
+        }
         let mut unknown_kind = written.clone();
         unknown_kind["identity_sources"][0]["kind"] = serde_json::json!("oidc");
         assert!(serde_json::from_value::<IdentitySources>(unknown_kind).is_err());

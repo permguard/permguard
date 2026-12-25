@@ -1430,7 +1430,7 @@ mod tests {
             "/decisions/v1/batches",
             "/v1/decide",
             "/authority/v1/token",
-            "/authority/v1/tenants/administration/identities",
+            "/authority/v1/tenants/platform/identities",
             // A domain route whose last segment happens to read `keys` or `signers`.
             "/catalog/v1/zones/keys",
             "/events/v1alpha1/zones/z/ledgers/l/records/signers",

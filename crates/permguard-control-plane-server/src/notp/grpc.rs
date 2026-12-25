@@ -394,7 +394,7 @@ mod tests {
             .insert(Arc::new(Actor::Authenticated(ActorContext::new(
                 Principal::of_subject(
                     "https://authority.test",
-                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
                 )
                 .expect("p"),
                 Authentication::Certificate,

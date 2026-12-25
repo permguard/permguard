@@ -752,14 +752,14 @@ fn the_experimental_all_in_one_serves_its_planes_over_tls_and_grants_nobody_a_zo
                     && grant.selector.covers(&selector)
             })
     };
-    let control = "plane/control/tenant/application/profile/native/zone/acme";
+    let control = "plane/control/tenant/platform/profile/native/zone/acme";
     for operation in ["zones.write", "tenants.fence"] {
         assert!(
             !granted(&experimental, operation, control),
             "nobody is granted {operation}"
         );
     }
-    let ledger = "plane/data/tenant/application/profile/native/zone/acme/ledger/agent-governance";
+    let ledger = "plane/data/tenant/platform/profile/native/zone/acme/ledger/agent-governance";
     for (operation, selector) in [
         ("catalog.read", control),
         ("catalog.write", control),
@@ -929,7 +929,7 @@ fn a_configuration_that_opens_the_catalog_also_opens_the_evidence_reads() {
     use permguard_core::authz::Selector;
 
     let ledger = Selector::parse(
-        "plane/control/tenant/application/profile/native/zone/acme/ledger/main-ledger",
+        "plane/control/tenant/platform/profile/native/zone/acme/ledger/main-ledger",
     )
     .expect("a selector");
     let mut opened = 0;
@@ -966,7 +966,7 @@ fn a_configuration_that_serves_dogwood_openly_also_takes_its_submissions() {
     use permguard_core::authz::Selector;
 
     let ledger = Selector::parse(
-        "plane/data/tenant/application/profile/native/zone/acme/ledger/agent-governance",
+        "plane/data/tenant/platform/profile/native/zone/acme/ledger/agent-governance",
     )
     .expect("a selector");
     let mut opened = 0;

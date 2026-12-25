@@ -154,7 +154,7 @@ fn serve_as(
     let space = permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/control-plane/test",
+            "permguard://cluster.local/global/local-region/platform/control-plane/test",
         )
         .expect("an identifier"),
     )
@@ -164,7 +164,7 @@ fn serve_as(
             .join(permguard_host::spaces::DATA),
     ));
     catalog
-        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .create_zone("billing", permguard_core::identifier::Tenant::Platform)
         .expect("billing");
     let keys = Arc::new(permguard_std::keys::testing::TestRing::new(
         "control.attest",
@@ -452,7 +452,7 @@ fn a_replayed_proof_is_refused_and_a_nonce_retry_served_behind_the_load_balancer
         &jkt,
         &[(
             &[operations::CATALOG_READ],
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/profile/native/*",
         )],
     );
     let authorization = format!("DPoP {token}");
@@ -538,7 +538,7 @@ fn sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols() 
         &jkt,
         &[(
             &[operations::CATALOG_READ],
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/profile/native/*",
         )],
     );
     let authorization = format!("DPoP {token}");

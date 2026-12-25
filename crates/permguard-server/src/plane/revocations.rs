@@ -303,7 +303,7 @@ mod tests {
     use super::*;
 
     const HOST: &str =
-        "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+        "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 
     /// The last value of each gauge recorded, by its name.
     #[derive(Debug, Default)]
@@ -350,7 +350,7 @@ mod tests {
             health: permguard_core::plane::PlaneHealth::new(health.clone(), "audit"),
             metrics: permguard_core::Metrics::new(gauges.clone()),
         };
-        let audit = Identifier::parse("permguard://acme.com/global/eu-west-1/audit-plane")
+        let audit = Identifier::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
             .expect("the Audit Plane");
         let degraded = |component: &permguard_core::lifecycle::Component| {
             component
@@ -404,8 +404,9 @@ mod tests {
             health: permguard_core::plane::PlaneHealth::new(health, "inventory"),
             metrics: permguard_core::Metrics::new(gauges.clone()),
         };
-        let inventory = Identifier::parse("permguard://acme.com/global/eu-west-1/inventory-plane")
-            .expect("the Inventory Plane");
+        let inventory =
+            Identifier::parse("permguard://acme.com/global/eu-west-1/platform/inventory-plane")
+                .expect("the Inventory Plane");
         let gauge = || {
             gauges
                 .0
@@ -462,8 +463,10 @@ mod tests {
             }
         });
         Authority {
-            identifier: Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
-                .expect("an identifier"),
+            identifier: Identifier::parse(
+                "permguard://acme.com/global/eu-west-1/platform/authority-plane",
+            )
+            .expect("an identifier"),
             client: permguard_client::http::Client::new(
                 Duration::from_secs(5),
                 permguard_client::tls::TlsOptions::default(),
@@ -516,7 +519,7 @@ mod tests {
             "2",
         );
         for bad in [
-            r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/host/not-a-uuid!","revoked_at":"2026-12-23T10:00:00Z"}"#,
+            r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/platform/host/not-a-uuid!","revoked_at":"2026-12-23T10:00:00Z"}"#,
             r#"{"revoked":"host","revoked_at":"2026-12-23T10:00:00Z"}"#,
             r#"{"revoked":"key","revoked_at":"2026-12-23T10:00:00Z"}"#,
             r#"{"revoked":"certificate","thumbprint":"x","revoked_at":"2026-12-23T10:00:00Z"}"#,

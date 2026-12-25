@@ -52,7 +52,7 @@ runtime:
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://cluster.local/global/default/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: tls/ca.pem
 
 # The Authority Plane: identities, their permissions and the token endpoint. Its first start makes

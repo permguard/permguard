@@ -186,7 +186,7 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     let with_the_key = permguard_decisions::Commitment::new(
         coordinator
             .distributed(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 ZonePurpose::DecisionCommitment,
                 &zone,
                 &ledger,
@@ -197,11 +197,7 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     );
     let tagged = through_handle
         .commit_in(
-            Some(&(
-                permguard_core::identifier::Tenant::Application,
-                zone,
-                ledger,
-            )),
+            Some(&(permguard_core::identifier::Tenant::Platform, zone, ledger)),
             &value,
         )
         .expect("committed");
@@ -210,7 +206,7 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
         tagged,
         through_handle
             .commit_in(
-                Some(&(permguard_core::identifier::Tenant::Application, zone, other)),
+                Some(&(permguard_core::identifier::Tenant::Platform, zone, other)),
                 &value
             )
             .expect("committed"),
@@ -271,7 +267,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
     let tag = held(ZonePurpose::DecisionCommitment)
         .expect("held now")
         .mac(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             &ledger,
             &[b"input"],
@@ -280,7 +276,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
     assert_eq!(
         tag,
         coordinated(ZonePurpose::DecisionCommitment).mac(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             &ledger,
             &[b"input"]
@@ -290,7 +286,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
     let pseudonym = held(ZonePurpose::AuditPseudonym)
         .expect("held now")
         .pseudonym(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             "user",
             "alice",
@@ -299,7 +295,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
     assert_eq!(
         pseudonym,
         coordinated(ZonePurpose::AuditPseudonym).pseudonym(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             "user",
             "alice"
@@ -532,7 +528,7 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
     // The Data Plane's space on the volume, where its temporal index is kept.
     let (space, _) = permguard_host::spaces::testing::registered(
         &working,
-        "permguard://cluster.local/global/default/data-plane/history",
+        "permguard://cluster.local/global/local-region/platform/data-plane/history",
     )
     .expect("the Data Plane's space");
     let volume = permguard_host::storage::volume::Volume::claim(

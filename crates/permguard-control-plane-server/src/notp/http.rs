@@ -331,11 +331,11 @@ mod tests {
 
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let zone = catalog
-            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let ledger = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &permguard_core::catalog::Selector::Id(zone.id.clone()),
                 "main-ledger",
             )
@@ -507,24 +507,24 @@ mod tests {
         let crowded = catalog
             .create_zone(
                 &format!("z{}", "0".repeat(62)),
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
             )
             .expect("a zone");
         for at in 0..300 {
             catalog
                 .create_ledger(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &Selector::Id(crowded.id.clone()),
                     &format!("l{at:062}"),
                 )
                 .expect("a ledger");
         }
         let later = catalog
-            .create_zone("bbb", permguard_core::identifier::Tenant::Application)
+            .create_zone("bbb", permguard_core::identifier::Tenant::Platform)
             .expect("a later zone");
         let later_ledger = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(later.id.clone()),
                 "main",
             )
@@ -625,11 +625,7 @@ mod tests {
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
         let (zone_id, ledger_id) = facade
-            .ledger_ids(
-                permguard_core::identifier::Tenant::Application,
-                &zone,
-                &ledger,
-            )
+            .ledger_ids(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
             .expect("the ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
@@ -645,7 +641,7 @@ mod tests {
             task_type: permguard_host::membership::record::TaskType::PolicyMirror,
             version: 1,
             epoch: 1,
-            resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),
+            resource: format!("plane/control/tenant/platform/profile/native/zone/{zone_id}"),
             member: [0x43; 16],
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
@@ -774,11 +770,7 @@ mod tests {
         rest_push(&routes, &base, &objects, &head).await;
 
         let (zone_id, ledger_id) = facade
-            .ledger_ids(
-                permguard_core::identifier::Tenant::Application,
-                &zone,
-                &ledger,
-            )
+            .ledger_ids(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
             .expect("the ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
@@ -816,7 +808,7 @@ mod tests {
             .expect("it encodes")
         };
         let session = context(format!(
-            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+            "plane/control/tenant/platform/profile/native/zone/{zone_id}"
         ));
 
         let advertised = permguard_notp::GetRefResponse::decode(
@@ -891,7 +883,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&body).contains("transfer_unknown"));
         // Nor does another membership.
         let mut stranger = context(format!(
-            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+            "plane/control/tenant/platform/profile/native/zone/{zone_id}"
         ));
         stranger.membership_id = [0x44; 16];
         assert_eq!(
@@ -910,7 +902,7 @@ mod tests {
 
         // A ledger outside the session's resource is refused before it is read.
         let elsewhere =
-            context("plane/control/tenant/application/profile/native/zone/another-zone".to_owned());
+            context("plane/control/tenant/platform/profile/native/zone/another-zone".to_owned());
         assert_eq!(
             mirror
                 .handle(&elsewhere, &message(MirrorOperation::KeyRing, Vec::new()))
@@ -952,7 +944,7 @@ mod tests {
         assert_eq!(
             listed.ledgers,
             vec![permguard_notp::ListedLedger {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone_id: zone_id.clone(),
                 zone_name: zone.clone(),
                 ledger_id: ledger_id.clone(),
@@ -969,7 +961,7 @@ mod tests {
         // A task whose signed selector is exact reads exactly its resource: a zone's session lists
         // none of its ledgers and reads none of them.
         let mut exact = context(format!(
-            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+            "plane/control/tenant/platform/profile/native/zone/{zone_id}"
         ));
         exact.selector = permguard_core::authz::Selector::exactly(
             permguard_core::authz::Resource::parse(&exact.resource).expect("a resource"),
@@ -1035,7 +1027,7 @@ mod tests {
         facade
             .catalog
             .delete_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &permguard_core::catalog::Selector::Id(zone_id.clone()),
                 &permguard_core::catalog::Selector::Id(ledger_id.clone()),
             )
@@ -1098,7 +1090,7 @@ mod tests {
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([0x11; 16]),
             permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/control-plane/local",
+                "permguard://cluster.local/global/local-region/platform/control-plane/local",
             )
             .expect("an identifier"),
         )
@@ -1216,7 +1208,8 @@ mod tests {
         use base64::Engine as _;
         use permguard_host::first_contact;
 
-        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        const BILLING: &str =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
         let dir = std::env::temp_dir().join(format!("pg-first-contact-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
         let ca = permguard_host::x509::testing::Ca::new("acme", None);
@@ -1409,11 +1402,7 @@ mod tests {
             .hints();
         let (facade, zone, ledger) = testing_facade_with(None, hints);
         let (zone_id, ledger_id) = facade
-            .ledger_ids(
-                permguard_core::identifier::Tenant::Application,
-                &zone,
-                &ledger,
-            )
+            .ledger_ids(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
             .expect("the ledger");
         let lease = Lease {
             membership_id: [1; 16],
@@ -1427,7 +1416,7 @@ mod tests {
             member_plane_id: [8; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")
                 .expect("a selector"),
-            resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),
+            resource: format!("plane/control/tenant/platform/profile/native/zone/{zone_id}"),
             limits: Limits {
                 max_body_bytes: 1024,
                 max_concurrency: 1,
@@ -1635,7 +1624,7 @@ mod tests {
             facade
                 .catalog
                 .set_ledger_state_with(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &Selector::parse(&zone),
                     &Selector::parse(&ledger),
                     state,
@@ -1734,7 +1723,7 @@ mod tests {
         facade
             .catalog
             .create_ledger_with(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::parse(&zone),
                 "rehomed",
                 &Write {
@@ -1790,13 +1779,13 @@ mod tests {
         // What the same import run again does: the objects landed, then the head kept.
         let (zone_id, ledger_id) = facade
             .ledger_ids(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &zone,
                 "rehomed",
             )
             .expect("the ledger");
         let store = facade.ledgers.ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone_id,
             &ledger_id,
         );
@@ -1834,16 +1823,12 @@ mod tests {
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
         let (zone_id, ledger_id) = facade
-            .ledger_ids(
-                permguard_core::identifier::Tenant::Application,
-                &zone,
-                &ledger,
-            )
+            .ledger_ids(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
             .expect("the ledger");
         facade
             .catalog
             .delete_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone_id.clone()),
                 &Selector::Id(ledger_id.clone()),
             )
@@ -1867,7 +1852,7 @@ mod tests {
         let kept = facade
             .ledgers
             .ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &zone_id,
                 &ledger_id,
             )

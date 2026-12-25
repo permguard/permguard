@@ -936,7 +936,7 @@ mod strict {
         ) -> Result<Vec<permguard_host::composition::ConsumedRun>, String> {
             let held = permguard_core::authz::Resource::ledger(
                 "data",
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "acme",
                 "main",
             );
@@ -957,13 +957,13 @@ mod strict {
             producer: &[u8; 16],
             run: &[u8; 16],
         ) -> Result<Option<permguard_core::authz::Resource>, String> {
-            Ok((tenant == permguard_core::identifier::Tenant::Application
+            Ok((tenant == permguard_core::identifier::Tenant::Platform
                 && *producer == [0xa1; 16]
                 && *run == [0x01; 16])
                 .then(|| {
                     permguard_core::authz::Resource::ledger(
                         "data",
-                        permguard_core::identifier::Tenant::Application,
+                        permguard_core::identifier::Tenant::Platform,
                         "acme",
                         "main",
                     )
@@ -1315,7 +1315,7 @@ mod strict {
             permguard_core::authz::ActorContext::new(
                 permguard_core::authz::Principal::of_subject(
                     "https://authority.test",
-                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/auditor",
+                    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/auditor",
                 )
                 .expect("a principal"),
                 permguard_core::authz::Authentication::Certificate,
@@ -1345,7 +1345,7 @@ mod strict {
     async fn a_tenant_read_takes_evidence_read_on_its_ledger_and_nothing_else() {
         let held = DecisionFacade {
             authorization: granted(
-                "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+                "plane/control/tenant/platform/profile/native/zone/acme/ledger/main",
             ),
             ..facade()
         };
@@ -1379,18 +1379,18 @@ mod strict {
         let _ = std::fs::remove_dir_all(&root);
         let catalog = permguard_std::catalog::FileCatalog::new(root.join("catalog"));
         let zone = catalog
-            .create_zone("acme", permguard_core::identifier::Tenant::Application)
+            .create_zone("acme", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let main = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "main",
             )
             .expect("a ledger");
         catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "audit",
             )
@@ -1408,7 +1408,7 @@ mod strict {
             )
         };
         let ledger = on(&format!(
-            "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+            "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
             zone.id, main.id
         ));
         let (status, _) = get(&ledger, "/decisions/v1/zones/acme/ledgers/main/records").await;
@@ -1426,16 +1426,16 @@ mod strict {
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["code"], permguard_core::codes::stream::SCOPE_UNKNOWN);
 
-        // CL CLI (`--tenant` beside `--zone`): `?tenant=` names the zone's tenant, `application`
+        // CL CLI (`--tenant` beside `--zone`): `?tenant=` names the zone's tenant, `platform`
         // when left out; under another tenant the zone is one nothing holds, by name or by ids,
-        // and a ledger grant of `application` reaches nothing of that tenant.
+        // and a ledger grant of `platform` reaches nothing of that tenant.
         let (status, _) = get(
             &ledger,
-            "/decisions/v1/zones/acme/ledgers/main/records?tenant=application",
+            "/decisions/v1/zones/acme/ledgers/main/records?tenant=platform",
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let theirs = "0198f2aa-0000-7000-8000-000000000077";
+        let theirs = "2000000000000077";
         for path in [
             format!("/decisions/v1/zones/acme/ledgers/main/records?tenant={theirs}"),
             format!(
@@ -1474,7 +1474,7 @@ mod strict {
         let ledger = as_actor(
             DecisionFacade {
                 authorization: granted(
-                    "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+                    "plane/control/tenant/platform/profile/native/zone/acme/ledger/main",
                 ),
                 ..signing()
             },
@@ -1485,7 +1485,7 @@ mod strict {
         let other = as_actor(
             DecisionFacade {
                 authorization: granted(
-                    "plane/control/tenant/application/profile/native/zone/acme/ledger/audit",
+                    "plane/control/tenant/platform/profile/native/zone/acme/ledger/audit",
                 ),
                 ..signing()
             },
@@ -1576,7 +1576,7 @@ mod strict {
 
         let held = DecisionFacade {
             authorization: granted(
-                "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+                "plane/control/tenant/platform/profile/native/zone/acme/ledger/main",
             ),
             ..facade()
         };

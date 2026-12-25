@@ -969,7 +969,7 @@ mod gate {
             permguard_core::authz::ActorContext::new(
                 permguard_core::authz::Principal::of_subject(
                     "https://authority.test",
-                    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/auditor",
+                    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/auditor",
                 )
                 .expect("a principal"),
                 permguard_core::authz::Authentication::Certificate,
@@ -1120,7 +1120,7 @@ mod gate {
     /// ledger they name, and no other.
     #[tokio::test]
     async fn an_event_read_takes_evidence_read_on_its_ledger() {
-        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
+        let held = facade("plane/control/tenant/platform/profile/native/zone/acme/ledger/main");
         let stream = |ledger: &str| {
             format!(
                 "/events/v1alpha1/zones/acme/ledgers/{ledger}/records?producer_class={}&producer=p&instance=i",
@@ -1153,7 +1153,7 @@ mod gate {
     /// takes.
     #[tokio::test]
     async fn every_published_filter_is_accepted_by_the_tenant_read() {
-        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
+        let held = facade("plane/control/tenant/platform/profile/native/zone/acme/ledger/main");
         let document = crate::events::configuration::FILTERS;
         assert!(document.contains(&"event_type"), "{document:?}");
         for name in document {
@@ -1172,7 +1172,7 @@ mod gate {
     async fn the_grpc_event_reads_are_gated_as_the_rest_reads() {
         use crate::v1::event_log_server::EventLog;
 
-        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
+        let held = facade("plane/control/tenant/platform/profile/native/zone/acme/ledger/main");
         let list = |ledger: &str| {
             let mut request = tonic::Request::new(crate::v1::ListRecordsRequest {
                 zone: "acme".to_owned(),
@@ -1286,18 +1286,18 @@ mod gate {
         let _ = std::fs::remove_dir_all(&root);
         let catalog = permguard_std::catalog::FileCatalog::new(root.join("catalog"));
         let zone = catalog
-            .create_zone("acme", permguard_core::identifier::Tenant::Application)
+            .create_zone("acme", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let main = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "main",
             )
             .expect("a ledger");
         catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "audit",
             )
@@ -1309,7 +1309,7 @@ mod gate {
             ..facade(selector)
         };
         let ledger = on(&format!(
-            "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+            "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
             zone.id, main.id
         ));
         let records = |name: &str| format!("/events/v1alpha1/zones/acme/ledgers/{name}/records");
@@ -1354,13 +1354,13 @@ mod gate {
         assert_eq!(refused.code(), tonic::Code::NotFound);
 
         // CL CLI (`events`: `--tenant` beside `--zone`): `?tenant=` names the zone's tenant,
-        // `application` when left out; under another tenant the zone is one nothing holds, on
-        // both transports, and a ledger grant of `application` reaches nothing of that tenant.
+        // `platform` when left out; under another tenant the zone is one nothing holds, on
+        // both transports, and a ledger grant of `platform` reaches nothing of that tenant.
         assert_eq!(
-            status(&ledger, &format!("{}?tenant=application", records("main"))).await,
+            status(&ledger, &format!("{}?tenant=platform", records("main"))).await,
             StatusCode::OK
         );
-        let theirs = "0198f2aa-0000-7000-8000-000000000077";
+        let theirs = "2000000000000077";
         for path in [
             format!("{}?tenant={theirs}", records("main")),
             format!("{}?tenant={theirs}", record("main")),

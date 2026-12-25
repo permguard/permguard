@@ -319,7 +319,7 @@ fn provision_with(
     .expect("the checkpoint is written");
 
     let identity = Identity {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         task: Some(MIRROR_TASK.to_owned()),
         authority: Some(MIRROR_AUTHORITY.to_owned()),
         zone_id: ZONE_ID.to_owned(),
@@ -1636,7 +1636,7 @@ mod shipped_example {
         .expect("the checkpoint is written");
 
         let identity = Identity {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: ZONE_ID.to_owned(),
@@ -2758,7 +2758,7 @@ mod adversarial_ids {
         permguard_data_plane::authz::store::record(
             &mirror_at(&plane.mirrors, ZONE_ID, LEDGER_ID),
             &Identity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: ZONE_ID.to_owned(),
@@ -3414,7 +3414,7 @@ async fn a_submission_after_a_carried_run_is_answered() {
     permguard_data_plane::temporal::testing::producer_at(&plane.events).carry(
         &permguard_core::authz::Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE_ID,
             LEDGER_ID,
         ),
@@ -3550,7 +3550,7 @@ async fn the_receipt_names_the_records_place_on_its_run_after_a_rollover() {
     permguard_data_plane::temporal::testing::producer_at(&plane.events).rollover(
         &permguard_core::authz::Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE_ID,
             LEDGER_ID,
         ),
@@ -3852,7 +3852,7 @@ fn verified_import(
         coordinator: [2; 16],
         resource: permguard_core::authz::Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE_ID,
             LEDGER_ID,
         )
@@ -5147,7 +5147,7 @@ mod tenant_isolation {
         permguard_data_plane::authz::store::record(
             &other,
             &Identity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: ZONE_ID.to_owned(),
@@ -5314,7 +5314,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
     permguard_data_plane::temporal::startup_check(&config).expect("ids start");
     let subscription = &config.events_pull_ledgers()[0];
     let imported_ledger = format!(
-        "plane/data/tenant/application/profile/native/zone/{}/ledger/{}",
+        "plane/data/tenant/platform/profile/native/zone/{}/ledger/{}",
         subscription.zone, subscription.ledger
     );
     // Capitals name no ledger the import keys: refused at start, naming the entry.
@@ -5417,7 +5417,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
     assert_eq!(
         read_after_login(
             "bug129-other",
-            format!("plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/01a3185c-5000-7000-8000-000000000b99"),
+            format!("plane/data/tenant/platform/profile/native/zone/{ZONE_ID}/ledger/01a3185c-5000-7000-8000-000000000b99"),
         )
         .await,
         Some(false),
@@ -5436,7 +5436,7 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
         coordinator: [2; 16],
         resource: permguard_core::authz::Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE_ID,
             LEDGER_ID,
         )
@@ -5586,7 +5586,7 @@ fn hex_of(bytes: &[u8]) -> String {
 /// Data Plane's data in its space.
 fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
     permguard_mirror::layout::Mirror {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone_id: zone_id.to_owned(),
         ledger_id: ledger_id.to_owned(),
     }

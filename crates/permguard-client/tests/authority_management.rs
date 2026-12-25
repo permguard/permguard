@@ -118,14 +118,14 @@ fn method_of(method: &str) -> &'static str {
 }
 
 const ANSWER: &str = r#"{"operation_id":"op","state":"committed","revision":7,"tokens_revoked":2,"propagation":"bounded","bounded_at":"2026-12-23T10:00:00Z","witnessed":false}"#;
-const ACME_CA: &str = r#"{"name":"acme-ca","kind":"x509","state":"active","anchor":{"pem":"-----BEGIN CERTIFICATE-----"}}"#;
-const MARIO: &str = r#"{"tenant":"administration","name":"mario","identifier":"permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario","subject":"permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario","sources":["acme-ca"],"state":"active","description":"","permissions":[{"resource":"permguard://acme.com/global/eu-west-1/authority-plane","assignments":[{"id":"0198f2aa-0000-7000-8000-000000000001","assignment":"authority-admin@plane/authority"}]}],"created_at":"2026-12-23T10:00:00Z","updated_at":"2026-12-23T10:00:00Z","revision":7}"#;
-const TOKEN: &str = r#"{"jti":"0198f2aa-0000-7000-8000-000000000020","subject":"permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario","tenant":"administration","audience":"permguard://acme.com/global/eu-west-1/authority-plane","authorization_details":[],"identity_source":"administration/acme-ca","issued_at":"2026-12-23T10:00:00Z","expires_at":"2026-12-23T11:00:00Z","status":"valid","status_list":"https://ap/authority/v1/status-lists/l","index":4}"#;
-const PLAN: &str = r#"{"plan_id":"p1","operation":"authority.identity-sources.update","approved_with":"identity-sources.write","resource":"plane/authority","target":"administration/acme-ca","request":{},"principal":"mario","expires":"2026-12-24T10:00:00Z","approvals_required":1,"approvals":[],"status":"pending"}"#;
+const ACME_CA: &str = r#"{"name":"acme-ca","type":"administration","kind":"x509","state":"active","anchor":{"pem":"-----BEGIN CERTIFICATE-----"}}"#;
+const MARIO: &str = r#"{"tenant":"platform","name":"mario","type":"administration","identifier":"permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario","subject":"permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario","sources":["acme-ca"],"state":"active","description":"","permissions":[{"resource":"permguard://acme.com/global/eu-west-1/platform/authority-plane","assignments":[{"id":"0198f2aa-0000-7000-8000-000000000001","assignment":"authority-admin@plane/authority"}]}],"created_at":"2026-12-23T10:00:00Z","updated_at":"2026-12-23T10:00:00Z","revision":7}"#;
+const TOKEN: &str = r#"{"jti":"0198f2aa-0000-7000-8000-000000000020","subject":"permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario","tenant":"platform","audience":"permguard://acme.com/global/eu-west-1/platform/authority-plane","authorization_details":[],"identity_source":"platform/acme-ca","issued_at":"2026-12-23T10:00:00Z","expires_at":"2026-12-23T11:00:00Z","status":"valid","status_list":"https://ap/authority/v1/status-lists/l","index":4}"#;
+const PLAN: &str = r#"{"plan_id":"p1","operation":"authority.identity-sources.update","approved_with":"identity-sources.write","resource":"plane/authority","target":"platform/acme-ca","request":{},"principal":"mario","expires":"2026-12-24T10:00:00Z","approvals_required":1,"approvals":[],"status":"pending"}"#;
 const MARIO_ID: &str =
-    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
-const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
-const TENANT: &str = "/authority/v1/tenants/administration";
+    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario";
+const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
+const TENANT: &str = "/authority/v1/tenants/platform";
 
 fn routes() -> HashMap<(&'static str, String), String> {
     let changes = format!(r#"{{"answer":{ANSWER},"changes":[]}}"#);
@@ -136,7 +136,7 @@ fn routes() -> HashMap<(&'static str, String), String> {
     let identities = format!("{TENANT}/identities");
     let mario = format!("{identities}/mario");
     [
-        ("GET", sources.clone(), format!(r#"{{"identity_sources":[{{"tenant":"administration","identities":1,{}}}],"revision":7,"next_page_token":""}}"#, &ACME_CA[1..ACME_CA.len() - 1])),
+        ("GET", sources.clone(), format!(r#"{{"identity_sources":[{{"tenant":"platform","identities":1,{}}}],"revision":7,"next_page_token":""}}"#, &ACME_CA[1..ACME_CA.len() - 1])),
         ("POST", sources.clone(), source.clone()),
         ("GET", acme.clone(), format!(r#"{{"identity_source":{ACME_CA},"revision":7,"identities":1}}"#)),
         ("PATCH", acme.clone(), source.clone()),
@@ -144,27 +144,27 @@ fn routes() -> HashMap<(&'static str, String), String> {
         ("POST", format!("{acme}:disable"), source.clone()),
         ("POST", format!("{acme}:enable"), source.clone()),
         ("POST", format!("{acme}:retire"), source),
-        ("GET", format!("{sources}:export"), format!(r#"{{"version":1,"tenant":"administration","revision":7,"identity_sources":[{ACME_CA}]}}"#)),
+        ("GET", format!("{sources}:export"), format!(r#"{{"version":1,"tenant":"platform","type":"administration","revision":7,"identity_sources":[{ACME_CA}]}}"#)),
         ("POST", format!("{sources}:apply"), changes.clone()),
-        ("GET", identities.clone(), r#"{"tenants":[{"tenant":"administration","revision":7,"identities":[{"name":"mario","identifier":"x","sources":["acme-ca"],"state":"active","assignments":1,"longest_match":true}]}],"next_page_token":""}"#.to_owned()),
+        ("GET", identities.clone(), r#"{"tenants":[{"tenant":"platform","revision":7,"identities":[{"name":"mario","type":"administration","identifier":"x","sources":["acme-ca"],"state":"active","assignments":1,"longest_match":true}]}],"next_page_token":""}"#.to_owned()),
         ("POST", identities.clone(), identity.clone()),
         ("GET", mario.clone(), MARIO.to_owned()),
         ("PATCH", mario.clone(), identity.clone()),
         ("DELETE", mario.clone(), changes.clone()),
         ("POST", format!("{mario}:suspend"), identity.clone()),
         ("POST", format!("{mario}:resume"), identity),
-        ("GET", format!("{mario}:explain"), format!(r#"{{"identity":"mario","identifier":"{MARIO_ID}","destination":"{AP}","permissions":["authority-admin@plane/authority"],"authorization_details":[]}}"#)),
-        ("GET", format!("{identities}:whoami"), format!(r#"{{"identity":"mario","identifier":"{MARIO_ID}","destination":"{AP}","permissions":["authority-admin@plane/authority"],"authorization_details":[]}}"#)),
+        ("GET", format!("{mario}:explain"), format!(r#"{{"identity":"mario","type":"administration","identifier":"{MARIO_ID}","destination":"{AP}","permissions":["authority-admin@plane/authority"],"authorization_details":[]}}"#)),
+        ("GET", format!("{identities}:whoami"), format!(r#"{{"identity":"mario","type":"administration","identifier":"{MARIO_ID}","destination":"{AP}","permissions":["authority-admin@plane/authority"],"authorization_details":[]}}"#)),
         ("GET", format!("{mario}/permissions"), format!(r#"{{"identity":"mario","identifier":"{MARIO_ID}","permissions":[],"revision":7}}"#)),
         ("POST", format!("{mario}/permissions"), format!(r#"{{"answer":{ANSWER},"identity":"mario","identifier":"{MARIO_ID}","resource":"{AP}","assignments":[],"operations":[]}}"#)),
         ("DELETE", format!("{mario}/permissions"), changes.clone()),
         ("DELETE", format!("{mario}/permissions/0198f2aa-0000-7000-8000-000000000001"), changes.clone()),
         ("GET", format!("{mario}/tokens"), format!(r#"{{"tokens":[{TOKEN}],"next_page_token":""}}"#)),
-        ("GET", format!("{identities}:export"), r#"{"version":1,"tenant":"administration","revision":7,"identities":[]}"#.to_owned()),
+        ("GET", format!("{identities}:export"), r#"{"version":1,"tenant":"platform","revision":7,"identities":[]}"#.to_owned()),
         ("POST", format!("{identities}:apply"), changes),
         ("GET", "/authority/v1/permissions".to_owned(), r#"{"version":"1.0","permissions":[{"name":"authority-admin","class":"platform","operations":["identities.read"],"description":"d"}],"next_page_token":""}"#.to_owned()),
         ("GET", "/authority/v1/permissions/authority-admin".to_owned(), r#"{"name":"authority-admin","class":"platform","operations":["identities.read"],"description":"d"}"#.to_owned()),
-        ("GET", "/authority/v1/permissions/authority-admin/holders".to_owned(), format!(r#"{{"permission":"authority-admin","holders":[{{"tenant":"administration","name":"mario","identifier":"{MARIO_ID}","resource":"{AP}","assignment":"authority-admin@plane/authority"}}],"next_page_token":""}}"#)),
+        ("GET", "/authority/v1/permissions/authority-admin/holders".to_owned(), format!(r#"{{"permission":"authority-admin","holders":[{{"tenant":"platform","name":"mario","identifier":"{MARIO_ID}","resource":"{AP}","assignment":"authority-admin@plane/authority"}}],"next_page_token":""}}"#)),
         ("GET", "/authority/v1/tokens".to_owned(), format!(r#"{{"tokens":[{TOKEN}],"next_page_token":""}}"#)),
         ("POST", "/authority/v1/tokens/0198f2aa-0000-7000-8000-000000000020:revoke".to_owned(), format!(r#"{{"answer":{ANSWER},"token":{TOKEN}}}"#)),
         ("GET", "/authority/v1/plans/p1".to_owned(), PLAN.to_owned()),
@@ -182,15 +182,21 @@ fn every_management_call_reaches_the_route_the_api_names() {
     let management =
         permguard_client::authority::management(&address, &TlsOptions::default(), Box::new(Silent))
             .expect("the management level");
-    let tenant = "administration";
+    let tenant = "platform";
     let terms = SourceTerms {
         expected_revision: Some(6),
         plan: Some("p1".to_owned()),
     };
     let acme: IdentitySource = serde_json::from_str(ACME_CA).expect("a source");
 
-    let listed = management.identity_sources(tenant, None).expect("listed");
+    let listed = management
+        .identity_sources(tenant, Some("administration"), None)
+        .expect("listed");
     assert_eq!(listed.identity_sources[0].tenant, tenant);
+    assert_eq!(
+        listed.identity_sources[0].identity_source.r#type.as_deref(),
+        Some("administration")
+    );
     assert_eq!(listed.identity_sources[0].identity_source, acme);
     assert_eq!(listed.identity_sources[0].identities, 1);
     assert_eq!(
@@ -219,8 +225,9 @@ fn every_management_call_reaches_the_route_the_api_names() {
         .delete_identity_source("k6", tenant, "acme-ca", &terms)
         .expect("deleted");
     let exported = management
-        .export_identity_sources(tenant)
+        .export_identity_sources(tenant, Some("administration"))
         .expect("exported");
+    assert_eq!(exported.r#type.as_deref(), Some("administration"));
     assert_eq!(exported.identity_sources, vec![acme.clone()]);
     management
         .apply_identity_sources(
@@ -228,6 +235,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
             &IdentitySourcesDocument {
                 version: 1,
                 tenant: tenant.to_owned(),
+                r#type: Some("administration".to_owned()),
                 revision: Some(7),
                 identity_sources: vec![acme],
             },
@@ -247,12 +255,17 @@ fn every_management_call_reaches_the_route_the_api_names() {
         .identities(tenant, &filter, Some("after"))
         .expect("listed");
     assert!(listed.tenants[0].identities[0].longest_match);
+    assert_eq!(
+        listed.tenants[0].identities[0].r#type.as_deref(),
+        Some("administration")
+    );
     management
         .create_identity(
             "k8",
             tenant,
             &NewIdentity {
                 name: "mario".to_owned(),
+                r#type: Some("administration".to_owned()),
                 description: String::new(),
                 sources: vec!["acme-ca".to_owned()],
                 subject: Some(MARIO_ID.to_owned()),
@@ -261,6 +274,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
         )
         .expect("created");
     let mario = management.identity(tenant, "mario").expect("got");
+    assert_eq!(mario.r#type.as_deref(), Some("administration"));
     assert_eq!(
         mario.permissions[0].assignments[0].assignment,
         "authority-admin@plane/authority"
@@ -290,12 +304,12 @@ fn every_management_call_reaches_the_route_the_api_names() {
     management
         .delete_identity("k12", tenant, "mario", removal)
         .expect("deleted");
+    let explained = management
+        .explain_identity(tenant, "mario", AP)
+        .expect("explained");
     assert_eq!(
-        management
-            .explain_identity(tenant, "mario", AP)
-            .expect("explained")
-            .destination,
-        AP
+        (explained.destination.as_str(), explained.r#type.as_deref()),
+        (AP, Some("administration"))
     );
     management
         .assignments(tenant, "mario")
@@ -336,7 +350,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
         .expect("its tokens");
     assert_eq!(
         tokens.tokens[0].identity_source.as_deref(),
-        Some("administration/acme-ca")
+        Some("platform/acme-ca")
     );
     management.export_identities(tenant).expect("exported");
     management
@@ -402,7 +416,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
     let mario = format!("{TENANT}/identities/mario");
     let encoded = permguard_client::encode::value;
     let expected: Vec<(String, String)> = [
-        ("GET", sources.clone()),
+        ("GET", format!("{sources}?type=administration")),
         ("GET", format!("{sources}/acme-ca")),
         ("POST", sources.clone()),
         ("PATCH", format!("{sources}/acme-ca")),
@@ -410,7 +424,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
         ("POST", format!("{sources}/acme-ca:enable")),
         ("POST", format!("{sources}/acme-ca:retire")),
         ("DELETE", format!("{sources}/acme-ca")),
-        ("GET", format!("{sources}:export")),
+        ("GET", format!("{sources}:export?type=administration")),
         ("POST", format!("{sources}:apply")),
         (
             "GET",
@@ -452,7 +466,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
         ),
         (
             "GET",
-            "/authority/v1/permissions/authority-admin/holders?tenant=administration".to_owned(),
+            "/authority/v1/permissions/authority-admin/holders?tenant=platform".to_owned(),
         ),
         ("GET", "/authority/v1/tokens?status=valid".to_owned()),
         (
@@ -495,11 +509,17 @@ fn every_management_call_reaches_the_route_the_api_names() {
     assert_eq!(body(2)["plan"], "p1");
     assert_eq!(body(9)["prune"], true);
     assert_eq!(body(9)["dry_run"], true);
-    assert_eq!(body(9)["document"]["tenant"], "administration");
+    assert_eq!(body(9)["document"]["tenant"], "platform");
+    assert_eq!(body(9)["document"]["type"], "administration");
+    assert_eq!(
+        body(9)["document"]["identity_sources"][0]["type"],
+        "administration"
+    );
     assert_eq!(
         body(11),
         serde_json::json!({
-            "name": "mario", "description": "", "sources": ["acme-ca"], "subject": MARIO_ID,
+            "name": "mario", "type": "administration", "description": "", "sources": ["acme-ca"],
+            "subject": MARIO_ID,
         })
     );
     assert_eq!(body(14)["expected_revision"], 7);
@@ -522,13 +542,13 @@ fn a_refusal_keeps_its_code_and_a_bad_name_sends_nothing() {
         permguard_client::authority::management(&address, &TlsOptions::default(), Box::new(Silent))
             .expect("the management level");
     let refused = management
-        .identity("administration", "nobody")
+        .identity("platform", "nobody")
         .expect_err("no route answers");
     assert_eq!(refused.class, "not_found");
     assert_eq!(refused.reason, "not_found");
     assert!(
         management
-            .identity("administration", "a/b")
+            .identity("platform", "a/b")
             .expect_err("a name that would change the path")
             .detail
             .contains("is not a name")

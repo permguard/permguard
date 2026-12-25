@@ -601,7 +601,7 @@ async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proo
         HELD, HeldKey, KeyAt, PeerApiSpaces, Source, SpaceCredential,
     };
 
-    let identifier = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let identifier = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
     let name = "cp.billing.acme.internal";
     let dir = scratch("credential");
     let mount = transit(TOKEN);

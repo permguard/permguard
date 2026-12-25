@@ -374,8 +374,9 @@ mod tests {
     impl StandIn {
         fn ack(&self, sequence: u64, digest: [u8; 32]) -> Ack {
             Ack {
-                inventory_plane: "permguard://cluster.local/global/default/inventory-plane"
-                    .to_owned(),
+                inventory_plane:
+                    "permguard://cluster.local/global/local-region/platform/inventory-plane"
+                        .to_owned(),
                 host_id: [1; 16],
                 sequence,
                 digest,
@@ -449,7 +450,7 @@ mod tests {
         ) -> Result<BTreeMap<String, permguard_host::inventory::TenantHeld>, String> {
             Ok(BTreeMap::from([
                 (
-                    "application".to_owned(),
+                    "platform".to_owned(),
                     permguard_host::inventory::TenantHeld {
                         zones: BTreeSet::from([ZONE.to_owned()]),
                         bytes: 100,
@@ -469,7 +470,7 @@ mod tests {
         holdings.publish(*CONTROL.as_bytes(), Arc::new(Held));
         Reporting::new(
             Identifier::parse(
-                "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             )
             .expect("an identifier"),
             [1; 16],
@@ -478,7 +479,7 @@ mod tests {
             vec![Space {
                 plane_id: CONTROL,
                 identifier: Identifier::parse(
-                    "permguard://cluster.local/global/default/control-plane/billing",
+                    "permguard://cluster.local/global/local-region/platform/control-plane/billing",
                 )
                 .expect("an identifier"),
                 endpoint: Some("https://cp.example:6443".to_owned()),
@@ -522,9 +523,7 @@ mod tests {
         let link = StandIn::default();
         step(&reporting, &link, &platform, &record);
         step(&reporting, &link, &platform, &record);
-        reporting
-            .counted
-            .decision(*CONTROL.as_bytes(), "application");
+        reporting.counted.decision(*CONTROL.as_bytes(), "platform");
         step(&reporting, &link, &platform, &record);
         let received = link.received.lock().expect("held").clone();
 
@@ -551,7 +550,7 @@ mod tests {
         let space = &first.spaces[0];
         assert_eq!(space.endpoint.as_deref(), Some("https://cp.example:6443"));
         assert_eq!(space.tenants.len(), 1);
-        assert_eq!(space.tenants[0].tenant, "application");
+        assert_eq!(space.tenants[0].tenant, "platform");
         assert_eq!(space.tenants[0].zones, vec![ZONE.to_owned()]);
         assert_eq!(space.tenants[0].usage.bytes, 100);
         assert_eq!(space.tenants[0].usage.decisions, 0);

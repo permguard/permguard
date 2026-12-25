@@ -598,11 +598,12 @@ pub mod host {
 pub mod iam {
     /// A principal of type `application` reaches outside its tenant, is given a permission the
     /// permission policy refuses, an application's identity a permission that is not a zone
-    /// permission, or an identity covers a tenant's identifiers from above its branch;
-    /// `zones create --tenant administration`. `403`.
+    /// permission, an identity covers a tenant's pool objects from above its pool, or an identity
+    /// is of a type its tenant does not admit. `403`.
     pub const TENANT_FORBIDDEN: &str = "tenant_forbidden";
     /// A tenant the Authority Plane's tenant directory does not hold, in a principal's identifier,
-    /// at `identities permissions attach` or at `/token`; a Plane never answers it. `400`.
+    /// at `identities create`, at `identities permissions attach` or at `/token`; a Plane never
+    /// answers it. `400`.
     pub const TENANT_UNKNOWN: &str = "tenant_unknown";
     /// A permission or an operation the Authority Plane's catalogue does not define, in an
     /// assignment `identities permissions attach` or `identities apply` gives, or asked of
@@ -614,8 +615,9 @@ pub mod iam {
     /// identity covering `…/workload/` given an `Administrative` operation in `production`. `403`.
     pub const PERMISSION_FORBIDDEN: &str = "permission_forbidden";
     /// A change of identities, of their assignments or of Identity Sources that would leave no
-    /// identity under `…/tenants/administration/identity/` with `identities.write` on
-    /// `plane/authority`, `active` and admitting an `active` source of kind `x509`. `409`.
+    /// identity of type `administration` under `…/platform/identity-pool/default/identity/` with
+    /// `identities.write` on `plane/authority`, `active` and admitting an `active` source of kind
+    /// `x509`. `409`.
     pub const ADMIN_LOCKOUT: &str = "admin_lockout";
     /// Removing an identity or an assignment would let a shorter identity or destination give an
     /// operation the removed one did not, and `allow_widen` was not given. `409`.
@@ -632,9 +634,10 @@ pub mod iam {
     /// recorded, `apply` toward a Control Plane for such a Data Plane, or `tenants fence exclude`
     /// for a replica, without a barrier that holds. `409`.
     pub const BARRIER_UNMET: &str = "barrier_unmet";
-    /// A tenant's Identity Source whose rules map outside `…/authority-plane/tenants/<t>/` and
-    /// `…/application/tenants/<t>/`, to a Host's, a Plane's or a platform application's
-    /// identifier. `403`.
+    /// An Account ID tenant's Identity Source given a mapping rule outside `…/<t>/identity-pool/`,
+    /// or toward a Host's or a Plane's identifier; a `platform` source of type `application`
+    /// mapping or admitted toward an identity of type `administration`, a Host's or a Plane's; an
+    /// identity admitting a source of another tenant than its own and `platform`. `403`.
     pub const IDENTITY_SOURCE_FORBIDDEN: &str = "identity_source_forbidden";
     /// Removing an identity would let a source the removed identity did not admit prove an
     /// identifier it covered, through a shorter identity, and `allow_widen` was not given. `409`.
@@ -678,7 +681,8 @@ pub mod iam {
     /// `zones create` under a tenant whose tombstone the Control Plane holds. `409`.
     pub const TENANT_DELETED: &str = "tenant_deleted";
     /// `gc tenant run` before the tenant is fenced `deleting` with its fence in force, every
-    /// participant replica cleaned or excluded, and no zone or hold left. `409`.
+    /// participant replica cleaned or excluded, and no zone or hold left; never for `platform`,
+    /// which is `invalid_argument`. `409`.
     pub const DELETION_INCOMPLETE: &str = "deletion_incomplete";
     /// At start, an instance whose configuration names other spaces than the Host's registry,
     /// without the lease or with a space removed or changed: the process stops, no API answers it.

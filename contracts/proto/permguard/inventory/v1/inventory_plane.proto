@@ -75,7 +75,7 @@ message SpaceReport {
 
 // A Host's report, as the Inventory Plane last kept it.
 message Report {
-  // `permguard://{org}/{partition}/{region}/host/{host_id}`, the token's `sub`.
+  // `permguard://{org}/{partition}/{region}/platform/host/{host_id}`, the token's `sub`.
   string host = 1;
   string host_id = 2;
   string boot_id = 3;

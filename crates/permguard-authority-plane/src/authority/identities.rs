@@ -232,6 +232,9 @@ pub struct Equivalent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Explained {
     pub identity: String,
+    /// The identity's type, `administration` or `application`, when it lies in an identity pool.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub identifier: String,
     /// The destination that covers the resource, the longest; empty when none does.
     pub destination: String,
@@ -1112,6 +1115,7 @@ impl Authority {
         let Some((destination, assignments)) = identity.destination(&toward) else {
             return Ok(Explained {
                 identity: identity.name.clone(),
+                r#type: identity.r#type.map(|tenant_type| tenant_type.to_string()),
                 identifier: identity.identifier.to_string(),
                 destination: String::new(),
                 permissions: Vec::new(),
@@ -1134,6 +1138,7 @@ impl Authority {
             .collect();
         Ok(Explained {
             identity: identity.name.clone(),
+            r#type: identity.r#type.map(|tenant_type| tenant_type.to_string()),
             identifier: identity.identifier.to_string(),
             destination: destination.to_string(),
             permissions: assignments

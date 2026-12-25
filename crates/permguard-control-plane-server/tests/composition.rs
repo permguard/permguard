@@ -323,7 +323,7 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
         .expect("the control plane registers");
     let ledger = permguard_core::authz::Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "z",
         "l",
     );

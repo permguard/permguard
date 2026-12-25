@@ -26,9 +26,10 @@ use permguard_embedded::{Actor, Embedded, Health};
 
 /// The Planes the configuration runs, attested as; the shared ones as the platform record names
 /// them.
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
+const DATA_PLANE: &str = "permguard://cluster.local/global/local-region/platform/data-plane/local";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane";
 
 /// A configuration file naming the credential of the Data Plane, the Audit Plane and the
 /// Inventory Plane, with the public grants of a read of each, and the volume it names: the test
@@ -53,7 +54,7 @@ fn fixture(tag: &str) -> (PathBuf, PathBuf) {
              \"plane/inventory/*\"\n\
              credential:\n  cert: {}\n  key: {}\n\
              platform:\n  url: https://localhost:1\n  \
-             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: {}\n\
+             identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: {}\n\
              dataPlane:\n  credential:\n    cert: {}\n    key: {}\n\
              auditPlane:\n  credential:\n    cert: {}\n    key: {}\n\
              inventoryPlane:\n  credential:\n    cert: {}\n    key: {}\n",
@@ -160,7 +161,7 @@ async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit
         assert!(partition.regions.is_empty(), "no Host reported yet");
 
         // A read no public grant gives is refused before anything is read: a tenant's trails.
-        let refused = audit.trails(&Actor::Anonymous, "application", None, None);
+        let refused = audit.trails(&Actor::Anonymous, "platform", None, None);
         assert!(refused.is_err(), "a tenant's trails answered: {refused:?}");
 
         stop.send(()).expect("the Host is still running");

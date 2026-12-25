@@ -6068,7 +6068,7 @@ gate:
       - crates/permguard-control-plane/src/catalog/tenants.rs::sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_exist
       - crates/permguard-control-plane/src/evidence.rs::sec_022_a_read_names_its_tenant_and_reaches_no_other
       - crates/permguard-core/tests/iam_core.rs::sec_022_a_tenant_of_type_application_holds_only_zone_operations_inside_its_own_tenant
-      - crates/permguard-core/tests/iam_core.rs::sec_022_the_tenant_directory_holds_the_two_fixed_tenants_and_no_other
+      - crates/permguard-core/tests/iam_core.rs::sec_022_the_tenant_directory_holds_the_fixed_tenant_and_no_other
       - crates/permguard-data-plane/src/authz/gate.rs::sec_022_a_decision_request_finds_its_zone_in_the_tenant_it_names
       - crates/permguard-data-plane/src/authz/gate.rs::sec_022_a_submission_finds_its_zone_in_the_tenant_it_names
   "SEC-023":
@@ -6266,7 +6266,7 @@ gate:
   "SEC-045":
     tests:
       - crates/permguard-authority-plane/src/bench/identities_api.rs::a_giver_manages_its_tenants_and_gives_under_its_ceiling
-      - crates/permguard-authority-plane/src/key.rs::a_key_belongs_to_a_tenant_only_inside_its_branches
+      - crates/permguard-authority-plane/src/key.rs::a_key_belongs_to_its_tenant_and_lies_in_a_pool_only_below_an_object_kind
   "SEC-046":
     tests:
       - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse

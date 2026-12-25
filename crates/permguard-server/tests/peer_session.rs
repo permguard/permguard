@@ -187,7 +187,8 @@ impl permguard_host::membership::task::TaskHandler for Echo {
     }
 }
 
-const ADMIN: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/admin";
+const ADMIN: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/admin";
 
 /// The administrator: an access token holding every operation on the Host and on the Planes' trees,
 /// where a grant's selector lies.
@@ -202,7 +203,7 @@ fn admin() -> permguard_core::authz::Actor {
             expires_at: u64::MAX,
             degraded: false,
             audience:
-                "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                     .to_owned(),
             confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
             details: [
@@ -662,7 +663,8 @@ async fn granted(
             permguard_host::api::members::CreateGrant {
                 idempotency: permguard_core::idempotency::Idempotency::none(),
                 parent: None,
-                prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
+                prefix: "permguard://cluster.local/global/local-region/platform/data-plane/"
+                    .to_owned(),
                 selector: selector.to_owned(),
                 tasks,
                 approval: "manual".to_owned(),
@@ -1846,7 +1848,7 @@ impl Acting<'_> {
                 permguard_host::operations::journal::Initiator::System("test".to_owned()),
                 membership_id,
                 "decisions",
-                "plane/data/tenant/application/profile/native/zone/z1",
+                "plane/data/tenant/platform/profile/native/zone/z1",
                 Vec::new(),
             )
             .await
@@ -2035,11 +2037,12 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
             permguard_host::api::members::CreateGrant {
                 idempotency: permguard_core::idempotency::Idempotency::none(),
                 parent: None,
-                prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
-                selector: "plane/data/tenant/application/*".to_owned(),
+                prefix: "permguard://cluster.local/global/local-region/platform/data-plane/"
+                    .to_owned(),
+                selector: "plane/data/tenant/platform/*".to_owned(),
                 tasks: vec![permguard_host::api::members::TaskView {
                     task_id: "decisions-application".to_owned(),
-                    selector: "plane/data/tenant/application/*".to_owned(),
+                    selector: "plane/data/tenant/platform/*".to_owned(),
                     ..decisions()
                 }],
                 approval: "automatic".to_owned(),
@@ -2377,7 +2380,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/tenant/application/profile/native/zone/z1",
+            "plane/data/tenant/platform/profile/native/zone/z1",
             Vec::new(),
         )
         .await
@@ -2436,7 +2439,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/tenant/application/profile/native/zone/z1",
+            "plane/data/tenant/platform/profile/native/zone/z1",
             Vec::new(),
         )
         .await
@@ -2453,7 +2456,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
     coordinator.tasks.hub.publish(
         TaskType::DecisionsShip,
         &permguard_core::authz::Resource::parse(
-            "plane/data/tenant/application/profile/native/zone/z1",
+            "plane/data/tenant/platform/profile/native/zone/z1",
         )
         .expect("a resource"),
         &hint,
@@ -2617,7 +2620,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/tenant/application/profile/native/zone/z1",
+            "plane/data/tenant/platform/profile/native/zone/z1",
             Vec::new(),
         )
     };
@@ -2740,7 +2743,7 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
     let resource = permguard_core::authz::Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         "ledger-1",
     );
@@ -2883,7 +2886,7 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
     let resource = permguard_core::authz::Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         "ledger-1",
     );
@@ -3046,7 +3049,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
     let resource = permguard_core::authz::Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         "ledger-1",
     );
@@ -3227,7 +3230,7 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
     let resource = permguard_core::authz::Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         "ledger-1",
     );
@@ -3409,7 +3412,7 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
     let resource = permguard_core::authz::Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         "ledger-1",
     );
@@ -3590,7 +3593,7 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
     let resource = permguard_core::authz::Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         "ledger-1",
     );
@@ -3856,7 +3859,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
     // The task's progress on the session (WP-7.2d): the coordinator keeps the member's report.
     session
         .report(vec![permguard_host::membership::record::ProgressResource {
-            resource: "plane/control/tenant/application/profile/native/zone/zone/ledger/ledger"
+            resource: "plane/control/tenant/platform/profile/native/zone/zone/ledger/ledger"
                 .to_owned(),
             state: "verified".to_owned(),
             frontier: Some("3".to_owned()),
@@ -3878,7 +3881,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
     assert_eq!(reported.resources.len(), 1);
     assert_eq!(
         reported.resources[0].resource,
-        "plane/control/tenant/application/profile/native/zone/zone/ledger/ledger"
+        "plane/control/tenant/platform/profile/native/zone/zone/ledger/ledger"
     );
     assert_eq!(reported.resources[0].state, "verified");
     assert_eq!(reported.resources[0].frontier.as_deref(), Some("3"));
@@ -3986,7 +3989,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                 "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n\
                  credential:\n  cert: {}\n  key: {}\n\
                  platform:\n  url: https://localhost:1\n  \
-                 identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: {}\n{extra}",
+                 identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: {}\n{extra}",
                 root.join(format!("embedded-volume-{}", extra.len()))
                     .display(),
                 root.join(format!("embedded-host-{}.pem", extra.len())).display(),
@@ -4002,7 +4005,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     permguard_host::credential::testing::write_credential(
         &root.join("embedded-data-plane.pem"),
         &root.join("embedded-data-plane.key"),
-        "permguard://cluster.local/global/default/data-plane/local",
+        "permguard://cluster.local/global/local-region/platform/data-plane/local",
     )
     .expect("the Data Plane's credential");
     // The Data Plane's credential, and the Control Plane it follows when `follows`.
@@ -4320,7 +4323,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             resource_types: vec![purpose.to_owned()],
             ..decisions()
         };
-    let zone = format!("plane/data/tenant/application/profile/native/zone/{ZONE_ID}");
+    let zone = format!("plane/data/tenant/platform/profile/native/zone/{ZONE_ID}");
     let tasks = vec![
         decisions(),
         zone_keys(
@@ -4357,14 +4360,14 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             "assurance:\n  profile: development\nworking_dir: {volume}\nhost:\n  addr: \"off\"\n  \
              authz:\n    \
              public:\n      - operations: [decision.evaluate]\n        selector: \
-             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
+             \"plane/data/tenant/platform/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
              audit:\n  ship_interval: 1s\noperations:\n  keys:\n    enabled: true\n    \
              publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n  secrets:\n    \
              provider: directory\n  audit:\n    \
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
              key_version: \"v1\"\ncredential:\n  cert: {host_cert}\n  key: {host_key}\n\
              platform:\n  url: https://localhost:1\n  \
-             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: {anchor}\n\
+             identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: {anchor}\n\
              dataPlane:\n  credential:\n    cert: {plane_cert}\n    key: {plane_key}\n  \
              control:\n    url: \"{control_url}\"\n    identifier: \"{control}\"\n  \
              decisions:\n    log:\n      enabled: \"true\"\n",
@@ -4392,7 +4395,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     permguard_host::credential::testing::write_credential(
         &root.join("embedded-data-plane.pem"),
         &root.join("embedded-data-plane.key"),
-        "permguard://cluster.local/global/default/data-plane/local",
+        "permguard://cluster.local/global/local-region/platform/data-plane/local",
     )
     .expect("the Data Plane's credential");
     let embedded = embedded
@@ -4422,7 +4425,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     // The mirrors live in the Data Plane's space: recorded before the Host's first start.
     let (_, mirrors) = permguard_host::spaces::testing::registered(
         config.working_dir(),
-        "permguard://cluster.local/global/default/data-plane/local",
+        "permguard://cluster.local/global/local-region/platform/data-plane/local",
     )
     .expect("the Data Plane's space");
     examples::provision_as(&mirrors, "basics", ZONE_ID, LEDGER_ID);

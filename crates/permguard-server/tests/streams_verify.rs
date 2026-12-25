@@ -119,7 +119,7 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
         .expect("the descriptor's ring");
     let ledger = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         "ledger-1",
     );

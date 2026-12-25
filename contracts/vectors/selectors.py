@@ -1,7 +1,8 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Independent generator for contracts/vectors/selectors.json (iteration 1, SEC-048).
+"""Independent generator for contracts/vectors/selectors.json (iteration 1, SEC-048; tenants of
+iteration 3, Permguard IDs).
 
 Reads every resource and selector below with its own parser, written from the specification's
 Partitions and tenants (the selector table) and Resource profile, never by calling the Rust one,
@@ -11,7 +12,8 @@ it covers and does not cover, decided again here segment by segment; the generat
 parser disagrees, so a vector is never what a parser happened to say.
 
 A component is 1 to 128 characters of `A-Z a-z 0-9 - _ . :`, as selectors name zones and ledgers
-by id today; the vectors use only the five Planes the specification names.
+by id today; the vectors use only the five Planes the specification names. A tenant is `platform`
+or an Account ID, exactly 16 decimal digits, the first not `0` (Tenants).
 """
 import json, re, sys
 
@@ -20,7 +22,7 @@ SELECTOR_CODE = "invalid_selector"
 PLANES = ("authority", "control", "data", "audit", "inventory")
 ZONE_PLANES = ("control", "data")
 COMPONENT = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+ACCOUNT_ID = re.compile(r"^[1-9][0-9]{15}$")
 
 
 class Refused(Exception):
@@ -33,7 +35,7 @@ def check(condition):
 
 
 def is_tenant(text):
-    return text in ("administration", "application") or bool(UUID.match(text))
+    return text == "platform" or bool(ACCOUNT_ID.match(text))
 
 
 def parse_resource(text):
@@ -65,7 +67,7 @@ def parse_resource(text):
 def parse_selector(text):
     """(form, resource or (plane, tenant)): `exactly` a resource, `under` a resource and all below
     it (`/*`), `native`, a tenant's native resources (`…/profile/native/*`), or `every_tenant`
-    of a Plane but `administration` (`…/tenant/*`)."""
+    of a Plane, `platform` included (`…/tenant/*`)."""
     if not text.endswith("/*"):
         return "exactly", parse_resource(text)
     parts = text[:-2].split("/")
@@ -97,9 +99,8 @@ def contains(selector, resource):
         return at_or_above(at, resource)
     if form == "native":
         return len(resource) >= 3 and resource[:2] == at
-    # every_tenant: every tenant but `administration` on that Plane, never the Plane itself.
-    return (resource != ("host",) and resource[0] == at[0] and len(resource) >= 2
-            and resource[1] != "administration")
+    # every_tenant: every tenant on that Plane, `platform` included, never the Plane itself.
+    return resource != ("host",) and resource[0] == at[0] and len(resource) >= 2
 
 
 def text_of(resource):
@@ -137,8 +138,11 @@ def outcome(parser, text):
 
 U = "0198f2aa-0000-7000-8000-000000000010"
 L = "0198f2aa-0000-7000-8000-000000000020"
-CT = "plane/control/tenant/application"
-DT = "plane/data/tenant/application"
+# Two Account ID tenants; `U` and `L` stay the ids of a zone and a ledger.
+A = "2000000000000010"
+B = "1048293746102938"
+CT = "plane/control/tenant/platform"
+DT = "plane/data/tenant/platform"
 NATIVE_CT = CT + "/profile/native"
 
 RESOURCES_ACCEPTED = [
@@ -148,18 +152,18 @@ RESOURCES_ACCEPTED = [
     "plane/data",
     "plane/audit",
     "plane/inventory",
-    "plane/authority/tenant/administration",
-    "plane/authority/tenant/application",
+    "plane/authority/tenant/platform",
+    "plane/authority/tenant/" + A,
     CT,
-    "plane/control/tenant/" + U,
-    "plane/audit/tenant/application",
-    "plane/inventory/tenant/administration",
+    "plane/control/tenant/" + A,
+    "plane/audit/tenant/platform",
+    "plane/inventory/tenant/" + B,
     NATIVE_CT + "/zone/" + U,
     NATIVE_CT + "/zone/" + U + "/ledger/" + L,
     DT + "/profile/native/zone/" + U,
     DT + "/profile/native/zone/" + U + "/ledger/" + L,
-    "plane/control/tenant/administration/profile/native/zone/delivery",
-    "plane/control/tenant/" + U + "/profile/native/zone/delivery/ledger/main",
+    "plane/control/tenant/" + B + "/profile/native/zone/delivery",
+    "plane/control/tenant/" + A + "/profile/native/zone/delivery/ledger/main",
 ]
 
 RESOURCES_REFUSED = [
@@ -172,64 +176,70 @@ RESOURCES_REFUSED = [
     (CT + "/zone/" + U + "/ledger/" + L, "no profile where a zone follows"),
     ("plane/control/zone/" + U, "today's form: a zone names its tenant and the profile first"),
     ("plane/data/zone/" + U + "/ledger/" + L, "today's form: a zone names its tenant and the profile first"),
-    ("plane/authority/tenant/application/profile/native/zone/" + U, "only a Control or Data Plane takes a profile"),
-    ("plane/audit/tenant/application/profile/native/zone/" + U, "the Audit Plane stops at the tenant"),
-    ("plane/inventory/tenant/application/profile/native/zone/" + U, "the Inventory Plane stops at the tenant"),
+    ("plane/authority/tenant/platform/profile/native/zone/" + U, "only a Control or Data Plane takes a profile"),
+    ("plane/audit/tenant/platform/profile/native/zone/" + U, "the Audit Plane stops at the tenant"),
+    ("plane/inventory/tenant/platform/profile/native/zone/" + U, "the Inventory Plane stops at the tenant"),
     (NATIVE_CT + "/zone/" + U + "/ledger", "a ledger without its id"),
     (NATIVE_CT + "/zone/" + U + "/ledger/" + L + "/more", "a segment after the ledger"),
     (NATIVE_CT + "/zone/" + U + "/table/x", "`table` is no level of the tree"),
     ("plane/control/tenant/billing", "`billing` is not a tenant"),
-    ("plane/control/tenant/Application", "`Application`, not a tenant"),
-    ("plane/control/tenant/" + U.upper(), "a tenant UUID in upper case"),
+    ("plane/control/tenant/Platform", "`Platform`, not a tenant: `platform` is written in lower case"),
+    ("plane/control/tenant/administration", "`administration`, a tenant of before: a tenant is `platform` or an Account ID"),
+    ("plane/control/tenant/application", "`application`, a tenant of before: a tenant is `platform` or an Account ID"),
+    ("plane/control/tenant/" + U, "a UUID, a tenant of before: an Account ID is 16 decimal digits"),
+    ("plane/control/tenant/" + A[:-1], "an Account ID of 15 digits"),
+    ("plane/control/tenant/" + A + "1", "an Account ID of 17 digits"),
+    ("plane/control/tenant/0" + A[1:], "an Account ID whose first digit is `0`"),
+    ("plane/control/tenant/" + A[:-1] + "a", "an Account ID with a letter"),
     ("plane/control/tenant", "a tenant without its name"),
     ("plane/control/*", "a resource takes no wildcard: a selector does"),
     (CT + "/*", "a resource takes no wildcard"),
     ("plane/control/", "an empty segment"),
-    ("plane//tenant/application", "an empty segment"),
+    ("plane//tenant/platform", "an empty segment"),
     ("plane", "a Plane without its name"),
     ("", "nothing"),
     ("plane/con%74rol", "percent-encoding"),
-    ("plane/control/tenant/application/profile/native/zone/" + "z" * 129, "a component longer than 128 characters"),
+    ("plane/control/tenant/platform/profile/native/zone/" + "z" * 129, "a component longer than 128 characters"),
 ]
 
 # (selector, resources it covers, resources it does not cover)
 SELECTORS_ACCEPTED = [
-    ("plane/authority", ["plane/authority", "plane/authority/tenant/application", "plane/authority/tenant/administration"],
-     ["plane/control", CT, "plane/audit/tenant/application"]),
-    ("plane/authority/tenant/application", ["plane/authority/tenant/application"],
-     ["plane/authority", "plane/authority/tenant/administration", "plane/authority/tenant/" + U, CT]),
-    ("plane/authority/tenant/*", ["plane/authority/tenant/application", "plane/authority/tenant/" + U],
-     ["plane/authority", "plane/authority/tenant/administration", CT]),
-    ("plane/control/*", ["plane/control", "plane/control/tenant/administration", CT, NATIVE_CT + "/zone/" + U,
+    ("plane/authority", ["plane/authority", "plane/authority/tenant/platform", "plane/authority/tenant/" + A],
+     ["plane/control", CT, "plane/audit/tenant/platform"]),
+    ("plane/authority/tenant/platform", ["plane/authority/tenant/platform"],
+     ["plane/authority", "plane/authority/tenant/" + A, CT]),
+    ("plane/authority/tenant/*", ["plane/authority/tenant/platform", "plane/authority/tenant/" + A],
+     ["plane/authority", CT]),
+    ("plane/control/*", ["plane/control", "plane/control/tenant/" + B, CT, NATIVE_CT + "/zone/" + U,
                          NATIVE_CT + "/zone/" + U + "/ledger/" + L],
      ["plane/data", DT, "host", "plane/authority"]),
     ("plane/data/*", ["plane/data", DT + "/profile/native/zone/" + U], ["plane/control", CT]),
-    ("plane/audit/*", ["plane/audit", "plane/audit/tenant/application"], ["plane/inventory", CT]),
-    ("plane/inventory/*", ["plane/inventory", "plane/inventory/tenant/" + U], ["plane/audit"]),
+    ("plane/audit/*", ["plane/audit", "plane/audit/tenant/platform"], ["plane/inventory", CT]),
+    ("plane/inventory/*", ["plane/inventory", "plane/inventory/tenant/" + A], ["plane/audit"]),
     (CT + "/*", [CT, NATIVE_CT + "/zone/" + U, NATIVE_CT + "/zone/" + U + "/ledger/" + L],
-     ["plane/control", "plane/control/tenant/administration", "plane/control/tenant/" + U, DT,
-      "plane/authority/tenant/application"]),
-    ("plane/audit/tenant/application/*", ["plane/audit/tenant/application"],
-     ["plane/audit", "plane/audit/tenant/administration", "plane/inventory/tenant/application"]),
+     ["plane/control", "plane/control/tenant/" + B, "plane/control/tenant/" + A, DT,
+      "plane/authority/tenant/platform"]),
+    ("plane/audit/tenant/platform/*", ["plane/audit/tenant/platform"],
+     ["plane/audit", "plane/audit/tenant/" + A, "plane/inventory/tenant/platform"]),
     (NATIVE_CT + "/*", [NATIVE_CT + "/zone/" + U, NATIVE_CT + "/zone/" + U + "/ledger/" + L],
-     [CT, "plane/control", "plane/control/tenant/administration/profile/native/zone/" + U,
+     [CT, "plane/control", "plane/control/tenant/" + B + "/profile/native/zone/" + U,
       DT + "/profile/native/zone/" + U]),
-    ("plane/data/tenant/" + U + "/profile/native/*", ["plane/data/tenant/" + U + "/profile/native/zone/delivery"],
-     ["plane/data/tenant/" + U, DT + "/profile/native/zone/delivery"]),
-    ("plane/control/tenant/*", [CT, "plane/control/tenant/" + U, NATIVE_CT + "/zone/" + U],
-     ["plane/control", "plane/control/tenant/administration",
-      "plane/control/tenant/administration/profile/native/zone/" + U, DT]),
-    ("plane/data/tenant/*", [DT, DT + "/profile/native/zone/" + U + "/ledger/" + L],
-     ["plane/data", "plane/data/tenant/administration", CT]),
+    ("plane/data/tenant/" + A + "/profile/native/*", ["plane/data/tenant/" + A + "/profile/native/zone/delivery"],
+     ["plane/data/tenant/" + A, DT + "/profile/native/zone/delivery"]),
+    ("plane/control/tenant/*", [CT, "plane/control/tenant/" + A, NATIVE_CT + "/zone/" + U,
+                                "plane/control/tenant/" + B + "/profile/native/zone/" + U],
+     ["plane/control", DT]),
+    ("plane/data/tenant/*", [DT, "plane/data/tenant/" + A, DT + "/profile/native/zone/" + U + "/ledger/" + L],
+     ["plane/data", CT]),
     (NATIVE_CT + "/zone/app/*", [NATIVE_CT + "/zone/app", NATIVE_CT + "/zone/app/ledger/main"],
      [NATIVE_CT + "/zone/application2", NATIVE_CT + "/zone/app2", CT, DT + "/profile/native/zone/app"]),
     (NATIVE_CT + "/zone/z1/*", [NATIVE_CT + "/zone/z1"], [NATIVE_CT + "/zone/z10", NATIVE_CT + "/zone/z1-b"]),
     (NATIVE_CT + "/zone/" + U, [NATIVE_CT + "/zone/" + U], [NATIVE_CT + "/zone/" + U + "/ledger/" + L, CT]),
     (DT + "/profile/native/zone/" + U + "/ledger/" + L, [DT + "/profile/native/zone/" + U + "/ledger/" + L],
      [DT + "/profile/native/zone/" + U, DT + "/profile/native/zone/" + U + "/ledger/main"]),
-    ("plane/control/tenant/administration/*", ["plane/control/tenant/administration",
-                                               "plane/control/tenant/administration/profile/native/zone/" + U],
-     [CT, "plane/control"]),
+    ("plane/control/tenant/" + B + "/*", ["plane/control/tenant/" + B,
+                                          "plane/control/tenant/" + B + "/profile/native/zone/" + U],
+     [CT, "plane/control", "plane/control/tenant/" + A]),
     ("plane/control", ["plane/control"], [CT, "plane/data"]),
 ]
 
@@ -244,16 +254,20 @@ SELECTORS_REFUSED = [
     ("plane/control/zone/" + U + "/*", "today's `plane/<plane>/zone/…`"),
     ("plane/data/zone/" + U + "/ledger/" + L, "today's `plane/<plane>/zone/…`"),
     (NATIVE_CT, "the profile alone, without a zone or `/*`"),
-    ("plane/authority/tenant/application/*", "`plane/authority/tenant/<tenant>` never takes `/*`"),
-    ("plane/authority/tenant/" + U + "/*", "`plane/authority/tenant/<tenant>` never takes `/*`"),
-    ("plane/authority/tenant/application/profile/native/*", "only a Control or Data Plane takes a profile"),
-    ("plane/audit/tenant/application/profile/native/*", "the Audit Plane stops at the tenant"),
-    ("plane/inventory/tenant/application/profile/native/zone/" + U + "/*", "the Inventory Plane stops at the tenant"),
+    ("plane/authority/tenant/platform/*", "`plane/authority/tenant/<tenant>` never takes `/*`"),
+    ("plane/authority/tenant/" + A + "/*", "`plane/authority/tenant/<tenant>` never takes `/*`"),
+    ("plane/authority/tenant/platform/profile/native/*", "only a Control or Data Plane takes a profile"),
+    ("plane/audit/tenant/platform/profile/native/*", "the Audit Plane stops at the tenant"),
+    ("plane/inventory/tenant/platform/profile/native/zone/" + U + "/*", "the Inventory Plane stops at the tenant"),
     (NATIVE_CT + "/zone/*", "`zone/*`: a zone is named, never matched"),
     ("plane/control/tenant/billing/*", "`billing` is not a tenant"),
-    ("plane/control/tenant/Application/*", "`Application`, not a tenant"),
-    ("plane/control/tenant/" + U.upper() + "/profile/native/*", "a tenant UUID in upper case"),
-    ("plane/*/tenant/application/*", "`*` only ends a selector"),
+    ("plane/control/tenant/Platform/*", "`Platform`, not a tenant: `platform` is written in lower case"),
+    ("plane/control/tenant/administration/*", "`administration`, a tenant of before"),
+    ("plane/control/tenant/application/profile/native/*", "`application`, a tenant of before"),
+    ("plane/audit/tenant/application", "`application`, a tenant of before"),
+    ("plane/control/tenant/" + U + "/profile/native/*", "a UUID, a tenant of before: an Account ID is 16 decimal digits"),
+    ("plane/control/tenant/" + A[:-1] + "/*", "an Account ID of 15 digits"),
+    ("plane/*/tenant/platform/*", "`*` only ends a selector"),
     ("plane/control/*/zone/" + U, "`*` only ends a selector"),
     ("plane/control/tenant/*/profile/native/*", "`*` only ends a selector"),
     ("plane/control/", "an empty segment"),
@@ -278,7 +292,7 @@ def refused(parser, text, why, code):
 
 out = {
     "comment": "Resources and selectors of the Control, Data, Authority, Audit and Inventory Planes in the "
-               "native form (iteration 1, SEC-048); see README.md and selectors.py. Every accepted text "
+               "native form (iteration 1, SEC-048), their tenants `platform` or an Account ID (iteration 3); see README.md and selectors.py. Every accepted text "
                "writes back unchanged, every refusal is `code`, and a selector covers exactly the "
                "resources of `covers`, never those of `covers_not`.",
     "resources": {

@@ -939,12 +939,12 @@ fn the_platform_document_is_open_read_only_and_holds_no_secret() {
     // The specification's own document.
     let document = json!({
         "version": 1,
-        "platform": "permguard://acme.com/global/eu-west-1/platform-plane",
+        "platform": "permguard://acme.com/global/eu-west-1/platform/platform-plane",
         "org": "acme.com",
         "partition": "global",
-        "authority": { "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
-        "audit": { "identifier": "permguard://acme.com/global/eu-west-1/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
-        "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
+        "authority": { "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
+        "audit": { "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
+        "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/platform/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
         "infrastructure": { "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] },
         "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     });
@@ -952,8 +952,8 @@ fn the_platform_document_is_open_read_only_and_holds_no_secret() {
     // A succession: the Plane before, read only, at the head of `history`.
     let mut succeeded = document.clone();
     succeeded["audit"]["identifier"] =
-        json!("permguard://acme.com/global/eu-west-1/audit-plane/2027");
-    succeeded["audit"]["history"] = json!([{ "identifier": "permguard://acme.com/global/eu-west-1/audit-plane", "url": "https://audit.acme.com:9443" }]);
+        json!("permguard://acme.com/global/eu-west-1/platform/audit-plane/2027");
+    succeeded["audit"]["history"] = json!([{ "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "url": "https://audit.acme.com:9443" }]);
     doc.check_json("PlatformDocument", &succeeded);
     // A projection of named fields, never the file: nothing else reaches the document.
     for (at, member) in [
@@ -992,11 +992,11 @@ fn an_audit_record_carries_its_security_seq_and_the_handover_that_starts_its_tra
     let record = json!({
         "trail": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
         "seq": 1, "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
-        "plane_id": "0198f2aa-0000-7000-8000-000000000002", "tenant": "application",
+        "plane_id": "0198f2aa-0000-7000-8000-000000000002", "tenant": "platform",
         "zone": null, "at": "2026-12-13T10:00:00Z", "record": "oQ",
         "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
         "security_seq": null,
-        "handover": { "audit_plane": "permguard://acme.com/global/eu-west-1/audit-plane", "checkpoint": "sha256:3333333333333333333333333333333333333333333333333333333333333333" }
+        "handover": { "audit_plane": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "checkpoint": "sha256:3333333333333333333333333333333333333333333333333333333333333333" }
     });
     doc.check_json("AuditRecord", &record);
     let mut mutation = record.clone();
@@ -1043,16 +1043,16 @@ fn an_inventory_report_carries_the_endpoints_of_the_host_and_of_each_space() {
     let doc = Document::load("inventory.json");
     let space = json!({
         "plane_id": "0198f2aa-0000-7000-8000-000000000002",
-        "identifier": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "identifier": "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         "endpoint": "https://dp01.billing.acme.internal:7443", "state": "ready",
-        "tenants": [{ "tenant": "application", "zones": ["0198f2aa-0000-7000-8000-000000000010"], "usage": { "bytes": 18874368, "decisions": 41250, "events": 3120 } }],
-        "memberships": [{ "with": "permguard://acme.com/global/eu-west-1/control-plane/billing", "state": "active" }]
+        "tenants": [{ "tenant": "platform", "zones": ["0198f2aa-0000-7000-8000-000000000010"], "usage": { "bytes": 18874368, "decisions": 41250, "events": 3120 } }],
+        "memberships": [{ "with": "permguard://acme.com/global/eu-west-1/platform/control-plane/billing", "state": "active" }]
     });
     let view = json!({
         "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf", "state": "live",
         "last_contact": "2026-12-13T10:00:00Z",
         "report": {
-            "host": "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+            "host": "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             "boot_id": "0198f2aa-0000-7000-8000-0000000000b1",
             "claim_generation": 4, "lease_generation": null, "sequence": 118,
