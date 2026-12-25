@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 
 use super::settings::{self, SpiffeSettings};
 use super::{ANCHOR, IdentitySource, IdentitySourceKind, MAP, SPIFFE, SourceState, Subject, X509};
-use crate::key::Key;
 use permguard_host::x509;
 
 /// Why a source cannot be written.
@@ -164,8 +163,9 @@ fn maps_inside(rule: &MapRule, own: &PermguardId, tenant: Tenant) -> bool {
         .split('/')
         .any(|segment| segment == tenant.to_string());
     named_tenant_literally
-        && PermguardId::parse(&written)
-            .is_ok_and(|identifier| Key::Identifier(identifier).within_tenant(own, tenant))
+        && PermguardId::parse(&written).is_ok_and(|identifier| {
+            crate::subject::Subject::Exact(identifier).within_tenant(own, tenant)
+        })
 }
 
 /// Why a source is refused for what another holds (One CA, one source).

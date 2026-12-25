@@ -631,7 +631,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
         )
         .expect("the source the Data Plane's identity admits");
     seed(&one, crate::bench::identity(dp, &[]));
-    let name = crate::bench::name_of(&crate::key::Key::parse(dp).expect("a key"));
+    let name = crate::bench::name_of(&crate::subject::Subject::parse(dp).expect("a key"));
     let toward = |resource: &str| AttachPermission {
         idempotency: permguard_core::idempotency::Idempotency::none(),
         resource: resource.to_owned(),
@@ -1095,11 +1095,11 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
                 issuer: "https://authority.example:8443".to_owned(),
             },
             shared(active, history),
-            shared(&format!("{planes}/inventory-plane"), &[]),
+            shared(&format!("{planes}/inventory-plane/default"), &[]),
         )
         .expect("a record")
     };
-    let audit = format!("{planes}/audit-plane");
+    let audit = format!("{planes}/audit-plane/default");
     let successor = format!("{planes}/audit-plane/2027");
     let one = following(&database, &rings);
     one.follow_platform(&record(&audit, &[]), true)
@@ -1139,7 +1139,7 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
         (
             "inventory-plane".to_owned(),
             None,
-            format!("{planes}/inventory-plane"),
+            format!("{planes}/inventory-plane/default"),
         ),
     ];
     assert_eq!(read(), expected);

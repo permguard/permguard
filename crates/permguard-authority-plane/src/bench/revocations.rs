@@ -1173,7 +1173,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
 
     let planes = "permguard://acme.com/global/eu-west-1/platform";
-    let inventory = format!("{planes}/inventory-plane");
+    let inventory = format!("{planes}/inventory-plane/default");
     let shared = |identifier: &str| SharedPlane {
         identifier: PermguardId::parse(identifier).expect("parses"),
         peer: "https://peer.acme.internal:5445".to_owned(),
@@ -1192,7 +1192,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
                 url: "https://authority.example:8443".to_owned(),
                 issuer: "https://authority.example:8443".to_owned(),
             },
-            shared(&format!("{planes}/audit-plane")),
+            shared(&format!("{planes}/audit-plane/default")),
             shared(&inventory),
         )
         .expect("a record"),

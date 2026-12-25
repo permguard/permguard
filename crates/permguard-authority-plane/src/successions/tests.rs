@@ -37,7 +37,7 @@ fn record(audit: &str, history: &[&str]) -> PlatformRecord {
             issuer: "https://ap.acme.com:8443".to_owned(),
         },
         shared(audit, history),
-        shared("inventory-plane", &[]),
+        shared("inventory-plane/default", &[]),
         format!("sha256:{}", "0".repeat(64)),
     )
     .expect("a record")
@@ -80,20 +80,20 @@ const READ: &[&str] = &["audit.read"];
 /// reads toward the old one stay; another Audit Plane gets none.
 #[test]
 fn sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier() {
-    let first = record("audit-plane", &[]);
+    let first = record("audit-plane/default", &[]);
     let mut held = plan(&[], &first, T - 3600).expect("the first rows");
     assert_eq!(held.len(), 2, "one for each kind");
     assert!(plan(&held, &first, T).expect("nothing new").is_empty());
-    judge(&held, &first, T, "audit-plane", WRITE).expect("the first one: no barrier");
+    judge(&held, &first, T, "audit-plane/default", WRITE).expect("the first one: no barrier");
     assert!(judge(&held, &first, T, "audit-plane/2027", WRITE).is_err());
 
-    let second = record("audit-plane/2027", &["audit-plane"]);
+    let second = record("audit-plane/2027", &["audit-plane/default"]);
     let rows = plan(&held, &second, T).expect("a succession");
     assert_eq!(
         rows,
         [Held::Succession(Box::new(Succession {
             kind: "audit-plane".to_owned(),
-            from: Some(id("audit-plane")),
+            from: Some(id("audit-plane/default")),
             to: id("audit-plane/2027"),
             at: T,
         }))]
@@ -103,7 +103,8 @@ fn sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier() {
     assert_eq!(barrier, T + 600 + 60 + SKEW);
     // No write token toward the old one from T, whatever record a replica holds.
     for record in [&first, &second] {
-        let refused = judge(&held, record, T, "audit-plane", WRITE).expect_err("old, from T");
+        let refused =
+            judge(&held, record, T, "audit-plane/default", WRITE).expect_err("old, from T");
         assert!(
             refused.contains("read only")
                 || refused.contains("not the")
@@ -111,7 +112,7 @@ fn sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier() {
             "{refused}"
         );
     }
-    judge(&held, &second, T, "audit-plane", READ).expect("reads toward the old one stay");
+    judge(&held, &second, T, "audit-plane/default", READ).expect("reads toward the old one stay");
     // None toward the new one before the barrier; from it, the new one alone.
     let refused =
         judge(&held, &second, barrier - 1, "audit-plane/2027", WRITE).expect_err("before");
@@ -125,14 +126,17 @@ fn sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier() {
 /// state holds; one whose history does not list it records nothing.
 #[test]
 fn sec_047_a_document_several_successions_on_records_one_row() {
-    let held = plan(&[], &record("audit-plane", &[]), T - 3600).expect("the first rows");
-    let two = record("audit-plane/2028", &["audit-plane/2027", "audit-plane"]);
+    let held = plan(&[], &record("audit-plane/default", &[]), T - 3600).expect("the first rows");
+    let two = record(
+        "audit-plane/2028",
+        &["audit-plane/2027", "audit-plane/default"],
+    );
     let rows = plan(&held, &two, T).expect("one row");
     assert_eq!(
         rows,
         [Held::Succession(Box::new(Succession {
             kind: "audit-plane".to_owned(),
-            from: Some(id("audit-plane")),
+            from: Some(id("audit-plane/default")),
             to: id("audit-plane/2028"),
             at: T,
         }))]
@@ -145,11 +149,15 @@ fn sec_047_a_document_several_successions_on_records_one_row() {
 
     let next = record(
         "audit-plane/2029",
-        &["audit-plane/2028", "audit-plane/2027", "audit-plane"],
+        &[
+            "audit-plane/2028",
+            "audit-plane/2027",
+            "audit-plane/default",
+        ],
     );
     let mut moved = after.clone();
     moved.extend(plan(&after, &next, T + 10).expect("the next succession"));
-    let elsewhere = record("audit-plane/2030", &["audit-plane"]);
+    let elsewhere = record("audit-plane/2030", &["audit-plane/default"]);
     let refused = plan(&moved, &elsewhere, T + 20).expect_err("no succession of this state");
     assert!(refused.contains("does not list"), "{refused}");
 }
@@ -161,13 +169,24 @@ fn sec_047_a_document_several_successions_on_records_one_row() {
 /// gives the write tokens back.
 #[test]
 fn sec_047_a_record_that_is_no_succession_stops_write_tokens_toward_its_kind() {
-    let first = record("audit-plane", &[]);
+    let first = record("audit-plane/default", &[]);
     let mut held = plan(&[], &first, T - 3600).expect("the first rows");
-    held.extend(plan(&held, &record("audit-plane/2027", &["audit-plane"]), T).expect("a row"));
+    held.extend(
+        plan(
+            &held,
+            &record("audit-plane/2027", &["audit-plane/default"]),
+            T,
+        )
+        .expect("a row"),
+    );
     let past = barrier(T, SKEW) + 1;
-    let elsewhere = record("audit-plane/2030", &["audit-plane"]);
+    let elsewhere = record("audit-plane/2030", &["audit-plane/default"]);
     assert!(plan(&held, &elsewhere, past).is_err(), "nothing recorded");
-    for destination in ["audit-plane/2027", "audit-plane/2030", "audit-plane"] {
+    for destination in [
+        "audit-plane/2027",
+        "audit-plane/2030",
+        "audit-plane/default",
+    ] {
         let refused =
             judge(&held, &elsewhere, past, destination, WRITE).expect_err("no write token");
         assert!(
@@ -176,8 +195,9 @@ fn sec_047_a_record_that_is_no_succession_stops_write_tokens_toward_its_kind() {
         );
     }
     judge(&held, &elsewhere, past, "audit-plane/2027", READ).expect("reads toward the active one");
-    judge(&held, &elsewhere, past, "inventory-plane", WRITE).expect("the other kind is untouched");
-    let declared = record("audit-plane/2027", &["audit-plane"]);
+    judge(&held, &elsewhere, past, "inventory-plane/default", WRITE)
+        .expect("the other kind is untouched");
+    let declared = record("audit-plane/2027", &["audit-plane/default"]);
     judge(&held, &declared, past, "audit-plane/2027", WRITE).expect("the succession declared");
 }
 
@@ -185,7 +205,7 @@ fn sec_047_a_record_that_is_no_succession_stops_write_tokens_toward_its_kind() {
 /// the document again: a read recorded for an earlier restore does not count.
 #[test]
 fn sec_047_a_restored_authority_plane_waits_for_the_document() {
-    let first = record("audit-plane", &[]);
+    let first = record("audit-plane/default", &[]);
     let mut held = plan(&[], &first, T - 3600).expect("the first rows");
     let judged = |held: &[Held], restored: Option<u64>| {
         check(
@@ -196,7 +216,7 @@ fn sec_047_a_restored_authority_plane_waits_for_the_document() {
                 now: T,
                 max_clock_skew: SKEW,
             },
-            &id("audit-plane"),
+            &id("audit-plane/default"),
             &[detail(READ)],
         )
     };
@@ -224,7 +244,12 @@ fn sec_047_a_restored_authority_plane_waits_for_the_document() {
 
 #[test]
 fn a_row_reads_back_as_it_was_written() {
-    let held = plan(&[], &record("audit-plane/2027", &["audit-plane"]), T).expect("rows");
+    let held = plan(
+        &[],
+        &record("audit-plane/2027", &["audit-plane/default"]),
+        T,
+    )
+    .expect("rows");
     for row in held {
         let text = serde_json::to_string(&row).expect("encoded");
         assert_eq!(serde_json::from_str::<Held>(&text).expect("decoded"), row);

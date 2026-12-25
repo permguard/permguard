@@ -158,9 +158,9 @@ mod tests {
     use crate::identities::Assignment;
     use crate::identities::local::LocalDirectory;
     use crate::identity_sources::SourceRef;
-    use crate::key::Key;
     use crate::permissions::LocalCatalog;
     use crate::ports::IdentitiesChange;
+    use crate::subject::Subject;
     use crate::tokens::TokenDraft;
     use crate::tokens::files::FileTokens;
 
@@ -199,7 +199,7 @@ mod tests {
             tenant: Tenant::Platform,
             name: "workloads".to_owned(),
             r#type: Some(permguard_core::identifier::TenantType::Application),
-            identifier: Key::parse(WORKLOADS).expect("a key"),
+            identifier: Subject::parse(WORKLOADS).expect("a key"),
             subject: None,
             sources: [FIRST, SECOND]
                 .map(|name| SourceRef {
@@ -211,8 +211,10 @@ mod tests {
             description: String::new(),
             assignments: vec![Assignment {
                 id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
-                resource: Key::parse("permguard://acme.com/global/eu-west-1/platform/data-plane/")
-                    .expect("a destination"),
+                resource: Subject::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/",
+                )
+                .expect("a destination"),
                 permission: "evaluator".to_owned(),
                 selector: ZONE.to_owned(),
             }],

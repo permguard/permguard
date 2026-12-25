@@ -945,9 +945,9 @@ mod tests {
         use crate::identities::{Identity, IdentityRef, IdentityState};
         use crate::identity_sources::SourceRef;
         use crate::issuing::Issuing;
-        use crate::key::Key;
         use crate::ports::{IdentitiesChange, IdentityDirectory as _};
         use crate::state::postgres::PostgresTable;
+        use crate::subject::Subject;
 
         let test = "sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql";
         let Some(server) = server(test) else {
@@ -995,7 +995,7 @@ mod tests {
                 tenant: crate::test_account(),
                 name: name.clone(),
                 r#type: Some(permguard_core::identifier::TenantType::Application),
-                identifier: Key::parse(&format!(
+                identifier: Subject::parse(&format!(
                     "permguard://acme.com/global/x/1048293746102938/identity-pool/default/workload/{name}"
                 ))
                 .expect("a key"),

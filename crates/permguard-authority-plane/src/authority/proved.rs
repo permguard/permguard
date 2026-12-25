@@ -24,7 +24,7 @@ use permguard_core::identifier::{Tenant, TenantType};
 
 use super::{Authority, TokenRefusal};
 use crate::identity_sources::{ClientId, IdentitySource, Proved, SourceState, check};
-use crate::key::Key;
+use crate::subject::Subject;
 use crate::tokens::Spending;
 
 /// Says in the log why a credential was refused: `invalid_client`, which names no source.
@@ -166,8 +166,7 @@ impl Authority {
             let outside = identifier.org() != self.own.org()
                 || identifier.partition() != self.own.partition()
                 || (source.source_type() != TenantType::Administration
-                    && !Key::Identifier(identifier.clone())
-                        .within_tenant(&self.own, source.tenant));
+                    && !Subject::Exact(identifier.clone()).within_tenant(&self.own, source.tenant));
             if outside {
                 first.get_or_insert(refused("it maps outside its source's namespace or tenant"));
                 continue;
