@@ -18,12 +18,12 @@ authority:
   identifier: {PLANES}/authority-plane
   url: https://ap.acme.com:8443
 audit:
-  identifier: {PLANES}/audit-plane
+  identifier: {PLANES}/audit-plane/default
   peer: https://audit.acme.internal:5445
   url: https://audit.acme.com:9443
   history: []
 inventory:
-  identifier: {PLANES}/inventory-plane
+  identifier: {PLANES}/inventory-plane/default
   peer: https://inventory.acme.internal:5445
   url: https://inventory.acme.com:10443
 "
@@ -88,7 +88,7 @@ fn the_platform_plane_reads_its_credential_its_listener_and_the_planes_it_names(
     assert!(config.audit().history().is_empty());
     assert_eq!(
         config.inventory().identifier(),
-        &identifier(&format!("{PLANES}/inventory-plane"))
+        &identifier(&format!("{PLANES}/inventory-plane/default"))
     );
 
     let listener = parsed(|text| {
@@ -136,7 +136,7 @@ fn each_plane_is_of_its_kind_and_reached_over_https() {
     let said = refused(|text| {
         text.replace(
             &format!("identifier: {PLANES}/authority-plane"),
-            &format!("identifier: {PLANES}/audit-plane"),
+            &format!("identifier: {PLANES}/audit-plane/default"),
         )
     });
     assert!(
@@ -146,7 +146,7 @@ fn each_plane_is_of_its_kind_and_reached_over_https() {
     );
     let said = refused(|text| {
         text.replace(
-            &format!("identifier: {PLANES}/inventory-plane"),
+            &format!("identifier: {PLANES}/inventory-plane/default"),
             &format!("identifier: {PLANES}/control-plane/billing"),
         )
     });
@@ -185,8 +185,8 @@ fn every_plane_named_is_of_one_org_and_partition() {
     let other = "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/platform";
     let said = refused(|text| {
         text.replace(
-            &format!("{PLANES}/inventory-plane"),
-            &format!("{other}/inventory-plane"),
+            &format!("{PLANES}/inventory-plane/default"),
+            &format!("{other}/inventory-plane/default"),
         )
     });
     assert!(
@@ -196,56 +196,64 @@ fn every_plane_named_is_of_one_org_and_partition() {
     );
     let said = refused(|text| {
         text.replace(
-            &format!("{PLANES}/audit-plane"),
-            "permguard://pluto.com/global/eu-west-1/platform/audit-plane",
+            &format!("{PLANES}/audit-plane/default"),
+            "permguard://pluto.com/global/eu-west-1/platform/audit-plane/default",
         )
     });
     assert!(said.contains("another org or partition"), "{said}");
     // Another region of the same partition is the same partition.
     parsed(|text| {
         text.replace(
-            &format!("{PLANES}/audit-plane"),
-            "permguard://acme.com/global/eu-central-1/platform/audit-plane",
+            &format!("{PLANES}/audit-plane/default"),
+            "permguard://acme.com/global/eu-central-1/platform/audit-plane/default",
         )
     });
 }
 
+/// Every Audit Plane is named, the partition's first as every successor (D-019): a succession
+/// lists each Plane once, and one without a name is refused as no identifier.
 #[test]
-fn a_succession_names_every_successor_and_the_first_plane_alone_takes_no_name() {
-    let one = parsed(audit("audit-plane/2027", &["audit-plane"]));
+fn a_succession_names_every_plane_once_the_first_named_as_every_successor() {
+    let one = parsed(audit("audit-plane/2027", &["audit-plane/default"]));
     assert_eq!(
         one.audit().history()[0].identifier(),
-        &identifier(&format!("{PLANES}/audit-plane"))
+        &identifier(&format!("{PLANES}/audit-plane/default"))
     );
     assert_eq!(one.audit().history()[0].url(), "https://old.acme.com:9443");
     parsed(audit(
         "audit-plane/2028",
-        &["audit-plane/2027", "audit-plane"],
+        &["audit-plane/2027", "audit-plane/default"],
     ));
+    // A first Plane of any name, and a successor after a first of any name.
+    parsed(audit("audit-plane/2027", &[]));
+    parsed(audit("audit-plane/2028", &["audit-plane/2027"]));
 
     for (edit, says) in [
-        (audit("audit-plane/2027", &[]), "names a successor"),
+        (audit("audit-plane", &[]), "platformPlane.audit.identifier"),
         (
-            audit("audit-plane", &["audit-plane/2027"]),
-            "takes no name but",
-        ),
-        (
-            audit("audit-plane/2028", &["audit-plane/2027"]),
-            "its last entry is the partition's first",
+            audit("audit-plane/2027", &["audit-plane"]),
+            "platformPlane.audit.history[0].identifier",
         ),
         (
             audit(
                 "audit-plane/2028",
-                &["audit-plane/2027", "audit-plane", "audit-plane"],
+                &[
+                    "audit-plane/2027",
+                    "audit-plane/default",
+                    "audit-plane/default",
+                ],
             ),
             "again",
         ),
         (
-            audit("audit-plane/2027", &["audit-plane/2027", "audit-plane"]),
+            audit(
+                "audit-plane/2027",
+                &["audit-plane/2027", "audit-plane/default"],
+            ),
             "again",
         ),
         (
-            audit("audit-plane/2027", &["inventory-plane"]),
+            audit("audit-plane/2027", &["inventory-plane/default"]),
             "platformPlane.audit.history[0].identifier",
         ),
     ] {

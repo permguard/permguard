@@ -7,8 +7,10 @@
 //!
 //! A record is checked as a Host checks the document at start: its version, the infrastructure's
 //! sources, one or more, each named once, the Planes it names of the Platform Plane's org and
-//! partition, each of its kind, with no name but an Audit or Inventory Plane's successor's, and each
-//! `history` of the same kind as the Plane it came before, none of them the active one, none twice. The same check reads the Platform Plane's own configuration
+//! partition, each of its kind, and each `history` of the same kind as the Plane it came before,
+//! none of them the active one, none twice. Every Audit and Inventory Plane is named, the first as
+//! every successor (`…/audit-plane/default`, then `…/audit-plane/2027`): the parser refuses one
+//! without a name. The same check reads the Platform Plane's own configuration
 //! ([`check_succession`]), so the document it publishes and the record a Host holds are judged
 //! alike.
 //!
@@ -84,8 +86,8 @@ pub enum PlatformError {
     Version(u64),
     /// No infrastructure's source, or one named twice.
     Infrastructure(String),
-    /// A Plane named with the wrong kind, a name where it takes none, or of another org or
-    /// partition than the Platform Plane's.
+    /// A Plane named with the wrong kind, or of another org or partition than the Platform
+    /// Plane's.
     Plane {
         field: &'static str,
         identifier: String,
@@ -119,8 +121,7 @@ impl fmt::Display for PlatformError {
             Self::Plane { field, identifier } => write!(
                 f,
                 "the platform document's `{field}` names `{identifier}`: a Plane of its kind, of \
-                 the Platform Plane's org and partition, with no name but an Audit or Inventory \
-                 Plane's successor's"
+                 the Platform Plane's org and partition"
             ),
             Self::History { field, identifier } => write!(
                 f,
@@ -137,50 +138,27 @@ impl fmt::Display for PlatformError {
 impl std::error::Error for PlatformError {}
 
 /// Why the identifiers of one succession, the active Plane then its `history` newest first, are not
-/// a succession: the partition's first Audit or Inventory Plane takes no name, every one after it a
-/// name of its own, and none comes twice.
+/// a succession: a Plane comes in it once. Every one is named, the partition's first as every
+/// successor, which the parser already holds to (D-019).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Misnamed {
+pub(crate) struct NamedAgain {
     /// `history[at]` names a Plane named before it, the active one included.
-    Again { at: usize },
-    /// The active Plane takes a name, and no Plane came before it.
-    NamedFirst,
-    /// The active Plane takes no name, and Planes came before it.
-    UnnamedSuccessor,
-    /// The last entry of `history`, the partition's first Plane, takes a name.
-    NamedLast,
-    /// `history[at]`, before the last, takes no name.
-    UnnamedBetween { at: usize },
+    pub(crate) at: usize,
 }
 
-/// The one check of a succession's names, for the configuration and the record alike.
+/// The one check of a succession, for the configuration and the record alike.
 pub(crate) fn check_succession(
     active: &PermguardId,
     history: &[&PermguardId],
-) -> Result<(), Misnamed> {
+) -> Result<(), NamedAgain> {
     let mut seen = vec![active];
     for (at, former) in history.iter().enumerate() {
         if seen.contains(former) {
-            return Err(Misnamed::Again { at });
+            return Err(NamedAgain { at });
         }
         seen.push(former);
     }
-    let Some((first, successors)) = history.split_last() else {
-        return match active.name() {
-            Some(_) => Err(Misnamed::NamedFirst),
-            None => Ok(()),
-        };
-    };
-    if active.name().is_none() {
-        return Err(Misnamed::UnnamedSuccessor);
-    }
-    if first.name().is_some() {
-        return Err(Misnamed::NamedLast);
-    }
-    match successors.iter().position(|former| former.name().is_none()) {
-        Some(at) => Err(Misnamed::UnnamedBetween { at }),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 /// What following a record from the one held changes (Platform Plane, Refresh).
@@ -310,15 +288,10 @@ impl PlatformRecord {
                 .iter()
                 .map(|before| &before.identifier)
                 .collect();
-            if let Err(misnamed) = check_succession(&plane.identifier, &history) {
-                let identifier = match misnamed {
-                    Misnamed::Again { at } | Misnamed::UnnamedBetween { at } => history[at],
-                    Misnamed::NamedLast => history[history.len() - 1],
-                    Misnamed::NamedFirst | Misnamed::UnnamedSuccessor => &plane.identifier,
-                };
+            if let Err(NamedAgain { at }) = check_succession(&plane.identifier, &history) {
                 return Err(PlatformError::History {
                     field,
-                    identifier: identifier.to_string(),
+                    identifier: history[at].to_string(),
                 });
             }
         }
@@ -498,46 +471,49 @@ mod tests {
     #[test]
     fn a_record_names_the_partition_s_planes_each_of_its_kind() {
         let held = record(
-            shared("audit-plane/2027", &["audit-plane"]),
-            shared("inventory-plane", &[]),
+            shared("audit-plane/2027", &["audit-plane/default"]),
+            shared("inventory-plane/default", &[]),
         )
         .expect("a record");
         assert_eq!(held.authority().identifier, id("authority-plane"));
         assert_eq!(held.audit().identifier, id("audit-plane/2027"));
-        assert_eq!(held.audit().history[0].identifier, id("audit-plane"));
-        assert_eq!(held.inventory().identifier, id("inventory-plane"));
+        assert_eq!(
+            held.audit().history[0].identifier,
+            id("audit-plane/default")
+        );
+        assert_eq!(held.inventory().identifier, id("inventory-plane/default"));
 
         for (audit, inventory) in [
             (
-                shared("inventory-plane", &[]),
-                shared("inventory-plane", &[]),
+                shared("inventory-plane/default", &[]),
+                shared("inventory-plane/default", &[]),
             ),
             (
-                shared("audit-plane", &["audit-plane"]),
-                shared("inventory-plane", &[]),
+                shared("audit-plane/default", &["audit-plane/default"]),
+                shared("inventory-plane/default", &[]),
             ),
             (
                 shared(
                     "audit-plane/2028",
                     &["audit-plane/2027", "audit-plane/2027"],
                 ),
-                shared("inventory-plane", &[]),
+                shared("inventory-plane/default", &[]),
             ),
             (
-                shared("audit-plane", &["inventory-plane"]),
-                shared("inventory-plane", &[]),
+                shared("audit-plane/default", &["inventory-plane/default"]),
+                shared("inventory-plane/default", &[]),
             ),
         ] {
             assert!(record(audit, inventory).is_err());
         }
         let foreign = PermguardId::parse(
-            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/platform/audit-plane",
+            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/platform/audit-plane/default",
         )
         .expect("an identifier");
-        let mut audit = shared("audit-plane", &[]);
+        let mut audit = shared("audit-plane/default", &[]);
         audit.identifier = foreign;
         assert!(matches!(
-            record(audit, shared("inventory-plane", &[])),
+            record(audit, shared("inventory-plane/default", &[])),
             Err(PlatformError::Plane { .. })
         ));
         assert!(matches!(
@@ -550,30 +526,39 @@ mod tests {
                     url: String::new(),
                     issuer: String::new(),
                 },
-                shared("audit-plane", &[]),
-                shared("inventory-plane", &[]),
+                shared("audit-plane/default", &[]),
+                shared("inventory-plane/default", &[]),
                 format!("sha256:{}", "0".repeat(64)),
             ),
             Err(PlatformError::Version(2))
         ));
     }
 
+    /// Every Audit Plane is named, the first as every successor (D-019): a first Plane of any name
+    /// is held, one without a name never parses, and a `history` names each Plane once.
     #[test]
-    fn a_record_names_a_successor_and_its_first_plane_as_the_configuration_does() {
+    fn a_record_names_every_plane_of_a_succession_once() {
+        for first in ["audit-plane/default", "audit-plane/2027"] {
+            let held = record(shared(first, &[]), shared("inventory-plane/default", &[]))
+                .expect("a first Audit Plane, named");
+            assert_eq!(held.audit().identifier, id(first));
+        }
+        assert!(PermguardId::parse(&format!("{ROOT}/audit-plane")).is_err());
         for (audit, refused) in [
-            (shared("audit-plane/2027", &[]), "audit-plane/2027"),
-            (shared("audit-plane", &["audit-plane/2027"]), "audit-plane"),
             (
-                shared("audit-plane/2028", &["audit-plane/2027"]),
+                shared("audit-plane/2027", &["audit-plane/2027"]),
                 "audit-plane/2027",
             ),
             (
-                shared("audit-plane/2028", &["audit-plane", "audit-plane"]),
-                "audit-plane",
+                shared(
+                    "audit-plane/2028",
+                    &["audit-plane/default", "audit-plane/default"],
+                ),
+                "audit-plane/default",
             ),
         ] {
             assert_eq!(
-                record(audit, shared("inventory-plane", &[])),
+                record(audit, shared("inventory-plane/default", &[])),
                 Err(PlatformError::History {
                     field: "audit.history",
                     identifier: id(refused).to_string(),
@@ -594,8 +579,8 @@ mod tests {
     #[test]
     fn sec_047_a_host_follows_only_the_succession_a_record_declares() {
         let held = named(
-            shared("audit-plane", &[]),
-            shared("inventory-plane", &[]),
+            shared("audit-plane/default", &[]),
+            shared("inventory-plane/default", &[]),
             '0',
         );
         assert_eq!(held.follow(&held), Ok(Followed::Same));
@@ -605,8 +590,8 @@ mod tests {
         assert_eq!(held.follow(&moved), Ok(Followed::Moved));
 
         let one = named(
-            shared("audit-plane/2027", &["audit-plane"]),
-            shared("inventory-plane", &[]),
+            shared("audit-plane/2027", &["audit-plane/default"]),
+            shared("inventory-plane/default", &[]),
             '2',
         );
         assert_eq!(
@@ -614,8 +599,11 @@ mod tests {
             Ok(Followed::Succeeded(vec![Kind::AuditPlane]))
         );
         let two = named(
-            shared("audit-plane/2028", &["audit-plane/2027", "audit-plane"]),
-            shared("inventory-plane/2027", &["inventory-plane"]),
+            shared(
+                "audit-plane/2028",
+                &["audit-plane/2027", "audit-plane/default"],
+            ),
+            shared("inventory-plane/2027", &["inventory-plane/default"]),
             '3',
         );
         assert_eq!(
@@ -632,13 +620,16 @@ mod tests {
         // the held one, a history reordered or dropped, another Authority Plane.
         for offered in [
             named(
-                shared("audit-plane", &[]),
-                shared("inventory-plane", &[]),
+                shared("audit-plane/default", &[]),
+                shared("inventory-plane/default", &[]),
                 '4',
             ),
             named(
-                shared("audit-plane/2029", &["audit-plane/2028", "audit-plane"]),
-                shared("inventory-plane", &[]),
+                shared(
+                    "audit-plane/2029",
+                    &["audit-plane/2028", "audit-plane/default"],
+                ),
+                shared("inventory-plane/default", &[]),
                 '5',
             ),
         ] {
@@ -650,9 +641,13 @@ mod tests {
         let reordered = named(
             shared(
                 "audit-plane/2029",
-                &["audit-plane/2027", "audit-plane/2028", "audit-plane"],
+                &[
+                    "audit-plane/2027",
+                    "audit-plane/2028",
+                    "audit-plane/default",
+                ],
             ),
-            shared("inventory-plane/2027", &["inventory-plane"]),
+            shared("inventory-plane/2027", &["inventory-plane/default"]),
             '6',
         );
         assert!(matches!(
@@ -660,8 +655,8 @@ mod tests {
             Err(Unfollowed::Succession { .. })
         ));
         let dropped = named(
-            shared("audit-plane/2028", &["audit-plane"]),
-            shared("inventory-plane/2027", &["inventory-plane"]),
+            shared("audit-plane/2028", &["audit-plane/default"]),
+            shared("inventory-plane/2027", &["inventory-plane/default"]),
             '7',
         );
         assert!(matches!(
@@ -684,8 +679,8 @@ mod tests {
     #[test]
     fn a_record_names_the_infrastructure_s_sources_each_once_and_follows_a_change_at_once() {
         let held = named(
-            shared("audit-plane", &[]),
-            shared("inventory-plane", &[]),
+            shared("audit-plane/default", &[]),
+            shared("inventory-plane/default", &[]),
             '0',
         );
         assert_eq!(held.infrastructure(), infrastructure().as_slice());
