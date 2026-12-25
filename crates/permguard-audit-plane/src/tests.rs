@@ -879,7 +879,7 @@ fn sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant() {
 
 /// SEC-022 at the Audit Plane, D-007: a principal of type `application` reads its own tenant's
 /// records, never another's, and never the Hosts, which only administrators read. With
-/// `audit.read` on `plane/audit/tenant/platform/*` it reads what it read on `tenant/application`
+/// `audit.read` on `plane/audit/tenant/platform/*` it reads what a tenant's principal read
 /// before: the zone's trail, and nothing of the Host's or a Plane's, though they are filed under
 /// `platform` too. They are read with `audit.read` on `plane/audit` itself, the platform read: an
 /// administrator holding only the tenant's selector reads what lucia reads, one holding
