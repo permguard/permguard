@@ -749,8 +749,8 @@ mod tests {
             heartbeat
         );
         let ack = Ack {
-            inventory_plane: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
-                .to_owned(),
+            inventory_plane:
+                "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default".to_owned(),
             host_id: [0x01; 16],
             sequence: 119,
             digest: digest(&bytes),

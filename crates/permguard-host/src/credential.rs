@@ -218,7 +218,7 @@ impl Space {
 
 /// The scope of every identifier provisioning gives in development, [`DEVELOPMENT_PREFIX`]'s:
 /// `cluster.local`, `global`, `local-region`.
-fn development_scope() -> Result<Scope, String> {
+pub fn development_scope() -> Result<Scope, String> {
     let org = Org::parse("cluster.local").ok_or("the development org does not read")?;
     let region = Segment::parse("local-region").ok_or("the development region does not read")?;
     Ok(Scope::new(org, Partition::Global, region))
