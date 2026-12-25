@@ -6,7 +6,7 @@
 use super::*;
 use permguard_core::platform::{AuthorityPlane, Predecessor, SharedPlane};
 
-const PLANES: &str = "permguard://acme.com/global/eu-west-1";
+const PLANES: &str = "permguard://acme.com/global/eu-west-1/platform";
 const T: u64 = 1_797_096_425;
 const SKEW: u64 = 30;
 

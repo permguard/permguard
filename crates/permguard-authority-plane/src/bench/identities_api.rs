@@ -39,6 +39,7 @@ fn create(
         name: name.to_owned(),
         description: String::new(),
         sources: sources.iter().map(|source| (*source).to_owned()).collect(),
+        r#type: crate::identities::test_type_named(subject, prefix),
         subject: subject.map(str::to_owned),
         identifier: prefix.map(str::to_owned),
     }
@@ -75,11 +76,11 @@ fn removal(allow_widen: bool) -> IdentityChange {
     }
 }
 
-const ZONE_EVALUATOR: &str = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
-const DATA_PLANES: &str = "permguard://acme.com/global/eu-west-1/data-plane/";
-const HOSTS: &str = "permguard://acme.com/global/eu-west-1/host/";
+const ZONE_EVALUATOR: &str = "evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+const DATA_PLANES: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/";
+const HOSTS: &str = "permguard://acme.com/global/eu-west-1/platform/host/";
 const HOST: &str =
-    "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 
 /// One way to create (D2, D-283, SEC-059, SEC-060): an exact identity of an `x509` or a `spiffe`
 /// source names its subject, mapped to its Permguard ID, a tenant's workload among them; a prefix
@@ -89,11 +90,7 @@ const HOST: &str =
 fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source() {
     let bench = bench("identities-create");
     let admin = bench.administrator();
-    bench.trust(&spiffe_source(
-        Tenant::Administration,
-        "acme-spire",
-        &bench.ca,
-    ));
+    bench.trust(&spiffe_source(Tenant::Platform, "acme-spire", &bench.ca));
     let no_secret = |text: String| {
         for word in [
             "secret",
@@ -110,7 +107,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
         .authority
         .create_identity(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             create("billing", &["acme-ca"], Some(BILLING), None),
         )
         .expect("a tenant's workload of an x509 source");
@@ -121,7 +118,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
         .authority
         .create_identity(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             create(
                 "checkout",
                 &["acme-spire"],
@@ -137,7 +134,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
     no_secret(serde_json::to_string(&checkout).expect("encodes"));
     for name in ["billing", "checkout"] {
         let reference = IdentityRef {
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
             name: name.to_owned(),
         };
         let held = bench
@@ -148,7 +145,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
         no_secret(serde_json::to_string(&held).expect("encodes"));
         let read = bench
             .authority
-            .get_identity(&admin, Tenant::Application, name)
+            .get_identity(&admin, Tenant::Platform, name)
             .expect("read");
         no_secret(serde_json::to_string(&read).expect("encodes"));
     }
@@ -156,7 +153,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
         serde_json::to_string(
             &bench
                 .authority
-                .export_identities(&admin, Tenant::Application)
+                .export_identities(&admin, Tenant::Platform)
                 .expect("exported"),
         )
         .expect("encodes"),
@@ -166,7 +163,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario", &["acme-ca"], Some(MARIO), None),
         )
         .expect("a person of a certificate source");
@@ -176,18 +173,18 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create(
                 "hosts",
                 &["acme-ca"],
                 None,
-                Some("permguard://acme.com/global/eu-west-1/host/"),
+                Some("permguard://acme.com/global/eu-west-1/platform/host/"),
             ),
         )
         .expect("a prefix");
     assert_eq!(
         hosts.identity.identifier,
-        "permguard://acme.com/global/eu-west-1/host/"
+        "permguard://acme.com/global/eu-west-1/platform/host/"
     );
 
     for (refused, expected) in [
@@ -208,7 +205,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
                 "star",
                 &["acme-ca"],
                 None,
-                Some("permguard://acme.com/global/eu-west-1/host/*"),
+                Some("permguard://acme.com/global/eu-west-1/platform/host/*"),
             ),
             codes::common::INVALID_ARGUMENT,
         ),
@@ -225,7 +222,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
             code(
                 bench
                     .authority
-                    .create_identity(&admin, Tenant::Administration, refused.clone())
+                    .create_identity(&admin, Tenant::Platform, refused.clone())
             ),
             expected,
             "{refused:?}"
@@ -235,13 +232,13 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
     // name, `conflict` (Management APIs, Create).
     let revision = bench
         .identities
-        .tenant_revision(Tenant::Administration)
+        .tenant_revision(Tenant::Platform)
         .expect("read");
     let again = bench
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario", &["acme-ca"], Some(MARIO), None),
         )
         .expect("the same request again");
@@ -253,7 +250,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
     assert_eq!(
         bench
             .identities
-            .tenant_revision(Tenant::Administration)
+            .tenant_revision(Tenant::Platform)
             .expect("read"),
         revision,
         "nothing written"
@@ -264,7 +261,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
         code(
             bench
                 .authority
-                .create_identity(&admin, Tenant::Administration, described)
+                .create_identity(&admin, Tenant::Platform, described)
         ),
         codes::common::CONFLICT,
         "one name, one identity"
@@ -272,7 +269,7 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
     assert_eq!(
         code(bench.authority.create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario-again", &["acme-ca"], Some(MARIO), None)
         )),
         codes::common::CONFLICT,
@@ -287,15 +284,15 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
 /// `administration` by its bare name.
 #[test]
 fn sec_060_a_subject_outside_its_source_is_refused() {
-    let bench = bench("identities-subject");
+    let bench = bench("identities-subject").with_account();
     let admin = bench.administrator();
     for subject in [
-        "permguard://other.example/global/eu-west-1/data-plane/x",
-        "permguard://acme.com/emea/eu-west-1/data-plane/x",
+        "permguard://other.example/global/eu-west-1/platform/data-plane/x",
+        "permguard://acme.com/emea/eu-west-1/platform/data-plane/x",
     ] {
         let refused = bench.authority.create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("stranger", &["acme-ca"], Some(subject), None),
         );
         assert_eq!(
@@ -305,18 +302,14 @@ fn sec_060_a_subject_outside_its_source_is_refused() {
         );
     }
     // A `spiffe` source: a SPIFFE ID of another trust domain, or one no rule maps.
-    bench.trust(&spiffe_source(
-        Tenant::Administration,
-        "acme-spire",
-        &bench.ca,
-    ));
+    bench.trust(&spiffe_source(Tenant::Platform, "acme-spire", &bench.ca));
     for subject in [
         "spiffe://other.example/ns/application/checkout",
         "spiffe://acme.com/ns/payroll/checkout",
     ] {
         let refused = bench.authority.create_identity(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             create("checkout", &["acme-spire"], Some(subject), None),
         );
         assert_eq!(
@@ -330,15 +323,15 @@ fn sec_060_a_subject_outside_its_source_is_refused() {
             "anchor": { "pem": Ca::new("people CA", None).pem() },
             "map": [{
                 "dns": "{name}.people.acme.com",
-                "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/{name}",
+                "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}",
             }],
         })),
-        ..x509_source(Tenant::Administration, "people", &bench.ca)
+        ..x509_source(Tenant::Platform, "people", &bench.ca)
     };
     bench.trust(&mapping);
     let refused = bench.authority.create_identity(
         &admin,
-        Tenant::Administration,
+        Tenant::Platform,
         create(
             "stranger",
             &["people"],
@@ -355,7 +348,7 @@ fn sec_060_a_subject_outside_its_source_is_refused() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("luigi", &["people"], Some("luigi.people.acme.com"), None),
         )
         .expect("a subject one of its rules maps");
@@ -367,19 +360,31 @@ fn sec_060_a_subject_outside_its_source_is_refused() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             create("lucia", &["acme-ca"], Some(LUCIA), None),
         )
-        .expect("a tenant's person, proved by the platform's source");
-    assert_eq!(lucia.identity.sources, ["administration/acme-ca"]);
+        .expect("a person of type application, proved by the platform's source");
+    assert_eq!(
+        lucia.identity.sources,
+        ["acme-ca"],
+        "a source of its own tenant, by its bare name"
+    );
     assert_eq!(
         code(bench.authority.create_identity(
             &admin,
-            Tenant::Application,
-            create("mario", &["acme-ca"], Some(MARIO), None)
+            crate::test_account(),
+            CreateIdentity {
+                r#type: None,
+                ..create(
+                    "mario",
+                    &["permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/acme-ca"],
+                    Some(MARIO),
+                    None
+                )
+            }
         )),
         codes::iam::OWNER_FORBIDDEN,
-        "an identity of administration is created only under administration"
+        "an identity of `platform` is created only under `platform`"
     );
 }
 
@@ -390,7 +395,7 @@ fn sec_060_a_subject_outside_its_source_is_refused() {
 fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
     let bench = bench("identities-admission");
     let spire = Ca::new("acme spire", None);
-    bench.trust(&x509_source(Tenant::Administration, "acme-spire", &spire));
+    bench.trust(&x509_source(Tenant::Platform, "acme-spire", &spire));
     bench.seed(identity(
         DATA_PLANES,
         &[(CP, &["data-plane-member@plane/control/*"])],
@@ -398,7 +403,7 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
     bench
         .issue(&Bench::certified(
             &bench.ca,
-            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02",
             Some(CP),
         ))
         .expect("the prefix admits acme-ca");
@@ -437,7 +442,7 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
         .authority
         .set_identity_state(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "billing",
             IdentityState::Suspended,
             removal(false),
@@ -453,7 +458,7 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
         .authority
         .set_identity_state(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "billing",
             IdentityState::Active,
             removal(false),
@@ -461,13 +466,13 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
         .expect("resumed");
     bench.issue(&by_certificate).expect("active again");
     // A source disabled proves nothing its identities admit.
-    let mut disabled = x509_source(Tenant::Administration, "acme-ca", &bench.ca);
+    let mut disabled = x509_source(Tenant::Platform, "acme-ca", &bench.ca);
     disabled.state = SourceState::Disabled;
     bench.trust(&disabled);
     assert!(matches!(
         bench.issue(&Bench::certified(
             &bench.ca,
-            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02",
             Some(CP)
         )),
         Err(TokenRefusal::InvalidClient)
@@ -481,11 +486,11 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
 /// held anyway, never takes nor blocks what `administration`'s maps outside every tenant.
 #[test]
 fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permguard_id() {
-    const ORDERS: &str = "permguard://acme.com/global/eu-west-1/application/orders";
+    const ORDERS: &str =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
     const NAMED: &str = "https://id.acme.internal/eu-west-1/app/orders";
-    const TENANTS_ORDERS: &str =
-        "permguard://acme.com/global/eu-west-1/application/tenants/application/orders";
-    let bench = bench("identities-pki");
+    const TENANTS_ORDERS: &str = "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/application/orders";
+    let bench = bench("identities-pki").with_account();
     let pki = Ca::new("corp pki", None);
     bench.trust(&IdentitySource {
         settings: settings(serde_json::json!({
@@ -493,15 +498,15 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
             "map": [
                 {
                     "uri": "https://id.acme.internal/eu-west-1/app/{name}",
-                    "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
                 },
                 {
                     "dns": "{name}.dp.eu-west-1.acme.internal",
-                    "permguard": "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}",
                 },
             ],
         })),
-        ..x509_source(Tenant::Administration, "corp-pki", &pki)
+        ..x509_source(Tenant::Platform, "corp-pki", &pki)
     });
     let mut orders = identity_admitting(ORDERS, "corp-pki", &[(DP, &[ZONE_EVALUATOR])]);
     orders.subject = Some(NAMED.to_owned());
@@ -536,7 +541,7 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
         ORDERS
     );
     for other in [
-        "permguard://acme.com/global/eu-west-1/application/invoices",
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices",
         NAMED,
     ] {
         asked.client_id = other.to_owned();
@@ -565,15 +570,15 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
         "map": [{
             "uri": "https://id.acme.internal/eu-west-1/app/{name}",
             "permguard":
-                "permguard://acme.com/global/eu-west-1/application/tenants/application/{name}",
+                "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/application/{name}",
         }],
     });
     let refused = bench
         .authority
         .create_identity_source(
             &operator(),
-            "application",
-            write(source_body("apps-pki", "x509", theirs_settings.clone())),
+            "1048293746102938",
+            write(account_body("apps-pki", "x509", theirs_settings.clone())),
         )
         .expect_err("another tenant's CA");
     let Refusal::Api(error) = refused else {
@@ -589,12 +594,12 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
     // the tenant's candidate neither takes nor blocks the application `administration` maps.
     bench.trust(&IdentitySource {
         settings: settings(theirs_settings),
-        ..x509_source(Tenant::Application, "apps-pki", &pki)
+        ..x509_source(crate::test_account(), "apps-pki", &pki)
     });
     let mut tenants_orders =
         identity_admitting(TENANTS_ORDERS, "corp-pki", &[(DP, &[ZONE_EVALUATOR])]);
     tenants_orders.sources = vec![SourceRef {
-        tenant: Tenant::Application,
+        tenant: crate::test_account(),
         name: "apps-pki".to_owned(),
     }];
     tenants_orders.subject = Some(NAMED.to_owned());
@@ -619,9 +624,9 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
 #[test]
 fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuses() {
     const AMY: &str =
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/amy";
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/amy";
     const PEOPLE: &str = "{name}.people.acme.internal";
-    let bench = bench("identities-chain");
+    let bench = bench("identities-chain").with_account();
     let root = Ca::root("corp root");
     let issuing = root.intermediate("corp issuing");
     bench.trust(&IdentitySource {
@@ -629,10 +634,10 @@ fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuse
             "anchor": { "pem": root.pem() },
             "map": [{
                 "dns": PEOPLE,
-                "permguard": format!("{AP}/tenants/administration/identity/{{name}}"),
+                "permguard": format!("{POOL}/identity/{{name}}"),
             }],
         })),
-        ..x509_source(Tenant::Administration, "corp-pki", &root)
+        ..x509_source(Tenant::Platform, "corp-pki", &root)
     });
     let mut amy = identity_admitting(
         AMY,
@@ -648,15 +653,15 @@ fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuse
         "anchor": { "pem": issuing.pem() },
         "map": [{
             "dns": PEOPLE,
-            "permguard": "permguard://acme.com/global/eu-west-1/application/tenants/application/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/identity/{name}",
         }],
     });
     let refused = bench
         .authority
         .create_identity_source(
             &operator(),
-            "application",
-            write(source_body("team-ca", "x509", theirs_settings.clone())),
+            "1048293746102938",
+            write(account_body("team-ca", "x509", theirs_settings.clone())),
         )
         .expect_err("an intermediate of administration's root");
     let Refusal::Api(error) = refused else {
@@ -670,15 +675,15 @@ fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuse
     );
     bench.trust(&IdentitySource {
         settings: settings(theirs_settings),
-        ..x509_source(Tenant::Application, "team-ca", &issuing)
+        ..x509_source(crate::test_account(), "team-ca", &issuing)
     });
     let mut theirs = identity_admitting(
-        "permguard://acme.com/global/eu-west-1/application/tenants/application/amy",
+        "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/identity/amy",
         "team-ca",
         &[(DP, &[ZONE_EVALUATOR])],
     );
     theirs.sources = vec![SourceRef {
-        tenant: Tenant::Application,
+        tenant: crate::test_account(),
         name: "team-ca".to_owned(),
     }];
     theirs.subject = Some("amy.people.acme.internal".to_owned());
@@ -706,23 +711,22 @@ fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuse
 /// log and is not refused; once the operator disables the tenant's source, nothing is found.
 #[test]
 fn an_overlap_stored_before_is_listed_and_reported_at_start() {
-    let bench = bench("identities-overlap");
+    let bench = bench("identities-overlap").with_account();
     let root = Ca::root("corp root");
     let issuing = root.intermediate("corp issuing");
-    bench.trust(&x509_source(Tenant::Administration, "corp-pki", &root));
-    let team_ca = x509_source(Tenant::Application, "team-ca", &issuing);
+    bench.trust(&x509_source(Tenant::Platform, "corp-pki", &root));
+    let team_ca = x509_source(crate::test_account(), "team-ca", &issuing);
     bench.trust(&team_ca);
+    let corp_pki = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/corp-pki";
+    let team_ca_id = "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/identity-source/team-ca";
     let overlap = Overlap {
-        sources: vec![
-            "administration/corp-pki".to_owned(),
-            "application/team-ca".to_owned(),
-        ],
+        sources: vec![team_ca_id.to_owned(), corp_pki.to_owned()],
         shared: "chain".to_owned(),
     };
     let listed = |tenant: Option<&str>, page_size: Option<usize>, page_token: Option<&str>| {
         bench
             .authority
-            .list_identity_sources(&operator(), tenant, page_size, page_token)
+            .list_identity_sources(&operator(), tenant, None, page_size, page_token)
             .expect("listed")
     };
     let every = listed(None, None, None);
@@ -739,8 +743,8 @@ fn an_overlap_stored_before_is_listed_and_reported_at_start() {
         [],
         "answered once, on the first page"
     );
-    assert_eq!(listed(Some("application"), None, None).overlaps, []);
-    assert_eq!(listed(Some("administration"), None, None).overlaps, []);
+    assert_eq!(listed(Some("1048293746102938"), None, None).overlaps, []);
+    assert_eq!(listed(Some("platform"), None, None).overlaps, []);
     let log = logged(|| bench.authority.report_overlaps());
     assert_eq!(
         log.matches("authority.identity_sources_overlap").count(),
@@ -748,11 +752,11 @@ fn an_overlap_stored_before_is_listed_and_reported_at_start() {
         "{log}"
     );
     for named in [
-        "identity_source=administration/corp-pki",
-        "other_identity_source=application/team-ca",
-        "shared=chain",
+        format!("identity_source={team_ca_id}"),
+        format!("other_identity_source={corp_pki}"),
+        "shared=chain".to_owned(),
     ] {
-        assert!(log.contains(named), "{named}: {log}");
+        assert!(log.contains(&named), "{named}: {log}");
     }
 
     bench.trust(&IdentitySource {
@@ -771,7 +775,7 @@ fn the_longest_identity_applies_alone_and_its_longest_destination() {
     bench.seed(identity(
         DATA_PLANES,
         &[(
-            "permguard://acme.com/global/eu-west-1/audit-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
             &["audit-member@plane/audit/*"],
         )],
     ));
@@ -788,7 +792,7 @@ fn the_longest_identity_applies_alone_and_its_longest_destination() {
             bench.issue(&Bench::certified(
                 &bench.ca,
                 DP,
-                Some("permguard://acme.com/global/eu-west-1/audit-plane")
+                Some("permguard://acme.com/global/eu-west-1/platform/audit-plane")
             )),
             Err(TokenRefusal::InvalidTarget(_))
         ),
@@ -797,14 +801,7 @@ fn the_longest_identity_applies_alone_and_its_longest_destination() {
     let admin = bench.administrator();
     let listed = bench
         .authority
-        .list_identities(
-            &admin,
-            Some(Tenant::Administration),
-            Some(DP),
-            None,
-            None,
-            None,
-        )
+        .list_identities(&admin, Some(Tenant::Platform), Some(DP), None, None, None)
         .expect("listed");
     let names: Vec<(&str, bool)> = listed.tenants[0]
         .identities
@@ -816,14 +813,14 @@ fn the_longest_identity_applies_alone_and_its_longest_destination() {
         .authority
         .explain_identity(
             &admin,
-            Tenant::Administration,
-            "eu-west-1-data-plane",
-            "permguard://acme.com/global/eu-west-1/audit-plane",
+            Tenant::Platform,
+            "eu-west-1-platform-data-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
         )
         .expect("explained");
     assert_eq!(
         explained.destination,
-        "permguard://acme.com/global/eu-west-1/audit-plane"
+        "permguard://acme.com/global/eu-west-1/platform/audit-plane"
     );
     assert_eq!(explained.permissions, ["audit-member@plane/audit/*"]);
 }
@@ -839,17 +836,17 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
         .authority
         .create_identity(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             create("lucia", &["acme-ca"], Some(LUCIA), None),
         )
         .expect("lucia");
-    let manager = "ledger-manager@plane/control/tenant/application/profile/native/*";
-    let pusher = "ledger-pusher@plane/control/tenant/application/profile/native/*";
+    let manager = "ledger-manager@plane/control/tenant/platform/profile/native/*";
+    let pusher = "ledger-pusher@plane/control/tenant/platform/profile/native/*";
     let attached = bench
         .authority
         .attach_permission(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "lucia",
             attach(CP, &[manager, pusher]),
         )
@@ -862,7 +859,7 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
     );
     let again = bench
         .authority
-        .attach_permission(&admin, Tenant::Application, "lucia", attach(CP, &[manager]))
+        .attach_permission(&admin, Tenant::Platform, "lucia", attach(CP, &[manager]))
         .expect("one held already is a success");
     assert_eq!(
         again.assignments, attached.assignments,
@@ -871,11 +868,11 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
     assert_eq!(
         code(bench.authority.attach_permission(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "lucia",
             attach(
                 CP,
-                &["ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*"]
+                &["ledger-manager,ledger-pusher@plane/control/tenant/platform/profile/native/*"]
             )
         )),
         codes::common::INVALID_ARGUMENT
@@ -883,11 +880,11 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
     assert_eq!(
         code(bench.authority.attach_permission(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "lucia",
             attach(
                 CP,
-                &["ledger-writer@plane/control/tenant/application/profile/native/*"]
+                &["ledger-writer@plane/control/tenant/platform/profile/native/*"]
             )
         )),
         codes::iam::PERMISSION_UNKNOWN
@@ -895,7 +892,7 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
     assert_eq!(
         code(bench.authority.attach_permission(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "lucia",
             attach(CP, &["zone-manager@plane/control/*"])
         )),
@@ -906,21 +903,21 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
         .authority
         .detach_permission(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "lucia",
             detach(Some(&attached.assignments[1].id), None, false),
         )
         .expect("one by its id");
     let held = bench
         .authority
-        .list_assignments(&admin, Tenant::Application, "lucia")
+        .list_assignments(&admin, Tenant::Platform, "lucia")
         .expect("listed");
     assert_eq!(held.permissions[0].assignments, attached.assignments[..1]);
     bench
         .authority
         .detach_permission(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             "lucia",
             detach(None, Some(CP), false),
         )
@@ -928,7 +925,7 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
     assert!(
         bench
             .authority
-            .list_assignments(&admin, Tenant::Application, "lucia")
+            .list_assignments(&admin, Tenant::Platform, "lucia")
             .expect("listed")
             .permissions
             .is_empty()
@@ -942,12 +939,12 @@ fn assignments_are_attached_one_permission_each_and_detached_by_id_or_destinatio
 fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
     let bench = bench("identities-ceiling");
     let admin = bench.administrator();
-    let reader = "ledger-reader@plane/control/tenant/application/profile/native/*";
+    let reader = "ledger-reader@plane/control/tenant/platform/profile/native/*";
     bench
         .authority
         .create_identity(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             create("lucia", &["acme-ca"], Some(LUCIA), None),
         )
         .expect("lucia");
@@ -955,7 +952,7 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario", &["acme-ca"], Some(MARIO), None),
         )
         .expect("mario");
@@ -964,19 +961,14 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
         .authority
         .attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "mario",
-            attach(AP, &["identities.write@plane/authority/tenant/application"]),
+            attach(AP, &["identities.write@plane/authority/tenant/platform"]),
         )
         .expect("mario manages application's identities");
     bench
         .authority
-        .attach_permission(
-            &admin,
-            Tenant::Administration,
-            "mario",
-            attach(CP, &[reader]),
-        )
+        .attach_permission(&admin, Tenant::Platform, "mario", attach(CP, &[reader]))
         .expect("and reads its ledgers");
     let mario = bearer(
         MARIO,
@@ -987,16 +979,16 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
     );
     bench
         .authority
-        .attach_permission(&mario, Tenant::Application, "lucia", attach(CP, &[reader]))
+        .attach_permission(&mario, Tenant::Platform, "lucia", attach(CP, &[reader]))
         .expect("within his ceiling");
     assert_eq!(
         code(bench.authority.attach_permission(
             &mario,
-            Tenant::Application,
+            Tenant::Platform,
             "lucia",
             attach(
                 CP,
-                &["ledger-manager@plane/control/tenant/application/profile/native/*"]
+                &["ledger-manager@plane/control/tenant/platform/profile/native/*"]
             )
         )),
         codes::iam::ASSIGNMENT_CEILING
@@ -1005,7 +997,7 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create(
                 "paolo",
                 &["acme-ca"],
@@ -1017,7 +1009,7 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
     assert_eq!(
         code(bench.authority.attach_permission(
             &mario,
-            Tenant::Administration,
+            Tenant::Platform,
             "paolo",
             attach(CP, &[reader])
         )),
@@ -1027,33 +1019,35 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
 }
 
 /// SEC-036 (Manage identities and permissions, Management identities): the exact identity of
-/// `…/tenant-plane` is given the operations of its allowlist on the tenants other than
-/// `administration`, a selector of every tenant among them, and `gc.manage` for `gc tenant`; never
-/// another Host operation, never on `administration` nor above the tenants; and no other identity
-/// is given a selector of every tenant.
+/// `…/tenant-plane` is given the operations of its allowlist on selectors that name a tenant,
+/// `platform` among them, a selector of every tenant too, and `gc.manage` for `gc tenant`; never
+/// another Host operation, never a selector that names no tenant nor `plane/authority`; and no
+/// other identity is given a selector of every tenant.
 #[test]
 fn sec_036_the_management_identity_is_given_its_allowlist_on_the_tenants_alone() {
     let bench = bench("identities-management");
     let admin = bench.administrator();
-    let tenant_plane = "permguard://acme.com/global/eu-west-1/tenant-plane";
+    let tenant_plane = "permguard://acme.com/global/eu-west-1/platform/tenant-plane";
     bench
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("tenant-plane", &["acme-ca"], Some(tenant_plane), None),
         )
         .expect("the management identity");
     for (resource, given) in [
         (CP, "zone-manager@plane/control/tenant/*"),
-        (CP, "gc.manage@plane/control/tenant/application"),
+        (CP, "gc.manage@plane/control/tenant/platform"),
+        (CP, "zone-manager@plane/control/tenant/platform"),
         (AP, "authority-admin@plane/authority/tenant/*"),
+        (AP, "authority-admin@plane/authority/tenant/platform"),
     ] {
         bench
             .authority
             .attach_permission(
                 &admin,
-                Tenant::Administration,
+                Tenant::Platform,
                 "tenant-plane",
                 attach(resource, &[given]),
             )
@@ -1062,12 +1056,12 @@ fn sec_036_the_management_identity_is_given_its_allowlist_on_the_tenants_alone()
     for (resource, given, why) in [
         (
             CP,
-            "zone-manager@plane/control/tenant/administration",
-            "never on `administration`",
+            "zone-manager@plane/control/*",
+            "only on a selector that names a tenant",
         ),
         (
             CP,
-            "keys.admin@plane/control/tenant/application",
+            "keys.admin@plane/control/tenant/platform",
             "no Host operation but `gc.manage`",
         ),
         (
@@ -1079,7 +1073,7 @@ fn sec_036_the_management_identity_is_given_its_allowlist_on_the_tenants_alone()
         assert_eq!(
             code(bench.authority.attach_permission(
                 &admin,
-                Tenant::Administration,
+                Tenant::Platform,
                 "tenant-plane",
                 attach(resource, &[given]),
             )),
@@ -1091,14 +1085,14 @@ fn sec_036_the_management_identity_is_given_its_allowlist_on_the_tenants_alone()
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario", &["acme-ca"], Some(MARIO), None),
         )
         .expect("mario");
     assert_eq!(
         code(bench.authority.attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "mario",
             attach(CP, &["zone-manager@plane/control/tenant/*"]),
         )),
@@ -1119,7 +1113,7 @@ fn the_last_administrator_proved_by_a_certificate_stays() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario", &["acme-ca"], Some(MARIO), None),
         )
         .expect("mario");
@@ -1127,7 +1121,7 @@ fn the_last_administrator_proved_by_a_certificate_stays() {
         .authority
         .attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "mario",
             attach(AP, &["authority-admin@plane/authority"]),
         )
@@ -1137,7 +1131,7 @@ fn the_last_administrator_proved_by_a_certificate_stays() {
     let other = Ca::new("other people", None);
     bench.trust(&IdentitySource {
         kind: "federated".to_owned(),
-        ..x509_source(Tenant::Administration, "corporate-idp", &other)
+        ..x509_source(Tenant::Platform, "corporate-idp", &other)
     });
     let mut luigi = identity_admitting(
         &MARIO.replace("/mario", "/luigi"),
@@ -1158,22 +1152,21 @@ fn the_last_administrator_proved_by_a_certificate_stays() {
     );
     bench
         .authority
-        .delete_identity(&mario, Tenant::Administration, "root", removal(false))
+        .delete_identity(&mario, Tenant::Platform, "root", removal(false))
         .expect("mario stays the administrator");
     assert_eq!(
-        code(bench.authority.delete_identity(
-            &mario,
-            Tenant::Administration,
-            "mario",
-            removal(false)
-        )),
+        code(
+            bench
+                .authority
+                .delete_identity(&mario, Tenant::Platform, "mario", removal(false))
+        ),
         codes::iam::ADMIN_LOCKOUT,
         "luigi, proved by no certificate, does not count"
     );
     assert_eq!(
         code(bench.authority.set_identity_state(
             &mario,
-            Tenant::Administration,
+            Tenant::Platform,
             "mario",
             IdentityState::Suspended,
             removal(false)
@@ -1190,16 +1183,16 @@ fn a_removal_that_widens_is_refused_unless_allowed() {
     let bench = bench("identities-widening");
     let admin = bench.administrator();
     let spire = Ca::new("acme spire", None);
-    bench.trust(&x509_source(Tenant::Administration, "acme-spire", &spire));
+    bench.trust(&x509_source(Tenant::Platform, "acme-spire", &spire));
     let mut prefix = identity(
         DATA_PLANES,
         &[(
-            "permguard://acme.com/global/eu-west-1/audit-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
             &["audit-member@plane/audit/*"],
         )],
     );
     prefix.sources.push(SourceRef {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: "acme-spire".to_owned(),
     });
     bench.seed(prefix);
@@ -1209,37 +1202,36 @@ fn a_removal_that_widens_is_refused_unless_allowed() {
     ));
     let name = name_of(&Key::parse(DP).expect("a key"));
     assert_eq!(
-        code(bench.authority.delete_identity(
-            &admin,
-            Tenant::Administration,
-            &name,
-            removal(false)
-        )),
+        code(
+            bench
+                .authority
+                .delete_identity(&admin, Tenant::Platform, &name, removal(false))
+        ),
         codes::iam::TRUST_WIDENING,
         "the prefix admits acme-spire, the exact identity did not"
     );
     bench
         .authority
-        .delete_identity(&admin, Tenant::Administration, &name, removal(true))
+        .delete_identity(&admin, Tenant::Platform, &name, removal(true))
         .expect("allowed by the platform's root");
     // A detach that lets a shorter destination reach more.
     bench.seed(identity(
-        "permguard://acme.com/global/eu-west-1/application/orders",
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
         &[
             (
                 DATA_PLANES,
-                &["evaluator@plane/data/tenant/application/profile/native/*"],
+                &["evaluator@plane/data/tenant/platform/profile/native/*"],
             ),
             (DP, &[ZONE_EVALUATOR]),
         ],
     ));
     let orders = name_of(
-        &Key::parse("permguard://acme.com/global/eu-west-1/application/orders").expect("a key"),
+        &Key::parse("permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders").expect("a key"),
     );
     assert_eq!(
         code(bench.authority.detach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             &orders,
             detach(None, Some(DP), false)
         )),
@@ -1249,7 +1241,7 @@ fn a_removal_that_widens_is_refused_unless_allowed() {
         .authority
         .detach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             &orders,
             detach(None, Some(DP), true),
         )
@@ -1259,7 +1251,8 @@ fn a_removal_that_widens_is_refused_unless_allowed() {
             .changes
             .iter()
             .any(|change| change.action == "removed"
-                && change.replaced_by.ends_with("application/orders"))
+                && change.replaced_by.ends_with("application/orders")),
+        "{answer:?}"
     );
 }
 
@@ -1272,15 +1265,15 @@ fn a_data_plane_names_one_control_plane_and_moves_through_the_barrier() {
     bench.seed(identity(DP, &[]));
     let name = name_of(&Key::parse(DP).expect("a key"));
     let member = "data-plane-member@plane/control/*";
-    let payments = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+    let payments = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
     bench
         .authority
-        .attach_permission(&admin, Tenant::Administration, &name, attach(CP, &[member]))
+        .attach_permission(&admin, Tenant::Platform, &name, attach(CP, &[member]))
         .expect("its Control Plane");
     assert_eq!(
         code(bench.authority.attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             &name,
             attach(payments, &[member])
         )),
@@ -1290,7 +1283,7 @@ fn a_data_plane_names_one_control_plane_and_moves_through_the_barrier() {
         .authority
         .detach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             &name,
             detach(None, Some(CP), false),
         )
@@ -1299,7 +1292,7 @@ fn a_data_plane_names_one_control_plane_and_moves_through_the_barrier() {
     assert_eq!(
         code(bench.authority.attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             &name,
             attach(payments, &[member])
         )),
@@ -1314,12 +1307,12 @@ fn update_changes_the_description_and_a_prefixes_sources_only() {
     let bench = bench("identities-update");
     let admin = bench.administrator();
     let spire = Ca::new("acme spire", None);
-    bench.trust(&x509_source(Tenant::Administration, "acme-spire", &spire));
+    bench.trust(&x509_source(Tenant::Platform, "acme-spire", &spire));
     bench
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("hosts", &["acme-ca", "acme-spire"], None, Some(HOSTS)),
         )
         .expect("a prefix of two sources");
@@ -1327,7 +1320,7 @@ fn update_changes_the_description_and_a_prefixes_sources_only() {
         .authority
         .attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "hosts",
             attach(CP, &["hosts.enroll@plane/control/*"]),
         )
@@ -1345,7 +1338,7 @@ fn update_changes_the_description_and_a_prefixes_sources_only() {
         .authority
         .update_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "hosts",
             update(Some("every Data Plane"), Some(&["acme-spire"])),
         )
@@ -1364,14 +1357,14 @@ fn update_changes_the_description_and_a_prefixes_sources_only() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario", &["acme-ca"], Some(MARIO), None),
         )
         .expect("mario");
     assert_eq!(
         code(bench.authority.update_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "mario",
             update(None, Some(&["acme-spire"]))
         )),
@@ -1392,7 +1385,7 @@ fn identities_export_and_apply_round_trip() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create("mario", &["acme-ca"], Some(MARIO), None),
         )
         .expect("mario");
@@ -1400,7 +1393,7 @@ fn identities_export_and_apply_round_trip() {
         .authority
         .attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "mario",
             attach(CP, &["zone-manager@plane/control/*"]),
         )
@@ -1409,18 +1402,18 @@ fn identities_export_and_apply_round_trip() {
         .authority
         .create_identity(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             create(
                 "legacy",
                 &["acme-ca"],
-                Some("permguard://acme.com/global/eu-west-1/application/legacy"),
+                Some("permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/legacy"),
                 None,
             ),
         )
         .expect("legacy");
     let exported = bench
         .authority
-        .export_identities(&admin, Tenant::Administration)
+        .export_identities(&admin, Tenant::Platform)
         .expect("exported");
     assert!(
         exported
@@ -1435,7 +1428,7 @@ fn identities_export_and_apply_round_trip() {
         .retain(|identity| identity.name != "legacy");
     document.identities[0].permissions[0]
         .assignments
-        .push("membership-manager@plane/control/tenant/application/*".to_owned());
+        .push("membership-manager@plane/control/tenant/platform/*".to_owned());
     let apply = |document: IdentitiesDocument, prune: bool, dry_run: bool| ApplyIdentities {
         idempotency: Idempotency::none(),
         document,
@@ -1447,7 +1440,7 @@ fn identities_export_and_apply_round_trip() {
         .authority
         .apply_identities(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             apply(document.clone(), true, true),
         )
         .expect("a dry run");
@@ -1455,7 +1448,7 @@ fn identities_export_and_apply_round_trip() {
     assert!(
         bench
             .authority
-            .get_identity(&admin, Tenant::Administration, "legacy")
+            .get_identity(&admin, Tenant::Platform, "legacy")
             .is_ok(),
         "nothing applied"
     );
@@ -1463,13 +1456,13 @@ fn identities_export_and_apply_round_trip() {
         .authority
         .apply_identities(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             apply(document.clone(), true, false),
         )
         .expect("applied");
     let mario = bench
         .authority
-        .list_assignments(&admin, Tenant::Administration, "mario")
+        .list_assignments(&admin, Tenant::Platform, "mario")
         .expect("listed");
     let ids: Vec<&str> = mario.permissions[0]
         .assignments
@@ -1485,7 +1478,7 @@ fn identities_export_and_apply_round_trip() {
         code(
             bench
                 .authority
-                .get_identity(&admin, Tenant::Administration, "legacy")
+                .get_identity(&admin, Tenant::Platform, "legacy")
         ),
         codes::common::NOT_FOUND,
         "pruned"
@@ -1493,14 +1486,14 @@ fn identities_export_and_apply_round_trip() {
     assert!(
         bench
             .authority
-            .get_identity(&admin, Tenant::Administration, "root")
+            .get_identity(&admin, Tenant::Platform, "root")
             .is_ok(),
         "kept: the file names it"
     );
     assert_eq!(
         code(bench.authority.apply_identities(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             apply(exported, false, false)
         )),
         codes::catalog::REVISION_CONFLICT,
@@ -1538,7 +1531,7 @@ fn the_permission_catalogue_is_read_with_its_holders() {
         codes::iam::PERMISSION_UNKNOWN
     );
     bench.seed(identity(
-        "permguard://acme.com/global/eu-west-1/application/orders",
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
         &[(DATA_PLANES, &[ZONE_EVALUATOR])],
     ));
     let holders = bench
@@ -1566,6 +1559,7 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
     let document =
         |name: &str, identifier: &str, assignments: Vec<&str>| crate::authority::IdentityDocument {
             name: name.to_owned(),
+            r#type: crate::identities::test_type_named(None, Some(identifier)),
             identifier: identifier.to_owned(),
             subject: (!identifier.ends_with('/')).then(|| identifier.to_owned()),
             sources: vec!["people".to_owned()],
@@ -1578,7 +1572,7 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
         };
     let bundle = Bundle {
         version: 1,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         identity_sources: vec![source.clone()],
         identities: vec![document(
             "mario",
@@ -1588,7 +1582,7 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
     };
     // Before it, a fresh Authority Plane holds no identity: no certificate gets a token.
     assert!(bench.identities.all().expect("read").is_empty());
-    bench.trust(&x509_source(Tenant::Administration, "people", &people));
+    bench.trust(&x509_source(Tenant::Platform, "people", &people));
     assert!(matches!(
         bench.issue(&Bench::certified(&people, MARIO, None)),
         Err(TokenRefusal::InvalidClient)
@@ -1597,7 +1591,7 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
         .authority
         .bootstrap(bundle.clone())
         .expect("bootstrapped");
-    assert_eq!(made.sources, ["administration/people"]);
+    assert_eq!(made.sources, ["platform/people"]);
     assert_eq!(made.identities, ["mario"]);
     let token = bench
         .issue(&Bench::certified(&people, MARIO, None))
@@ -1614,7 +1608,7 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
         .expect("run again");
     let without = Bundle {
         version: 1,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         identity_sources: vec![source.clone()],
         identities: vec![document("mario", MARIO, vec!["auditor@plane/authority"])],
     };
@@ -1624,13 +1618,13 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
     );
     let workload = Bundle {
         version: 1,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         identity_sources: vec![source.clone()],
         identities: vec![
             document("mario", MARIO, vec!["authority-admin@plane/authority"]),
             document(
                 "robot",
-                &format!("{AP}/tenants/administration/workload/robot"),
+                &format!("{POOL}/workload/robot"),
                 vec!["authority-admin@plane/authority"],
             ),
         ],
@@ -1648,20 +1642,20 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
             "anchor": { "pem": Ca::new("people spire", None).pem() },
             "map": [{
                 "spiffe": "spiffe://acme.com/ns/administration/{name}",
-                "permguard": format!("{AP}/tenants/administration/workload/{{name}}"),
+                "permguard": format!("{POOL}/workload/{{name}}"),
             }],
         }),
     );
     let not_certified = Bundle {
         version: 1,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         identity_sources: vec![source.clone(), spire],
         identities: vec![crate::authority::IdentityDocument {
             sources: vec!["people-spire".to_owned()],
             subject: Some("spiffe://acme.com/ns/administration/robot".to_owned()),
             ..document(
                 "robot",
-                &format!("{AP}/tenants/administration/workload/robot"),
+                &format!("{POOL}/workload/robot"),
                 vec!["authority-admin@plane/authority"],
             )
         }],
@@ -1680,7 +1674,7 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
             crate::ports::IdentitiesChange {
                 written: Vec::new(),
                 removed: vec![IdentityRef {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: "mario".to_owned(),
                 }],
             },
@@ -1714,12 +1708,12 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source_on_postgres
 #[test]
 fn a_principal_reads_its_own_identity() {
     let bench = bench("identities-own");
-    let reader = "ledger-reader@plane/control/tenant/application/profile/native/*";
+    let reader = "ledger-reader@plane/control/tenant/platform/profile/native/*";
     bench.seed(identity(LUCIA, &[(CP, &[reader])]));
     let lucia = bearer(LUCIA, &[]);
     let own = bench
         .authority
-        .whoami(&lucia, Tenant::Application, Some(CP))
+        .whoami(&lucia, Tenant::Platform, Some(CP))
         .expect("her own");
     assert_eq!(own.identifier, LUCIA);
     assert_eq!(own.destination, CP);
@@ -1727,22 +1721,280 @@ fn a_principal_reads_its_own_identity() {
     assert_eq!(own.authorization_details.len(), 1);
     let here = bench
         .authority
-        .whoami(&lucia, Tenant::Application, None)
+        .whoami(&lucia, Tenant::Platform, None)
         .expect("toward the Authority Plane");
     assert_eq!(here.identity, own.identity);
     assert!(here.destination.is_empty() && here.permissions.is_empty());
     assert_eq!(
-        code(bench.authority.whoami(&lucia, Tenant::Administration, None)),
+        code(bench.authority.whoami(&lucia, crate::test_account(), None)),
         codes::common::NOT_FOUND,
-        "her identity is the tenant application's"
+        "her identity is the tenant platform's"
     );
     assert_eq!(
         code(
             bench
                 .authority
-                .get_identity(&lucia, Tenant::Application, &own.identity)
+                .get_identity(&lucia, Tenant::Platform, &own.identity)
         ),
         codes::common::FORBIDDEN,
         "reading it by its name asks `identities.read`"
+    );
+}
+
+/// D-002, D-008, D-012 and D-014 (Iteration 3, Permguard IDs): an identity of a pool is created
+/// with its type, `administration` or `application`, one its tenant admits; a Host's or a Plane's
+/// identity carries none; `platform`'s sources carry theirs and a tenant's carry none; a source's
+/// type never changes; and a source of type `application` never vouches for an identity of type
+/// `administration`.
+#[test]
+fn a_type_is_named_where_the_tenant_admits_it_and_never_changes() {
+    use permguard_core::identifier::TenantType;
+    const ANNA: &str =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/anna";
+    const ACCOUNT_ANNA: &str = "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/identity/anna";
+    let bench = bench("identities-typed").with_account();
+    let admin = bench.administrator();
+    let typed =
+        |name: &str, sources: &[&str], subject: &str, tenant_type: Option<&str>| CreateIdentity {
+            r#type: tenant_type.map(str::to_owned),
+            ..create(name, sources, Some(subject), None)
+        };
+
+    // Identities.
+    for (tenant, create, code_wanted, why) in [
+        (
+            Tenant::Platform,
+            typed("anna", &["acme-ca"], ANNA, None),
+            codes::common::INVALID_ARGUMENT,
+            "an identity of a pool names its type",
+        ),
+        (
+            Tenant::Platform,
+            typed("anna", &["acme-ca"], ANNA, Some("admin")),
+            codes::common::INVALID_ARGUMENT,
+            "a type is `administration` or `application`",
+        ),
+        (
+            Tenant::Platform,
+            typed("dp", &["acme-ca"], DP, Some("administration")),
+            codes::common::INVALID_ARGUMENT,
+            "a Plane's identity carries no type",
+        ),
+        (
+            crate::test_account(),
+            typed(
+                "anna",
+                &[
+                    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/acme-ca",
+                ],
+                ACCOUNT_ANNA,
+                Some("administration"),
+            ),
+            codes::iam::TENANT_FORBIDDEN,
+            "a tenant named by an Account ID admits the type `application` alone",
+        ),
+    ] {
+        assert_eq!(
+            code(bench.authority.create_identity(&admin, tenant, create)),
+            code_wanted,
+            "{why}"
+        );
+    }
+    let anna = bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Platform,
+            typed("anna", &["acme-ca"], ANNA, Some("application")),
+        )
+        .expect("a person of type application");
+    assert_eq!(anna.identity.r#type.as_deref(), Some("application"));
+
+    // Sources.
+    let apps = Ca::new("apps CA", None);
+    let anchored = |ca: &Ca| serde_json::json!({ "anchor": { "pem": ca.pem() } });
+    for (tenant, body, why) in [
+        (
+            "platform",
+            account_body("apps-ca", "x509", anchored(&apps)),
+            "a source of `platform` names its type",
+        ),
+        (
+            "1048293746102938",
+            app_body("apps-ca", "x509", anchored(&apps)),
+            "a tenant's source carries no type",
+        ),
+    ] {
+        assert_eq!(
+            code(
+                bench
+                    .authority
+                    .create_identity_source(&operator(), tenant, write(body))
+            ),
+            codes::common::INVALID_ARGUMENT,
+            "{why}"
+        );
+    }
+    bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "platform",
+            write(app_body("apps-ca", "x509", anchored(&apps))),
+        )
+        .expect("a source of type application");
+    assert_eq!(
+        code(bench.authority.update_identity_source(
+            &operator(),
+            "platform",
+            "apps-ca",
+            write(source_body("apps-ca", "x509", anchored(&apps))),
+        )),
+        codes::common::INVALID_ARGUMENT,
+        "a source's type never changes"
+    );
+    assert_eq!(
+        bench
+            .authority
+            .identity_sources()
+            .get(&SourceRef {
+                tenant: Tenant::Platform,
+                name: "apps-ca".to_owned(),
+            })
+            .expect("read")
+            .expect("held")
+            .r#type,
+        Some(TenantType::Application)
+    );
+    assert_eq!(
+        code(bench.authority.create_identity(
+            &admin,
+            Tenant::Platform,
+            typed(
+                "mario",
+                &["apps-ca"],
+                &ANNA.replace("/anna", "/mario"),
+                Some("administration")
+            ),
+        )),
+        codes::iam::IDENTITY_SOURCE_FORBIDDEN,
+        "a source of type application never vouches for an administrator"
+    );
+}
+
+/// D-015 and D-016 (Iteration 3, Permguard IDs): in `platform` two identities share a key, one of
+/// each type, never a third; the source that proved a credential picks which applies at `/token`,
+/// the token naming its type; and the two types keep one revision, so an `expected_revision` read
+/// before a change of either type is refused.
+#[test]
+fn platform_holds_one_identity_of_each_type_at_a_key_and_one_revision() {
+    use permguard_core::identifier::TenantType;
+    const ANNA: &str =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/anna";
+    let bench = bench("identities-two-types");
+    let admin = bench.administrator();
+    let apps = Ca::new("apps CA", None);
+    bench.trust(&IdentitySource {
+        r#type: Some(TenantType::Application),
+        ..x509_source(Tenant::Platform, "apps-ca", &apps)
+    });
+    let typed = |name: &str, source: &str, tenant_type: &str| CreateIdentity {
+        r#type: Some(tenant_type.to_owned()),
+        ..create(name, &[source], Some(ANNA), None)
+    };
+    bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Platform,
+            typed("anna", "acme-ca", "administration"),
+        )
+        .expect("of type administration");
+    bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Platform,
+            typed("anna-app", "apps-ca", "application"),
+        )
+        .expect("of type application, at the same key");
+    assert_eq!(
+        code(bench.authority.create_identity(
+            &admin,
+            Tenant::Platform,
+            typed("anna-third", "acme-ca", "application"),
+        )),
+        codes::common::CONFLICT,
+        "one of each type, never a third"
+    );
+    for (name, given) in [
+        ("anna", "zone-manager@plane/control/*"),
+        (
+            "anna-app",
+            "ledger-reader@plane/control/tenant/platform/profile/native/*",
+        ),
+    ] {
+        bench
+            .authority
+            .attach_permission(&admin, Tenant::Platform, name, attach(CP, &[given]))
+            .unwrap_or_else(|refused| panic!("{name}: {refused:?}"));
+    }
+
+    let by_admin = bench
+        .issue(&Bench::certified(&bench.ca, ANNA, Some(CP)))
+        .expect("proved by acme-ca");
+    assert_eq!(
+        by_admin["permguard_tenant"],
+        serde_json::json!({"id": "platform", "type": "administration"})
+    );
+    assert_eq!(by_admin["permguard_identity_source"]["name"], "acme-ca");
+    let by_app = bench
+        .issue(&Bench::certified(&apps, ANNA, Some(CP)))
+        .expect("proved by apps-ca");
+    assert_eq!(
+        by_app["permguard_tenant"],
+        serde_json::json!({"id": "platform", "type": "application"})
+    );
+    assert_eq!(by_app["permguard_identity_source"]["name"], "apps-ca");
+    assert_ne!(
+        by_admin["authorization_details"], by_app["authorization_details"],
+        "each identity its own assignments"
+    );
+
+    // One revision for both types: a change of the administrator's identity moves it.
+    let read_at = bench
+        .authority
+        .export_identities(&admin, Tenant::Platform)
+        .expect("exported")
+        .revision
+        .expect("its revision");
+    bench
+        .authority
+        .update_identity(
+            &admin,
+            Tenant::Platform,
+            "anna",
+            UpdateIdentity {
+                idempotency: Idempotency::none(),
+                description: Some("the administrator".to_owned()),
+                sources: None,
+                expected_revision: Some(read_at),
+            },
+        )
+        .expect("at the revision read");
+    assert_eq!(
+        code(bench.authority.update_identity(
+            &admin,
+            Tenant::Platform,
+            "anna-app",
+            UpdateIdentity {
+                idempotency: Idempotency::none(),
+                description: Some("the application's".to_owned()),
+                sources: None,
+                expected_revision: Some(read_at),
+            },
+        )),
+        codes::catalog::REVISION_CONFLICT,
+        "read before a change of the other type"
     );
 }

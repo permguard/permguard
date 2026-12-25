@@ -39,7 +39,7 @@ use std::collections::BTreeSet;
 
 use permguard_authority_contract::published::RuleForm;
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::{Identifier, Tenant, TenantType};
 use serde::{Deserialize, Serialize};
 
 pub mod check;
@@ -108,6 +108,42 @@ impl SourceRef {
     }
 }
 
+/// The pool every tenant's sources live in: Community serves `default` only.
+pub const POOL: &str = "default";
+
+/// The identifier of the source `reference` names, in the namespace of the Authority Plane `own`:
+/// `…/<tenant>/identity-pool/default/identity-source/<name>`, its region the Authority Plane's.
+pub fn identifier_of(own: &Identifier, reference: &SourceRef) -> String {
+    format!(
+        "{}{}/{}/{}/{}/identity-pool/{POOL}/identity-source/{}",
+        permguard_core::identifier::SCHEME,
+        own.org(),
+        own.partition(),
+        own.region(),
+        reference.tenant,
+        reference.name
+    )
+}
+
+/// The source the identifier `text` names, `…/<tenant>/identity-pool/default/identity-source/
+/// <name>`, as [`identifier_of`] writes it in the namespace of the Authority Plane `own`, its
+/// region included; `None` for any other text.
+pub fn named_by_identifier(own: &Identifier, text: &str) -> Option<SourceRef> {
+    let identifier = Identifier::parse(text).ok()?;
+    (identifier.org() == own.org()
+        && identifier.partition() == own.partition()
+        && identifier.region() == own.region()
+        && identifier.pool().map(|pool| pool.as_str()) == Some(POOL)
+        && identifier.object_kind() == Some(permguard_core::identifier::ObjectKind::IdentitySource))
+    .then(|| SourceRef {
+        tenant: identifier.tenant(),
+        name: identifier
+            .object_id()
+            .map(|id| id.as_str().to_owned())
+            .unwrap_or_default(),
+    })
+}
+
 impl std::fmt::Display for SourceRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.tenant, self.name)
@@ -124,6 +160,16 @@ pub use permguard_authority_contract::published::SourceState;
 pub struct IdentitySource {
     pub tenant: Tenant,
     pub name: String,
+    /// The type it vouches for, a source of `platform`'s, required when it is created and never
+    /// changed; none for a source of a tenant named by an Account ID, of type `application` by
+    /// its tenant (D-014).
+    #[serde(
+        rename = "type",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::identities::type_text"
+    )]
+    pub r#type: Option<TenantType>,
     /// [`X509`], [`SPIFFE`], [`OIDC`], or a kind composed in: never changed.
     pub kind: String,
     pub state: SourceState,
@@ -136,6 +182,30 @@ pub struct IdentitySource {
 }
 
 impl IdentitySource {
+    /// The type it vouches for (D-014): a source of `platform`'s, its own; a source of another
+    /// tenant, `application`, by its tenant. A source of `platform` without one, which no write
+    /// leaves, is read as the narrower type.
+    pub fn source_type(&self) -> TenantType {
+        match (self.tenant, self.r#type) {
+            (Tenant::Platform, Some(tenant_type)) => tenant_type,
+            _ => TenantType::Application,
+        }
+    }
+
+    /// Whether it vouches for an identity of `identity_type`, `None` for a Host's or a Plane's
+    /// (D-014, D-018): one of type `administration` for any, one of type `application` only for
+    /// an identity of type `application`.
+    pub fn vouches_for(&self, identity_type: Option<TenantType>) -> bool {
+        self.source_type() == TenantType::Administration
+            || identity_type == Some(TenantType::Application)
+    }
+
+    /// Its identifier, `…/<tenant>/identity-pool/default/identity-source/<name>`, in the namespace
+    /// of the Authority Plane `own`.
+    pub fn identifier(&self, own: &Identifier) -> String {
+        identifier_of(own, &self.reference())
+    }
+
     /// The source, by its tenant and its name.
     pub fn reference(&self) -> SourceRef {
         SourceRef {
@@ -155,6 +225,7 @@ impl IdentitySource {
         };
         self.tenant == other.tenant
             && self.name == other.name
+            && self.r#type == other.r#type
             && self.kind == other.kind
             && self.state == other.state
             && match (canonical(&self.settings), canonical(&other.settings)) {
@@ -409,6 +480,10 @@ impl crate::state::Item for IdentitySource {
     fn terms(&self) -> Vec<String> {
         vec![format!("kind:{}", self.kind)]
     }
+
+    fn tenant_type(&self) -> Option<TenantType> {
+        self.r#type
+    }
 }
 
 /// One name a credential proves: of a certificate's SAN URIs and DNS names, exactly one is mapped,
@@ -582,6 +657,13 @@ impl permguard_host::operations::mutation::Domain for Recovering<'_> {
                 },
             ))
     }
+}
+
+/// The type a test's source of `tenant` carries: `administration` for `platform`'s, as every
+/// source of the old tenant `administration` was, none for an Account ID tenant's.
+#[cfg(test)]
+pub(crate) fn test_type(tenant: Tenant) -> Option<TenantType> {
+    (tenant == Tenant::Platform).then_some(TenantType::Administration)
 }
 
 #[cfg(test)]

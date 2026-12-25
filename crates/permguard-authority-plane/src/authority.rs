@@ -93,6 +93,17 @@ use crate::security::Counter;
 use crate::state::Table;
 use crate::tokens::{self, IssuedToken, TokenError, TokenStore, status};
 
+/// Whether `identity` admitted `token`: one of its sources is the source that proved it (D-015,
+/// at a key two identities share, the one that admitted the token's source applies).
+fn admits_token(identity: &crate::identities::Identity, token: &IssuedToken) -> bool {
+    token.identity_source.as_ref().is_some_and(|source| {
+        identity
+            .sources
+            .iter()
+            .any(|held| held.to_string() == *source)
+    })
+}
+
 /// The resource an operation of this plane on everything it holds is authorized on.
 pub fn resource() -> Resource {
     Resource::plane(crate::PLANE)
@@ -1005,15 +1016,17 @@ impl Authority {
         self.dpop.nonce(self.now())
     }
 
-    /// Projects a security record of the change `applying` makes into the trail of `tenant`, the
-    /// owner's, `administration` for the platform's, before the change writes anything: a record
-    /// the trail does not take refuses the change, nothing written.
+    /// Projects a security record of the change `applying` makes into the trail of `resource`, its
+    /// owner's: `plane/authority/tenant/<t>` for a record of what a tenant's type `application`
+    /// owns, `plane/authority` for one of type `administration`, a Host's or a Plane's, never
+    /// filed under `tenant/platform` (D-007); before the change writes anything: a record the
+    /// trail does not take refuses the change, nothing written.
     fn record_security(
         &self,
         applying: &Applying<'_>,
         action: &'static str,
         principal: &str,
-        tenant: Tenant,
+        resource: &Resource,
         target: &str,
         facts: &[(&str, Fact<'_>)],
     ) -> Result<(), Failure<ChangeError>> {
@@ -1022,7 +1035,7 @@ impl Authority {
                 "no mutation journal is open on this process: nothing was applied".to_owned(),
             ))
         })?;
-        let resource = tenant_resource(tenant).to_string();
+        let resource = resource.to_string();
         let operation_id = applying.operation_id();
         let event = permguard_core::AuditEvent::new(action, Subject::Principal(principal))
             .in_operation(operation_id.as_bytes(), permguard_core::AuditPhase::Intent)
@@ -1452,6 +1465,32 @@ impl Authority {
             .map_err(Refusal::Api)
     }
 
+    /// The resource that owns `token`'s subject (Manage identities and permissions, Who): an
+    /// Account's tenant resource; for `platform`, the resource of the identity that applies to
+    /// the subject now, by its type, and `plane/authority` when none does, or for a Host or a
+    /// Plane.
+    fn token_owner(&self, token: &IssuedToken) -> Result<Resource, String> {
+        let Ok(subject) = Identifier::parse(&token.subject) else {
+            return Ok(resource());
+        };
+        let tenant = subject.tenant();
+        if matches!(tenant, Tenant::Account(_)) {
+            return Ok(tenant_resource(tenant));
+        }
+        let covering = self
+            .identities
+            .covering(&subject)
+            .map_err(|error| error.to_string())?;
+        Ok(
+            crate::identities::applying_for(&covering, &subject, |identity| {
+                admits_token(identity, token)
+            })
+            .map_or_else(resource, |identity| {
+                crate::identities::check::identities_resource(identity.tenant, identity.r#type)
+            }),
+        )
+    }
+
     fn token_view(&self, token: &IssuedToken) -> TokenView {
         TokenView {
             jti: token.jti_text(),
@@ -1480,10 +1519,10 @@ impl Authority {
         page_token: Option<&str>,
     ) -> Result<TokenList, Refusal> {
         let held = match identity {
-            Some((tenant, name)) => {
-                self.admit_on(actor, operations::TOKENS_READ, &tenant_resource(tenant))?;
-                Some(self.held_identity(tenant, name)?)
-            }
+            Some((tenant, name)) => Some(
+                self.reached_identity(actor, operations::TOKENS_READ, tenant, name)?
+                    .1,
+            ),
             None => {
                 self.admit_on(actor, operations::TOKENS_READ, &resource())?;
                 None
@@ -1507,8 +1546,10 @@ impl Authority {
             .filter(|token| {
                 held.as_ref().is_none_or(|held| {
                     Identifier::parse(&token.subject).is_ok_and(|subject| {
-                        crate::identities::applying_among(&identities, &subject)
-                            .is_some_and(|applying| applying.reference() == held.reference())
+                        crate::identities::applying_for(&identities, &subject, |identity| {
+                            admits_token(identity, token)
+                        })
+                        .is_some_and(|applying| applying.reference() == held.reference())
                     })
                 })
             })
@@ -1615,16 +1656,15 @@ impl Authority {
     ) -> Result<TokenRevoked, Refusal> {
         let id = tokens::parse_id(jti).ok_or_else(|| not_found(format!("no token `{jti}`")))?;
         // A bearer may always end its own token: that widens nothing. Any other is
-        // `tokens.revoke`'s, on the tenant the token's subject names.
+        // `tokens.revoke`'s, on what owns the token's subject: the resource of the identity that
+        // applies to it now, by its tenant and type.
         let principal = match own_token(actor, jti) {
             Some(principal) => principal,
             None => {
-                let owner = self
-                    .registry
-                    .token(&id)
-                    .map_err(unavailable)?
-                    .and_then(|token| token::tenant_of(&token.subject))
-                    .map_or_else(resource, tenant_resource);
+                let owner = match self.registry.token(&id).map_err(unavailable)? {
+                    Some(token) => self.token_owner(&token).map_err(unavailable)?,
+                    None => resource(),
+                };
                 self.admit_on(actor, operations::TOKENS_REVOKE, &owner)?
             }
         };
@@ -1668,16 +1708,16 @@ impl Authority {
                 Ok(())
             },
             |applying| {
-                let tenant = self
-                    .registry
-                    .token(&id)
-                    .map_err(token_failure)?
-                    .and_then(|token| token::tenant_of(&token.subject))
-                    .unwrap_or(Tenant::Administration);
+                let owner = match self.registry.token(&id).map_err(token_failure)? {
+                    Some(token) => self.token_owner(&token).map_err(|error| {
+                        Failure::Refused(ChangeError::Unavailable(error.to_string()))
+                    })?,
+                    None => resource(),
+                };
                 self.revocation_recorded(
                     applying,
                     &principal,
-                    tenant,
+                    &owner,
                     &Revocation::Token {
                         jti: uuid_text(&id),
                     },
@@ -1761,7 +1801,8 @@ mod tests {
             ActorContext, Authentication, Principal, Selector, TokenGrant,
         };
 
-        const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
+        const SUB: &str =
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing";
         let jti = "0198f2aa-0000-7000-8000-000000000001";
         let bearer = Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject("https://authority.test", SUB)
@@ -1770,7 +1811,8 @@ mod tests {
                 tenant: None,
                 expires_at: u64::MAX,
                 degraded: false,
-                audience: "permguard://acme.com/global/eu-west-1/authority-plane".to_owned(),
+                audience: "permguard://acme.com/global/eu-west-1/platform/authority-plane"
+                    .to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),

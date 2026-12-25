@@ -42,12 +42,13 @@ const NOW: u64 = 1_800_000_000;
 fn draft(subject: &str) -> TokenDraft {
     TokenDraft {
         subject: subject.to_owned(),
-        audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+        audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+            .to_owned(),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
-        identity_source: Some("administration/acme-ca".to_owned()),
+        identity_source: Some("platform/acme-ca".to_owned()),
         anchor: Some("ab".repeat(32)),
         certificate: Some("x5t".to_owned()),
         key: Some("jkt".to_owned()),
@@ -113,7 +114,7 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
 /// issuer's `jti` of the same text is its own.
 fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
     let corp = "https://idp.acme.com";
-    let (ours, theirs) = ("administration/corp-idp", "application/corp-idp");
+    let (ours, theirs) = ("platform/corp-idp", "1048293746102938/corp-idp");
     let asserted = |source: &str, issuer: &str, jti: &str, until: u64| TokenDraft {
         spent: Some(Spent {
             source: source.to_owned(),
@@ -150,7 +151,7 @@ fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
     store
         .issue(
             asserted(
-                "application/partner-idp",
+                "1048293746102938/partner-idp",
                 "https://idp.partner.example",
                 "j-1",
                 NOW + 360,
@@ -177,9 +178,9 @@ fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
 /// saying so, and forgotten once every one has expired; the lists keep every entry's status, so
 /// no entry is drawn again, and another tenant's tokens stay.
 fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
-    let tenant = "0198f2aa-0000-7000-8000-0000000000d1";
+    let tenant = "5048293746102938";
     let theirs = format!(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/workload/payroll"
+        "permguard://acme.com/global/eu-west-1/{tenant}/identity-pool/default/workload/payroll"
     );
     let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
     let token = store.issue(draft(&theirs), NOW).expect("issued");
@@ -290,10 +291,7 @@ fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
         assert_eq!(entry(store, token), status::VALID);
     }
     assert_eq!(first.subject, "billing");
-    assert_eq!(
-        first.identity_source.as_deref(),
-        Some("administration/acme-ca")
-    );
+    assert_eq!(first.identity_source.as_deref(), Some("platform/acme-ca"));
     assert_eq!(first.certificate.as_deref(), Some("x5t"));
     assert_eq!(
         first.source_subject,

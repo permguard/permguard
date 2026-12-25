@@ -13,8 +13,9 @@ CREATE TABLE permguard_authority_tenant_revisions (
 );
 CREATE TABLE permguard_authority_identity_sources (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
-    tenant text NOT NULL,
+    tenant text NOT NULL CHECK (tenant = 'platform' OR tenant ~ '^[1-9][0-9]{15}$'),
     key text NOT NULL,
+    type text CHECK (type IN ('administration', 'application')),
     value text NOT NULL,
     terms text[] NOT NULL,
     updated_by text NOT NULL,
@@ -25,8 +26,9 @@ CREATE INDEX permguard_authority_identity_sources_terms
     ON permguard_authority_identity_sources USING gin (terms);
 CREATE TABLE permguard_authority_identities (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
-    tenant text NOT NULL,
+    tenant text NOT NULL CHECK (tenant = 'platform' OR tenant ~ '^[1-9][0-9]{15}$'),
     key text NOT NULL,
+    type text CHECK (type IN ('administration', 'application')),
     value text NOT NULL,
     terms text[] NOT NULL,
     updated_by text NOT NULL,

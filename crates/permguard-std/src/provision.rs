@@ -36,15 +36,16 @@
 //! │                                         none is configured: its one URI SAN its development
 //! │                                         identifier (`permguard_host::credential`)
 //! ├── tls/administrator.{pem,key}           beside the Authority Plane's, the person who administers
-//! │                                         it: an identity of `administration`
+//! │                                         it: an identity of `platform` of type `administration`
 //! └── tls/developer.{pem,key}               and the person who develops on it: an identity of
-//!                                           `application` (`credential::DEVELOPMENT_PEOPLE`)
+//!                                           `platform` of type `application`
+//!                                           (`credential::DEVELOPMENT_PEOPLE`)
 //! ```
 //!
 //! The local authority attests the two people (`req1-iam-community.md` What goes away): the
 //! Authority Plane registers it as `local` at its first start, with this CRL, and gives the
 //! administrator what `authority bootstrap` gives one and the developer every zone permission of
-//! `application`. A person exchanges the certificate for a token at `/token`; no certificate is
+//! `platform` that a person of type `application` holds. A person exchanges the certificate for a token at `/token`; no certificate is
 //! anybody's principal anywhere else.
 //!
 //! The directories exist whatever `autogenerate` says — a server that cannot write its own state
@@ -230,7 +231,7 @@ fn credentials_wanted(config: &Config) -> Result<Vec<credential::Space>> {
 }
 
 /// Writes the Host's own credential, signed by the local authority, when `autogenerate` allows it
-/// and none is configured: its one URI SAN `…/host/<host_id>`, the Host's identifier in
+/// and none is configured: its one URI SAN `…/platform/host/<host_id>`, the Host's identifier in
 /// development. Called once the Host's identity is open, since its name is its `host_id`. Nothing
 /// is made beside certificates the volume holds and provisioning did not make: it never signs
 /// with an authority whose key it does not hold.
@@ -244,7 +245,7 @@ pub fn prepare_host_credential(config: &Config, host_id: &str) -> Result<()> {
     }
     create_directory(&volume.tls())?;
     prepare_certificates(config, &volume, true)?;
-    let identifier = format!("{}/host/{host_id}", credential::DEVELOPMENT_PREFIX);
+    let identifier = format!("{}/platform/host/{host_id}", credential::DEVELOPMENT_PREFIX);
     prepare_credential(&volume, &credential::HOST, &identifier)
 }
 

@@ -39,7 +39,7 @@ fn list_of(claims: &serde_json::Value) -> String {
 fn sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned() {
     let bench = bench("sec-006-token");
     bench.seed(identity(
-        "permguard://acme.com/global/eu-west-1/data-plane/",
+        "permguard://acme.com/global/eu-west-1/platform/data-plane/",
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
     let asked = Bench::certified(&bench.ca, DP, Some(CP));
@@ -67,7 +67,7 @@ fn sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned() {
 fn sec_006_a_status_list_states_only_what_the_store_committed() {
     let bench = bench("sec-006-list");
     bench.seed(identity(
-        "permguard://acme.com/global/eu-west-1/data-plane/",
+        "permguard://acme.com/global/eu-west-1/platform/data-plane/",
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
     let issue = || {

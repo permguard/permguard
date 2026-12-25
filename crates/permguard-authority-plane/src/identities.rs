@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{self, AuthorizationDetail, Selector};
-use permguard_core::identifier::{Identifier, Kind, Principal, Tenant};
+use permguard_core::identifier::{Identifier, Kind, ObjectKind, Tenant, TenantType};
 use serde::{Deserialize, Serialize};
 
 use crate::identity_sources::SourceRef;
@@ -107,10 +107,51 @@ pub fn check_description(description: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The tenant an identity of `identifier` belongs to, read from it, never given: a tenant's
-/// principals' and applications' are that tenant's, any other `administration`'s.
+/// The tenant an identity of `identifier` belongs to, read from its tenant segment, never given:
+/// `platform` for a prefix above that segment, which covers the platform's Hosts and Planes.
 pub fn owner_of(identifier: &Key) -> Tenant {
-    identifier.tenant().unwrap_or(Tenant::Administration)
+    identifier.tenant().unwrap_or(Tenant::Platform)
+}
+
+/// A type as its record and the API spell it, `administration` or `application`; any other
+/// spelling names none.
+pub fn tenant_type(text: &str) -> Option<TenantType> {
+    match text {
+        "administration" => Some(TenantType::Administration),
+        "application" => Some(TenantType::Application),
+        _ => None,
+    }
+}
+
+/// A type kept as its text, absent when there is none: an identity outside a pool, a source of
+/// a tenant named by an Account ID.
+pub(crate) mod type_text {
+    use permguard_core::identifier::TenantType;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        tenant_type: &Option<TenantType>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match tenant_type {
+            Some(tenant_type) => serializer.serialize_some(tenant_type.as_str()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<TenantType>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|text| {
+                super::tenant_type(&text).ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "`{text}` is not a type: `administration` or `application`"
+                    ))
+                })
+            })
+            .transpose()
+    }
 }
 
 /// An identity by its tenant and its name, `[a-z0-9-]`, 1 to 63 characters: the API reaches an
@@ -187,6 +228,16 @@ pub fn resolved<'a>(
 pub struct Identity {
     pub tenant: Tenant,
     pub name: String,
+    /// Its type, `administration` or `application`, for an identity whose key lies in an identity
+    /// pool, exact or a prefix; none for a Host's or a Plane's (D-002). Given at creation, never
+    /// changed: what the claim `permguard_tenant` carries of it, and who manages it.
+    #[serde(
+        rename = "type",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "type_text"
+    )]
+    pub r#type: Option<TenantType>,
     /// Its Permguard ID, or a prefix of them ending with `/`: the `sub` of every token it is the
     /// longest match for.
     pub identifier: Key,
@@ -194,8 +245,8 @@ pub struct Identity {
     /// ID. None for a prefix, which takes every subject its sources map under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// The sources it admits, each of its own tenant or of `administration`, resolved when it is
-    /// written and kept by tenant and name.
+    /// The sources it admits, each of its own tenant or of `platform`, resolved when it is written
+    /// and kept by tenant and name.
     pub sources: Vec<SourceRef>,
     pub state: IdentityState,
     pub description: String,
@@ -214,15 +265,16 @@ impl Identity {
         }
     }
 
-    /// Whether a creation of `asked` names what it was created with: its identifier, subject,
-    /// sources, in any order, and description.
+    /// Whether a creation of `asked` names what it was created with: its type, identifier,
+    /// subject, sources, in any order, and description.
     pub fn created_as(&self, asked: &Identity) -> bool {
         let sources = |identity: &Identity| {
             let mut sources = identity.sources.clone();
             sources.sort();
             sources
         };
-        self.identifier == asked.identifier
+        self.r#type == asked.r#type
+            && self.identifier == asked.identifier
             && self.subject == asked.subject
             && self.description == asked.description
             && sources(self) == sources(asked)
@@ -294,15 +346,68 @@ impl Item for Identity {
     fn terms(&self) -> Vec<String> {
         vec![self.identifier.to_string()]
     }
+
+    fn tenant_type(&self) -> Option<TenantType> {
+        self.r#type
+    }
 }
 
-/// The identity of `identities` that applies to `identifier`: the longest match, alone, whatever
-/// its state, so a suspended identity still speaks for what it covers.
-pub fn applying_among<'a>(
+/// The identities of `identities` at the longest key that covers `identifier`, whatever their
+/// state, so a suspended identity still speaks for what it covers: one, or in `platform` two of
+/// different types sharing that key (D-015), never a shorter one.
+pub fn longest_among<'a>(identities: &'a [Identity], identifier: &Identifier) -> Vec<&'a Identity> {
+    let Some(longest) = key::longest(identities, |identity| &identity.identifier, identifier)
+    else {
+        return Vec::new();
+    };
+    identities
+        .iter()
+        .filter(|identity| identity.identifier == longest.identifier)
+        .collect()
+}
+
+/// The identity of `identities` that applies to a credential for `identifier` proved by a source
+/// `admits` says an identity admits (D-015): the longest match, alone; where two share that key,
+/// the one that admits the source, and where both do, the one of type `administration`, the
+/// source's type, since a source of type `application` vouches for no identity of that type. When
+/// neither admits it, one of them, the one of type `administration` first, which the caller refuses: a shorter
+/// key is never consulted.
+pub fn applying_for<'a>(
     identities: &'a [Identity],
     identifier: &Identifier,
+    admits: impl Fn(&Identity) -> bool,
 ) -> Option<&'a Identity> {
-    key::longest(identities, |identity| &identity.identifier, identifier)
+    let longest = longest_among(identities, identifier);
+    let admitting: Vec<&Identity> = longest
+        .iter()
+        .copied()
+        .filter(|identity| admits(identity))
+        .collect();
+    match admitting.as_slice() {
+        [] => longest
+            .iter()
+            .copied()
+            .find(|identity| identity.r#type == Some(TenantType::Administration))
+            .or_else(|| longest.first().copied()),
+        [one] => Some(*one),
+        both => both
+            .iter()
+            .copied()
+            .find(|identity| identity.r#type == Some(TenantType::Administration)),
+    }
+}
+
+/// The identity of `identities` that applies to a caller of `identifier` whose token names
+/// `tenant_type`, its claim's, none for a Host or a Plane: of those at the longest key, the one of
+/// that type; none when no identity of it stands there.
+pub fn applying_typed<'a>(
+    identities: &'a [Identity],
+    identifier: &Identifier,
+    tenant_type: Option<TenantType>,
+) -> Option<&'a Identity> {
+    longest_among(identities, identifier)
+        .into_iter()
+        .find(|identity| identity.r#type == tenant_type)
 }
 
 /// A new assignment id: a UUID, version 7.
@@ -328,7 +433,7 @@ pub fn plane_of(destination: Kind) -> Option<Option<&'static str>> {
         Kind::AuditPlane => Some(Some("audit")),
         Kind::InventoryPlane => Some(Some("inventory")),
         Kind::Host => Some(None),
-        Kind::PlatformPlane | Kind::Application | Kind::TenantPlane | Kind::InfrastructureHost => {
+        Kind::PlatformPlane | Kind::IdentityPool | Kind::TenantPlane | Kind::InfrastructureHost => {
             None
         }
     }
@@ -458,17 +563,51 @@ pub fn by_reference(identities: &[Identity]) -> BTreeMap<IdentityRef, &Identity>
         .collect()
 }
 
-/// Whether `identifier` names a principal of the Authority Plane `own`: a person or a workload of
-/// one of its tenants.
+/// Whether `identifier` names a principal the Authority Plane `own` holds: a person or a workload
+/// of a tenant's pool in its trust domain and partition.
 pub fn is_principal_of(own: &Identifier, identifier: &Identifier) -> bool {
-    identifier.kind() == Kind::AuthorityPlane
-        && identifier.principal().is_some()
+    identifier
+        .object_kind()
+        .is_some_and(ObjectKind::is_principal)
         && identifier.org() == own.org()
         && identifier.partition() == own.partition()
-        && identifier.region() == own.region()
 }
 
-/// Whether `identifier` is a person's, `…/tenants/<t>/identity/<name>`.
+/// Whether `identifier` is a person's, `…/identity-pool/<pool>/identity/<name>`.
 pub fn is_person(identifier: &Identifier) -> bool {
-    identifier.principal() == Some(Principal::Identity)
+    identifier.object_kind() == Some(ObjectKind::Identity)
+}
+
+/// The type a test's identity of `key` carries: none outside a pool; in an Account ID tenant's
+/// pool, `application`; in `platform`'s, `application` for the people and workloads the tests
+/// kept of the old tenant `application`, `lucia`, `developer` and `billing`, and `administration`
+/// for every other, as the old tenant `administration`'s were.
+#[cfg(test)]
+pub(crate) fn test_type(key: &Key) -> Option<TenantType> {
+    if !key.in_pool() {
+        return None;
+    }
+    let text = key.to_string();
+    let application = matches!(key.tenant(), Some(Tenant::Account(_)))
+        || ["lucia", "developer", "billing"]
+            .iter()
+            .any(|name| text.ends_with(&format!("/{name}")));
+    Some(if application {
+        TenantType::Application
+    } else {
+        TenantType::Administration
+    })
+}
+
+/// The type a test creates an identity of `subject` or `prefix` with, as the API takes it:
+/// [`test_type`] of the key either names; `administration` for a subject that is no Permguard ID,
+/// mapped by its source's rules into `platform`'s pool.
+#[cfg(test)]
+pub(crate) fn test_type_named(subject: Option<&str>, prefix: Option<&str>) -> Option<String> {
+    let key = prefix.or(subject).and_then(|text| Key::parse(text).ok());
+    match key {
+        Some(key) => test_type(&key),
+        None => Some(TenantType::Administration),
+    }
+    .map(|tenant_type| tenant_type.to_string())
 }

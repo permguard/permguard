@@ -3,19 +3,23 @@
 
 //! The Identity Sources at runtime (`req1-iam-community.md` Register the CA as an Identity Source,
 //! An external PKI, Authority Plane and SPIFFE): `IdentitySourceService`, under
-//! `identity-sources.read` and `identity-sources.write`, on `plane/authority` for
-//! `administration`'s and on `plane/authority/tenant/<t>` for t's.
+//! `identity-sources.read` and `identity-sources.write`: a source of `platform` of type
+//! `administration` on `plane/authority` alone, one of type `application` on
+//! `plane/authority/tenant/platform` too, and an Account ID tenant's on
+//! `plane/authority/tenant/<t>` too. A caller that holds only the narrower resource of `platform`
+//! sees no source of type `administration`: one it names is answered as one that does not exist.
 //!
 //! | Rule                          | Where                                                                        |
 //! | ----------------------------- | ---------------------------------------------------------------------------- |
 //! | Tenant's scope                | every call acts on the sources of one tenant, named by `tenant`              |
+//! | Type                          | a source of `platform` carries `type`, required at creation, never changed; `list`, `export` and `apply` act on one type's; another tenant's carry none (`invalid_argument`) |
 //! | Kinds                         | [`check::check`]: a kind this Authority Plane serves (`invalid_argument`)    |
 //! | Rules                         | [`check::check`]: each of its kind's forms, every Permguard ID in the namespace |
 //! | What a tenant's source proves | [`check::check`]: `identity_source_forbidden`                                |
 //! | One CA, one source            | [`check::one_source_each`]: `conflict`; two sources stored holding together what one alone may are answered by `list` and reported at start ([`Authority::report_overlaps`]) |
 //! | States                        | `active`, `disabled`, `retired` for good; `DELETE` empties a retired source no identity admits, its name kept |
 //! | Never locked out              | [`administrators`] before and after: `admin_lockout`                         |
-//! | Revision                      | the tenant's, against `expected_revision`; the sources' rises too            |
+//! | Revision                      | the tenant's, one for both types of `platform`, against `expected_revision`; the sources' rises too |
 //! | Revocation                    | every token of a source disabled or retired, of an anchor or a bundle root taken out, of a subject mapped elsewhere, of a certificate a CRL revokes |
 //! | Audit                         | a security mutation, the whole source before and after in its tenant's trail |
 //!
@@ -27,19 +31,20 @@ use std::collections::BTreeMap;
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, TenantType};
 use permguard_core::{ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
 use super::ChangeError;
 use super::answers::{ManagementAnswer, state_failure};
+use super::identities::type_named;
 use super::plans::{self, Controlled};
 use super::{
     Authority, Refusal, RevokedTokens, conflict, failure, invalid, not_found, page, resource,
-    tenant_resource, token_failure, unavailable,
+    token_failure, unavailable,
 };
-use crate::identities::check::administrators;
+use crate::identities::check::{administrators, identities_resource};
 use crate::identity_sources::check::{self, Invalid, Overlap};
 use crate::identity_sources::settings::{
     self, Material, Profile, RefusedMaterial, SpiffeSettings, X509Settings, pem_of,
@@ -52,12 +57,16 @@ use crate::revocations::{Revocation, Revoked, Standing};
 use crate::tokens::IssuedToken;
 use permguard_host::spiffe;
 
-/// A source as the API carries it: its `name` and `kind`, its `state`, answered and read by
-/// `apply`, and the members of its kind's settings, certificates whole.
+/// A source as the API carries it: its `name` and `kind`, its `type` for one of `platform`, its
+/// `state`, answered and read by `apply`, and the members of its kind's settings, certificates
+/// whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourceBody {
     pub name: String,
     pub kind: String,
+    /// `administration` or `application` for a source of `platform`; none for another tenant's.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     #[serde(flatten)]
@@ -70,6 +79,7 @@ impl IdentitySourceBody {
         Self {
             name: source.name.clone(),
             kind: source.kind.clone(),
+            r#type: source.r#type.map(|tenant_type| tenant_type.to_string()),
             state: Some(source.state.as_str().to_owned()),
             settings: source.settings.clone(),
         }
@@ -86,6 +96,7 @@ impl IdentitySourceBody {
         now: u64,
     ) -> Result<IdentitySource, Refusal> {
         let name = self.name.trim().to_owned();
+        let tenant_type = type_named(self.r#type.as_deref())?;
         let mut settings = self.settings.clone();
         crate::identity_sources::armoured_again(&mut settings)
             .map_err(|why| invalid(format!("the settings of `{name}`: {why}")))?;
@@ -113,6 +124,7 @@ impl IdentitySourceBody {
         Ok(IdentitySource {
             tenant,
             name,
+            r#type: tenant_type,
             kind: self.kind.trim().to_owned(),
             state,
             settings,
@@ -288,12 +300,16 @@ pub struct IdentitySourceDeleted {
     pub name: String,
 }
 
-/// One tenant's sources as `export` writes them and `apply` reads them: version 1.
+/// One tenant's sources as `export` writes them and `apply` reads them: version 1; for
+/// `platform`, the sources of one type, which the document names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentitySourcesDocument {
     pub version: u64,
     pub tenant: String,
+    /// The type of `platform`'s sources the document holds; none for another tenant's.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
     pub identity_sources: Vec<IdentitySourceBody>,
@@ -359,24 +375,80 @@ pub(super) struct Judged {
 }
 
 impl Authority {
-    /// The resource the sources of `tenant` are managed on: `plane/authority` for
-    /// `administration`'s, `plane/authority/tenant/<t>` for t's.
-    fn sources_resource(tenant: Tenant) -> permguard_core::authz::Resource {
-        match tenant {
-            Tenant::Administration => resource(),
-            other => tenant_resource(other),
-        }
+    /// The resource the sources of `tenant` of `tenant_type` are managed on: `plane/authority`
+    /// for `platform`'s of type `administration`, `plane/authority/tenant/<t>`, which
+    /// `plane/authority` covers, for `platform`'s of type `application` and an Account ID
+    /// tenant's.
+    fn sources_resource(
+        tenant: Tenant,
+        tenant_type: Option<TenantType>,
+    ) -> permguard_core::authz::Resource {
+        identities_resource(tenant, tenant_type)
     }
 
-    /// Whether `actor` may read the sources of `tenant`: what a refusal may name of them.
+    /// The resource `source` is managed on.
+    fn source_resource(source: &IdentitySource) -> permguard_core::authz::Resource {
+        Self::sources_resource(source.tenant, Some(source.source_type()))
+    }
+
+    /// Whether `actor` may read every source of `tenant`: what a refusal may name of them.
     fn reads_sources(&self, actor: &Actor, tenant: Tenant) -> bool {
         self.authorization
             .authorize(
                 actor,
                 operations::IDENTITY_SOURCES_READ,
-                &Self::sources_resource(tenant),
+                &Self::sources_resource(tenant, Some(TenantType::Administration)),
             )
             .is_ok()
+    }
+
+    /// How far `actor` reaches the sources of `tenant` for `operation`: `None`, every source,
+    /// holding it where a source of type `administration` is managed; `Some(application)`, those
+    /// of type `application` alone, holding it on `plane/authority/tenant/platform` only; refused
+    /// when it holds neither.
+    fn source_reach(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        tenant: Tenant,
+    ) -> Result<Option<TenantType>, Refusal> {
+        if self
+            .authorization
+            .authorize(
+                actor,
+                operation,
+                &Self::sources_resource(tenant, Some(TenantType::Administration)),
+            )
+            .is_ok()
+        {
+            return Ok(None);
+        }
+        self.admit_on(
+            actor,
+            operation,
+            &Self::sources_resource(tenant, Some(TenantType::Application)),
+        )?;
+        Ok(Some(TenantType::Application))
+    }
+
+    /// The type a call on `tenant`'s sources names: required for `platform` when `required`,
+    /// refused for an Account ID tenant, whose sources carry none (`invalid_argument`).
+    fn sources_type(
+        tenant: Tenant,
+        text: Option<&str>,
+        required: bool,
+    ) -> Result<Option<TenantType>, Refusal> {
+        let tenant_type = type_named(text)?;
+        match (tenant, tenant_type) {
+            (Tenant::Account(_), Some(_)) => Err(invalid(format!(
+                "the sources of `{tenant}` carry no type: `type` is `platform`'s alone"
+            ))),
+            (Tenant::Platform, None) if required => Err(invalid(
+                "`type`, `administration` or `application`, names the type of `platform`'s \
+                 sources the call acts on",
+            )),
+            _ => Ok(tenant_type),
+        }
     }
 
     /// The tenant a call names, which every call on the sources but `list` names.
@@ -420,12 +492,14 @@ impl Authority {
             .map_err(unavailable)
     }
 
-    /// `GET …/identity-sources[?tenant=…]`: one tenant's, or, for a caller that manages the
-    /// platform's and names none, every tenant's held, `administration`'s and `application`'s.
+    /// `GET …/identity-sources[?tenant=…][&type=…]`: one tenant's, of one type of `platform`'s
+    /// when `type` names it, else of both types the caller reaches; or, for a caller that manages
+    /// the platform's and names none, every tenant's held.
     pub fn list_identity_sources(
         &self,
         actor: &Actor,
         tenant: Option<&str>,
+        tenant_type: Option<&str>,
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<IdentitySourceList, Refusal> {
@@ -434,17 +508,19 @@ impl Authority {
             .filter(|tenant| !tenant.is_empty())
             .map(|tenant| self.tenant(tenant))
             .transpose()?;
+        let wanted = Self::sources_type(named.unwrap_or(Tenant::Platform), tenant_type, false)?;
+        let of_type =
+            |source: &IdentitySource| wanted.is_none_or(|wanted| source.r#type == Some(wanted));
         let (listed, revision) = match named {
             Some(tenant) => {
-                self.admit_on(
-                    actor,
-                    operations::IDENTITY_SOURCES_READ,
-                    &Self::sources_resource(tenant),
-                )?;
+                let reach = self.source_reach(actor, operations::IDENTITY_SOURCES_READ, tenant)?;
                 let sources = self
                     .identity_sources
                     .of_tenant(tenant)
-                    .map_err(unavailable)?;
+                    .map_err(unavailable)?
+                    .into_iter()
+                    .filter(|source| reaches(reach, source) && of_type(source))
+                    .collect();
                 (
                     sources,
                     self.identity_sources
@@ -455,6 +531,7 @@ impl Authority {
             None => {
                 self.admit_on(actor, operations::IDENTITY_SOURCES_READ, &resource())?;
                 let mut held = self.held_sources()?;
+                held.retain(|source| of_type(source));
                 held.sort_by(|a, b| {
                     (a.tenant.to_string(), &a.name).cmp(&(b.tenant.to_string(), &b.name))
                 });
@@ -463,7 +540,7 @@ impl Authority {
         };
         let first = page_token.is_none_or(str::is_empty);
         let overlaps = if first {
-            check::overlaps(&listed, &self.kinds)
+            check::overlaps(&listed, &self.kinds, &self.own)
         } else {
             Vec::new()
         };
@@ -500,13 +577,10 @@ impl Authority {
         name: &str,
     ) -> Result<IdentitySourceGot, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
-        self.admit_on(
-            actor,
-            operations::IDENTITY_SOURCES_READ,
-            &Self::sources_resource(tenant),
-        )?;
+        let reach = self.source_reach(actor, operations::IDENTITY_SOURCES_READ, tenant)?;
         let source = self
             .source_of(tenant, name)?
+            .filter(|source| reaches(reach, source))
             .ok_or_else(|| not_found(format!("no Identity Source `{name}` of `{tenant}`")))?;
         Ok(IdentitySourceGot {
             identities: self
@@ -543,7 +617,7 @@ impl Authority {
                 return;
             }
         };
-        for overlap in check::overlaps(&held, &self.kinds) {
+        for overlap in check::overlaps(&held, &self.kinds, &self.own) {
             tracing::warn!(
                 event.name = "authority.identity_sources_overlap",
                 component = crate::COMPONENT,
@@ -556,27 +630,34 @@ impl Authority {
         }
     }
 
-    /// `GET …/identity-sources:export`: one tenant's sources, in the format `apply` reads, with the
-    /// tenant's revision.
+    /// `GET …/identity-sources:export[?type=…]`: one tenant's sources, of the type `type` names
+    /// for `platform`, in the format `apply` reads, with the tenant's revision, one for both
+    /// types.
     pub fn export_identity_sources(
         &self,
         actor: &Actor,
         tenant: &str,
+        tenant_type: Option<&str>,
     ) -> Result<IdentitySourcesDocument, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
+        let tenant_type = Self::sources_type(tenant, tenant_type, true)?;
         self.admit_on(
             actor,
             operations::IDENTITY_SOURCES_READ,
-            &Self::sources_resource(tenant),
+            &Self::sources_resource(tenant, tenant_type.or(Some(TenantType::Application))),
         )?;
-        let mut sources = self
+        let mut sources: Vec<IdentitySource> = self
             .identity_sources
             .of_tenant(tenant)
-            .map_err(unavailable)?;
+            .map_err(unavailable)?
+            .into_iter()
+            .filter(|source| source.r#type == tenant_type)
+            .collect();
         sources.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(IdentitySourcesDocument {
             version: 1,
             tenant: tenant.to_string(),
+            r#type: tenant_type.map(|tenant_type| tenant_type.to_string()),
             revision: Some(
                 self.identity_sources
                     .tenant_revision(tenant)
@@ -603,6 +684,7 @@ impl Authority {
             actor,
             tenant,
             &name,
+            Some(proposed.r#type),
             actions::CREATED,
             "authority.identity-sources.create",
             &write.idempotency,
@@ -614,7 +696,7 @@ impl Authority {
                 Some(_) => Err(coded(
                     ErrorClass::Conflict,
                     codes::common::CONFLICT,
-                    format!("`{name}` is a source of `{tenant}` already, or was"),
+                    format!("`{name}` is a source of `{tenant}` already, or was, of either type"),
                 )),
                 None => Ok(proposed.clone()),
             },
@@ -644,6 +726,7 @@ impl Authority {
             actor,
             tenant,
             name,
+            Some(proposed.r#type),
             actions::UPDATED,
             "authority.identity-sources.update",
             &write.idempotency,
@@ -667,6 +750,9 @@ impl Authority {
                         codes::common::INVALID_ARGUMENT,
                         format!("a source's kind never changes: `{name}` is `{}`", held.kind),
                     ));
+                }
+                if held.r#type != proposed.r#type {
+                    return Err(type_unchanged(name));
                 }
                 Ok(crate::fetcher::carried(
                     IdentitySource {
@@ -698,6 +784,7 @@ impl Authority {
             actor,
             tenant,
             name,
+            None,
             action,
             operation,
             &change.idempotency,
@@ -741,6 +828,7 @@ impl Authority {
             actor,
             tenant,
             name,
+            None,
             actions::RETIRED,
             "authority.identity-sources.retire",
             &retire.idempotency,
@@ -778,6 +866,7 @@ impl Authority {
             actor,
             tenant,
             name,
+            None,
             actions::DELETED,
             "authority.identity-sources.delete",
             &delete.idempotency,
@@ -822,13 +911,16 @@ impl Authority {
     }
 
     /// One source's change, decided by `next` on the source as it stands when the change applies,
-    /// under the tokens' revision row.
+    /// under the tokens' revision row. `stated` is the type the body states, for a create or an
+    /// update, which it is admitted on; any other change is admitted on the type of the source
+    /// held, and one beyond the caller's reach is answered as one that does not exist.
     #[allow(clippy::too_many_arguments)]
     fn change_source<R: Serialize>(
         &self,
         actor: &Actor,
         tenant: Tenant,
         name: &str,
+        stated: Option<Option<TenantType>>,
         action: &'static str,
         operation: &'static str,
         idempotency: &Idempotency,
@@ -837,7 +929,24 @@ impl Authority {
         plan: Option<&str>,
         next: &dyn Fn(Option<&IdentitySource>) -> Result<IdentitySource, ChangeError>,
     ) -> Result<IdentitySourceAnswer, Refusal> {
-        let resource = Self::sources_resource(tenant);
+        let reach = self.source_reach(actor, operations::IDENTITY_SOURCES_WRITE, tenant)?;
+        let held = self.source_of(tenant, name)?;
+        let resource = match (stated, &held) {
+            (Some(_), Some(held)) if action != actions::CREATED && !reaches(reach, held) => {
+                return Err(not_found(format!(
+                    "no Identity Source `{name}` of `{tenant}`"
+                )));
+            }
+            (Some(tenant_type), _) => {
+                Self::sources_resource(tenant, Some(tenant_type.unwrap_or(TenantType::Application)))
+            }
+            (None, Some(held)) if reaches(reach, held) => Self::source_resource(held),
+            (None, _) => {
+                return Err(not_found(format!(
+                    "no Identity Source `{name}` of `{tenant}`"
+                )));
+            }
+        };
         let principal = self.admit_on(actor, operations::IDENTITY_SOURCES_WRITE, &resource)?;
         self.admitted(actor, Some(tenant), operations::IDENTITY_SOURCES_WRITE)?;
         let key = SourceRef {
@@ -953,7 +1062,9 @@ impl Authority {
                 apply.document.tenant
             )));
         }
-        let resource = Self::sources_resource(tenant);
+        let tenant_type = Self::sources_type(tenant, apply.document.r#type.as_deref(), true)?;
+        let resource =
+            Self::sources_resource(tenant, tenant_type.or(Some(TenantType::Application)));
         let principal = self.admit_on(actor, operations::IDENTITY_SOURCES_WRITE, &resource)?;
         let now = self.now();
         let mut proposed = Vec::new();
@@ -964,6 +1075,13 @@ impl Authority {
                     .ok_or_else(|| invalid(format!("`{state}` is not a source's state")))?,
             };
             let source = body.read(tenant, state, now)?;
+            if source.r#type != tenant_type {
+                return Err(invalid(format!(
+                    "`{}` is not of the type the document names: a document holds the sources of \
+                     one type",
+                    source.name
+                )));
+            }
             proposed.push(source);
         }
         let plan = |held: &[IdentitySource]| -> Result<(Vec<IdentitySource>, Vec<IdentitySourceChange>), ChangeError> {
@@ -991,6 +1109,9 @@ impl Authority {
                             format!("a source's kind never changes: `{}` is `{}`", source.name, before.kind),
                         ));
                     }
+                    Some(before) if before.r#type != source.r#type => {
+                        return Err(type_unchanged(&source.name));
+                    }
                     Some(before) if before.same(source) => {}
                     Some(before) => {
                         changes.push(IdentitySourceChange {
@@ -1016,6 +1137,7 @@ impl Authority {
             if apply.prune {
                 for held in held.iter().filter(|held| {
                     held.tenant == tenant
+                        && held.r#type == tenant_type
                         && held.state != SourceState::Retired
                         && !proposed.iter().any(|kept| kept.name == held.name)
                 }) {
@@ -1153,8 +1275,8 @@ impl Authority {
     }
 
     /// The Identity Sources of the bootstrap bundle, written inside the bootstrap's change
-    /// `applying` (Manage identities and permissions, `bootstrap`): each `administration`'s and
-    /// `active`, new or replaced whole, never a retired one, judged as `apply` judges them but for
+    /// `applying` (Manage identities and permissions, `bootstrap`): each `platform`'s, of type
+    /// `administration` and `active`, new or replaced whole, never a retired one, judged as `apply` judges them but for
     /// `admin_lockout`, since bootstrap is the way back. Answers each by its tenant and name.
     pub(super) fn bootstrap_sources(
         &self,
@@ -1163,7 +1285,7 @@ impl Authority {
         bodies: &[IdentitySourceBody],
         now: u64,
     ) -> Result<Vec<SourceRef>, Failure<ChangeError>> {
-        let tenant = Tenant::Administration;
+        let tenant = Tenant::Platform;
         let refused = |refusal: Refusal| {
             Failure::Refused(match refusal {
                 Refusal::Api(error) => ChangeError::Refused(error),
@@ -1176,6 +1298,12 @@ impl Authority {
             let source = body
                 .read(tenant, SourceState::Active, now)
                 .map_err(refused)?;
+            if source.r#type != Some(TenantType::Administration) {
+                return Err(refused(invalid(format!(
+                    "`{}`: each source of the bootstrap bundle is of type `administration`",
+                    source.name
+                ))));
+            }
             let before = held
                 .iter()
                 .find(|before| before.reference() == source.reference());
@@ -1214,10 +1342,10 @@ impl Authority {
     /// its rules inside its tenant. Each is the one source of any tenant holding its CA
     /// certificates, its trust domain or its issuer with its audience, and no source of another
     /// tenant holds a CA of their chain ([`check::one_source_each`]); a refusal names another
-    /// tenant's holder only to a writer of `administration`'s sources that may read that tenant,
-    /// as `readable` says. An endpoint trusted by an SVID is handed its first bundle. With
-    /// `lockout`, an administrator is still proved by an `active` source when one was; `lockout`
-    /// is false only for the offline bootstrap, which is the way back.
+    /// tenant's holder only to a writer of `platform`'s sources of type `administration` that may
+    /// read that tenant, as `readable` says. An endpoint trusted by an SVID is handed its first
+    /// bundle. With `lockout`, an administrator is still proved by an `active` source when one
+    /// was; `lockout` is false only for the offline bootstrap, which is the way back.
     pub(super) fn judge_sources(
         &self,
         tenant: Tenant,
@@ -1307,9 +1435,9 @@ impl Authority {
                 return Err(coded(
                     ErrorClass::Conflict,
                     codes::iam::ADMIN_LOCKOUT,
-                    "no person of administration with identities.write on plane/authority would be \
-                     proved by an active source it admits: the way back is `permguard authority \
-                     bootstrap`",
+                    "no person of type administration with identities.write on plane/authority \
+                     would be proved by an active source it admits: the way back is `permguard \
+                     authority bootstrap`",
                 ));
             }
         }
@@ -1323,7 +1451,7 @@ impl Authority {
     /// `platform.anchor` and no other: refused when they differ, or when this Authority Plane
     /// knows no `platform.anchor`, so no other CA proves the trust root (SEC-050).
     fn anchor_is_the_platform_s(&self, source: &IdentitySource) -> Result<(), ChangeError> {
-        if source.tenant != Tenant::Administration || source.name != ANCHOR {
+        if source.tenant != Tenant::Platform || source.name != ANCHOR {
             return Ok(());
         }
         let refused = |why: &str| {
@@ -1490,7 +1618,7 @@ impl Authority {
                 applying,
                 actions::RECORDED,
                 principal,
-                after.tenant,
+                &Self::source_resource(after),
                 &after.reference().key(),
                 &facts,
             )?;
@@ -1499,7 +1627,7 @@ impl Authority {
             self.record_revocation(
                 applying,
                 principal,
-                Tenant::Administration,
+                &resource(),
                 &Revocation::from(revoked),
                 taken,
                 (changes.len() + part) as u64 + 1,
@@ -1508,6 +1636,20 @@ impl Authority {
         }
         Ok(())
     }
+}
+
+/// Whether `source` lies within `reach`, as [`Authority::source_reach`] answers it.
+fn reaches(reach: Option<TenantType>, source: &IdentitySource) -> bool {
+    reach.is_none_or(|_| source.source_type() == TenantType::Application)
+}
+
+/// The refusal of a change of a source's type, which never changes.
+fn type_unchanged(name: &str) -> ChangeError {
+    coded(
+        ErrorClass::Validation,
+        codes::common::INVALID_ARGUMENT,
+        format!("a source's type never changes: delete `{name}` and create it again"),
+    )
 }
 
 /// A backend's error, as a change fails on it.

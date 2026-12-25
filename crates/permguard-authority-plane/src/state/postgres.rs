@@ -541,8 +541,8 @@ mod tests {
             .change(
                 None,
                 vec![
-                    Written::put(Thing::new("a", Some(Tenant::Administration), &["x"])),
-                    Written::put(Thing::new("b", Some(Tenant::Application), &["x"])),
+                    Written::put(Thing::new("a", Some(Tenant::Platform), &["x"])),
+                    Written::put(Thing::new("b", Some(crate::test_account()), &["x"])),
                 ],
                 "t",
                 1,
@@ -564,13 +564,9 @@ mod tests {
         assert_eq!(
             rows,
             [
+                ("platform".to_owned(), "a".to_owned(), vec!["x".to_owned()]),
                 (
-                    "administration".to_owned(),
-                    "a".to_owned(),
-                    vec!["x".to_owned()]
-                ),
-                (
-                    "application".to_owned(),
+                    "1048293746102938".to_owned(),
                     "b".to_owned(),
                     vec!["x".to_owned()]
                 ),
@@ -603,7 +599,7 @@ mod tests {
                 None,
                 vec![Written::put(Thing::new(
                     "a",
-                    Some(Tenant::Administration),
+                    Some(Tenant::Platform),
                     &["x"],
                 ))],
                 "t",
@@ -615,7 +611,7 @@ mod tests {
                 None,
                 vec![Written::put(Thing::new(
                     "b",
-                    Some(Tenant::Application),
+                    Some(crate::test_account()),
                     &["y"],
                 ))],
                 "t",
@@ -634,7 +630,7 @@ mod tests {
         target.import(&files.export()).expect("imported");
         assert_eq!(target.revision().expect("read"), 2);
         assert_eq!(
-            target.tenant_revision(Tenant::Application).expect("read"),
+            target.tenant_revision(crate::test_account()).expect("read"),
             1
         );
         assert_eq!(target.all().expect("read"), files.all().expect("read"));

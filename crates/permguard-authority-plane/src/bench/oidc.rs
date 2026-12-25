@@ -29,7 +29,7 @@ use crate::identity_sources::oidc::tests::{
 
 const CORP_IDP: &str = "corp-idp";
 const ADMINISTRATORS: &str =
-    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/";
+    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/";
 
 /// `corp-idp`'s rules: the tenant `application`'s people and its pipelines, workloads
 /// (`req1-iam-community.md` A tenant's workloads), and `administration`'s people and workloads.
@@ -37,7 +37,7 @@ fn rules() -> serde_json::Value {
     serde_json::json!([
         {
             "subject": "user/{name}",
-            "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}",
         },
         {
             "subject": "pipeline/{name}",
@@ -45,7 +45,7 @@ fn rules() -> serde_json::Value {
         },
         {
             "subject": "admin/{name}",
-            "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}",
         },
         {
             "subject": "ops/{name}",
@@ -57,10 +57,10 @@ fn rules() -> serde_json::Value {
 /// `billing`, a pipeline of the tenant `application`: a workload, proved by `corp-idp` as
 /// `pipeline/billing`.
 const BILLING: &str =
-    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
+    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing";
 /// The workloads of `administration`, its automated operators.
 const OPERATORS: &str =
-    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/";
+    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/";
 
 /// `billing`, `evaluator` on one zone toward the Data Plane, proved by `corp-idp`.
 fn billing() -> Identity {
@@ -72,7 +72,7 @@ fn billing() -> Identity {
             &[(
                 DP,
                 &[&format!(
-                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                    "evaluator@plane/data/tenant/platform/profile/native/zone/{ZONE}/*"
                 )],
             )],
         )
@@ -81,12 +81,7 @@ fn billing() -> Identity {
 
 /// `corp-idp` of `administration`, holding the JWKS of `keys` read `age` seconds ago.
 fn corp_idp(keys: &[&IssuerKey], age: u64) -> IdentitySource {
-    source(
-        Tenant::Administration,
-        CORP_IDP,
-        rules(),
-        held(keys, now() - age),
-    )
+    source(Tenant::Platform, CORP_IDP, rules(), held(keys, now() - age))
 }
 
 /// Lucia, a person of `application`, proved by `corp-idp` as `user/lucia`, `evaluator` on one
@@ -100,7 +95,7 @@ fn lucia() -> Identity {
             &[(
                 DP,
                 &[&format!(
-                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                    "evaluator@plane/data/tenant/platform/profile/native/zone/{ZONE}/*"
                 )],
             )],
         )
@@ -183,11 +178,11 @@ fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key() {
     assert_eq!(
         token["permguard_identity_source"],
         serde_json::json!({
-            "tenant": "administration", "name": CORP_IDP,
+            "tenant": "platform", "name": CORP_IDP,
             "method": "private_key_jwt", "subject": "user/lucia",
         })
     );
-    assert_eq!(token["permguard_tenant"]["id"], "application");
+    assert_eq!(token["permguard_tenant"]["id"], "platform");
     let lifetime = token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat");
     assert_eq!(
         lifetime,
@@ -252,7 +247,7 @@ fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_postgresql() {
 /// two sources of one issuer an identity admits never spend one `jti` twice.
 fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
     let key = IssuerKey::new("k-2026-12", "ES256");
-    let other = "0198f2aa-0000-7000-8000-0000000000e1";
+    let other = "2048293746102938";
     let other_tenant = Tenant::parse(other).expect("a tenant");
     let bench = issuing("oidc-two-tenants", AssuranceProfile::Development, &[&key]);
     // Another tenant registers the issuer and audience `administration` uses, mapping the same
@@ -263,14 +258,14 @@ fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
         serde_json::json!([{
             "subject": "user/{name}",
             "permguard": format!(
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{other}/identity/{{name}}"
+                "permguard://acme.com/global/eu-west-1/{other}/identity-pool/default/identity/{{name}}"
             ),
         }]),
         held(&[&key], now() - 60),
     );
     bench.trust(&theirs);
     let mut capturing = identity_admitting(
-        &format!("permguard://acme.com/global/eu-west-1/authority-plane/tenants/{other}/identity/"),
+        &format!("permguard://acme.com/global/eu-west-1/{other}/identity-pool/default/identity/"),
         "unused",
         &[(DP, &["evaluator@plane/data/*"])],
     );
@@ -307,11 +302,11 @@ fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
     // maps to her by both, and is admitted once.
     let bench = issuing("oidc-two-sources", AssuranceProfile::Development, &[&key]);
     let hers = source(
-        Tenant::Application,
+        Tenant::Platform,
         "application-idp",
         serde_json::json!([{
             "subject": "user/{name}",
-            "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}",
         }]),
         held(&[&key], now() - 60),
     );
@@ -334,14 +329,14 @@ fn one_issuer_in_two_tenants_neither_captures_nor_replays_a_jwt() {
 #[test]
 fn an_issuer_with_its_audience_is_one_tenant_s() {
     let key = IssuerKey::new("k-2026-12", "ES256");
-    let bench = issuing("oidc-one-tenant", AssuranceProfile::Development, &[&key]);
+    let bench = issuing("oidc-one-tenant", AssuranceProfile::Development, &[&key]).with_account();
     let body = |audience: &str| {
         let mut copied = source(
-            Tenant::Application,
+            crate::test_account(),
             "copied-idp",
             serde_json::json!([{
                 "subject": "user/{name}",
-                "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+                "permguard": "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/identity/{name}",
             }]),
             None,
         );
@@ -352,7 +347,7 @@ fn an_issuer_with_its_audience_is_one_tenant_s() {
             "jwks".to_owned(),
             serde_json::json!({ "url": format!("{ISSUER}/keys") }),
         );
-        write(source_body(
+        write(account_body(
             "copied-idp",
             crate::identity_sources::OIDC,
             serde_json::Value::Object(copied.settings),
@@ -360,7 +355,7 @@ fn an_issuer_with_its_audience_is_one_tenant_s() {
     };
     let refused = bench
         .authority
-        .create_identity_source(&operator(), "application", body(AUDIENCE))
+        .create_identity_source(&operator(), "1048293746102938", body(AUDIENCE))
         .expect_err("corp-idp's issuer and audience");
     let Refusal::Api(error) = refused else {
         panic!("a conflict, not {refused:?}");
@@ -376,7 +371,7 @@ fn an_issuer_with_its_audience_is_one_tenant_s() {
         .authority
         .create_identity_source(
             &operator(),
-            "application",
+            "1048293746102938",
             body("https://partner.example/token"),
         )
         .expect("the same issuer for another audience");
@@ -464,7 +459,7 @@ fn sec_063_every_refusal_is_invalid_client_with_its_reason() {
         bench
             .authority
             .wanted_jwks()
-            .contains(&format!("administration/{CORP_IDP}"))
+            .contains(&format!("platform/{CORP_IDP}"))
     );
 
     let mut typed = asserting(&key.jwt("user/lucia", "j-type", now(), 300), DP);
@@ -596,7 +591,7 @@ fn sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens()
     bench.trust(&corp_idp(&[&new], 2 * 86_400));
     let other_issuer = "https://login.acme.com";
     let mut other = source(
-        Tenant::Administration,
+        Tenant::Platform,
         "partner-idp",
         rules(),
         held(&[&new], now()),
@@ -618,12 +613,12 @@ fn sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens()
     let mario = Identity {
         subject: Some("user/mario".to_owned()),
         ..identity_admitting(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario",
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario",
             "partner-idp",
             &[(
                 DP,
                 &[&format!(
-                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                    "evaluator@plane/data/tenant/platform/profile/native/zone/{ZONE}/*"
                 )],
             )],
         )
@@ -659,7 +654,7 @@ fn held_source(bench: &Bench) -> IdentitySource {
         .authority
         .identity_sources()
         .get(&SourceRef {
-            tenant: Tenant::Administration,
+            tenant: Tenant::Platform,
             name: CORP_IDP.to_owned(),
         })
         .expect("read")
@@ -684,11 +679,11 @@ fn sec_062_in_production_a_jwt_holds_no_privileged_operation() {
         let administrators = Identity {
             sources: vec![
                 SourceRef {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: "acme-ca".to_owned(),
                 },
                 SourceRef {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: CORP_IDP.to_owned(),
                 },
             ],
@@ -762,6 +757,7 @@ fn sec_062_a_prefix_covering_workloads_is_refused_privileged_operations() {
             name: name.to_owned(),
             description: String::new(),
             sources: sources.iter().map(|source| (*source).to_owned()).collect(),
+            r#type: crate::identities::test_type_named(subject, prefix),
             subject: subject.map(str::to_owned),
             identifier: prefix.map(str::to_owned),
         }
@@ -780,13 +776,13 @@ fn sec_062_a_prefix_covering_workloads_is_refused_privileged_operations() {
             .authority
             .create_identity(
                 &admin,
-                Tenant::Administration,
+                Tenant::Platform,
                 create("operators", &[CORP_IDP], None, Some(OPERATORS)),
             )
             .expect("a prefix of workloads an issuer proves");
         let privileged = bench.authority.attach_permission(
             &admin,
-            Tenant::Administration,
+            Tenant::Platform,
             "operators",
             attach("authority-admin@plane/authority"),
         );
@@ -807,7 +803,7 @@ fn sec_062_a_prefix_covering_workloads_is_refused_privileged_operations() {
             .authority
             .attach_permission(
                 &admin,
-                Tenant::Administration,
+                Tenant::Platform,
                 "operators",
                 attach("auditor@plane/authority"),
             )
@@ -817,7 +813,7 @@ fn sec_062_a_prefix_covering_workloads_is_refused_privileged_operations() {
             .authority
             .create_identity(
                 &admin,
-                Tenant::Administration,
+                Tenant::Platform,
                 create("robot", &["acme-ca"], Some(&robot), None),
             )
             .expect("an exact workload proved by its certificate");
@@ -825,7 +821,7 @@ fn sec_062_a_prefix_covering_workloads_is_refused_privileged_operations() {
             .authority
             .attach_permission(
                 &admin,
-                Tenant::Administration,
+                Tenant::Platform,
                 "robot",
                 attach("authority-admin@plane/authority"),
             )
@@ -867,7 +863,7 @@ fn sec_064_one_jwt_presented_twice_at_once_gets_one_token() {
     assert_eq!(token["sub"], BILLING);
     assert_eq!(
         token["permguard_tenant"],
-        serde_json::json!({ "id": "application", "type": "application" })
+        serde_json::json!({ "id": "platform", "type": "application" })
     );
     assert!(
         token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat")
@@ -887,11 +883,11 @@ fn sec_064_a_full_source_is_refused_rate_limited_and_another_of_its_issuer_serve
             let bench = issuing("oidc-full", AssuranceProfile::Development, &[&key]);
             let partner = "https://partner.example/token";
             let mut copied = source(
-                Tenant::Application,
+                Tenant::Platform,
                 "copied-idp",
                 serde_json::json!([{
                     "subject": "user/{name}",
-                    "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}",
                 }]),
                 held(&[&key], now()),
             );
@@ -920,7 +916,7 @@ fn sec_064_a_full_source_is_refused_rate_limited_and_another_of_its_issuer_serve
                             &until,
                             &i64::try_from(crate::tokens::MAX_SPENT_PER_SOURCE).expect("a count"),
                             &ISSUER,
-                            &"application/copied-idp",
+                            &"platform/copied-idp",
                         ],
                     )?;
                     Ok(())
@@ -960,7 +956,7 @@ fn a_kid_not_yet_held_asks_one_fetch_a_minute() {
     let key = IssuerKey::new("k-2026-12", "ES256");
     let bench = issuing("oidc-wanted", AssuranceProfile::Development, &[&key]);
     let reference = SourceRef {
-        tenant: Tenant::Administration,
+        tenant: Tenant::Platform,
         name: CORP_IDP.to_owned(),
     };
     let at = 1_000;
@@ -971,7 +967,7 @@ fn a_kid_not_yet_held_asks_one_fetch_a_minute() {
             .wanted_jwks()
             .into_iter()
             .collect::<Vec<_>>(),
-        ["administration/corp-idp"]
+        ["platform/corp-idp"]
     );
     assert!(bench.authority.wanted_jwks().is_empty(), "taken once");
     bench.authority.want_jwks(&reference, at + 30);
@@ -989,7 +985,7 @@ fn a_jwks_is_read_through_the_issuers_discovery_document_and_refreshed_on_its_ma
     use crate::fetcher::tests::Answers;
     use crate::fetcher::{Due, Material as Fetching, next_read};
     let key = IssuerKey::new("k-2026-12", "ES256");
-    let unread = source(Tenant::Administration, CORP_IDP, rules(), None);
+    let unread = source(Tenant::Platform, CORP_IDP, rules(), None);
     let [due] = Due::of(&unread)
         .expect("planned")
         .try_into()
@@ -1042,7 +1038,7 @@ fn a_jwks_is_read_through_the_issuers_discovery_document_and_refreshed_on_its_ma
     let at = 10_000;
     let pacing = |hint: Option<u64>, max_age: &str| {
         let mut source = source(
-            Tenant::Administration,
+            Tenant::Platform,
             CORP_IDP,
             rules(),
             crate::identity_sources::settings::Material {
@@ -1087,6 +1083,7 @@ fn sec_060_an_oidc_identity_names_a_claim_its_rules_map_and_never_a_host_or_plan
             name: name.to_owned(),
             description: String::new(),
             sources: vec![CORP_IDP.to_owned()],
+            r#type: crate::identities::test_type_named(subject, prefix),
             subject: subject.map(str::to_owned),
             identifier: prefix.map(str::to_owned),
         }
@@ -1100,7 +1097,7 @@ fn sec_060_an_oidc_identity_names_a_claim_its_rules_map_and_never_a_host_or_plan
         .authority
         .create_identity(
             &admin,
-            Tenant::Application,
+            Tenant::Platform,
             create("anna", Some("user/anna"), None),
         )
         .expect("a value its rules map");
@@ -1108,15 +1105,12 @@ fn sec_060_an_oidc_identity_names_a_claim_its_rules_map_and_never_a_host_or_plan
         created.identity.identifier,
         LUCIA.replace("/lucia", "/anna")
     );
-    assert_eq!(
-        created.identity.sources,
-        [format!("administration/{CORP_IDP}")]
-    );
+    assert_eq!(created.identity.sources, [CORP_IDP]);
     for outside in ["robot/r2", "user/Anna", "user/a.b"] {
         assert_eq!(
             code(bench.authority.create_identity(
                 &admin,
-                Tenant::Application,
+                Tenant::Platform,
                 create("stranger", Some(outside), None),
             )),
             codes::iam::SUBJECT_OUTSIDE_SOURCE,
@@ -1124,13 +1118,13 @@ fn sec_060_an_oidc_identity_names_a_claim_its_rules_map_and_never_a_host_or_plan
         );
     }
     for prefix in [
-        "permguard://acme.com/global/eu-west-1/data-plane/",
-        "permguard://acme.com/global/eu-west-1/host/",
+        "permguard://acme.com/global/eu-west-1/platform/data-plane/",
+        "permguard://acme.com/global/eu-west-1/platform/host/",
     ] {
         assert_eq!(
             code(bench.authority.create_identity(
                 &admin,
-                Tenant::Administration,
+                Tenant::Platform,
                 create("planes", None, Some(prefix)),
             )),
             codes::common::INVALID_ARGUMENT,
@@ -1149,7 +1143,7 @@ fn get_shows_the_jwks_in_force_fresh_or_stale() {
     let bench = issuing("oidc-get", AssuranceProfile::Development, &[&ec, &ed]);
     let got = bench
         .authority
-        .get_identity_source(&operator(), "administration", CORP_IDP)
+        .get_identity_source(&operator(), "platform", CORP_IDP)
         .expect("got");
     assert_eq!(got.identity_source.kind, "oidc");
     assert_eq!(got.identity_source.settings["issuer"], ISSUER);
@@ -1170,14 +1164,14 @@ fn get_shows_the_jwks_in_force_fresh_or_stale() {
     bench.trust(&corp_idp(&[&ec], 2 * 86_400));
     let stale = bench
         .authority
-        .get_identity_source(&operator(), "administration", CORP_IDP)
+        .get_identity_source(&operator(), "platform", CORP_IDP)
         .expect("got")
         .jwks
         .expect("its JWKS");
     assert!(!stale.fresh);
     let x509 = bench
         .authority
-        .get_identity_source(&operator(), "administration", "acme-ca")
+        .get_identity_source(&operator(), "platform", "acme-ca")
         .expect("got");
     assert_eq!(x509.jwks, None);
 }
@@ -1205,7 +1199,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         .build()
         .expect("a runtime");
     let body = |name: &str, url: &str| {
-        let mut source = source(Tenant::Administration, name, rules(), None);
+        let mut source = source(Tenant::Platform, name, rules(), None);
         source.settings.remove("issuer");
         source.settings.insert(
             "issuer".to_owned(),
@@ -1223,7 +1217,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
     // What the route does after the commit: the step the source asks, its one fetch through
     // `answers`, and what is kept.
     let after = |answer: &IdentitySourceAnswer, answers: &Answers| -> (bool, Option<JwksView>) {
-        match bench.authority.first_jwks("administration", answer) {
+        match bench.authority.first_jwks("platform", answer) {
             FirstJwks::Answered(jwks) => (false, jwks),
             FirstJwks::Read(due) => {
                 let read = runtime.block_on(read_once(&due, answers));
@@ -1236,7 +1230,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
 
     let created = bench
         .authority
-        .create_identity_source(&operator(), "administration", body("corp-idp", KEYS))
+        .create_identity_source(&operator(), "platform", body("corp-idp", KEYS))
         .expect("created");
     assert_eq!(created.jwks, None, "the commit answers no JWKS by itself");
     let (fetched, jwks) = after(&created, &answers);
@@ -1259,7 +1253,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
     assert_eq!(jwks.serves_until, Some(at + 86_400), "24 hours by default");
     let got = bench
         .authority
-        .get_identity_source(&operator(), "administration", "corp-idp")
+        .get_identity_source(&operator(), "platform", "corp-idp")
         .expect("got")
         .jwks
         .expect("its JWKS");
@@ -1271,7 +1265,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         .authority
         .create_identity_source(
             &operator(),
-            "administration",
+            "platform",
             body("other-idp", "https://other-idp.acme.com/keys"),
         )
         .expect("created whatever the network");
@@ -1285,7 +1279,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
     );
     let held = bench
         .authority
-        .get_identity_source(&operator(), "administration", "other-idp")
+        .get_identity_source(&operator(), "platform", "other-idp")
         .expect("committed");
     assert_eq!(held.identity_source.state.as_deref(), Some("active"));
     assert!(held.jwks.expect("its JWKS").keys.is_empty());
@@ -1297,7 +1291,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         .insert("max_lifetime".to_owned(), serde_json::json!("5m"));
     let updated = bench
         .authority
-        .update_identity_source(&operator(), "administration", "corp-idp", kept)
+        .update_identity_source(&operator(), "platform", "corp-idp", kept)
         .expect("updated");
     let (fetched, in_force) = after(&updated, &Answers::default());
     assert!(!fetched, "the JWKS in force answers");
@@ -1311,7 +1305,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         .authority
         .update_identity_source(
             &operator(),
-            "administration",
+            "platform",
             "corp-idp",
             body("corp-idp", "https://idp.acme.com/keys-2"),
         )
@@ -1327,7 +1321,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         .authority
         .set_identity_source_state(
             &operator(),
-            "administration",
+            "platform",
             "other-idp",
             false,
             crate::authority::IdentitySourceAction::default(),
@@ -1337,7 +1331,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         .authority
         .update_identity_source(
             &operator(),
-            "administration",
+            "platform",
             "other-idp",
             body("other-idp", KEYS),
         )
@@ -1354,19 +1348,19 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         .authority
         .update_identity_source(
             &operator(),
-            "administration",
+            "platform",
             "acme-ca",
             write(
                 bench
                     .authority
-                    .get_identity_source(&operator(), "administration", "acme-ca")
+                    .get_identity_source(&operator(), "platform", "acme-ca")
                     .expect("acme-ca")
                     .identity_source,
             ),
         )
         .expect("updated");
     assert!(matches!(
-        bench.authority.first_jwks("administration", &x509),
+        bench.authority.first_jwks("platform", &x509),
         FirstJwks::Answered(None)
     ));
 }

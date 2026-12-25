@@ -5,8 +5,9 @@
 
 Each directory under `v1/` is a volume fragment, read back by `tests/legacy_fixtures.rs`:
 
-| Fragment     | Written by                                                | Read by                                                                              |
-| ------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `v1/catalog` | the current catalog: a zone and a ledger of `application` | `FileCatalog`, which must list the same zone and ledger under `tenants/application/` |
+| Fragment     | Written by                                             | Read by                                                                           |
+| ------------ | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `v1/catalog` | the current catalog: a zone and a ledger of `platform` | `FileCatalog`, which must list the same zone and ledger under `tenants/platform/` |
 
 `PERMGUARD_CAPTURE_LEGACY_FIXTURES=1` rewrites the catalog fragment from the current code, once per layout version and reviewed, never to make a failing test pass.
+It was last rewritten for Permguard IDs (iteration 3), whose clean break left no tenant `application` to read.

@@ -134,6 +134,7 @@ mod tests {
         Identity {
             tenant,
             name: name.to_owned(),
+            r#type: crate::identities::test_type(&Key::parse(identifier).expect("a key")),
             identifier: Key::parse(identifier).expect("a key"),
             subject: None,
             sources: vec![SourceRef {
@@ -144,7 +145,7 @@ mod tests {
             description: String::new(),
             assignments: vec![Assignment {
                 id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
-                resource: Key::parse("permguard://acme.com/global/eu-west-1/audit-plane")
+                resource: Key::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
                     .expect("a destination"),
                 permission: "audit-member".to_owned(),
                 selector: "plane/audit/*".to_owned(),
@@ -161,15 +162,15 @@ mod tests {
         let directory = directory("contract");
         assert_eq!(directory.revision().expect("read"), 0);
         let hosts = identity(
-            Tenant::Administration,
+            Tenant::Platform,
             "hosts",
-            "permguard://acme.com/global/eu-west-1/host/",
+            "permguard://acme.com/global/eu-west-1/platform/host/",
             "acme-ca",
         );
         let billing = identity(
-            Tenant::Application,
+            crate::test_account(),
             "billing",
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+            "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/workload/billing",
             "corp-ca",
         );
         let revision = directory
@@ -185,19 +186,17 @@ mod tests {
             .expect("written");
         assert_eq!(revision, 1);
         assert_eq!(
-            directory
-                .tenant_revision(Tenant::Administration)
-                .expect("read"),
+            directory.tenant_revision(Tenant::Platform).expect("read"),
             1
         );
         assert_eq!(
             directory
-                .tenant_revision(Tenant::Application)
+                .tenant_revision(crate::test_account())
                 .expect("read"),
             1
         );
         let host = Identifier::parse(
-            "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+            "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
         )
         .expect("an identifier");
         assert_eq!(
@@ -205,7 +204,7 @@ mod tests {
             vec![hosts.clone()]
         );
         let workload = Identifier::parse(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+            "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/workload/billing",
         )
         .expect("an identifier");
         assert_eq!(
@@ -213,7 +212,7 @@ mod tests {
             vec![billing.clone()]
         );
         assert_eq!(
-            directory.of_tenant(Tenant::Application).expect("read"),
+            directory.of_tenant(crate::test_account()).expect("read"),
             vec![billing.clone()]
         );
         let revision = directory
@@ -230,15 +229,13 @@ mod tests {
         assert_eq!(revision, 2);
         assert_eq!(directory.get(&billing.reference()).expect("read"), None);
         assert_eq!(
-            directory
-                .tenant_revision(Tenant::Administration)
-                .expect("read"),
+            directory.tenant_revision(Tenant::Platform).expect("read"),
             1,
             "a change raises only the revisions of the tenants it touches"
         );
         assert_eq!(
             directory
-                .tenant_revision(Tenant::Application)
+                .tenant_revision(crate::test_account())
                 .expect("read"),
             2
         );

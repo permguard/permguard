@@ -210,7 +210,8 @@ mod tests {
             unreachable!("settings are an object")
         };
         IdentitySource {
-            tenant: Tenant::Administration,
+            tenant: Tenant::Platform,
+            r#type: crate::identity_sources::test_type(Tenant::Platform),
             name: name.to_owned(),
             kind: kind.to_owned(),
             state,
@@ -291,7 +292,7 @@ mod tests {
         );
         let map = serde_json::json!([{
             "spiffe": "spiffe://acme.com/ns/{ns}/sa/{name}",
-            "permguard": "permguard://acme.com/global/eu-west-1/application/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/{name}",
         }]);
         put(
             &held,
@@ -312,7 +313,7 @@ mod tests {
                 "bundle": { "url": "https://spire.payments.acme.com/bundle" },
                 "map": [{
                     "spiffe": "spiffe://payments.acme.com/ns/{ns}/sa/{name}",
-                    "permguard": "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+                    "permguard": "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}",
                 }],
             }),
         );

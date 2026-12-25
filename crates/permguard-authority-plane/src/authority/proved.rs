@@ -11,7 +11,7 @@
 //! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind it names, its anchors, CRLs, bundle or JWKS in force; a JWT that names none, `issuer_unknown` |
 //! | 3    | a JWT's `jti` unspent for its issuer, whichever source admits it, the source that admits it not full ([`crate::tokens::TokenStore::spending`]) |
 //! | 4    | the source's rules map exactly one subject to a Permguard ID, in the Authority Plane's namespace and, for a tenant's source, inside its tenant |
-//! | 5    | `client_id`, when sent, is the Permguard ID the credential maps to, for a kind whose `client_id` is [`ClientId::PermguardId`] and whenever it names a Permguard ID; otherwise, for a kind whose `client_id` is [`ClientId::Verified`], the name its `verify` held the credential to, as an SVID's SPIFFE ID; naming no Permguard ID, the credential's sources map it to one Permguard ID alone, `administration`'s alone counting for an identifier outside every tenant, and beside it only the tenant's it maps one into |
+//! | 5    | `client_id`, when sent, is the Permguard ID the credential maps to, for a kind whose `client_id` is [`ClientId::PermguardId`] and whenever it names a Permguard ID; otherwise, for a kind whose `client_id` is [`ClientId::Verified`], the name its `verify` held the credential to, as an SVID's SPIFFE ID; naming no Permguard ID, the credential's sources map it to one Permguard ID alone, `platform`'s of type `administration` alone counting for an identifier outside every tenant, and beside it only the tenant's it maps one into |
 //!
 //! It answers every [`Proved`] the credential gives, one a source that verified and mapped it, its
 //! tenant's own first: the identity of the longest match for each Permguard ID decides which
@@ -20,7 +20,7 @@
 
 use permguard_core::codes;
 use permguard_core::extension::{Presented, Unproved};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, TenantType};
 
 use super::{Authority, TokenRefusal};
 use crate::identity_sources::{ClientId, IdentitySource, Proved, SourceState, check};
@@ -110,6 +110,8 @@ impl Authority {
             return Err(TokenRefusal::Assertion(codes::iam::ISSUER_UNKNOWN));
         }
         let mut proved = Vec::new();
+        // The sources of `platform` of type `administration` that proved it.
+        let mut administration_sources: Vec<crate::identity_sources::SourceRef> = Vec::new();
         // The first reason a source that verified the credential gave, and the first a source
         // that did not: what refuses the credential when none proves it, the one of a source that
         // verified it before any other, as it says the most of it.
@@ -163,7 +165,7 @@ impl Authority {
             };
             let outside = identifier.org() != self.own.org()
                 || identifier.partition() != self.own.partition()
-                || (source.tenant != Tenant::Administration
+                || (source.source_type() != TenantType::Administration
                     && !Key::Identifier(identifier.clone())
                         .within_tenant(&self.own, source.tenant));
             if outside {
@@ -179,6 +181,9 @@ impl Authority {
                         .client_id
                         .starts_with(permguard_core::identifier::SCHEME))
                 && identifier.to_string() != credential.client_id;
+            if source.source_type() == TenantType::Administration {
+                administration_sources.push(reference.clone());
+            }
             proved.push((
                 misnamed,
                 Proved {
@@ -192,19 +197,20 @@ impl Authority {
                 },
             ));
         }
-        // `administration`'s alone speaks for an identifier outside every tenant, a Host's, a
-        // Plane's or a platform application's, and beside it only the tenant it maps the
-        // credential into: a tenant's candidate never sets it aside, nor is named in its place by
-        // `client_id`, nor refuses it (SEC-046, SEC-054).
-        let administration_s: Vec<Option<Tenant>> = proved
+        // A source of `platform` of type `administration` alone speaks for an identifier outside
+        // every pool, a Host's or a Plane's, and beside it only the sources of the tenant it maps
+        // the credential into: a tenant's candidate never sets it aside, nor is named in its place
+        // by `client_id`, nor refuses it (SEC-046, SEC-054).
+        let administration =
+            |candidate: &Proved| administration_sources.contains(&candidate.source);
+        let administration_s: Vec<Tenant> = proved
             .iter()
-            .filter(|(_, candidate)| candidate.source.tenant == Tenant::Administration)
+            .filter(|(_, candidate)| administration(candidate))
             .map(|(_, candidate)| candidate.identifier.tenant())
             .collect();
         if !administration_s.is_empty() {
             proved.retain(|(_, candidate)| {
-                candidate.source.tenant == Tenant::Administration
-                    || administration_s.contains(&Some(candidate.source.tenant))
+                administration(candidate) || administration_s.contains(&candidate.source.tenant)
             });
         }
         if proved.iter().any(|(misnamed, _)| *misnamed) {
@@ -235,10 +241,15 @@ impl Authority {
                 "its sources map it to two Permguard IDs and no client_id names one",
             ));
         }
-        // A credential two sources prove, one of its identity's tenant and one of
-        // `administration` mapping it into that tenant, is proved by its own tenant's (One CA,
-        // one source).
-        proved.sort_by_key(|proved| proved.identifier.tenant() != Some(proved.source.tenant));
+        // A credential two sources prove, one of its identity's tenant and one of `platform` of
+        // type `administration` mapping it into that tenant, is proved by its own tenant's first
+        // (One CA, one source); the identity that applies admits the one it names.
+        proved.sort_by_key(|proved| {
+            (
+                proved.identifier.tenant() != proved.source.tenant,
+                administration_sources.contains(&proved.source),
+            )
+        });
         Ok(proved)
     }
 }

@@ -4,7 +4,7 @@
 //! The PostgreSQL backend of [`TokenStore`]: a row a token, a row a list, the elements of a
 //! token beside it, every row keyed by the Authority Plane's space, as a volume keeps them under
 //! `spaces/<plane_id>/data/` (`req1-iam-community.md` Tenants on the volume): each token under
-//! the tenant its `sub` names, `administration` for any other workload ([`super::tenant_of`]),
+//! the tenant its `sub` names, `platform` for a Host or a Plane ([`super::tenant_of`]),
 //! the lists, which every Plane reads, at the space's root.
 //!
 //! | Rule of the contract                              | Kept by                                        |
@@ -835,7 +835,8 @@ mod tests {
         const NOW: u64 = 1_800_000_000;
         let draft = |source: &str, issuer: &str, jti: &str| TokenDraft {
             subject: "lucia".to_owned(),
-            audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+                .to_owned(),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -859,7 +860,7 @@ mod tests {
                     .map(|store| {
                         let (barrier, draft) = (
                             &barrier,
-                            draft("administration/corp-idp", "https://idp.acme.com", &jti),
+                            draft("platform/corp-idp", "https://idp.acme.com", &jti),
                         );
                         scope.spawn(move || {
                             barrier.wait();
@@ -892,7 +893,7 @@ mod tests {
                     "INSERT INTO permguard_authority_assertions
                          (plane_id, issuer, jti, until, source)
                      SELECT $1::bytea, 'https://idp.acme.com', 'seeded-' || n, $2::bigint,
-                            'application/copied-idp'
+                            '1048293746102938/copied-idp'
                      FROM generate_series(1, $3::bigint) AS n",
                     &[
                         &plane.as_bytes().as_slice(),
@@ -903,7 +904,7 @@ mod tests {
                 Ok(())
             })
             .expect("seeded");
-        let (copied, corp) = ("application/copied-idp", "https://idp.acme.com");
+        let (copied, corp) = ("1048293746102938/copied-idp", "https://idp.acme.com");
         assert_eq!(
             second.spending(copied, corp, "j-new", NOW).expect("read"),
             Spending::Full
@@ -913,7 +914,7 @@ mod tests {
             Err(TokenError::Saturated)
         ));
         second
-            .issue(draft("administration/corp-idp", corp, "j-new"), NOW)
+            .issue(draft("platform/corp-idp", corp, "j-new"), NOW)
             .expect("another source of the same issuer spends");
         first
             .retire_expired("t", NOW + 601)
@@ -935,7 +936,6 @@ mod tests {
         use std::sync::Barrier;
 
         use permguard_core::authz::{Selector, operations};
-        use permguard_core::identifier::Tenant;
         use permguard_host::composition::MutationHandle;
         use permguard_host::operations::journal::Initiator;
         use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
@@ -988,19 +988,20 @@ mod tests {
         for round in 0..ROUNDS {
             let name = format!("billing-{round}");
             let reference = IdentityRef {
-                tenant: Tenant::Application,
+                tenant: crate::test_account(),
                 name: name.clone(),
             };
             let identity = Identity {
-                tenant: Tenant::Application,
+                tenant: crate::test_account(),
                 name: name.clone(),
+                r#type: Some(permguard_core::identifier::TenantType::Application),
                 identifier: Key::parse(&format!(
-                    "permguard://acme.com/global/x/authority-plane/tenants/application/workload/{name}"
+                    "permguard://acme.com/global/x/1048293746102938/identity-pool/default/workload/{name}"
                 ))
                 .expect("a key"),
                 subject: None,
                 sources: vec![SourceRef {
-                    tenant: Tenant::Application,
+                    tenant: crate::test_account(),
                     name: "corporate-ca".to_owned(),
                 }],
                 state: IdentityState::Active,
@@ -1041,8 +1042,9 @@ mod tests {
                                 .issue(
                                     TokenDraft {
                                         subject: name.clone(),
-                                        audience: "permguard://acme.com/global/x/data-plane/y"
-                                            .to_owned(),
+                                        audience:
+                                            "permguard://acme.com/global/x/platform/data-plane/y"
+                                                .to_owned(),
                                         details: vec![scope.clone()],
                                         expires_at: NOW + 600,
                                         ..TokenDraft::default()
@@ -1217,12 +1219,13 @@ mod tests {
         .expect("opens");
         let draft = |subject: &str| TokenDraft {
             subject: subject.to_owned(),
-            audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+                .to_owned(),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
             }],
-            identity_source: Some("administration/acme-ca".to_owned()),
+            identity_source: Some("platform/acme-ca".to_owned()),
             expires_at: NOW + 3_600,
             ..TokenDraft::default()
         };

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "zones": [
+    {
+      "id": "01a2ae31-d08f-7d71-82c8-2c576d7b25a7",
+      "name": "billing",
+      "tenant": "platform",
+      "created_at": 1798218829,
+      "updated_at": 1798218829,
+      "revision": 1
+    }
+  ]
+}

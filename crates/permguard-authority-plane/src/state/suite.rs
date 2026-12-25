@@ -44,16 +44,19 @@ impl Item for Thing {
     }
 }
 
-const ADMINISTRATION: Option<Tenant> = Some(Tenant::Administration);
-const APPLICATION: Option<Tenant> = Some(Tenant::Application);
+const PLATFORM: Option<Tenant> = Some(Tenant::Platform);
+/// A tenant named by an Account ID.
+fn account() -> Option<Tenant> {
+    Some(crate::test_account())
+}
 
 /// Runs the suite on tables `tenants` and `space` make, each empty: a table of the tenants' data
 /// and one of the space's own state.
 pub fn run(tenants: &dyn Fn() -> Arc<dyn Table<Thing>>, space: &dyn Fn() -> Arc<dyn Table<Thing>>) {
     revisions_rise_with_every_change(&*tenants());
-    items_are_found_by_their_terms(&*tenants(), ADMINISTRATION);
+    items_are_found_by_their_terms(&*tenants(), PLATFORM);
     items_are_found_by_their_terms(&*space(), None);
-    a_removal_forgets_the_item(&*tenants(), APPLICATION);
+    a_removal_forgets_the_item(&*tenants(), account());
     a_removal_forgets_the_item(&*space(), None);
     each_tenant_reads_its_own(&*tenants());
     an_item_stays_in_its_kind_and_its_tenant(&*tenants(), &*space());
@@ -62,42 +65,36 @@ pub fn run(tenants: &dyn Fn() -> Arc<dyn Table<Thing>>, space: &dyn Fn() -> Arc<
 
 fn revisions_rise_with_every_change(table: &dyn Table<Thing>) {
     assert_eq!(table.revision().expect("read"), 0);
-    assert_eq!(
-        table.tenant_revision(Tenant::Administration).expect("read"),
-        0
-    );
+    assert_eq!(table.tenant_revision(Tenant::Platform).expect("read"), 0);
     let revised = table
         .change(
             None,
             vec![
-                Written::put(Thing::new("a", ADMINISTRATION, &["x"])),
-                Written::put(Thing::new("b", APPLICATION, &["y"])),
+                Written::put(Thing::new("a", PLATFORM, &["x"])),
+                Written::put(Thing::new("b", account(), &["y"])),
             ],
             "suite",
             10,
         )
         .expect("one change");
     assert_eq!(revised.revision, 1, "one change, one revision");
+    assert_eq!(table.tenant_revision(Tenant::Platform).expect("read"), 1);
     assert_eq!(
-        table.tenant_revision(Tenant::Administration).expect("read"),
+        table.tenant_revision(crate::test_account()).expect("read"),
         1
     );
-    assert_eq!(table.tenant_revision(Tenant::Application).expect("read"), 1);
     table
         .change(
             None,
-            vec![Written::put(Thing::new("a", ADMINISTRATION, &["z"]))],
+            vec![Written::put(Thing::new("a", PLATFORM, &["z"]))],
             "suite",
             11,
         )
         .expect("a second change");
     assert_eq!(table.revision().expect("read"), 2);
+    assert_eq!(table.tenant_revision(Tenant::Platform).expect("read"), 2);
     assert_eq!(
-        table.tenant_revision(Tenant::Administration).expect("read"),
-        2
-    );
-    assert_eq!(
-        table.tenant_revision(Tenant::Application).expect("read"),
+        table.tenant_revision(crate::test_account()).expect("read"),
         1,
         "a tenant the change does not touch keeps its revision"
     );
@@ -159,9 +156,9 @@ fn each_tenant_reads_its_own(table: &dyn Table<Thing>) {
         .change(
             None,
             vec![
-                Written::put(Thing::new("a", ADMINISTRATION, &["x"])),
-                Written::put(Thing::new("b", APPLICATION, &["x"])),
-                Written::put(Thing::new("c", APPLICATION, &[])),
+                Written::put(Thing::new("a", PLATFORM, &["x"])),
+                Written::put(Thing::new("b", account(), &["x"])),
+                Written::put(Thing::new("c", account(), &[])),
             ],
             "suite",
             10,
@@ -175,8 +172,8 @@ fn each_tenant_reads_its_own(table: &dyn Table<Thing>) {
             .map(|thing| thing.key)
             .collect()
     };
-    assert_eq!(keys(Tenant::Administration), ["a"]);
-    assert_eq!(keys(Tenant::Application), ["b", "c"]);
+    assert_eq!(keys(Tenant::Platform), ["a"]);
+    assert_eq!(keys(crate::test_account()), ["b", "c"]);
 }
 
 fn an_item_stays_in_its_kind_and_its_tenant(tenants: &dyn Table<Thing>, space: &dyn Table<Thing>) {
@@ -190,23 +187,17 @@ fn an_item_stays_in_its_kind_and_its_tenant(tenants: &dyn Table<Thing>, space: &
         );
     };
     refused(tenants, vec![Written::put(Thing::new("a", None, &[]))]);
-    refused(
-        space,
-        vec![Written::put(Thing::new("a", ADMINISTRATION, &[]))],
-    );
+    refused(space, vec![Written::put(Thing::new("a", PLATFORM, &[]))]);
     tenants
         .change(
             None,
-            vec![Written::put(Thing::new("a", ADMINISTRATION, &[]))],
+            vec![Written::put(Thing::new("a", PLATFORM, &[]))],
             "suite",
             10,
         )
         .expect("written");
-    refused(
-        tenants,
-        vec![Written::put(Thing::new("a", APPLICATION, &[]))],
-    );
-    refused(tenants, vec![Written::removed("a", APPLICATION)]);
+    refused(tenants, vec![Written::put(Thing::new("a", account(), &[]))]);
+    refused(tenants, vec![Written::removed("a", account())]);
     assert_eq!(
         tenants.revision().expect("read"),
         1,
@@ -214,7 +205,7 @@ fn an_item_stays_in_its_kind_and_its_tenant(tenants: &dyn Table<Thing>, space: &
     );
     assert_eq!(
         tenants.get("a").expect("read"),
-        Some(Thing::new("a", ADMINISTRATION, &[]))
+        Some(Thing::new("a", PLATFORM, &[]))
     );
 }
 
@@ -228,43 +219,47 @@ fn a_tenant_removed_takes_its_data_never_the_revision(
         .change(
             None,
             vec![
-                Written::put(Thing::new("gone", APPLICATION, &["one"])),
-                Written::put(Thing::new("kept", ADMINISTRATION, &["one"])),
+                Written::put(Thing::new("gone", account(), &["one"])),
+                Written::put(Thing::new("kept", PLATFORM, &["one"])),
             ],
             "suite",
             1,
         )
         .expect("written");
     let revision = tenants.revision().expect("read");
-    assert!(tenants.remove_tenant(Tenant::Application).expect("removed"));
+    assert!(
+        tenants
+            .remove_tenant(crate::test_account())
+            .expect("removed")
+    );
     assert_eq!(tenants.get("gone").expect("read"), None);
     assert!(
         tenants
-            .of_tenant(Tenant::Application)
+            .of_tenant(crate::test_account())
             .expect("read")
             .is_empty()
     );
     assert_eq!(
         tenants.matching(&["one".to_owned()]).expect("read"),
-        [Thing::new("kept", ADMINISTRATION, &["one"])]
+        [Thing::new("kept", PLATFORM, &["one"])]
     );
     assert_eq!(tenants.revision().expect("read"), revision);
     assert!(
         !tenants
-            .remove_tenant(Tenant::Application)
+            .remove_tenant(crate::test_account())
             .expect("nothing left")
     );
     let next = tenants
         .change(
             None,
-            vec![Written::put(Thing::new("again", APPLICATION, &[]))],
+            vec![Written::put(Thing::new("again", account(), &[]))],
             "suite",
             2,
         )
         .expect("written");
     assert_eq!(next.revision, revision + 1);
     assert!(matches!(
-        space.remove_tenant(Tenant::Application),
+        space.remove_tenant(crate::test_account()),
         Err(StateError::Invalid(_))
     ));
 }
