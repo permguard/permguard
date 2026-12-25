@@ -12,15 +12,15 @@
 # Plane, its credential signed by an authority this script mints (`scripts/chart-pki.sh`), and one
 # group of two replicas that keep evidence, each with its Operations API and its public listener
 # over TLS from Secrets this script mints, and the drain controller's CronJob every minute, acting
-# as the workload `reclaim` of `administration`. Every CLI call starts at the Platform Plane, from a
-# pod of the cluster: the address it publishes for the Authority Plane is the control plane's
-# Service. The group scales `2 → 1`, and each step is named as it runs:
+# as the workload `reclaim` of type `administration`. Every CLI call starts at the Platform Plane,
+# from a pod of the cluster: the address it publishes for the Authority Plane is the control
+# plane's Service. The group scales `2 → 1`, and each step is named as it runs:
 #
 #   the chart's bootstrap bundle applied offline, as the chart's notes say: the run's authority,
 #     the infrastructure's source, and the administrator, proved by a certificate
-#   the workload `reclaim` of `administration`, an automated operator proved by its certificate
-#     (D-962), given by the chart's bundle the reads of the memberships and the streams toward the
-#     Control Plane the group follows, its certificate a Secret
+#   the workload `reclaim` of type `administration`, an automated operator proved by its
+#     certificate (D-962), given by the chart's bundle the reads of the memberships and the streams
+#     toward the Control Plane the group follows, its certificate a Secret
 #   the controller creates a fenced drain Job for the retained claim
 #   the drain Job claims a new generation, recovers and prints a signed drain receipt
 #   a receipt the coordinator cannot vouch for keeps the claim (it holds no membership of the replica)
@@ -37,7 +37,7 @@ control_plane="${2:-permguard/control-plane:e2e}"
 cli="${3:-permguard/cli:e2e}"
 platform_image="${4:-permguard/platform-plane:e2e}"
 operator_image="${OPERATOR_IMAGE:-permguard/lab:local}"
-partition=permguard://cluster.local/global/default
+partition=permguard://cluster.local/global/local-region/platform
 cluster="${CLUSTER:-permguard-reclaim}"
 namespace=permguard
 release=pg
@@ -135,7 +135,7 @@ platformPlane:
   inventory: { peer: "https://inventory.permguard-e2e.invalid:5445", url: "https://inventory.permguard-e2e.invalid:10443" }
 controlPlane:
   repository: "${control_plane%:*}"
-  identifier: ${partition}/control-plane/local
+  identifier: ${partition}/control-plane
   assurance: { profile: development }
   # Its Authority Plane's listener serves this credential, proved under the anchor.
   credentials: { authority: { secretName: authority-plane } }
@@ -205,10 +205,10 @@ k scale "deployment/${cp}" --replicas 1
 k rollout status "deployment/${cp}" --timeout 300s
 echo "the bundle applied: the source e2e and the administrator"
 
-step "the workload reclaim of administration, proved by its certificate, given the reads it needs"
+step "the workload reclaim of type administration, proved by its certificate, given the reads it needs"
 # The operator works from a pod of the cluster, where the address the Platform Plane publishes for
 # the Authority Plane, the control plane's Service, answers.
-pki_issue "${pki}" administrator "URI:${partition}/authority-plane/tenants/administration/identity/administrator" clientAuth
+pki_issue "${pki}" administrator "URI:${partition}/identity-pool/default/identity/administrator" clientAuth
 k run operator --image "${operator_image}" --image-pull-policy IfNotPresent --restart Never \
     --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532},"containers":[{"name":"operator","image":"'"${operator_image}"'","command":["sleep","3600"],"volumeMounts":[{"name":"anchor","mountPath":"/anchor","readOnly":true}]}],"volumes":[{"name":"anchor","secret":{"secretName":"platform-anchor"}}]}}' >/dev/null
 k wait --for=condition=Ready pod/operator --timeout 180s >/dev/null
@@ -221,7 +221,7 @@ as_admin() {
         --credential-cert /tmp/administrator.pem --credential-key /tmp/administrator.key authority "$@"
 }
 for _ in $(seq 30); do as_admin whoami >/dev/null 2>&1 && break; sleep 2; done
-reclaim="${partition}/authority-plane/tenants/administration/workload/reclaim"
+reclaim="${partition}/identity-pool/default/workload/reclaim"
 pki_issue "${pki}" reclaim "URI:${reclaim}" clientAuth
 pki_secret "${namespace}" reclaim-key "${pki}" reclaim
 helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${values}" \
@@ -232,7 +232,7 @@ k get cronjob "${workload}-reclaim" >/dev/null || fail "no drain controller afte
 k get configmap "${release}-permguard-bootstrap" -o jsonpath='{.data.bootstrap\.yaml}' >"${pki}/bootstrap.yaml"
 grep -q "workload/reclaim" "${pki}/bootstrap.yaml" || fail "the bundle names no drain controller"
 k cp "${pki}/bootstrap.yaml" operator:/tmp/bootstrap.yaml >/dev/null
-as_admin identities apply --file /tmp/bootstrap.yaml --tenant administration >/dev/null
+as_admin identities apply --file /tmp/bootstrap.yaml >/dev/null
 echo "the drain controller acts as reclaim"
 
 step "the controller creates a fenced drain Job for the retained claim"

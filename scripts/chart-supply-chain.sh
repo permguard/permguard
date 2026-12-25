@@ -117,7 +117,7 @@ install() { # namespace, image, extra helm arguments...
     helm install pg charts/permguard --namespace "${namespace}" \
         --set developmentMode=true,autogenerate=true,controlPlane.enabled=false \
         --set platform.url=https://platform.example:11443,platform.anchor.secretName=platform-anchor \
-        --set platform.identifier=permguard://acme.com/global/eu-west-1/platform-plane \
+        --set platform.identifier=permguard://acme.com/global/eu-west-1/platform/platform-plane \
         --set image.registry= \
         --set "dataPlane.repository=${image%@*},dataPlane.digest=${image#*@}" \
         --set imageVerification.enabled=true,imageVerification.tokenSecret.name=gh-token \

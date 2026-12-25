@@ -66,7 +66,7 @@ step "the partition's Platform Plane, attested by the run's authority"
 pki="$(mktemp -d)"
 pki_init "${pki}"
 pki_issue "${pki}" platform-plane \
-    "URI:permguard://cluster.local/global/default/platform-plane,DNS:${release}-permguard-platform-plane,DNS:old-permguard-platform-plane" \
+    "URI:permguard://cluster.local/global/local-region/platform/platform-plane,DNS:${release}-permguard-platform-plane,DNS:old-permguard-platform-plane" \
     serverAuth,clientAuth
 for space in "${namespace}" legacy; do
     pki_anchor "${space}" platform-anchor "${pki}"
@@ -84,7 +84,7 @@ image: { registry: "", pullPolicy: Never, tag: "${image##*:}" }
 # The development partition's Platform Plane, served by this release; what it names is not
 # started here, the replicas only hold the record.
 platform:
-  identifier: permguard://cluster.local/global/default/platform-plane
+  identifier: permguard://cluster.local/global/local-region/platform/platform-plane
   anchor: { secretName: platform-anchor }
 platformPlane:
   enabled: true
