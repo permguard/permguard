@@ -954,14 +954,14 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
             removed: Vec::new(),
         }
     };
-    let account = crate::test_account();
+    let another = crate::test_account();
     identities
         .change(None, billing(Tenant::Platform), "t", 1)
         .expect("created");
     elsewhere
-        .change(None, billing(account), "t", 1)
+        .change(None, billing(another), "t", 1)
         .expect("one name in each space");
-    assert!(identities.of_tenant(account).expect("read").is_empty());
+    assert!(identities.of_tenant(another).expect("read").is_empty());
     assert_eq!(
         elsewhere
             .all()
@@ -969,7 +969,7 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
             .iter()
             .map(|identity| identity.tenant)
             .collect::<Vec<_>>(),
-        [account]
+        [another]
     );
     assert_eq!(
         (
@@ -994,7 +994,7 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     let principal = tokens
         .issue(
             draft(&format!(
-                "permguard://acme.com/global/eu-west-1/{account}/identity-pool/default/identity/lucia"
+                "permguard://acme.com/global/eu-west-1/{another}/identity-pool/default/identity/lucia"
             )),
             now,
         )
@@ -1020,7 +1020,7 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     assert_eq!(
         filed,
         [
-            (principal.jti.to_vec(), account.to_string()),
+            (principal.jti.to_vec(), another.to_string()),
             (workload.jti.to_vec(), "platform".to_owned()),
         ]
     );
