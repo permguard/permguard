@@ -3440,7 +3440,9 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential()
         );
     }
     // Left empty, this release's Control Plane: the platform's base and `controlPlane.name`.
-    let named = render(&format!("controlPlane: {{ identifier: \"\", name: billing }}\n{values}"));
+    let named = render(&format!(
+        "controlPlane: {{ identifier: \"\", name: billing }}\n{values}"
+    ));
     assert_eq!(
         named.config("permguard-data-plane-billing")["dataPlane"]["control"]["identifier"],
         "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
@@ -3508,7 +3510,10 @@ fn every_plane_the_release_names_is_named_and_a_generated_name_is_kept() {
 
     // A name is a UUID v7 or a chosen name, never shaped as a UUID otherwise, never `tenants`.
     for (values, why) in [
-        ("controlPlane: { identifier: \"\", name: tenants }\n", "controlPlane.name is \"tenants\""),
+        (
+            "controlPlane: { identifier: \"\", name: tenants }\n",
+            "controlPlane.name is \"tenants\"",
+        ),
         (
             "auditPlane: { name: 0198f2aa-0000-4000-8000-000000000001 }\n",
             "auditPlane.name is \"0198f2aa-0000-4000-8000-000000000001\"",
@@ -3522,7 +3527,10 @@ fn every_plane_the_release_names_is_named_and_a_generated_name_is_kept() {
     }
     for (values, key) in [
         ("inventoryPlane: { name: Billing }\n", "name"),
-        ("controlPlane: { identifier: \"\", name: \"billing-\" }\n", "name"),
+        (
+            "controlPlane: { identifier: \"\", name: \"billing-\" }\n",
+            "name",
+        ),
         (
             "controlPlane: { identifier: permguard://acme.com/global/eu-west-1/platform/control-plane }\n",
             "identifier",
@@ -4276,7 +4284,12 @@ fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
     ));
     for rendered in [&rendered, &further] {
         let bundle = rendered.bundle().to_string();
-        assert!(!bundle.contains("\"subject\":\"permguard://acme.com/global/eu-west-1/platform/control-plane"), "{bundle}");
+        assert!(
+            !bundle.contains(
+                "\"subject\":\"permguard://acme.com/global/eu-west-1/platform/control-plane"
+            ),
+            "{bundle}"
+        );
         assert!(!bundle.contains("\"name\":\"control-plane\""), "{bundle}");
     }
     refused_by_schema(

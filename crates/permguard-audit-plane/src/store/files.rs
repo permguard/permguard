@@ -475,7 +475,7 @@ impl Store for FileStore {
             return Ok(Err(refusal));
         }
         let batch = Batch {
-            audit_plane: String::new(),
+            audit_plane: None,
             trail: keep.trail.key.name.clone(),
             host_id: keep.trail.key.host_id,
             plane_id: keep.trail.key.plane_id,
