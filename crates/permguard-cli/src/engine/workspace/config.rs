@@ -22,7 +22,7 @@ pub const HEAD_PATH: &str = ".permguard/HEAD";
 pub const FORMAT_VERSION: u32 = 3;
 
 /// The form a workspace of an earlier layout is cloned again by, as its refusal names it.
-const REFERENCE_FORM: &str = "permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>";
+const REFERENCE_FORM: &str = "permguard://<org>/<partition>/<region>/<tenant>/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>";
 
 /// One named remote (`req1-iam-community.md` Workspace remotes): the Control Plane's identifier,
 /// the address it is reached at when one was given, and the Host identity it is pinned to.

@@ -1036,7 +1036,9 @@ pub fn workspace_command(
                             held.identifier
                         )));
                     }
-                    if identifier.contains("://") && !identifier.starts_with("permguard://") {
+                    if identifier.contains("://")
+                        && !permguard_core::identifier::has_scheme(&identifier)
+                    {
                         return Err(Failure::usage(format!(
                         "`{identifier}` is an address: a remote is a Control Plane's identifier, \
                          `permguard remote add {name} <identifier> [--url <url>]`"

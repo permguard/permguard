@@ -292,8 +292,8 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
             url: authority.to_owned(),
             issuer: authority.to_owned(),
         },
-        shared("permguard://cluster.local/global/local-region/platform/audit-plane"),
-        shared("permguard://cluster.local/global/local-region/platform/inventory-plane"),
+        shared("permguard://cluster.local/global/local-region/platform/audit-plane/default"),
+        shared("permguard://cluster.local/global/local-region/platform/inventory-plane/default"),
     )
     .expect("a document");
     let document = permguard_host::platform::document::encode(&record).expect("encoded");

@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use permguard_core::catalog::Selector;
-use permguard_core::identifier::{Kind, PermguardId, Reference};
+use permguard_core::identifier::{self, Kind, PermguardId, Reference};
 
 use crate::engine::workspace::config::{LedgerConfig, RemoteConfig};
 
@@ -50,12 +50,12 @@ impl Named {
 
 /// The target form, as a refusal names it.
 const FORMS: &str = "a reference is \
-    permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>], \
+    permguard://<org>/<partition>/<region>/<tenant>/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>], \
     or <remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]";
 
 /// Reads `text`, a full reference or one under a remote of `remotes`.
 pub fn parse(text: &str, remotes: &BTreeMap<String, RemoteConfig>) -> Result<Named, String> {
-    if text.starts_with("permguard://") {
+    if identifier::has_scheme(text) {
         return of(None, text);
     }
     if text.contains("://") {
@@ -176,16 +176,16 @@ mod tests {
         }
     }
 
-    /// `req1-iam-community.md` Iteration 3: after a tenant's first Control Plane, unnamed, and for
-    /// a zone of an Account ID tenant, the Control Plane's tenant and the zone's are read apart,
-    /// never assumed equal.
+    /// `req1-iam-community.md` Iteration 3: for a zone of an Account ID tenant held by the
+    /// platform's first Control Plane, named `default` as every instance is named, the Control
+    /// Plane's tenant and the zone's are read apart, never assumed equal.
     #[test]
     fn the_first_control_plane_holds_a_zone_of_another_tenant() {
-        let text = "permguard://acme.com/global/eu-west-1/platform/control-plane/tenants/2000000000000077/profile/native/zones/delivery/ledgers/release-pipeline@main";
+        let text = "permguard://acme.com/global/eu-west-1/platform/control-plane/default/tenants/2000000000000077/profile/native/zones/delivery/ledgers/release-pipeline@main";
         let named = parse(text, &remotes()).unwrap();
         assert_eq!(
             named.identifier.to_string(),
-            "permguard://acme.com/global/eu-west-1/platform/control-plane"
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/default"
         );
         assert_eq!(named.tenant, "2000000000000077");
         assert_eq!(named.reference(), text);
@@ -203,7 +203,7 @@ mod tests {
         ] {
             let refused = parse(text, &remotes()).unwrap_err();
             assert!(
-                refused.contains("<tenant>/control-plane[/<name>]/tenants/<tenant>/"),
+                refused.contains("<tenant>/control-plane/<name>/tenants/<tenant>/"),
                 "{refused}"
             );
         }

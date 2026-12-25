@@ -174,7 +174,7 @@ fn run(workdir: &Path, args: &[&str]) -> Output {
         // the development ones; each test reaches them at the endpoint it gives.
         .env(
             "PERMGUARD_CONTROL_PLANE",
-            "permguard://cluster.local/global/local-region/platform/control-plane",
+            "permguard://cluster.local/global/local-region/platform/control-plane/default",
         )
         .env(
             "PERMGUARD_DATA_PLANE",
@@ -638,7 +638,7 @@ fn remote_add_proves_the_identifier_before_remembering() {
             "remote",
             "add",
             "origin",
-            "permguard://cluster.local/global/local-region/platform/control-plane",
+            "permguard://cluster.local/global/local-region/platform/control-plane/default",
             "--url",
             &endpoint,
         ],
@@ -2690,7 +2690,7 @@ fn host_members_name_the_space_their_call_is_about() {
             "members",
             "list",
             "--space",
-            "permguard://cluster.local/global/local-region/platform/control-plane",
+            "permguard://cluster.local/global/local-region/platform/control-plane/default",
         ],
     );
     assert!(!stderr(&listed).contains("--space"), "{}", stderr(&listed));
