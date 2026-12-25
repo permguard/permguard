@@ -31,8 +31,9 @@ const CORP_IDP: &str = "corp-idp";
 const ADMINISTRATORS: &str =
     "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/";
 
-/// `corp-idp`'s rules: the tenant `application`'s people and its pipelines, workloads
-/// (`req1-iam-community.md` A tenant's workloads), and `administration`'s people and workloads.
+/// `corp-idp`'s rules: `platform`'s people and pipelines of type `application`, workloads
+/// (`req1-iam-community.md` A tenant's workloads), and its people and workloads of type
+/// `administration`.
 fn rules() -> serde_json::Value {
     serde_json::json!([
         {
@@ -54,7 +55,7 @@ fn rules() -> serde_json::Value {
     ])
 }
 
-/// `billing`, a pipeline of the tenant `application`: a workload, proved by `corp-idp` as
+/// `billing`, a pipeline of `platform` of type `application`: a workload, proved by `corp-idp` as
 /// `pipeline/billing`.
 const BILLING: &str =
     "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing";

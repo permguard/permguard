@@ -47,7 +47,7 @@ pub fn certificate_thumbprint() -> String {
     URL_SAFE_NO_PAD.encode([0xab_u8; 32])
 }
 
-/// The subject of the test tokens of `workload`, of the tenant `administration`.
+/// The subject of the test tokens of `workload`, of `platform`'s identity pool `default`.
 pub fn subject(workload: &str) -> String {
     format!(
         "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/{workload}"
@@ -604,7 +604,7 @@ impl TestAuthority {
         }
     }
 
-    /// A token for `workload` of the tenant `administration` ([`subject`]), for
+    /// A token for `workload` of `platform`'s pool ([`subject`]), for
     /// [`AUDIENCE`], bound to [`certificate`] (`cnf.x5t#S256`), holding `scopes`, each operations
     /// on a selector, as one element each; its list index beside it, for [`Self::revoke`].
     pub fn token_with_index(&self, workload: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {

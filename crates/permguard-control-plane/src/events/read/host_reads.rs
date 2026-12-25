@@ -1055,7 +1055,7 @@ fn sec_023_a_typed_read_keeps_its_index_in_its_own_tenants_directory() {
     assert_eq!(
         ids(&page),
         ["h-2-9-1", "h-2-9-3", "h-1-7-1", "h-1-7-2"],
-        "the application tenant's runs alone"
+        "the tenant's runs alone"
     );
     assert!(
         !fixture

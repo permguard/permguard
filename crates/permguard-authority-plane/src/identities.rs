@@ -580,8 +580,7 @@ pub fn is_person(identifier: &Identifier) -> bool {
 
 /// The type a test's identity of `key` carries: none outside a pool; in an Account ID tenant's
 /// pool, `application`; in `platform`'s, `application` for the people and workloads the tests
-/// kept of the old tenant `application`, `lucia`, `developer` and `billing`, and `administration`
-/// for every other, as the old tenant `administration`'s were.
+/// give that type, `lucia`, `developer` and `billing`, and `administration` for every other.
 #[cfg(test)]
 pub(crate) fn test_type(key: &Key) -> Option<TenantType> {
     if !key.in_pool() {

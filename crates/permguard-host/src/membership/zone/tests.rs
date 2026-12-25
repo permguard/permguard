@@ -1275,7 +1275,7 @@ async fn a_current_member_is_alive_and_receives_a_moved_root_within_one_pass() {
     assert_eq!(version(&m), 2);
 }
 
-/// The fence of the tenant `application`, as a test sets it.
+/// The fence of the tenant `platform`, as a test sets it.
 struct ApplicationFence(std::sync::Mutex<permguard_core::fence::FenceState>);
 
 impl crate::composition::TenantFences for ApplicationFence {

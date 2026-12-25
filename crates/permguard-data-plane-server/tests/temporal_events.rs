@@ -5582,7 +5582,7 @@ fn hex_of(bytes: &[u8]) -> String {
 
 /// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
 /// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
-/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `platform` lives under `root`, the
 /// Data Plane's data in its space.
 fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
     permguard_mirror::layout::Mirror {

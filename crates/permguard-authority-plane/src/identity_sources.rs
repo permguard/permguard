@@ -659,8 +659,8 @@ impl permguard_host::operations::mutation::Domain for Recovering<'_> {
     }
 }
 
-/// The type a test's source of `tenant` carries: `administration` for `platform`'s, as every
-/// source of the old tenant `administration` was, none for an Account ID tenant's.
+/// The type a test's source of `tenant` carries: `administration` for `platform`'s, none for an
+/// Account ID tenant's.
 #[cfg(test)]
 pub(crate) fn test_type(tenant: Tenant) -> Option<TenantType> {
     (tenant == Tenant::Platform).then_some(TenantType::Administration)

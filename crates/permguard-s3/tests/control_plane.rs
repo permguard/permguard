@@ -25,7 +25,7 @@ use permguard_s3::testing::scratch;
 const SPACE: permguard_host::spaces::PlaneId =
     permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
 
-/// Where the bucket keeps the application tenant's zone `zone` of [`SPACE`].
+/// Where the bucket keeps the zone `zone` of the tenant `platform` of [`SPACE`].
 fn zone_objects(zone: &str) -> String {
     format!("{SPACE}/tenants/platform/zones/{zone}/")
 }

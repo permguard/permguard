@@ -4073,7 +4073,7 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
             args,
         ))
     };
-    // A workload of the tenant `application`, proved by the platform's operators' CA.
+    // A workload of `platform` of type `application`, proved by the platform's operators' CA.
     let registered = |name: &str| {
         let identifier = workload(name);
         as_admin(&[

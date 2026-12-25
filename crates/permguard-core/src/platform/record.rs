@@ -27,8 +27,8 @@ use crate::identifier::{Identifier, Kind};
 /// contract's, which the published document writes.
 pub use permguard_authority_contract::published::SourceKind;
 
-/// One Identity Source of the tenant `administration` that proves the partition's Hosts and
-/// Planes, by its name at the Authority Plane and its kind: never its certificates, bundle or
+/// One Identity Source of `platform`, of type `administration`, that proves the partition's Hosts
+/// and Planes, by its name at the Authority Plane and its kind: never its certificates, bundle or
 /// rules, which are the Authority Plane's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InfrastructureSource {

@@ -354,7 +354,7 @@ fn provision(
 /// The Host whose head statement every provisioned ledger carries.
 const AUTHORITY: &str = "01937000-0000-7000-8000-00000000a0a0";
 
-/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `platform` lives under `root`, the
 /// Data Plane's data in its space.
 fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
     permguard_mirror::layout::Mirror {

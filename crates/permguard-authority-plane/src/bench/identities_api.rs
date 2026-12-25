@@ -563,8 +563,8 @@ fn sec_053_an_external_pki_s_own_names_get_a_token_and_client_id_names_its_permg
     };
     assert_eq!(bench.issue(&by_dns).expect("its DNS name")["sub"], DP);
 
-    // The same CA, a source of the tenant `application` too: refused, the CA is
-    // `administration`'s (One CA, one source).
+    // The same CA, a source of `platform` of type `application` too: refused, the CA is the
+    // source of type `administration`'s (One CA, one source).
     let theirs_settings = serde_json::json!({
         "anchor": { "pem": pki.pem() },
         "map": [{
