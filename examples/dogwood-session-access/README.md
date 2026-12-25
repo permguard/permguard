@@ -111,26 +111,26 @@ The volume's local authority attests every Plane, so it is both the Platform Pla
 
 ```bash
 v=$PWD/.volume/all-in-one-experimental-tls
-id=permguard://cluster.local/global/default
+id=permguard://cluster.local/global/local-region/platform
 task cli -- config set auth.client.platform $id/platform-plane
 task cli -- config set auth.client.platform_anchor $v/tls/ca.pem
 task cli -- config set tls.ca_file $v/tls/ca.pem
-task cli -- config set control-plane.identifier $id/control-plane/local
-task cli -- config set data-plane.identifier $id/data-plane/local
+task cli -- config set control-plane.identifier $id/control-plane
+task cli -- config set data-plane.identifier $id/data-plane/default
 ```
 
 The administrator creates the zone, once it has attached to itself the permission to.
-The zone is the tenant `application`'s, since no `--tenant` names another.
+The zone is the tenant `platform`'s, since no `--tenant` names another.
 
 ```bash
 task cli -- config set credential.cert $v/tls/administrator.pem
 task cli -- config set credential.key $v/tls/administrator.key
-task cli -- authority identities permissions attach administrator --tenant administration \
-  --resource $id/control-plane/local --permission "zone-manager@plane/control/*"
+task cli -- authority identities permissions attach administrator \
+  --resource $id/control-plane --permission "zone-manager@plane/control/*"
 task cli -- zones create acme
 ```
 
-The developer, whose permissions already give every zone permission of `application`, does the rest.
+The developer, whose permissions already give every zone permission of `platform`, does the rest.
 `init` takes no arguments: it adopts the example's manifest, which names the workspace `dogwood-session-access`.
 
 ```bash
@@ -139,10 +139,10 @@ task cli -- config set credential.key $v/tls/developer.key
 task cli -- ledgers create --zone acme agent-governance
 
 task cli -- -w examples/dogwood-session-access init
-task cli -- -w examples/dogwood-session-access remote add origin $id/control-plane/local
+task cli -- -w examples/dogwood-session-access remote add origin $id/control-plane
 task cli -- -w examples/dogwood-session-access validate
 task cli -- -w examples/dogwood-session-access \
-  checkout origin/tenants/application/profile/native/zones/acme/ledgers/agent-governance
+  checkout origin/tenants/platform/profile/native/zones/acme/ledgers/agent-governance
 task cli -- -w examples/dogwood-session-access plan
 task cli -- -w examples/dogwood-session-access \
   apply -m "Dogwood session access policy"

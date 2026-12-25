@@ -85,7 +85,7 @@ fn workspace(name: &str, host: &str, body: &str) -> (PathBuf, PathBuf) {
         format!(
             "assurance:\n  profile: development\ndevelopment_mode: true\nautogenerate: true\n\
              working_dir: {}\nplatform:\n  url: https://localhost:1\n  \
-             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: tls/ca.pem\n\
+             identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: tls/ca.pem\n\
              host:\n  addr: \"off\"\n{host}{body}",
             dir.join("volume").to_str().expect("a UTF-8 path")
         ),

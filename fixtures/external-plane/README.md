@@ -121,7 +121,7 @@ A host names no Authority Plane of its own: it names the partition's Platform Pl
 ```yaml
 platform:
   url: https://platform.example.com:11443
-  identifier: permguard://example.com/global/eu-west-1/platform-plane
+  identifier: permguard://example.com/global/eu-west-1/platform/platform-plane
   anchor: certs/anchor.pem
 ```
 
