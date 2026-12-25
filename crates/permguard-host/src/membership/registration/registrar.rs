@@ -1008,7 +1008,7 @@ impl Registrar {
                 Ok((
                     host_id.clone(),
                     KeyReport {
-                        host: host.identifier.to_string(),
+                        host: host.identifier.clone(),
                         enrollment: host.enrollment.clone(),
                         registrations,
                     },

@@ -51,8 +51,8 @@ pub struct ReportedRegistration {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyReport {
-    /// `…/host/<host_id>`.
-    pub host: String,
+    /// `…/host/<host_id>`, written as its canonical text.
+    pub host: PermguardId,
     /// The Host's enrollment at the coordinator, base64url: its identity key bound to its
     /// `host_id`.
     pub enrollment: String,
@@ -63,8 +63,7 @@ pub struct KeyReport {
 /// it carries names that Host, verifies under the identity key its enrollment binds to it, and
 /// under the credential key it names. Refused whole when one does not.
 pub fn verify(report: &KeyReport) -> Result<(PermguardId, BTreeSet<String>), String> {
-    let host = PermguardId::parse(&report.host)
-        .map_err(|why| format!("`{}` is not an identifier: {why}", report.host))?;
+    let host = report.host.clone();
     if host.kind() != Kind::Host {
         return Err(format!("`{host}` is not a Host"));
     }

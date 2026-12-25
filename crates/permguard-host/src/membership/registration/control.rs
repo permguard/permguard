@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(acknowledged, 1);
         let reported = authority.0.lock().expect("held").clone();
         assert_eq!(reported.len(), 1);
-        assert_eq!(reported[0].host, host.host_identifier().to_string());
+        assert_eq!(reported[0].host, host.host_identifier());
         assert_eq!(reported[0].registrations.len(), 1);
         let (revoked_host, denied) = report::verify(&reported[0]).expect("the report verifies");
         assert_eq!(revoked_host, host.host_identifier());

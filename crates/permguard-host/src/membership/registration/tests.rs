@@ -1026,7 +1026,7 @@ fn a_report_naming_another_workloads_key_is_refused() {
         .enrollment
         .clone();
     let report = |credential: serde_json::Value, enrollment: String| KeyReport {
-        host: host.host_identifier().to_string(),
+        host: host.host_identifier(),
         enrollment,
         registrations: vec![report::ReportedRegistration {
             registration: URL_SAFE_NO_PAD.encode(first.bytes()),
@@ -1047,7 +1047,11 @@ fn a_report_naming_another_workloads_key_is_refused() {
     let theirs = Enrollment::sign(&stranger.identity, &challenge, NOW).expect("signed");
     assert!(
         report::verify(&KeyReport {
-            host: format!("{ORG}/platform/host/{}", stranger.identity.host_id_text()),
+            host: PermguardId::parse(&format!(
+                "{ORG}/platform/host/{}",
+                stranger.identity.host_id_text()
+            ))
+            .expect("an identifier"),
             ..report(
                 space.key.jwk().clone(),
                 URL_SAFE_NO_PAD.encode(theirs.bytes())
