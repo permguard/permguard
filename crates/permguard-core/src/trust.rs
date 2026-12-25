@@ -7,7 +7,7 @@
 //! | Trust         | The Host                                                                         |
 //! | ------------- | -------------------------------------------------------------------------------- |
 //! | `federated`   | runs spaces and works with its partition's Platform, Authority, Audit and Inventory Plane: every Host before this setting, and the default |
-//! | `unfederated` | runs Planes that are no space: its identity, keys and signed trail, nothing of a partition; its identifier `<host.namespace>infrastructure-host/<host_id>` |
+//! | `unfederated` | runs Planes that are no space: its identity, keys and signed trail, nothing of a partition; its identifier `<host.namespace>platform/infrastructure-host/<host_id>` |
 //!
 //! One setting decides the whole shape, so no row has a switch of its own: what an unfederated
 //! Host must not name is refused at start, never ignored ([`crate::Config`]).
@@ -15,7 +15,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::identifier::{Identifier, Kind, Prefix};
+use crate::identifier::{Identifier, Kind, Prefix, Tenant};
 
 /// What a Host is: `federated` unless the configuration says otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -65,7 +65,8 @@ impl FromStr for HostTrust {
 }
 
 /// Reads `host.namespace`: a prefix of exactly the org, the partition and the region,
-/// `permguard://<org>/<partition>/<region>/`, the place an unfederated Host says it runs in.
+/// `permguard://<org>/<partition>/<region>/`, the place an unfederated Host says it runs in. The
+/// tenant is no part of it: an unfederated Host is always `platform`'s.
 pub fn parse_namespace(text: &str) -> Result<Prefix, String> {
     let prefix = Prefix::parse(text.trim()).map_err(|error| error.to_string())?;
     if prefix.segments().len() != 1 {
@@ -77,9 +78,14 @@ pub fn parse_namespace(text: &str) -> Result<Prefix, String> {
     Ok(prefix)
 }
 
-/// The identifier of an unfederated Host: `<namespace>infrastructure-host/<host_id>`.
+/// The identifier of an unfederated Host: `<namespace>platform/infrastructure-host/<host_id>`, the
+/// tenant always `platform`, since an `infrastructure-host` holds no tenant's data.
 pub fn infrastructure_host(namespace: &Prefix, host_id: &str) -> Result<Identifier, String> {
-    let text = format!("{namespace}{}/{host_id}", Kind::InfrastructureHost.as_str());
+    let text = format!(
+        "{namespace}{}/{}/{host_id}",
+        Tenant::Platform,
+        Kind::InfrastructureHost.as_str()
+    );
     Identifier::parse(&text).map_err(|error| error.to_string())
 }
 
@@ -114,6 +120,8 @@ mod tests {
             "permguard://acme.com/global/",
             "permguard://acme.com/global/eu-west-1",
             "permguard://acme.com/global/eu-west-1/host/",
+            "permguard://acme.com/global/eu-west-1/platform/",
+            "permguard://acme.com/global/eu-west-1/platform/host/",
             "permguard://acme.com/main/eu-west-1/",
             "https://acme.com/global/eu-west-1/",
         ] {
@@ -127,8 +135,9 @@ mod tests {
         let identifier = infrastructure_host(&namespace, HOST_ID).expect("a host_id");
         assert_eq!(
             identifier.to_string(),
-            format!("permguard://acme.com/global/eu-west-1/infrastructure-host/{HOST_ID}")
+            format!("permguard://acme.com/global/eu-west-1/platform/infrastructure-host/{HOST_ID}")
         );
+        assert_eq!(identifier.tenant(), Tenant::Platform);
         assert_eq!(identifier.kind(), Kind::InfrastructureHost);
         assert_ne!(identifier.kind(), Kind::Host);
         assert!(infrastructure_host(&namespace, "infra-01").is_err());

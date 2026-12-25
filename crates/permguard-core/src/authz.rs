@@ -14,7 +14,7 @@
 //!
 //! Selector = a Resource, optionally ending in /*
 //!          | plane/<control|data>/tenant/<tenant>/profile/native/*   every native resource of a tenant
-//!          | plane/<plane>/tenant/*                                  every tenant but administration
+//!          | plane/<plane>/tenant/*                                  every tenant, `platform` included
 //! contains(selector, resource) ⇔ the selector names the resource, or one above it and ends in /*,
 //!                                segment by segment
 //!
@@ -874,7 +874,7 @@ pub enum Selector {
     /// Every native resource of one tenant on a Control or Data Plane, its zones and their
     /// ledgers, and no other profile: `plane/<plane>/tenant/<tenant>/profile/native/*`.
     Native { plane: String, tenant: Tenant },
-    /// Everything of every tenant but `administration` on one Plane: `plane/<plane>/tenant/*`,
+    /// Everything of every tenant, `platform` included, on one Plane: `plane/<plane>/tenant/*`,
     /// accepted only in the management entry of `…/tenant-plane`.
     EveryTenant { plane: String },
 }
@@ -1003,11 +1003,7 @@ impl Selector {
             }
             Self::EveryTenant { plane } => match scope {
                 Resource::Plane { plane: at } if at == plane => Some(Cover::Below(scope.clone())),
-                _ if scope.plane_id() == Some(plane.as_str())
-                    && scope
-                        .tenant()
-                        .is_some_and(|tenant| tenant != Tenant::Administration) =>
-                {
+                _ if scope.plane_id() == Some(plane.as_str()) && scope.tenant().is_some() => {
                     Some(Cover::Cone(scope.clone()))
                 }
                 _ => None,
@@ -1090,11 +1086,7 @@ impl Selector {
                 }
             }
             Self::EveryTenant { plane } => {
-                let foreign = |resource: &Resource| {
-                    resource
-                        .tenant()
-                        .is_some_and(|tenant| tenant != Tenant::Administration)
-                };
+                let foreign = |resource: &Resource| resource.tenant().is_some();
                 match self.within(&Resource::plane(plane.clone())) {
                     None => false,
                     Some(Cover::Point(at)) => foreign(&at),
@@ -2242,11 +2234,11 @@ mod tests {
             .is_err(),
             "no assignment gives it"
         );
-        let tenant = Tenant::parse("application").expect("a tenant");
+        let tenant = Tenant::parse("platform").expect("a tenant");
         let element = AuthorizationDetail::own_identity(Some(tenant));
         assert_eq!(
             element.selector.to_string(),
-            "plane/authority/tenant/application"
+            "plane/authority/tenant/platform"
         );
         assert!(contained(tenant, &element.selector));
         assert!(!operation_fits(WHOAMI, &element.selector));
@@ -2308,7 +2300,7 @@ mod tests {
                 vec![
                     "host",
                     "plane/data/*",
-                    "plane/control/tenant/application/profile/native/zone/z",
+                    "plane/control/tenant/platform/profile/native/zone/z",
                     "plane/authority",
                 ],
                 vec![],
@@ -2316,14 +2308,14 @@ mod tests {
             (operations::GC_MANAGE, vec!["plane/control/*"], vec!["host"]),
             (
                 operations::MEMBERSHIP_READ,
-                vec!["host", "plane/control/tenant/application/*", "plane/data/*"],
+                vec!["host", "plane/control/tenant/platform/*", "plane/data/*"],
                 vec!["plane/authority", "plane/audit/*"],
             ),
             (
                 operations::CATALOG_READ,
                 vec![
                     "plane/control/*",
-                    "plane/control/tenant/application/profile/native/zone/billing/ledger/l",
+                    "plane/control/tenant/platform/profile/native/zone/billing/ledger/l",
                 ],
                 vec!["plane/data/*", "host"],
             ),
@@ -2331,7 +2323,7 @@ mod tests {
                 operations::DECISION_EVALUATE,
                 vec![
                     "plane/data/*",
-                    "plane/data/tenant/application/profile/native/zone/billing/*",
+                    "plane/data/tenant/platform/profile/native/zone/billing/*",
                 ],
                 vec!["plane/control/*", "host/*", "plane/authority"],
             ),
@@ -2382,12 +2374,12 @@ mod tests {
     /// The issuer of the tokens these tests' principals bear.
     const ISSUER: &str = "https://authority:8443";
 
-    /// The workload `name` of the tenant `administration`.
+    /// The workload `name` of the tenant `platform`.
     fn principal(name: &str) -> Principal {
         Principal::of_subject(
             ISSUER,
             &format!(
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/{name}"
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/{name}"
             ),
         )
         .expect("a principal")
@@ -2407,17 +2399,14 @@ mod tests {
         for (text, resource_type) in [
             ("host", "host"),
             ("plane/control", "plane"),
-            ("plane/audit/tenant/administration", "tenant"),
+            ("plane/audit/tenant/1048293746102938", "tenant"),
+            ("plane/control/tenant/2000000000000099", "tenant"),
             (
-                "plane/control/tenant/0198f2aa-0000-7000-8000-000000000099",
-                "tenant",
-            ),
-            (
-                "plane/control/tenant/application/profile/native/zone/z1",
+                "plane/control/tenant/platform/profile/native/zone/z1",
                 "zone",
             ),
             (
-                "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+                "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1",
                 "ledger",
             ),
         ] {
@@ -2435,37 +2424,37 @@ mod tests {
             ("plane/control/zone/z1", Reason::TenantRequired),
             ("plane/data/zone/z1/ledger/l1", Reason::TenantRequired),
             (
-                "plane/control/tenant/application/zone/z1",
+                "plane/control/tenant/platform/zone/z1",
                 Reason::ProfileRequired,
             ),
             ("plane/control/tenant/Application", Reason::Tenant),
             ("plane/control/tenant/app", Reason::Tenant),
             (
-                "plane/control/tenant/application/profile/iam/zone/z1",
+                "plane/control/tenant/platform/profile/iam/zone/z1",
                 Reason::ProfileOther,
             ),
             (
-                "plane/control/tenant/application/profile",
+                "plane/control/tenant/platform/profile",
                 Reason::ProfileOther,
             ),
             (
-                "plane/control/tenant/application/profile/native",
+                "plane/control/tenant/platform/profile/native",
                 Reason::ProfileAlone,
             ),
             (
-                "plane/audit/tenant/application/profile/native/zone/z1",
+                "plane/audit/tenant/platform/profile/native/zone/z1",
                 Reason::ProfileNotHere,
             ),
             (
-                "plane/authority/tenant/application/zone/z1",
+                "plane/authority/tenant/platform/zone/z1",
                 Reason::ProfileNotHere,
             ),
             (
-                "plane/control/tenant/application/profile/native/zone/z1/ledger",
+                "plane/control/tenant/platform/profile/native/zone/z1/ledger",
                 Reason::Shape,
             ),
             (
-                "plane/control/tenant/application/profile/native/zone/z1/ledger/l1/ref/main",
+                "plane/control/tenant/platform/profile/native/zone/z1/ledger/l1/ref/main",
                 Reason::Shape,
             ),
         ] {
@@ -2477,25 +2466,25 @@ mod tests {
 
     #[test]
     fn a_selector_contains_its_prefix_and_its_descendants_only_when_it_says_so() {
-        let exact = Selector::parse("plane/control/tenant/application/profile/native/zone/z1")
+        let exact = Selector::parse("plane/control/tenant/platform/profile/native/zone/z1")
             .expect("a selector");
-        let under = Selector::parse("plane/control/tenant/application/profile/native/zone/z1/*")
+        let under = Selector::parse("plane/control/tenant/platform/profile/native/zone/z1/*")
             .expect("a selector");
-        let zone = Resource::zone("control", Tenant::Application, "z1");
-        let ledger = Resource::ledger("control", Tenant::Application, "z1", "l1");
-        let other = Resource::zone("control", Tenant::Application, "z10");
+        let zone = Resource::zone("control", Tenant::Platform, "z1");
+        let ledger = Resource::ledger("control", Tenant::Platform, "z1", "l1");
+        let other = Resource::zone("control", Tenant::Platform, "z10");
         assert!(exact.contains(&zone));
         assert!(!exact.contains(&ledger));
         assert!(under.contains(&zone));
         assert!(under.contains(&ledger));
         assert!(!under.contains(&other), "component-aligned, not textual");
-        assert!(!under.contains(&Resource::zone("data", Tenant::Application, "z1")));
+        assert!(!under.contains(&Resource::zone("data", Tenant::Platform, "z1")));
         assert_eq!(
             under.to_string(),
-            "plane/control/tenant/application/profile/native/zone/z1/*"
+            "plane/control/tenant/platform/profile/native/zone/z1/*"
         );
         assert!(
-            Selector::parse("plane/control/tenant/application/profile/native/zone/*").is_err(),
+            Selector::parse("plane/control/tenant/platform/profile/native/zone/*").is_err(),
             "diagonal"
         );
         assert!(Selector::parse("plane/control/*/*").is_err());
@@ -2520,47 +2509,47 @@ mod tests {
             "plane/control",
             "plane/control/*",
             "plane/authority",
-            "plane/authority/tenant/application",
+            "plane/authority/tenant/platform",
             "plane/authority/tenant/*",
             "plane/data/tenant/*",
-            "plane/audit/tenant/application/*",
-            "plane/control/tenant/application/*",
-            "plane/control/tenant/application/profile/native/*",
-            "plane/data/tenant/application/profile/native/zone/z1/*",
-            "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+            "plane/audit/tenant/platform/*",
+            "plane/control/tenant/platform/*",
+            "plane/control/tenant/platform/profile/native/*",
+            "plane/data/tenant/platform/profile/native/zone/z1/*",
+            "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1",
         ] {
             assert_eq!(selector(text).to_string(), text);
         }
         for (text, reason) in [
             ("plane/control/zone/z1/*", Reason::TenantRequired),
             (
-                "plane/control/tenant/application/zone/z1/*",
+                "plane/control/tenant/platform/zone/z1/*",
                 Reason::ProfileRequired,
             ),
             (
-                "plane/control/tenant/application/profile/*",
+                "plane/control/tenant/platform/profile/*",
                 Reason::ProfileOther,
             ),
             (
-                "plane/control/tenant/application/profile/iam/*",
+                "plane/control/tenant/platform/profile/iam/*",
                 Reason::ProfileOther,
             ),
             (
-                "plane/control/tenant/application/profile/native",
+                "plane/control/tenant/platform/profile/native",
                 Reason::ProfileAlone,
             ),
             (
-                "plane/audit/tenant/application/profile/native/*",
+                "plane/audit/tenant/platform/profile/native/*",
                 Reason::ProfileNotHere,
             ),
             (
-                "plane/authority/tenant/application/*",
+                "plane/authority/tenant/platform/*",
                 Reason::AuthorityTenantWildcard,
             ),
             ("plane/control/tenant/*/profile/native/*", Reason::Component),
             ("plane/control/*/*", Reason::Component),
             (
-                "plane/control/tenant/application/profile/native/zone/*",
+                "plane/control/tenant/platform/profile/native/zone/*",
                 Reason::Shape,
             ),
         ] {
@@ -2575,21 +2564,22 @@ mod tests {
     /// tenants.
     #[test]
     fn a_selector_covers_segment_by_segment() {
-        let tenant = Resource::plane_tenant("control", Tenant::Application);
-        let zone = Resource::zone("control", Tenant::Application, "z1");
-        let ledger = Resource::ledger("control", Tenant::Application, "z1", "l1");
-        let admin_zone = Resource::zone("control", Tenant::Administration, "z1");
+        let tenant = Resource::plane_tenant("control", Tenant::Platform);
+        let zone = Resource::zone("control", Tenant::Platform, "z1");
+        let ledger = Resource::ledger("control", Tenant::Platform, "z1", "l1");
+        let account = Tenant::parse("1048293746102938").expect("an Account ID");
+        let account_zone = Resource::zone("control", account, "z1");
 
-        let native = selector("plane/control/tenant/application/profile/native/*");
+        let native = selector("plane/control/tenant/platform/profile/native/*");
         assert!(native.contains(&zone) && native.contains(&ledger));
         assert!(
             !native.contains(&tenant),
             "the tenant itself is above the profile"
         );
-        assert!(!native.contains(&admin_zone));
-        assert!(!native.contains(&Resource::zone("data", Tenant::Application, "z1")));
+        assert!(!native.contains(&account_zone));
+        assert!(!native.contains(&Resource::zone("data", Tenant::Platform, "z1")));
 
-        let administrative = selector("plane/control/tenant/application/*");
+        let administrative = selector("plane/control/tenant/platform/*");
         assert!(administrative.contains(&tenant));
         assert!(administrative.contains(&zone) && administrative.contains(&ledger));
         assert!(administrative.covers(&native));
@@ -2598,17 +2588,17 @@ mod tests {
         let every = selector("plane/control/tenant/*");
         assert!(every.contains(&tenant) && every.contains(&zone));
         assert!(
-            !every.contains(&admin_zone),
-            "administration is never among them"
+            every.contains(&account_zone),
+            "every tenant, `platform` and an Account ID alike (D-009)"
         );
         assert!(!every.contains(&Resource::plane("control")));
         assert!(every.covers(&native) && every.covers(&administrative));
-        assert!(!every.covers(&selector("plane/control/tenant/administration/*")));
+        assert!(every.covers(&selector("plane/control/tenant/1048293746102938/*")));
 
         let authority = selector("plane/authority");
         assert!(authority.contains(&Resource::plane("authority")));
-        assert!(authority.contains(&Resource::plane_tenant("authority", Tenant::Application)));
-        assert!(authority.covers(&selector("plane/authority/tenant/application")));
+        assert!(authority.contains(&Resource::plane_tenant("authority", Tenant::Platform)));
+        assert!(authority.covers(&selector("plane/authority/tenant/platform")));
         assert!(
             !selector("plane/control").contains(&tenant),
             "an exact selector descends nowhere else"
@@ -2620,40 +2610,36 @@ mod tests {
     fn two_selectors_overlap_only_on_a_resource_both_cover() {
         let pairs = [
             (
-                "plane/control/tenant/application/*",
-                "plane/control/tenant/application/profile/native/zone/z1/*",
+                "plane/control/tenant/platform/*",
+                "plane/control/tenant/platform/profile/native/zone/z1/*",
                 true,
             ),
             (
-                "plane/control/tenant/application/profile/native/*",
-                "plane/control/tenant/application",
+                "plane/control/tenant/platform/profile/native/*",
+                "plane/control/tenant/platform",
                 false,
             ),
             (
-                "plane/control/tenant/application/profile/native/*",
-                "plane/control/tenant/application/profile/native/zone/z1",
+                "plane/control/tenant/platform/profile/native/*",
+                "plane/control/tenant/platform/profile/native/zone/z1",
                 true,
             ),
             (
                 "plane/control/tenant/*",
-                "plane/control/tenant/administration/*",
-                false,
+                "plane/control/tenant/1048293746102938/*",
+                true,
             ),
             ("plane/control/tenant/*", "plane/control/*", true),
             (
                 "plane/control/tenant/*",
-                "plane/control/tenant/application/profile/native/*",
+                "plane/control/tenant/platform/profile/native/*",
                 true,
             ),
-            (
-                "plane/authority",
-                "plane/authority/tenant/application",
-                true,
-            ),
+            ("plane/authority", "plane/authority/tenant/platform", true),
             ("plane/data/*", "plane/control/*", false),
             (
-                "plane/control/tenant/application/profile/native/zone/z1/*",
-                "plane/control/tenant/application/profile/native/zone/z2/*",
+                "plane/control/tenant/platform/profile/native/zone/z1/*",
+                "plane/control/tenant/platform/profile/native/zone/z2/*",
                 false,
             ),
         ];
@@ -2676,27 +2662,24 @@ mod tests {
     #[test]
     fn containment_reads_the_tenant_segment_by_segment() {
         for inside in [
-            "plane/control/tenant/application/*",
-            "plane/control/tenant/application/profile/native/*",
-            "plane/data/tenant/application/profile/native/zone/z1/*",
-            "plane/authority/tenant/application",
-            "plane/audit/tenant/application/*",
+            "plane/control/tenant/platform/*",
+            "plane/control/tenant/platform/profile/native/*",
+            "plane/data/tenant/platform/profile/native/zone/z1/*",
+            "plane/authority/tenant/platform",
+            "plane/audit/tenant/platform/*",
         ] {
-            assert!(
-                contained(Tenant::Application, &selector(inside)),
-                "{inside}"
-            );
+            assert!(contained(Tenant::Platform, &selector(inside)), "{inside}");
         }
         for outside in [
             "plane/control/*",
             "plane/data/tenant/*",
             "plane/authority",
             "host",
-            "plane/control/tenant/administration/*",
-            "plane/control/tenant/0198f2aa-0000-7000-8000-000000000099/*",
+            "plane/control/tenant/1048293746102938/*",
+            "plane/control/tenant/2000000000000099/*",
         ] {
             assert!(
-                !contained(Tenant::Application, &selector(outside)),
+                !contained(Tenant::Platform, &selector(outside)),
                 "{outside}"
             );
         }
@@ -2707,7 +2690,7 @@ mod tests {
     #[test]
     fn an_authorization_detail_is_exactly_type_selector_and_actions() {
         let detail = AuthorizationDetail {
-            selector: selector("plane/control/tenant/application/profile/native/*"),
+            selector: selector("plane/control/tenant/platform/profile/native/*"),
             actions: ["catalog.read", "catalog.write"].map(str::to_owned).into(),
         };
         let written = serde_norway::to_string(&detail).expect("written");
@@ -2731,12 +2714,12 @@ mod tests {
                 "{refused}"
             );
         }
-        let zone = Resource::zone("control", Tenant::Application, "z1");
+        let zone = Resource::zone("control", Tenant::Platform, "z1");
         assert!(detail.covers("catalog.write", &zone));
         assert!(!detail.covers("policy.push", &zone));
         assert!(!detail.covers(
             "catalog.read",
-            &Resource::plane_tenant("control", Tenant::Application)
+            &Resource::plane_tenant("control", Tenant::Platform)
         ));
     }
 
@@ -2791,7 +2774,7 @@ mod tests {
     fn a_principal_is_typed_and_its_subject_is_exact_and_bounded() {
         assert_eq!(
             principal("billing").to_string(),
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/billing"
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing"
         );
         assert_eq!(principal("billing").issuer(), Some(ISSUER));
         // Every caller has an identifier: any other subject is refused.
@@ -2823,7 +2806,7 @@ mod tests {
     #[test]
     fn the_same_subject_under_two_issuers_is_two_principals() {
         let lucia = Identifier::parse(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia",
         )
         .expect("an identifier");
         let here = Principal::identified(ISSUER, lucia.clone());
@@ -2840,7 +2823,7 @@ mod tests {
                 allow(
                     "billing",
                     "catalog.read",
-                    "plane/control/tenant/application/profile/native/zone/billing/*",
+                    "plane/control/tenant/platform/profile/native/zone/billing/*",
                     "*",
                 ),
                 allow("ops", "catalog.write", "plane/control", "plane"),
@@ -2848,8 +2831,8 @@ mod tests {
             7,
         );
         let billing = principal("billing");
-        let people = Resource::zone("control", Tenant::Application, "people");
-        let own = Resource::ledger("control", Tenant::Application, "billing", "main");
+        let people = Resource::zone("control", Tenant::Platform, "people");
+        let own = Resource::ledger("control", Tenant::Platform, "billing", "main");
         assert!(set.permits(&billing, "catalog.read", &own));
         assert!(!set.permits(&billing, "catalog.read", &people), "F-22");
         assert!(
@@ -2877,7 +2860,7 @@ mod tests {
                 allow(
                     "billing",
                     "catalog.read",
-                    "plane/control/tenant/application/profile/native/zone/billing/*",
+                    "plane/control/tenant/platform/profile/native/zone/billing/*",
                     "*",
                 ),
                 allow("auditor", "catalog.read", "plane/control/*", "*"),
@@ -2902,7 +2885,7 @@ mod tests {
         assert!(set.permits_anywhere_under(
             &principal("auditor"),
             "catalog.read",
-            &Resource::zone("control", Tenant::Application, "anything")
+            &Resource::zone("control", Tenant::Platform, "anything")
         ));
     }
 
@@ -2920,21 +2903,21 @@ mod tests {
                 allow(
                     "one",
                     "catalog.read",
-                    "plane/control/tenant/application/profile/native/zone/z/ledger/l",
+                    "plane/control/tenant/platform/profile/native/zone/z/ledger/l",
                     "ledger",
                 ),
                 allow(
                     "wrong",
                     "catalog.read",
-                    "plane/control/tenant/application/profile/native/zone/z/ledger/l",
+                    "plane/control/tenant/platform/profile/native/zone/z/ledger/l",
                     "zone",
                 ),
             ],
             1,
         );
         let plane = Resource::plane("control");
-        let zone = Resource::zone("control", Tenant::Application, "z");
-        let ledger = Resource::ledger("control", Tenant::Application, "z", "l");
+        let zone = Resource::zone("control", Tenant::Platform, "z");
+        let ledger = Resource::ledger("control", Tenant::Platform, "z", "l");
         let reaches = |who: &str, scope: &Resource| {
             set.permits_anywhere_under(&principal(who), "catalog.read", scope)
         };
@@ -2993,7 +2976,7 @@ mod tests {
     fn a_principal_is_named_with_its_issuer_in_the_log_and_the_audit() {
         let lucia = Principal::of_subject(
             "https://ap.acme.com:8443",
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia",
         )
         .expect("an identifier");
         let actor = Actor::Authenticated(ActorContext::new(
@@ -3003,7 +2986,7 @@ mod tests {
         ));
         assert_eq!(
             actor.label(),
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia \
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia \
              (issuer https://ap.acme.com:8443)"
         );
         let subject = lucia.to_string();
@@ -3065,7 +3048,7 @@ mod tests {
             details: vec![
                 scope(
                     &[operations::DECISION_EVALUATE, operations::EVENT_SUBMIT],
-                    "plane/data/tenant/application/profile/native/zone/z/*",
+                    "plane/data/tenant/platform/profile/native/zone/z/*",
                 ),
                 scope(&[operations::KEYS_READ, operations::BACKUP_MANAGE], "host"),
                 scope(&[operations::IDENTITIES_READ], "plane/authority"),
@@ -3076,8 +3059,8 @@ mod tests {
             list_digest: [0; 32],
             list_index: 0,
         };
-        let ledger = Resource::ledger("data", Tenant::Application, "z", "l");
-        let other = Resource::ledger("data", Tenant::Application, "y", "l");
+        let ledger = Resource::ledger("data", Tenant::Platform, "z", "l");
+        let other = Resource::ledger("data", Tenant::Platform, "y", "l");
         let data = Resource::plane("data");
 
         assert!(grant.permits(operations::DECISION_EVALUATE, &ledger));
@@ -3112,7 +3095,7 @@ mod tests {
     /// never by a degraded Plane.
     #[test]
     fn a_task_operation_is_held_only_by_one_element_covering_the_task_selector() {
-        let zone = "plane/control/tenant/application/profile/native/zone/z/*";
+        let zone = "plane/control/tenant/platform/profile/native/zone/z/*";
         let element = |operations: &[&str], selector: &str| AuthorizationDetail {
             actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
@@ -3144,8 +3127,8 @@ mod tests {
             Err(TokenRefusal::NotGranted),
             "an operation the token does not hold"
         );
-        let wider = Selector::parse("plane/control/tenant/application/profile/native/*")
-            .expect("a selector");
+        let wider =
+            Selector::parse("plane/control/tenant/platform/profile/native/*").expect("a selector");
         assert_eq!(
             member.check_selector(operations::POLICY_MIRROR, &wider),
             Err(TokenRefusal::NotGranted),
@@ -3214,24 +3197,24 @@ fn a_selector_covers_what_it_selects_whole() {
     let data = selector("plane/data/*");
     assert!(data.covers(&selector("plane/data/*")));
     assert!(data.covers(&selector(
-        "plane/data/tenant/application/profile/native/zone/z/*"
+        "plane/data/tenant/platform/profile/native/zone/z/*"
     )));
     assert!(data.covers(&selector(
-        "plane/data/tenant/application/profile/native/zone/z"
+        "plane/data/tenant/platform/profile/native/zone/z"
     )));
     assert!(data.covers(&selector("plane/data")));
     assert!(!data.covers(&selector("plane/control/*")));
-    let zone = selector("plane/data/tenant/application/profile/native/zone/z/*");
+    let zone = selector("plane/data/tenant/platform/profile/native/zone/z/*");
     assert!(
         !zone.covers(&data),
         "a narrower selector does not cover a wider one"
     );
     assert!(!zone.covers(&selector(
-        "plane/data/tenant/application/profile/native/zone/other/*"
+        "plane/data/tenant/platform/profile/native/zone/other/*"
     )));
-    let exact = selector("plane/data/tenant/application/profile/native/zone/z");
+    let exact = selector("plane/data/tenant/platform/profile/native/zone/z");
     assert!(exact.covers(&selector(
-        "plane/data/tenant/application/profile/native/zone/z"
+        "plane/data/tenant/platform/profile/native/zone/z"
     )));
     assert!(
         !exact.covers(&zone),
@@ -3394,7 +3377,7 @@ mod public_grant_tests {
         };
         assert!(fits("plane/edge"));
         assert!(fits("plane/edge/*"));
-        assert!(fits("plane/edge/tenant/application/*"));
+        assert!(fits("plane/edge/tenant/platform/*"));
         assert!(!fits("host"));
         assert!(!fits("host/*"));
         assert!(!fits("plane/data/*"));

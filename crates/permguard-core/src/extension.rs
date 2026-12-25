@@ -8,7 +8,7 @@
 //!
 //! | Trait                  | Community                                                           |
 //! | ---------------------- | ------------------------------------------------------------------- |
-//! | [`TenantDirectory`]    | [`FixedTenants`]: `administration` and `application`                |
+//! | [`TenantDirectory`]    | [`FixedTenants`]: `platform`                                        |
 //! | [`PermissionPolicy`]   | [`TenantBound`]: type `application`, zone permissions in its tenant |
 //! | [`Admission`]          | [`AdmitAll`]: every management write and `/token` call              |
 //!
@@ -51,17 +51,19 @@ pub trait TenantDirectory: Send + Sync {
     fn tenant(&self, tenant: Tenant) -> Option<TenantEntry>;
 }
 
-/// Community's tenant directory: the two fixed tenants, created at first start and never changed;
-/// any other is unknown.
+/// Community's tenant directory: the one fixed tenant `platform`, there from first start and never
+/// changed; any Account ID is unknown.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FixedTenants;
 
 impl TenantDirectory for FixedTenants {
     fn tenant(&self, tenant: Tenant) -> Option<TenantEntry> {
         let tenant_type = match tenant {
-            Tenant::Administration => TenantType::Administration,
-            Tenant::Application => TenantType::Application,
-            Tenant::Id(_) => return None,
+            // Until the tenant directory says which types a tenant's principals may take
+            // (iteration 3, WP-03), `platform` answers the narrower type: never wider than a
+            // principal's own record.
+            Tenant::Platform => TenantType::Application,
+            Tenant::Account(_) => return None,
         };
         Some(TenantEntry {
             tenant_type,

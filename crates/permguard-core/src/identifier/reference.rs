@@ -8,11 +8,15 @@
 //! {control or data plane}/tenants/{tenant}/profile/native/zones/{zone}
 //! {control plane}/tenants/{tenant}/profile/native/zones/{zone}/ledgers/{ledger}[@{ref}]
 //! ```
+//!
+//! The Plane's identifier is the new grammar's, `…/{region}/{tenant}/{kind}[/{name}]`. A tenant's
+//! first Control Plane has no name, so `tenants`, never a name, is what tells its references from
+//! a further Control Plane's.
 
 use std::fmt;
 
 use super::parts::{Kind, Org, Tenant, Uuid};
-use super::{Expected, Identifier, ParseError, Reason, TENANTS, segments, split};
+use super::{Expected, Identifier, ParseError, Reason, TENANTS, segments, split, tenant_segment};
 use crate::catalog::{self, Selector};
 use crate::names;
 
@@ -52,20 +56,24 @@ impl Reference {
     }
 
     fn from_segments(org: Org, segments: &[&str], ref_name: Option<&str>) -> Result<Self, Reason> {
-        let [_partition, _region, kind, tail @ ..] = segments else {
+        let [_partition, _region, owner, kind, tail @ ..] = segments else {
             return Err(Reason::Shape);
         };
-        // The Plane's identifier ends where its kind says: a name for a Control or Data Plane, a
-        // successor's for an Audit or Inventory Plane, none for the Authority Plane.
+        // The fourth segment is read first, so that a reference of the form before Permguard IDs
+        // is refused for its missing tenant.
+        tenant_segment(owner)?;
+        // The Plane's identifier ends where its kind says: a name for a Data Plane; for a Control,
+        // Audit or Inventory Plane, a name unless `tenants` follows the kind (a tenant's first
+        // Control Plane, the active Audit or Inventory Plane); none for the Authority Plane.
         let named = match Kind::parse(kind).ok_or(Reason::Kind)? {
-            Kind::ControlPlane | Kind::DataPlane => 1,
-            Kind::AuditPlane | Kind::InventoryPlane => {
+            Kind::DataPlane => 1,
+            Kind::ControlPlane | Kind::AuditPlane | Kind::InventoryPlane => {
                 usize::from(tail.first().is_some_and(|first| *first != TENANTS))
             }
             Kind::AuthorityPlane => 0,
             _ => return Err(Reason::NotAPlane),
         };
-        let (plane, below) = segments.split_at((3 + named).min(segments.len()));
+        let (plane, below) = segments.split_at((4 + named).min(segments.len()));
         let plane = Identifier::from_segments(org, plane)?;
         let [TENANTS, tenant, after @ ..] = below else {
             return Err(Reason::Shape);

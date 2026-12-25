@@ -17,7 +17,7 @@ use permguard_core::{BuildSettings, Config, ConfigFile};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const GIB: u64 = 1024 * 1024 * 1024;
-const PLATFORM: &str = "permguard://acme.com/global/eu-west-1/platform-plane";
+const PLATFORM: &str = "permguard://acme.com/global/eu-west-1/platform/platform-plane";
 
 fn build() -> BuildSettings {
     BuildSettings::new("1.2.3", "2026", "Build Holder")
@@ -47,7 +47,7 @@ fn refused(file: &str, environment: &[(&str, &str)]) -> String {
 
 const PLATFORM_BLOCK: &str = "platform:
   url: https://platform.acme.com:11443
-  identifier: permguard://acme.com/global/eu-west-1/platform-plane
+  identifier: permguard://acme.com/global/eu-west-1/platform/platform-plane
   anchor: /etc/permguard/credentials/chain.pem
 ";
 
@@ -179,7 +179,7 @@ fn the_environment_overrides_the_file_and_states_an_svid() {
 #[test]
 fn the_platform_plane_is_named_whole_by_url_identifier_and_anchor() {
     let said = refused(
-        "platform:\n  url: https://platform.acme.com:11443\n  identifier: permguard://acme.com/global/eu-west-1/platform-plane\n",
+        "platform:\n  url: https://platform.acme.com:11443\n  identifier: permguard://acme.com/global/eu-west-1/platform/platform-plane\n",
         &[],
     );
     assert!(said.contains("missing PERMGUARD_PLATFORM_ANCHOR"), "{said}");
@@ -203,12 +203,12 @@ fn the_platform_plane_is_an_https_url_and_a_platform_plane_identifier() {
         ("platform.acme.com:11443", PLATFORM, SETTING_PLATFORM_URL),
         (
             "https://platform.acme.com:11443",
-            "permguard://acme.com/global/eu-west-1/authority-plane",
+            "permguard://acme.com/global/eu-west-1/platform/authority-plane",
             SETTING_PLATFORM_IDENTIFIER,
         ),
         (
             "https://platform.acme.com:11443",
-            "permguard://acme.com/global/eu-west-1/platform-plane/second",
+            "permguard://acme.com/global/eu-west-1/platform/platform-plane/second",
             SETTING_PLATFORM_IDENTIFIER,
         ),
         (
@@ -390,7 +390,7 @@ fn a_host_naming_its_audit_or_inventory_plane_is_refused_naming_platform() {
             "`audit.url`",
         ),
         (
-            "audit:\n  ship_interval: 30s\n  identifier: permguard://acme.com/global/eu-west-1/audit-plane\n",
+            "audit:\n  ship_interval: 30s\n  identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane\n",
             "`audit.identifier`",
         ),
         (

@@ -106,7 +106,8 @@ pub const SETTING_HOST_TRUST: &str = "PERMGUARD_HOST_TRUST";
 
 /// The org, partition and region an unfederated Host says it runs in,
 /// `permguard://<org>/<partition>/<region>/`: required by `unfederated`, refused by `federated`,
-/// whose credential gives them.
+/// whose credential gives them. The Host's identifier is
+/// `<namespace>platform/infrastructure-host/<host_id>`: the tenant is never part of the setting.
 pub const SETTING_HOST_NAMESPACE: &str = "PERMGUARD_HOST_NAMESPACE";
 
 /// Runtime setting key for a file holding that witness, read at start: what a replica that reads

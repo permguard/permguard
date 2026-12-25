@@ -169,7 +169,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 issuer,
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario",
             )
             .expect("a principal"),
             TokenGrant {
@@ -205,7 +205,7 @@ mod tests {
         let one = at(
             Some("k"),
             "https://ap",
-            "permguard://acme.com/global/eu-west-1/authority-plane",
+            "permguard://acme.com/global/eu-west-1/platform/authority-plane",
         );
         let scope = one
             .scope("identities.write")
@@ -213,7 +213,7 @@ mod tests {
             .expect("a scope");
         assert_eq!(
             scope,
-            "https://ap permguard://acme.com/global/eu-west-1/authority-plane identities.write k"
+            "https://ap permguard://acme.com/global/eu-west-1/platform/authority-plane identities.write k"
         );
         assert_ne!(
             Some(scope.clone()),
@@ -224,7 +224,7 @@ mod tests {
             at(
                 Some("k"),
                 "https://other",
-                "permguard://acme.com/global/eu-west-1/authority-plane"
+                "permguard://acme.com/global/eu-west-1/platform/authority-plane"
             )
             .scope("identities.write")
             .expect("valid")
@@ -234,7 +234,7 @@ mod tests {
             at(
                 Some("k"),
                 "https://ap",
-                "permguard://acme.com/global/eu-west-1/control-plane/billing"
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
             )
             .scope("identities.write")
             .expect("valid")

@@ -367,10 +367,10 @@ mod tests {
     /// permissions on one selector are several assignments.
     #[test]
     fn an_assignment_reads_one_permission_on_one_selector() {
-        let given = assignment("ledger-manager@plane/control/tenant/application/profile/native/*");
+        let given = assignment("ledger-manager@plane/control/tenant/platform/profile/native/*");
         assert_eq!(
             given.to_string(),
-            "ledger-manager@plane/control/tenant/application/profile/native/*"
+            "ledger-manager@plane/control/tenant/platform/profile/native/*"
         );
         assert_eq!(given.permission(), "ledger-manager");
         assert!(!given.is_operation());
@@ -410,7 +410,7 @@ mod tests {
                 codes::host::INVALID_SELECTOR,
             ),
             (
-                "ledger-reader@plane/control/tenant/application/profile/*",
+                "ledger-reader@plane/control/tenant/platform/profile/*",
                 codes::host::INVALID_SELECTOR,
             ),
         ] {
@@ -471,9 +471,9 @@ mod tests {
     #[test]
     fn resolving_gives_one_element_per_selector_and_no_permission() {
         let assignments = [
-            assignment("ledger-manager@plane/control/tenant/application/profile/native/*"),
-            assignment("ledger-pusher@plane/control/tenant/application/profile/native/*"),
-            assignment("auditor@plane/audit/tenant/application/*"),
+            assignment("ledger-manager@plane/control/tenant/platform/profile/native/*"),
+            assignment("ledger-pusher@plane/control/tenant/platform/profile/native/*"),
+            assignment("auditor@plane/audit/tenant/platform/*"),
         ];
         let elements = resolve(&assignments, |_, _| true);
         assert_eq!(elements.len(), 2, "two selectors, two elements");

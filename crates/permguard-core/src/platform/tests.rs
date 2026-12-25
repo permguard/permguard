@@ -5,7 +5,7 @@
 
 use super::*;
 
-const PLANES: &str = "permguard://acme.com/global/eu-west-1";
+const PLANES: &str = "permguard://acme.com/global/eu-west-1/platform";
 
 /// A `platformPlane` section: `edit` replaces one line of the valid one, or adds lines.
 fn section(edit: impl Fn(String) -> String) -> crate::Value {
@@ -182,7 +182,7 @@ fn each_plane_is_of_its_kind_and_reached_over_https() {
 
 #[test]
 fn every_plane_named_is_of_one_org_and_partition() {
-    let other = "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1";
+    let other = "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/platform";
     let said = refused(|text| {
         text.replace(
             &format!("{PLANES}/inventory-plane"),
@@ -197,7 +197,7 @@ fn every_plane_named_is_of_one_org_and_partition() {
     let said = refused(|text| {
         text.replace(
             &format!("{PLANES}/audit-plane"),
-            "permguard://pluto.com/global/eu-west-1/audit-plane",
+            "permguard://pluto.com/global/eu-west-1/platform/audit-plane",
         )
     });
     assert!(said.contains("another org or partition"), "{said}");
@@ -205,7 +205,7 @@ fn every_plane_named_is_of_one_org_and_partition() {
     parsed(|text| {
         text.replace(
             &format!("{PLANES}/audit-plane"),
-            "permguard://acme.com/global/eu-central-1/audit-plane",
+            "permguard://acme.com/global/eu-central-1/platform/audit-plane",
         )
     });
 }
@@ -272,14 +272,14 @@ fn the_platform_plane_names_only_its_own_partition() {
         .expect("its own partition");
     config
         .check_own(&identifier(
-            "permguard://acme.com/global/us-east-1/platform-plane",
+            "permguard://acme.com/global/us-east-1/platform/platform-plane",
         ))
         .expect("another region of its partition");
     let said = format!(
         "{:#}",
         config
             .check_own(&identifier(
-                "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/platform-plane"
+                "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/platform/platform-plane"
             ))
             .expect_err("another partition")
     );
@@ -308,14 +308,14 @@ fn a_host_reads_a_platform_plane_of_its_own_partition_only() {
     );
     platform
         .check_host(&identifier(
-            "permguard://acme.com/global/eu-central-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+            "permguard://acme.com/global/eu-central-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
         ))
         .expect("the Host's partition, in another region");
     let said = format!(
         "{:#}",
         platform
             .check_host(&identifier(
-                "permguard://pluto.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                "permguard://pluto.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
             ))
             .expect_err("another org")
     );

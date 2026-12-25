@@ -12,7 +12,7 @@ const NAMESPACE: &str = "permguard://acme.com/global/eu-west-1/";
 
 const PLATFORM_BLOCK: &str = "platform:
   url: https://platform.acme.com:11443
-  identifier: permguard://acme.com/global/eu-west-1/platform-plane
+  identifier: permguard://acme.com/global/eu-west-1/platform/platform-plane
   anchor: /etc/permguard/credentials/chain.pem
 ";
 
@@ -132,7 +132,7 @@ fn a_trust_or_a_namespace_that_cannot_be_read_is_refused_by_its_setting() {
     assert!(said.contains(SETTING_HOST_TRUST), "{said}");
     for namespace in [
         "permguard://acme.com/global/",
-        "permguard://acme.com/global/eu-west-1/host/",
+        "permguard://acme.com/global/eu-west-1/platform/host/",
         "permguard://acme.com/main/eu-west-1/",
     ] {
         let said = refused(&format!(

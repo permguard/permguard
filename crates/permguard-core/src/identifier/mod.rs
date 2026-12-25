@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Workload identifiers, the prefixes that cover them and the references below a Plane: one
-//! parser, with types, and the canonical form only.
+//! parser, with types, and the canonical form only (`req2-permguard-ids.md`).
 //!
 //! ```text
-//! permguard://{org}/{partition}/{region}/{kind}[/{name}]
-//! permguard://{org}/{partition}/{region}/authority-plane/tenants/{tenant}/{principal}/{name}
-//! permguard://{org}/{partition}/{region}/application/tenants/{tenant}/{name}
+//! permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}]
+//! permguard://{org}/{partition}/{region}/{tenant}/identity-pool/{pool}[/{object-kind}/{id}]
 //! ```
 //!
-//! The kind is always the fourth segment. An identifier has one spelling: any other is refused,
-//! never normalised, so every check runs on these types and never on a string. A [`Prefix`] ends
-//! with `/` and covers identifiers segment by segment; a [`Reference`] names what a Plane holds,
-//! below its identifier, and is never read as one. `*` is refused everywhere.
+//! Every position is fixed: the tenant is always the fourth segment, the kind the fifth, and an
+//! object kind the seventh, only under `identity-pool/{pool}`. An identifier has one spelling: any
+//! other is refused, never normalised, so every check runs on these types and never on a string;
+//! an identifier of the form before Permguard IDs, the kind the fourth segment, is refused too. A
+//! [`Prefix`] ends with `/` and covers identifiers segment by segment, strictly below it; a
+//! [`Reference`] names what a Plane holds, below its identifier, and is never read as one. `*` is
+//! refused everywhere.
 //!
 //! Every refusal is [`codes::common::INVALID_ARGUMENT`].
 
@@ -24,7 +26,9 @@ use std::fmt;
 
 use crate::codes;
 
-pub use parts::{Kind, Naming, Org, Partition, Principal, Segment, Tenant, TenantType, Uuid};
+pub use parts::{
+    AccountId, Kind, Naming, ObjectKind, Org, Partition, Segment, Tenant, TenantType, Uuid,
+};
 pub use reference::Reference;
 
 /// The scheme every identifier starts with, in lower case.
@@ -33,23 +37,28 @@ pub const SCHEME: &str = "permguard://";
 /// The longest identifier, prefix or reference, in bytes, as a SPIFFE ID.
 pub const MAX_BYTES: usize = 2048;
 
-/// The segment that opens a tenant's principals or applications: never a name.
+/// The segment that opens what a Plane holds of a tenant: never a name, so that the references of
+/// a tenant's first Control Plane, which has none, read as one way only.
 const TENANTS: &str = "tenants";
 
-/// A workload: a Plane, a Host, an application or a principal.
+/// The kind of the form before Permguard IDs that is no kind any more: an application.
+const KIND_BEFORE: &str = "application";
+
+/// A workload or what an identity pool holds: a Plane, a Host, an identity pool, or an identity, a
+/// workload, an application or an Identity Source of a pool.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Identifier {
     org: Org,
     partition: Partition,
     region: Segment,
+    /// Always present: the fourth segment.
+    tenant: Tenant,
     kind: Kind,
-    /// Under `authority-plane`, with a principal; for an application of a tenant, without one.
-    tenant: Option<Tenant>,
-    /// Only under `authority-plane`.
-    principal: Option<Principal>,
-    /// `None` for the kinds one per partition; for an Audit or Inventory Plane, `Some` only for a
-    /// successor.
+    /// `None` for the kinds one per partition and for a tenant's first Control Plane; for an Audit
+    /// or Inventory Plane, `Some` only for a successor; the pool under `identity-pool`.
     name: Option<Segment>,
+    /// Only under `identity-pool/{pool}`: the object kind and its id.
+    object: Option<(ObjectKind, Segment)>,
 }
 
 impl Identifier {
@@ -67,41 +76,52 @@ impl Identifier {
 
     /// The identifier `segments` spell after the org, or why they spell none.
     fn from_segments(org: Org, segments: &[&str]) -> Result<Self, Reason> {
-        let [partition, region, kind, tail @ ..] = segments else {
+        let [partition, region, tenant, rest @ ..] = segments else {
             return Err(Reason::Shape);
         };
         let partition = Partition::parse(partition).ok_or(Reason::Partition)?;
         let region = Segment::parse(region).ok_or(Reason::Segment)?;
-        let kind = Kind::parse(kind).ok_or(Reason::Kind)?;
-        let (tenant, principal, name) = match (kind, tail) {
+        let tenant = tenant_segment(tenant)?;
+        let [kind, tail @ ..] = rest else {
+            return Err(Reason::Shape);
+        };
+        let kind = kind_of(kind, tenant)?;
+        let (name, object) = match (kind, tail) {
+            (Kind::IdentityPool, []) => return Err(Reason::PoolRequired),
+            (Kind::IdentityPool, [pool]) => (Some(name_segment(pool)?), None),
+            (Kind::IdentityPool, [_, object_kind]) => {
+                return Err(match ObjectKind::parse(object_kind) {
+                    Some(_) => Reason::ObjectIdRequired,
+                    None => Reason::ObjectKind,
+                });
+            }
+            (Kind::IdentityPool, [pool, object_kind, id]) => {
+                let pool = name_segment(pool)?;
+                let object_kind = ObjectKind::parse(object_kind).ok_or(Reason::ObjectKind)?;
+                (Some(pool), Some((object_kind, name_segment(id)?)))
+            }
+            (Kind::IdentityPool, _) => return Err(Reason::Shape),
+            (kind, []) if kind.naming() == Naming::Always => return Err(Reason::NameRequired),
+            (kind, [_, ..]) if kind.naming() == Naming::Never => return Err(Reason::NameRefused),
             (Kind::Host | Kind::InfrastructureHost, [name]) => {
                 Uuid::parse(name).ok_or(Reason::HostName)?;
-                (None, None, Some(name_segment(name)?))
+                (Some(name_segment(name)?), None)
             }
-            (Kind::Application, [TENANTS, tenant, name]) => (
-                Some(application_tenant(tenant)?),
-                None,
-                Some(name_segment(name)?),
-            ),
-            (Kind::AuthorityPlane, [TENANTS, tenant, principal, name]) => (
-                Some(Tenant::parse(tenant).ok_or(Reason::Tenant)?),
-                Some(Principal::parse(principal).ok_or(Reason::Principal)?),
-                Some(name_segment(name)?),
-            ),
-            (kind, []) if kind.naming() == Naming::Always => return Err(Reason::NameRequired),
-            (kind, [_]) if kind.naming() == Naming::Never => return Err(Reason::NameRefused),
-            (_, []) => (None, None, None),
-            (_, [name]) => (None, None, Some(name_segment(name)?)),
+            (_, []) => (None, None),
+            (_, [name]) => (Some(name_segment(name)?), None),
+            (_, [_, object_kind, ..]) if ObjectKind::parse(object_kind).is_some() => {
+                return Err(Reason::ObjectOutsidePool);
+            }
             _ => return Err(Reason::Shape),
         };
         Ok(Self {
             org,
             partition,
             region,
-            kind,
             tenant,
-            principal,
+            kind,
             name,
+            object,
         })
     }
 
@@ -117,30 +137,50 @@ impl Identifier {
         &self.region
     }
 
+    /// Who the resource is of: always present, the fourth segment.
+    pub fn tenant(&self) -> Tenant {
+        self.tenant
+    }
+
     pub fn kind(&self) -> Kind {
         self.kind
     }
 
-    pub fn tenant(&self) -> Option<Tenant> {
-        self.tenant
-    }
-
-    pub fn principal(&self) -> Option<Principal> {
-        self.principal
-    }
-
+    /// The sixth segment, when there is one: a Plane's or a Host's name, or the pool of an
+    /// `identity-pool`.
     pub fn name(&self) -> Option<&Segment> {
         self.name.as_ref()
     }
 
+    /// The pool, only under `identity-pool`.
+    pub fn pool(&self) -> Option<&Segment> {
+        match self.kind {
+            Kind::IdentityPool => self.name.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The object kind, only below `identity-pool/{pool}`.
+    pub fn object_kind(&self) -> Option<ObjectKind> {
+        self.object.as_ref().map(|(kind, _)| *kind)
+    }
+
+    /// The object's id, only below `identity-pool/{pool}`: a readable name, or a UUID v7.
+    pub fn object_id(&self) -> Option<&Segment> {
+        self.object.as_ref().map(|(_, id)| id)
+    }
+
     /// The segments after the partition, as the canonical form writes them.
     pub fn path(&self) -> Vec<String> {
-        let mut path = vec![self.region.to_string(), self.kind.to_string()];
-        if let Some(tenant) = self.tenant {
-            path.extend([TENANTS.to_owned(), tenant.to_string()]);
-        }
-        path.extend(self.principal.map(|principal| principal.to_string()));
+        let mut path = vec![
+            self.region.to_string(),
+            self.tenant.to_string(),
+            self.kind.to_string(),
+        ];
         path.extend(self.name.as_ref().map(Segment::to_string));
+        if let Some((kind, id)) = &self.object {
+            path.extend([kind.to_string(), id.to_string()]);
+        }
         path
     }
 }
@@ -157,12 +197,14 @@ impl fmt::Display for Identifier {
     }
 }
 
-/// Whole segments ending with `/`, covering every identifier below them: `…/data-plane/` covers
-/// every Data Plane, and never part of a name.
+/// Whole segments ending with `/`, covering every identifier strictly below them:
+/// `…/platform/data-plane/` covers every Data Plane of `platform`, and never part of a name;
+/// `…/platform/control-plane/` covers a tenant's further Control Planes and never its first,
+/// `…/platform/control-plane`, which only an exact identity covers.
 ///
-/// A prefix reaches at least the partition, its fourth segment, when present, is a kind, and it
-/// covers at least one identifier: one that could cover none, such as `…/platform-plane/`, is
-/// refused.
+/// A prefix reaches at least the partition, its fourth segment, when present, is a tenant, its
+/// fifth a kind, and it covers at least one identifier: one that could cover none, such as
+/// `…/platform/platform-plane/`, is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Prefix {
     org: Org,
@@ -259,43 +301,52 @@ impl fmt::Display for Prefix {
 
 /// Whether the segments after a prefix's partition can be followed by more of some identifier.
 fn covers_some(below: &[&str]) -> Result<(), Reason> {
-    let [_region, kind, tail @ ..] = below else {
+    let [_region, tenant, rest @ ..] = below else {
         return Ok(());
     };
-    let kind = Kind::parse(kind).ok_or(Reason::Kind)?;
-    match (kind, tail) {
-        (Kind::PlatformPlane | Kind::TenantPlane, []) => Err(Reason::CoversNothing),
+    let tenant = tenant_segment(tenant)?;
+    let [kind, tail @ ..] = rest else {
+        return Ok(());
+    };
+    match (kind_of(kind, tenant)?, tail) {
+        (kind, []) if kind.naming() == Naming::Never => Err(Reason::CoversNothing),
         (_, []) => Ok(()),
-        (Kind::Application | Kind::AuthorityPlane, [TENANTS]) => Ok(()),
-        (Kind::Application, [TENANTS, tenant]) => application_tenant(tenant).map(drop),
-        (Kind::AuthorityPlane, [TENANTS, tenant]) => {
-            Tenant::parse(tenant).map(drop).ok_or(Reason::Tenant)
-        }
-        (Kind::AuthorityPlane, [TENANTS, tenant, principal]) => {
-            Tenant::parse(tenant).ok_or(Reason::Tenant)?;
-            Principal::parse(principal)
+        (Kind::IdentityPool, [pool]) => name_segment(pool).map(drop),
+        (Kind::IdentityPool, [pool, object_kind]) => {
+            name_segment(pool)?;
+            ObjectKind::parse(object_kind)
                 .map(drop)
-                .ok_or(Reason::Principal)
+                .ok_or(Reason::ObjectKind)
         }
         _ => Err(Reason::CoversNothing),
     }
 }
 
-/// A name: a segment, never `tenants`.
+/// The fourth segment: a tenant. A kind there, or the kind `application` of before, is the form
+/// before Permguard IDs, refused for that.
+fn tenant_segment(text: &str) -> Result<Tenant, Reason> {
+    Tenant::parse(text).ok_or(if Kind::parse(text).is_some() || text == KIND_BEFORE {
+        Reason::NoTenant
+    } else {
+        Reason::Tenant
+    })
+}
+
+/// The fifth segment: a kind, of `tenant` when the kind is only ever `platform`'s.
+fn kind_of(text: &str, tenant: Tenant) -> Result<Kind, Reason> {
+    let kind = Kind::parse(text).ok_or(Reason::Kind)?;
+    if kind.platform_only() && tenant != Tenant::Platform {
+        return Err(Reason::PlatformKind);
+    }
+    Ok(kind)
+}
+
+/// A name, a pool or an object's id: a segment, never `tenants`.
 fn name_segment(text: &str) -> Result<Segment, Reason> {
     if text == TENANTS {
         return Err(Reason::TenantsName);
     }
     Segment::parse(text).ok_or(Reason::Segment)
-}
-
-/// The tenant of an application: any tenant but `administration`, whose applications are the
-/// platform's, `…/application/<name>`.
-fn application_tenant(text: &str) -> Result<Tenant, Reason> {
-    match Tenant::parse(text).ok_or(Reason::Tenant)? {
-        Tenant::Administration => Err(Reason::AdministrationApplication),
-        tenant => Ok(tenant),
-    }
 }
 
 /// The org and the path after it, once the checks every form shares have passed: the length, the
@@ -362,14 +413,25 @@ pub enum Reason {
     MissingSlash,
     Segment,
     Partition,
-    Kind,
+    /// The fourth segment is neither `platform` nor an Account ID.
     Tenant,
-    Principal,
+    /// The fourth segment is a kind: the form before Permguard IDs, which had no tenant there.
+    NoTenant,
+    Kind,
+    /// A kind only ever `platform`'s, under another tenant.
+    PlatformKind,
+    /// `identity-pool` without its pool.
+    PoolRequired,
+    /// The seventh segment is not an object kind Permguard knows.
+    ObjectKind,
+    /// An object kind without its id.
+    ObjectIdRequired,
+    /// An object kind below anything but `identity-pool/{pool}`.
+    ObjectOutsidePool,
     HostName,
     NameRequired,
     NameRefused,
     TenantsName,
-    AdministrationApplication,
     CoversNothing,
     NotAPlane,
     ProfileRequired,
@@ -395,27 +457,43 @@ impl Reason {
             Self::TrailingSlash => "it never ends with `/`: a prefix does",
             Self::MissingSlash => "a prefix ends with `/`: without it an entry is one identifier",
             Self::Segment => {
-                "a region or a name is `[a-z0-9-]`, 1 to 63 characters, not starting with `-`"
+                "a region, a name, a pool or an id is `[a-z0-9-]`, 1 to 63 characters, not \
+                 starting with `-`"
             }
             Self::Partition => "the partition is `global` or a UUID in lower case with hyphens",
-            Self::Kind => {
-                "the fourth segment is a kind: platform-plane, authority-plane, audit-plane, \
-                 inventory-plane, control-plane, data-plane, host, application or tenant-plane"
-            }
             Self::Tenant => {
-                "a tenant is `administration`, `application` or a UUID in lower case with hyphens"
+                "a tenant, the fourth segment and the one after `tenants/`, is `platform` or an \
+                 Account ID, exactly 16 decimal digits, the first not `0`"
             }
-            Self::Principal => "a principal is `identity` or `workload`",
+            Self::NoTenant => {
+                "the fourth segment is the tenant, `platform` or an Account ID, and the kind the \
+                 fifth: `…/{region}/{kind}` is the form before Permguard IDs, now \
+                 `…/{region}/platform/{kind}`, and an application or a principal is an object of \
+                 an identity pool, `…/{region}/platform/identity-pool/default/{object-kind}/{id}`"
+            }
+            Self::Kind => {
+                "the fifth segment is a kind: platform-plane, authority-plane, audit-plane, \
+                 inventory-plane, control-plane, data-plane, host, infrastructure-host, \
+                 identity-pool or tenant-plane"
+            }
+            Self::PlatformKind => {
+                "the Platform, Authority, Audit, Inventory and Tenant Plane and the Hosts are the \
+                 tenant `platform`'s: only a Control Plane, a Data Plane and an identity pool are \
+                 of an Account ID"
+            }
+            Self::PoolRequired => "an identity pool always has its pool, `default` in Community",
+            Self::ObjectKind => {
+                "an object kind is `identity`, `workload`, `application` or `identity-source`"
+            }
+            Self::ObjectIdRequired => "an object kind is always followed by its id",
+            Self::ObjectOutsidePool => "an object kind follows only `identity-pool/{pool}`",
             Self::HostName => "a Host's name is its host_id, a UUID in lower case with hyphens",
-            Self::NameRequired => {
-                "a Control Plane, a Data Plane, a Host or an application always has a name"
-            }
+            Self::NameRequired => "a Data Plane, a Host or an unfederated Host always has a name",
             Self::NameRefused => {
                 "the Platform, Authority and Tenant Plane are one per partition and take no name"
             }
-            Self::TenantsName => "`tenants` is never a name: it opens a tenant's identifiers",
-            Self::AdministrationApplication => {
-                "`administration` has no applications: the platform's are `…/application/<name>`"
+            Self::TenantsName => {
+                "`tenants` is never a name: it opens what a Plane holds of a tenant"
             }
             Self::CoversNothing => "no identifier lies below it",
             Self::NotAPlane => {

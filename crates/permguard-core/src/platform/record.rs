@@ -445,7 +445,7 @@ mod tests {
 
     use super::*;
 
-    const ROOT: &str = "permguard://acme.com/global/eu-west-1";
+    const ROOT: &str = "permguard://acme.com/global/eu-west-1/platform";
 
     fn id(path: &str) -> Identifier {
         Identifier::parse(&format!("{ROOT}/{path}")).expect("an identifier")
@@ -531,7 +531,7 @@ mod tests {
             assert!(record(audit, inventory).is_err());
         }
         let foreign = Identifier::parse(
-            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/audit-plane",
+            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/platform/audit-plane",
         )
         .expect("an identifier");
         let mut audit = shared("audit-plane", &[]);
@@ -670,7 +670,7 @@ mod tests {
         ));
         let mut elsewhere = held.clone();
         elsewhere.authority.identifier =
-            Identifier::parse("permguard://acme.com/global/us-east-1/authority-plane")
+            Identifier::parse("permguard://acme.com/global/us-east-1/platform/authority-plane")
                 .expect("an identifier");
         assert!(matches!(
             held.follow(&elsewhere),

@@ -94,7 +94,8 @@ impl fmt::Display for Org {
     }
 }
 
-/// A region or a name: `[a-z0-9-]`, 1 to 63 characters, not starting with `-`.
+/// A region, a name, a pool or an object's id: `[a-z0-9-]`, 1 to 63 characters, not starting with
+/// `-`; a UUID v7 is one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Segment(String);
 
@@ -145,42 +146,71 @@ impl fmt::Display for Partition {
     }
 }
 
-/// Who uses the infrastructure, after `tenants/`: `administration` and `application` are names,
-/// any other tenant a UUID. Which tenants exist is the Authority Plane's tenant directory, never
-/// the parser's.
+/// The number of digits of an Account ID.
+const ACCOUNT_DIGITS: usize = 16;
+
+/// A tenant other than `platform`: exactly 16 decimal digits, the first not `0`, in that one
+/// spelling. Which Account IDs exist is the Authority Plane's tenant directory, never the parser's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Tenant {
-    Administration,
-    Application,
-    Id(Uuid),
+pub struct AccountId(u64);
+
+impl AccountId {
+    /// Reads an Account ID: 16 decimal digits, the first not `0`; any other spelling is refused.
+    pub fn parse(text: &str) -> Option<Self> {
+        let bytes = text.as_bytes();
+        if bytes.len() != ACCOUNT_DIGITS
+            || bytes[0] == b'0'
+            || !bytes.iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        text.parse().ok().map(Self)
+    }
 }
 
+impl fmt::Display for AccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never shorter than 16 digits: the first is not `0`.
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Who a resource is of: always the fourth segment of an identifier, the value after `tenants/` in
+/// a reference and after `tenant/` in a selector. `platform` is the installation's own tenant and
+/// a name, never a pattern; any other is an Account ID. Which tenants exist is the Authority
+/// Plane's tenant directory, never the parser's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Tenant {
+    Platform,
+    Account(AccountId),
+}
+
+/// What a refused tenant is told it should have been.
+const TENANT_FORM: &str =
+    "`platform` or an Account ID, exactly 16 decimal digits, the first not `0`";
+
 impl Tenant {
-    /// Reads a tenant in its canonical form: `administration`, `application` or a UUID in lower
-    /// case; whether it exists is the tenant directory's.
+    /// Reads a tenant in its canonical form: `platform` or an Account ID; whether it exists is the
+    /// tenant directory's.
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "administration" => Some(Self::Administration),
-            "application" => Some(Self::Application),
-            _ => Uuid::parse(text).map(Self::Id),
+            "platform" => Some(Self::Platform),
+            _ => AccountId::parse(text).map(Self::Account),
         }
     }
 
-    /// The tenant a call names beside its zone: its canonical form, `application` when it names
-    /// none or an empty one (`req1-iam-community.md` Tenants; CL CLI, "`--tenant` … is
-    /// `application` when left out"). Anything else than `administration`, `application` or a
-    /// UUID in lower case is refused `invalid_argument`, before anything is authorized.
+    /// The tenant a call names beside its zone: its canonical form, `platform` when it names none
+    /// or an empty one (`req1-iam-community.md` Tenants). Anything else than `platform` or an
+    /// Account ID, a principal's type such as `administration` among them, is refused
+    /// `invalid_argument`, before anything is authorized.
     pub fn named(named: Option<&str>) -> Result<Self, crate::ApiError> {
         match named.filter(|named| !named.is_empty()) {
-            None => Ok(Self::Application),
+            None => Ok(Self::Platform),
             Some(named) => Self::parse(named).ok_or_else(|| {
                 crate::ApiError::new(
                     crate::ErrorClass::Validation,
                     crate::codes::common::INVALID_ARGUMENT,
-                    format!(
-                        "`{named}` is not a tenant: `administration`, `application` or a UUID in \
-                         lower case"
-                    ),
+                    format!("`{named}` is not a tenant: {TENANT_FORM}"),
                 )
             }),
         }
@@ -190,9 +220,8 @@ impl Tenant {
 impl fmt::Display for Tenant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Administration => f.write_str("administration"),
-            Self::Application => f.write_str("application"),
-            Self::Id(id) => id.fmt(f),
+            Self::Platform => f.write_str("platform"),
+            Self::Account(id) => id.fmt(f),
         }
     }
 }
@@ -208,14 +237,13 @@ impl<'de> serde::Deserialize<'de> for Tenant {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         Self::parse(&text).ok_or_else(|| {
-            serde::de::Error::custom(format!(
-                "`{text}` is not a tenant: `administration`, `application` or a UUID in lower case"
-            ))
+            serde::de::Error::custom(format!("`{text}` is not a tenant: {TENANT_FORM}"))
         })
     }
 }
 
-/// How far a tenant reaches: every check reads it, never the tenant's name. Not a role.
+/// How far a principal reaches: its identity record's, never read from an identifier, and the
+/// member `type` of the claim `permguard_tenant`. Not a permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TenantType {
     Administration,
@@ -237,32 +265,50 @@ impl fmt::Display for TenantType {
     }
 }
 
-/// A principal of the Authority Plane, always of one tenant: a person, or a workload, the tenant's
-/// automation that no person runs.
+/// What an identity pool holds, the seventh segment, only after `identity-pool/{pool}/`: the object
+/// kinds Permguard knows, and no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Principal {
+pub enum ObjectKind {
+    /// A person.
     Identity,
+    /// Automation that no person runs: a script, a pipeline, the CLI or an SDK unattended.
     Workload,
+    /// An application calling Planes through an SDK.
+    Application,
+    /// An Identity Source: what authenticates, named and recorded, never a caller.
+    IdentitySource,
 }
 
-impl Principal {
+impl ObjectKind {
+    /// Every object kind the parser knows.
+    pub const ALL: [ObjectKind; 4] = [
+        Self::Identity,
+        Self::Workload,
+        Self::Application,
+        Self::IdentitySource,
+    ];
+
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        match text {
-            "identity" => Some(Self::Identity),
-            "workload" => Some(Self::Workload),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Identity => "identity",
             Self::Workload => "workload",
+            Self::Application => "application",
+            Self::IdentitySource => "identity-source",
         }
+    }
+
+    /// Whether an object of this kind is a principal: a person or a workload. An application calls
+    /// Planes too, but is never one; an Identity Source never calls.
+    pub fn is_principal(self) -> bool {
+        matches!(self, Self::Identity | Self::Workload)
     }
 }
 
-impl fmt::Display for Principal {
+impl fmt::Display for ObjectKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -275,12 +321,13 @@ pub enum Naming {
     Always,
     /// One per partition, without a name.
     Never,
-    /// One active per partition, without a name; a successor takes one, to be told apart from the
-    /// Plane before it.
+    /// The first without a name, each one after it named, to be told apart from it: a tenant's
+    /// further Control Plane, or an Audit or Inventory Plane that succeeds the one before it.
     Successor,
 }
 
-/// What a workload is: always the fourth segment of its identifier, read and never guessed.
+/// What a workload is: always the fifth segment of its identifier, after the tenant, read and never
+/// guessed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
     PlatformPlane,
@@ -290,7 +337,9 @@ pub enum Kind {
     ControlPlane,
     DataPlane,
     Host,
-    Application,
+    /// A tenant's identity pool: its name is the pool, and below it its objects, each an
+    /// [`ObjectKind`] with its id. A namespace, never a caller.
+    IdentityPool,
     /// Enterprise's Tenant Plane: Community parses the kind and runs none.
     TenantPlane,
     /// An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated): its name is
@@ -308,7 +357,7 @@ impl Kind {
         Self::ControlPlane,
         Self::DataPlane,
         Self::Host,
-        Self::Application,
+        Self::IdentityPool,
         Self::TenantPlane,
         Self::InfrastructureHost,
     ];
@@ -326,7 +375,7 @@ impl Kind {
             Self::ControlPlane => "control-plane",
             Self::DataPlane => "data-plane",
             Self::Host => "host",
-            Self::Application => "application",
+            Self::IdentityPool => "identity-pool",
             Self::TenantPlane => "tenant-plane",
             Self::InfrastructureHost => "infrastructure-host",
         }
@@ -335,14 +384,22 @@ impl Kind {
     /// Whether this kind's identifier takes a name.
     pub fn naming(self) -> Naming {
         match self {
-            Self::ControlPlane
-            | Self::DataPlane
-            | Self::Host
-            | Self::InfrastructureHost
-            | Self::Application => Naming::Always,
-            Self::AuditPlane | Self::InventoryPlane => Naming::Successor,
+            Self::DataPlane | Self::Host | Self::InfrastructureHost | Self::IdentityPool => {
+                Naming::Always
+            }
+            Self::ControlPlane | Self::AuditPlane | Self::InventoryPlane => Naming::Successor,
             Self::PlatformPlane | Self::AuthorityPlane | Self::TenantPlane => Naming::Never,
         }
+    }
+
+    /// Whether this kind is only ever the tenant `platform`'s: the Planes one per partition and the
+    /// Hosts, which hold no tenant's data. A Control Plane, a Data Plane and an identity pool are
+    /// of their tenant.
+    pub fn platform_only(self) -> bool {
+        !matches!(
+            self,
+            Self::ControlPlane | Self::DataPlane | Self::IdentityPool
+        )
     }
 
     /// The port the kind owns, where an address resolved for one of its identifiers names none;
@@ -355,7 +412,7 @@ impl Kind {
             Self::AuditPlane => Some(9443),
             Self::InventoryPlane => Some(10443),
             Self::PlatformPlane => Some(11443),
-            Self::Host | Self::InfrastructureHost | Self::Application | Self::TenantPlane => None,
+            Self::Host | Self::InfrastructureHost | Self::IdentityPool | Self::TenantPlane => None,
         }
     }
 }

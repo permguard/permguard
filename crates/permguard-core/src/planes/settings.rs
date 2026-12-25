@@ -1637,7 +1637,8 @@ mod tests {
     /// (`req1-iam-community.md` Run a Plane with its credential).
     #[test]
     fn a_data_plane_names_the_control_plane_it_follows() {
-        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        const BILLING: &str =
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
         let settings = plane_settings(
             &value(&format!(
                 "control:\n  url: https://cp.billing.acme.internal:5445\n  identifier: {BILLING}\n"
@@ -1675,7 +1676,7 @@ mod tests {
             ("http://cp:5445", BILLING, "https"),
             (
                 "https://cp:5445",
-                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02",
                 "follows a Control Plane",
             ),
         ] {
@@ -1877,8 +1878,7 @@ mod tests {
     /// another Plane holds none, and a malformed entry is refused by name.
     #[test]
     fn the_audit_plane_names_its_recovery_principals() {
-        let host =
-            "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+        let host = "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
         let fingerprint = "AB".repeat(32);
         let settings = plane_settings(
             &value(&format!(
@@ -1915,7 +1915,7 @@ mod tests {
         assert!(refused.contains("belongs to the Audit Plane"), "{refused}");
         for (named, print) in [
             (
-                "permguard://acme.com/global/eu-west-1/authority-plane",
+                "permguard://acme.com/global/eu-west-1/platform/authority-plane",
                 format!("sha256:{fingerprint}"),
             ),
             (host, "sha256:abc".to_owned()),

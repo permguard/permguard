@@ -40,11 +40,10 @@ pub struct Zone {
     pub id: String,
     /// The human name, unique across the deployment, free to change.
     pub name: String,
-    /// The tenant the zone belongs to, given at its creation and never changed: `application`
-    /// unless another was named, never `administration` (`req1-iam-community.md`, Partitions and
-    /// tenants, Data has a tenant). A record written before zones carried a tenant reads as
-    /// `application`'s, as every zone of today moves under it.
-    #[serde(default = "application")]
+    /// The tenant the zone belongs to, given at its creation and never changed: `platform`
+    /// unless an Account ID was named (`req1-iam-community.md`, Partitions and tenants, Data has a
+    /// tenant). A record that names none reads as `platform`'s.
+    #[serde(default = "platform")]
     pub tenant: Tenant,
     /// When it was created, seconds since the Unix epoch.
     pub created_at: u64,
@@ -183,9 +182,9 @@ pub struct Tombstone {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
-    /// The tenant a deleted zone was of, what `gc tenant` removes with it; `application` for a
-    /// tombstone written before zones carried a tenant, as their zones are (D-255).
-    #[serde(default = "application")]
+    /// The tenant a deleted zone was of, what `gc tenant` removes with it; `platform` for a
+    /// tombstone that names none, as their zones are (D-255).
+    #[serde(default = "platform")]
     pub tenant: Tenant,
 }
 
@@ -246,9 +245,9 @@ fn first_revision() -> u64 {
     FIRST_REVISION
 }
 
-/// The tenant of a zone recorded before zones carried one.
-fn application() -> Tenant {
-    Tenant::Application
+/// The tenant of a zone, or a tombstone, that names none.
+fn platform() -> Tenant {
+    Tenant::Platform
 }
 
 /// What a mutation of the catalog is held to (WP-7.3a): the revision it expects the record at,

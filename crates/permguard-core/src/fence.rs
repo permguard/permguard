@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_tenant_fenced() {
-        let denial = refused(Tenant::Application, FenceState::Suspended);
+        let denial = refused(Tenant::Platform, FenceState::Suspended);
         assert_eq!(
             (denial.code(), denial.http_status()),
             (codes::iam::TENANT_FENCED, 403)
