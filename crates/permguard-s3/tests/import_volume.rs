@@ -341,8 +341,10 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         std::iter::once((
             (Shipper::Host, "security/host".to_owned()),
             Acked {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
-                    .to_owned(),
+                audit_plane: permguard_core::identifier::PermguardId::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
+                )
+                .expect("an Audit Plane"),
                 through: Some(2),
                 seal: None,
             },
