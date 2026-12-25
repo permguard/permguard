@@ -1349,3 +1349,22 @@ fn every_prefix_that_covers_an_identifier_stops_short_of_it() {
         6
     );
 }
+
+/// `has_scheme` tells a Permguard ID's text from another name by its scheme alone, in its one
+/// spelling, and says nothing of the rest.
+#[test]
+fn has_scheme_reads_the_scheme_alone() {
+    assert!(crate::has_scheme(
+        "permguard://cluster.local/global/local-region/platform/platform-plane"
+    ));
+    assert!(crate::has_scheme("permguard://not an identifier"));
+    for other in [
+        "spiffe://cluster.local/global/local-region/platform/data-plane/default",
+        "https://localhost:9443",
+        "PERMGUARD://cluster.local/global/local-region/platform/platform-plane",
+        "origin/tenants/platform/profile/native/zones/z/ledgers/l",
+        "",
+    ] {
+        assert!(!crate::has_scheme(other), "{other}");
+    }
+}
