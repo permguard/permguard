@@ -189,7 +189,9 @@ fn every_management_call_reaches_the_route_the_api_names() {
     };
     let acme: IdentitySource = serde_json::from_str(ACME_CA).expect("a source");
 
-    let listed = management.identity_sources(tenant, None).expect("listed");
+    let listed = management
+        .identity_sources(tenant, None, None)
+        .expect("listed");
     assert_eq!(listed.identity_sources[0].tenant, tenant);
     assert_eq!(listed.identity_sources[0].identity_source, acme);
     assert_eq!(listed.identity_sources[0].identities, 1);
@@ -219,7 +221,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
         .delete_identity_source("k6", tenant, "acme-ca", &terms)
         .expect("deleted");
     let exported = management
-        .export_identity_sources(tenant)
+        .export_identity_sources(tenant, None)
         .expect("exported");
     assert_eq!(exported.identity_sources, vec![acme.clone()]);
     management
@@ -228,6 +230,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
             &IdentitySourcesDocument {
                 version: 1,
                 tenant: tenant.to_owned(),
+                r#type: None,
                 revision: Some(7),
                 identity_sources: vec![acme],
             },
@@ -253,6 +256,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
             tenant,
             &NewIdentity {
                 name: "mario".to_owned(),
+                r#type: None,
                 description: String::new(),
                 sources: vec!["acme-ca".to_owned()],
                 subject: Some(MARIO_ID.to_owned()),

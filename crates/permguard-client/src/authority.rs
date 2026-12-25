@@ -98,6 +98,10 @@ pub struct IdentitySource {
     pub name: String,
     /// `x509`, `spiffe`, `oidc`, or a kind the Authority Plane's discovery declares.
     pub kind: String,
+    /// `administration` or `application` for a source of `platform`, given at creation and never
+    /// changed; none for a source of a tenant named by an Account ID.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     /// `active`, `disabled` or `retired`: answered, and read by `apply`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
@@ -133,7 +137,8 @@ pub struct IdentitySourceList {
 /// judged them as it does now, or read by the fetcher before it judged what it read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourceOverlap {
-    /// The two sources, each `<tenant>/<name>`.
+    /// The two sources, each by its identifier,
+    /// `…/<tenant>/identity-pool/default/identity-source/<name>`.
     pub sources: Vec<String>,
     /// What they share: `trust_domain`, `issuer` (with its audience), a CA `certificate`, or the
     /// CAs of one `chain`.
@@ -212,11 +217,15 @@ pub struct IdentitySourceDeleted {
     pub name: String,
 }
 
-/// One tenant's Identity Sources as `export` writes them and `apply` reads them: version 1.
+/// One tenant's Identity Sources as `export` writes them and `apply` reads them: version 1; for
+/// `platform`, the sources of the one type the document names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourcesDocument {
     pub version: u64,
     pub tenant: String,
+    /// The type of `platform`'s sources the document holds; none for another tenant's.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     /// The tenant's revision at export, which `apply` compares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
@@ -268,10 +277,16 @@ pub struct Destination {
 pub struct Identity {
     pub tenant: String,
     pub name: String,
+    /// `administration` or `application` for an identity of an identity pool; none for a Host's
+    /// or a Plane's.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub identifier: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// A bare name for its tenant's source, `administration/<name>` for the platform's.
+    /// A bare name for its tenant's source, the source's identifier,
+    /// `…/platform/identity-pool/default/identity-source/<name>`, for the platform's in another
+    /// tenant's identity.
     pub sources: Vec<String>,
     /// `active` or `suspended`.
     pub state: String,
@@ -287,6 +302,10 @@ pub struct Identity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySummary {
     pub name: String,
+    /// `administration` or `application` for an identity of an identity pool; none for a Host's
+    /// or a Plane's.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub identifier: String,
     pub sources: Vec<String>,
     pub state: String,
@@ -326,6 +345,10 @@ pub struct IdentityFilter {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewIdentity {
     pub name: String,
+    /// `administration` or `application`: required for an identity whose identifier or prefix
+    /// lies in an identity pool, refused for any other, never changed afterwards.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     #[serde(default)]
     pub description: String,
     pub sources: Vec<String>,
@@ -445,6 +468,9 @@ pub struct Equivalent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Explained {
     pub identity: String,
+    /// The identity's type, `administration` or `application`, when it lies in an identity pool.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub identifier: String,
     /// The longest destination that covers the resource; empty when none does.
     pub destination: String,
@@ -467,6 +493,9 @@ pub struct DestinationDocument {
 #[serde(deny_unknown_fields)]
 pub struct IdentityDocument {
     pub name: String,
+    /// Its type, for an identity of a pool: as `create` gives it, never changed by `apply`.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub identifier: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
@@ -553,7 +582,7 @@ pub struct Token {
     pub tenant: Option<String>,
     pub audience: String,
     pub authorization_details: Vec<AuthorizationDetail>,
-    /// The Identity Source that proved its credential, `<tenant>/<name>`.
+    /// The Identity Source that proved its credential, by its identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_source: Option<String>,
     pub issued_at: String,
@@ -621,10 +650,11 @@ pub trait Authority {
 /// none when empty.
 pub trait Management {
     /// One page of `tenant`'s Identity Sources, or of every tenant's the caller manages for
-    /// [`EVERY_TENANT`].
+    /// [`EVERY_TENANT`]; with `tenant_type`, `platform`'s of that type alone.
     fn identity_sources(
         &self,
         tenant: &str,
+        tenant_type: Option<&str>,
         page_token: Option<&str>,
     ) -> Result<IdentitySourceList, Failure>;
     fn identity_source(&self, tenant: &str, name: &str) -> Result<IdentitySourceGot, Failure>;
@@ -666,7 +696,12 @@ pub trait Management {
         name: &str,
         terms: &SourceTerms,
     ) -> Result<IdentitySourceDeleted, Failure>;
-    fn export_identity_sources(&self, tenant: &str) -> Result<IdentitySourcesDocument, Failure>;
+    /// `tenant`'s sources, of `tenant_type` for `platform`, which names the type it exports.
+    fn export_identity_sources(
+        &self,
+        tenant: &str,
+        tenant_type: Option<&str>,
+    ) -> Result<IdentitySourcesDocument, Failure>;
     fn apply_identity_sources(
         &self,
         idempotency_key: &str,
@@ -1125,11 +1160,18 @@ impl Management for RestAuthority {
     fn identity_sources(
         &self,
         tenant: &str,
+        tenant_type: Option<&str>,
         page_token: Option<&str>,
     ) -> Result<IdentitySourceList, Failure> {
         self.call(
             "GET",
-            &paged(tenant_path(tenant, "identity-sources")?, page_token),
+            &paged(
+                queried(
+                    tenant_path(tenant, "identity-sources")?,
+                    &[("type", tenant_type.map(str::to_owned))],
+                ),
+                page_token,
+            ),
             None,
         )
     }
@@ -1221,10 +1263,17 @@ impl Management for RestAuthority {
         )
     }
 
-    fn export_identity_sources(&self, tenant: &str) -> Result<IdentitySourcesDocument, Failure> {
+    fn export_identity_sources(
+        &self,
+        tenant: &str,
+        tenant_type: Option<&str>,
+    ) -> Result<IdentitySourcesDocument, Failure> {
         self.call(
             "GET",
-            &tenant_path(tenant, "identity-sources:export")?,
+            &queried(
+                tenant_path(tenant, "identity-sources:export")?,
+                &[("type", tenant_type.map(str::to_owned))],
+            ),
             None,
         )
     }
@@ -1546,6 +1595,7 @@ fn token_refused(status: &tonic::Status, ask: &TokenAsk) -> Failure {
 fn explained_in(answer: proto::ExplainIdentityResponse) -> Explained {
     Explained {
         identity: answer.identity,
+        r#type: None,
         identifier: answer.identifier,
         destination: answer.destination,
         permissions: answer.permissions,
@@ -1739,6 +1789,19 @@ fn jwks_in(jwks: proto::Jwks) -> Jwks {
     }
 }
 
+/// A `type`, which the gRPC contract does not carry yet: refused over gRPC, never dropped, so a
+/// typed change or read is never made as an untyped one.
+#[cfg(feature = "grpc")]
+fn untyped(tenant_type: Option<&str>, what: &str) -> Result<(), Failure> {
+    match tenant_type {
+        None => Ok(()),
+        Some(tenant_type) => Err(usage(format!(
+            "{what} of type `{tenant_type}`: the type is carried over REST alone, so reach the \
+             Authority Plane at its https:// address"
+        ))),
+    }
+}
+
 #[cfg(feature = "grpc")]
 fn source_in(source: Option<proto::IdentitySource>) -> Result<IdentitySource, Failure> {
     let source = source.ok_or_else(|| missing("Identity Source"))?;
@@ -1746,12 +1809,14 @@ fn source_in(source: Option<proto::IdentitySource>) -> Result<IdentitySource, Fa
         settings: settings_in("Identity Source's settings", &source.settings_json)?,
         name: source.name,
         kind: source.kind,
+        r#type: None,
         state: given(source.state),
     })
 }
 
 #[cfg(feature = "grpc")]
 fn source_out(source: &IdentitySource) -> Result<proto::IdentitySource, Failure> {
+    untyped(source.r#type.as_deref(), "an Identity Source")?;
     Ok(proto::IdentitySource {
         name: source.name.clone(),
         kind: source.kind.clone(),
@@ -1767,6 +1832,7 @@ fn sources_document_in(
     Ok(IdentitySourcesDocument {
         version: document.version,
         tenant: document.tenant,
+        r#type: None,
         revision: document.revision,
         identity_sources: document
             .identity_sources
@@ -1780,6 +1846,7 @@ fn sources_document_in(
 fn sources_document_out(
     document: &IdentitySourcesDocument,
 ) -> Result<proto::IdentitySourcesDocument, Failure> {
+    untyped(document.r#type.as_deref(), "Identity Sources")?;
     Ok(proto::IdentitySourcesDocument {
         version: document.version,
         tenant: document.tenant.clone(),
@@ -1820,6 +1887,7 @@ fn identity_in(identity: Option<proto::Identity>) -> Result<Identity, Failure> {
     Ok(Identity {
         tenant: identity.tenant,
         name: identity.name,
+        r#type: None,
         identifier: identity.identifier,
         subject: identity.subject,
         sources: identity.sources,
@@ -1871,6 +1939,7 @@ fn identities_document_in(document: proto::IdentitiesDocument) -> IdentitiesDocu
             .into_iter()
             .map(|identity| IdentityDocument {
                 name: identity.name,
+                r#type: None,
                 identifier: identity.identifier,
                 subject: identity.subject,
                 sources: identity.sources,
@@ -1890,8 +1959,13 @@ fn identities_document_in(document: proto::IdentitiesDocument) -> IdentitiesDocu
 }
 
 #[cfg(feature = "grpc")]
-fn identities_document_out(document: &IdentitiesDocument) -> proto::IdentitiesDocument {
-    proto::IdentitiesDocument {
+fn identities_document_out(
+    document: &IdentitiesDocument,
+) -> Result<proto::IdentitiesDocument, Failure> {
+    for identity in &document.identities {
+        untyped(identity.r#type.as_deref(), "an identity")?;
+    }
+    Ok(proto::IdentitiesDocument {
         version: u64::from(document.version),
         tenant: document.tenant.clone(),
         revision: document.revision,
@@ -1915,7 +1989,7 @@ fn identities_document_out(document: &IdentitiesDocument) -> proto::IdentitiesDo
                     .collect(),
             })
             .collect(),
-    }
+    })
 }
 
 #[cfg(feature = "grpc")]
@@ -2055,8 +2129,10 @@ impl Management for GrpcAuthority {
     fn identity_sources(
         &self,
         tenant: &str,
+        tenant_type: Option<&str>,
         page_token: Option<&str>,
     ) -> Result<IdentitySourceList, Failure> {
+        untyped(tenant_type, "Identity Sources")?;
         let mut client = self.sources_client();
         let answer = self.run(
             "ListIdentitySources",
@@ -2079,6 +2155,7 @@ impl Management for GrpcAuthority {
                             )?,
                             name: listed.name,
                             kind: listed.kind,
+                            r#type: None,
                             state: given(listed.state),
                         },
                         tenant: listed.tenant,
@@ -2220,7 +2297,12 @@ impl Management for GrpcAuthority {
         })
     }
 
-    fn export_identity_sources(&self, tenant: &str) -> Result<IdentitySourcesDocument, Failure> {
+    fn export_identity_sources(
+        &self,
+        tenant: &str,
+        tenant_type: Option<&str>,
+    ) -> Result<IdentitySourcesDocument, Failure> {
+        untyped(tenant_type, "Identity Sources")?;
         let mut client = self.sources_client();
         sources_document_in(self.run(
             "ExportIdentitySources",
@@ -2290,6 +2372,7 @@ impl Management for GrpcAuthority {
                         .into_iter()
                         .map(|identity| IdentitySummary {
                             name: identity.name,
+                            r#type: None,
                             identifier: identity.identifier,
                             sources: identity.sources,
                             state: identity.state,
@@ -2322,6 +2405,7 @@ impl Management for GrpcAuthority {
         tenant: &str,
         identity: &NewIdentity,
     ) -> Result<IdentityAnswer, Failure> {
+        untyped(identity.r#type.as_deref(), "an identity")?;
         let mut client = self.identities_client();
         identity_answer_in(self.run(
             "CreateIdentity",
@@ -2550,7 +2634,7 @@ impl Management for GrpcAuthority {
             "ApplyIdentities",
             client.apply_identities(proto::ApplyIdentitiesRequest {
                 tenant: document.tenant.clone(),
-                document: Some(identities_document_out(document)),
+                document: Some(identities_document_out(document)?),
                 prune: terms.prune,
                 dry_run: terms.dry_run,
                 allow_widen: terms.allow_widen,
