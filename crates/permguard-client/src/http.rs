@@ -610,8 +610,8 @@ trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
 /// Connects to `endpoint`, written `address` in a failure, within the deadline, trying every
-/// address its host resolves to as [`permguard_core::resolve`] says: a `localhost` name is the
-/// loopback whatever the system's resolver answers.
+/// address its host resolves to as [`permguard_core::resolve`] says: the system's answer, and the
+/// loopback for a `localhost` name the system has no address for.
 ///
 /// A host with several addresses — a name with both an A and a AAAA record, most commonly — is a
 /// host where the first address can be the unreachable one. Giving up there would report a plane as

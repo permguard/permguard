@@ -814,8 +814,9 @@ fn a_verified_connection_is_encrypted_and_an_unknown_authority_is_refused() {
         .expect("read");
     assert!(encrypted, "the session is encrypted");
 
-    // Named `localhost`, the server is dialled on the loopback without the system's resolver, and
-    // its certificate is still checked against that name, which it carries.
+    // Named `localhost`, the server is dialled where the system's resolver puts it, the loopback
+    // when it has no address, and its certificate is still checked against that name, which it
+    // carries.
     let by_name = Config {
         host: "localhost".to_owned(),
         ..verified.clone()

@@ -975,9 +975,10 @@ impl Database {
     fn open(&self) -> Result<Client, DbError> {
         let config = &self.pool.config;
         let mut settings = postgres::Config::new();
-        // A `localhost` name is dialled on the loopback without asking the system's resolver
-        // (`permguard_core::resolve`), each address under the name TLS checks the server by.
-        match permguard_core::resolve::loopback(&config.host) {
+        // A `localhost` name the system's resolver has no address for is dialled on the loopback
+        // (`permguard_core::resolve`), each address under the name TLS checks the server by; any
+        // other host the driver resolves through the system.
+        match permguard_core::resolve::loopback(&config.host, config.port) {
             Some(loopback) => {
                 for address in loopback {
                     settings.host(&config.host).hostaddr(address);

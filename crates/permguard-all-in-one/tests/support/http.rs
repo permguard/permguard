@@ -63,8 +63,8 @@ pub fn exchange(
         _ => (authority, if tls { 443 } else { 80 }),
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    // Resolved as Permguard's own clients resolve: a name under `localhost` is the loopback on
-    // every system, Windows' resolver included, which does not know it.
+    // Resolved as Permguard's own clients resolve: a name under `localhost` the system's resolver
+    // does not know, as Windows' does not, is the loopback.
     let addresses = permguard_core::resolve::addresses(host, port)
         .map_err(|error| format!("{url}: {error}"))?;
     let tcp =

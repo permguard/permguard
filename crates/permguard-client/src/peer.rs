@@ -1045,14 +1045,17 @@ mod tests {
             .await
             .expect("an IPv6 address");
         assert!(addresses.iter().all(SocketAddr::is_ipv6));
-        // A name under `localhost` is the loopback, and the server is still proved by that name.
+        // A name under `localhost` is resolved as `permguard_core::resolve` says, the loopback on
+        // this system, and the server is still proved by that name.
         let (addresses, name) = endpoint("https://audit-plane.localhost:7443")
             .await
             .expect("the loopback");
-        assert_eq!(
-            addresses,
-            ["127.0.0.1:7443", "[::1]:7443"]
-                .map(|address| address.parse::<SocketAddr>().expect("an address"))
+        assert!(
+            !addresses.is_empty()
+                && addresses
+                    .iter()
+                    .all(|address| address.ip().is_loopback() && address.port() == 7443),
+            "{addresses:?}"
         );
         assert_eq!(
             name,

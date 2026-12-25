@@ -323,7 +323,7 @@ curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:11443/.well
 It is the one place that names the partition's Authority, Audit and Inventory Plane, from its own configuration; no Host and no client names them anywhere else.
 It is served without a token and proves who it is by its certificate, whose URI SAN is its identifier: every Host checks it under `platform.anchor`, and the CLI under `auth.client.platform_anchor`, before it trusts a word.
 `peer` is where Hosts ship and report, `url` where readers read; `permguard platform show` prints the same.
-A name under `localhost`, `audit-plane.localhost` here, is the local host on every system (RFC 6761): Permguard dials it on `127.0.0.1`, then `::1`, without asking the system's resolver, and still checks the server's certificate against the name.
+A name under `localhost`, `audit-plane.localhost` here, is dialled where the system's resolver puts it, and on `127.0.0.1`, then `::1`, on a system that has no address for it (RFC 6761); the server's certificate is still checked against the name.
 
 ### The Control Plane: where policy is published
 
