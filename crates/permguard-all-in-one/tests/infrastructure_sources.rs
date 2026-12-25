@@ -1391,9 +1391,14 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
         line.contains("; jwks not fetched yet: refused by the egress rules: 127.0.0.1 is loopback"),
         "{line}"
     );
-    let got = cluster
-        .cli
-        .ok(&["authority", "identity-sources", "get", "corp-idp"]);
+    let got = cluster.cli.ok(&[
+        "authority",
+        "identity-sources",
+        "get",
+        "corp-idp",
+        "--type",
+        "administration",
+    ]);
     assert_eq!(got["identity_source"]["state"], "active", "{got}");
     assert_eq!(got["jwks"]["fresh"], false, "{got}");
     // The Hosts' identity admitting it is refused: a JWT never proves a Host.

@@ -279,6 +279,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
 /// The permissions of the specification's table the test needs.
 fn attach_permissions(dir: &Path, ports: Ports) {
     let host_prefix = format!("{PREFIX}/host/");
+    // The tenant's first Control Plane, unnamed, which this Host runs, and the further ones below
+    // the prefix: the same permissions for both, as the bootstrap bundle records them.
+    let control_first = format!("{PREFIX}/control-plane");
     let control_prefix = format!("{PREFIX}/control-plane/");
     for (identifier, resource, scope) in [
         (
@@ -290,6 +293,16 @@ fn attach_permissions(dir: &Path, ports: Ports) {
             host_prefix.as_str(),
             INVENTORY_PLANE,
             "host-member@plane/inventory/*",
+        ),
+        (
+            control_first.as_str(),
+            AUDIT_PLANE,
+            "audit-member@plane/audit/*",
+        ),
+        (
+            control_first.as_str(),
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
         ),
         (
             control_prefix.as_str(),
@@ -419,9 +432,10 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
     let control_space = spaces
         .iter()
         .find(|space| {
-            space["identifier"]
-                .as_str()
-                .is_some_and(|id| id.contains("/control-plane/"))
+            space["identifier"].as_str().is_some_and(|id| {
+                permguard_core::identifier::Identifier::parse(id)
+                    .is_ok_and(|id| id.kind() == Kind::ControlPlane)
+            })
         })
         .expect("the Control Plane's space");
     assert_eq!(

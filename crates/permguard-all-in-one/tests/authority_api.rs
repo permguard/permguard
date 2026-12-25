@@ -758,7 +758,7 @@ fn permissions_and_tokens_answer_the_same_over_both() {
     );
 
     // The administrator's tokens, under its identity, over both: each named by the source that
-    // proved it.
+    // proved it, `<tenant>/<name>`, as the token record keeps it.
     let path = "/authority/v1/tenants/platform/identities/administrator/tokens";
     let mine = api.ok(200, "GET", path, None);
     let over_grpc = api
@@ -775,12 +775,15 @@ fn permissions_and_tokens_answer_the_same_over_both() {
         .expect("the tokens over gRPC");
     let jtis = names(&mine["tokens"], "jti");
     assert!(!jtis.is_empty(), "{mine}");
-    assert_eq!(mine["tokens"][0]["identity_source"], "local", "{mine}");
+    assert_eq!(
+        mine["tokens"][0]["identity_source"], "platform/local",
+        "{mine}"
+    );
     assert!(
         over_grpc
             .tokens
             .iter()
-            .all(|token| token.identity_source == "local"),
+            .all(|token| token.identity_source == "platform/local"),
         "{over_grpc:?}"
     );
     for jti in &jtis {
@@ -1062,7 +1065,8 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
         .expect("its own identity over gRPC");
     assert_eq!(there["destination"], over_grpc.destination.as_str());
     assert_eq!(there["permissions"], json!(over_grpc.permissions));
-    // Under another tenant, an Account ID, no identity covers it; by its name it is read under
+    // Under another tenant, an Account ID, nothing is read: Community's tenant directory holds
+    // `platform` alone, so every Account ID is `tenant_unknown`. By its name it is read under
     // `identities.read` alone, which it does not hold.
     let (status, refused) = developer.rest(
         "GET",
@@ -1071,7 +1075,7 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
     );
     assert_eq!(
         (status, refused["code"].as_str()),
-        (404, Some("not_found")),
+        (400, Some("tenant_unknown")),
         "{refused}"
     );
     let (status, refused) = developer.rest(
