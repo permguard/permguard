@@ -1602,9 +1602,9 @@
     },
     {
       "crate": "permguard-authority-plane",
-      "source": "crates/permguard-authority-plane/src/key.rs",
-      "item": "Key::parse",
-      "entry": "permguard_authority_plane::key::Key::parse",
+      "source": "crates/permguard-authority-plane/src/subject.rs",
+      "item": "Subject::parse",
+      "entry": "permguard_authority_plane::subject::Subject::parse",
       "max_input_bytes": 2048,
       "limit": "`identifier::MAX_BYTES`, checked by `PermguardId::parse` or `PermguardIdPrefix::parse` before the text is split: an identity's identifier or prefix, or a destination",
       "enforced_at_decoder": true,
