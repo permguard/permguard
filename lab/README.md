@@ -3,7 +3,7 @@
 
 # The Compose lab
 
-The lab runs one Permguard partition in Docker Compose, `permguard://permguard.lab/global/local`, from the binaries of this checkout.
+The lab runs one Permguard partition in Docker Compose, `permguard://cluster.local/global/local-region/platform`, from the binaries of this checkout.
 It is a test authority on its own network: the development profile, never a template for a deployment.
 
 ## What it starts
@@ -17,7 +17,7 @@ Every split profile starts in the order the platform needs, each step waiting on
 |    3 | `authority-plane`                | The Authority Plane, alone on its Host, its first administrator bootstrapped offline before it serves |
 |    4 | `lab-permissions`                | The administrator: the permissions of the Hosts and Planes, its own, the two applications             |
 |    5 | `audit-plane`, `inventory-plane` | The Audit and Inventory Planes, each on its Host                                                      |
-|    6 | `control-plane`                  | The Control Plane's Host, `…/control-plane/main`                                                      |
+|    6 | `control-plane`                  | The Control Plane's Host, `…/control-plane`, the partition's first                                    |
 |    7 | `lab-catalog`                    | The administrator: the zones, ledgers and policies, each Data Plane's own identity                    |
 |    8 | the Data Planes                  | Each Data Plane's Host, `…/data-plane/<service>`                                                      |
 |    9 | `lab-enroll`                     | The administrator grants each Data Plane at its Control Plane; each joins at start                    |
@@ -49,7 +49,7 @@ permguard authority bootstrap --server-config <its configuration> --file bootstr
 
 Everything after goes through its API, as that administrator, with its certificate: the permissions the Hosts, the Planes and the administrator itself hold toward the Control Plane, the Audit and the Inventory Plane, the zones and ledgers, each Data Plane's exact identity toward its Control Plane, and the grants.
 Permguard keeps no secret of any of them: every caller proves itself with a certificate of the lab's CA.
-Two applications decide on the Data Planes: `lab-client`, a workload of `application`, `…/authority-plane/tenants/application/workload/lab-client`, and `lab-app`, `…/application/lab-app`, each with a certificate.
+Two applications decide on the Data Planes: `lab-client`, `…/identity-pool/default/workload/lab-client`, of type `application`, and `lab-app`, `…/identity-pool/default/application/lab-app`, of type `administration`, each with a certificate.
 The Data Planes' listeners are mutual TLS, `client_auth: credential`: each application shows its certificate, and its token is bound to it, so a token file `lab-client` keeps is given with that certificate.
 
 ## Running it
@@ -88,8 +88,8 @@ The variants, each a Compose file added to `docker-compose.lab.yml`:
 ## SPIFFE
 
 With `SPIFFE=1` the split-plane profile adds a SPIRE server, signing under a fixed root the lab's CA makes, and a SPIRE agent with the Unix workload attestor.
-The Data Plane's Host reads two SVIDs from the Workload API, `unix:///run/spire/sockets/agent.sock`: `spiffe://permguard.lab/local/host/<host_id>` for its own space, named once its identity is made, and `spiffe://permguard.lab/local/data-plane/data-plane` for its Data Plane.
-The Identity Source `local-spire`, of kind `spiffe`, holds the root and the rule `spiffe://permguard.lab/{region}/{kind}/{name}` → `permguard://permguard.lab/global/{region}/{kind}/{name}`.
+The Data Plane's Host reads two SVIDs from the Workload API, `unix:///run/spire/sockets/agent.sock`: `spiffe://cluster.local/global/local-region/platform/host/<host_id>` for its own space, named once its identity is made, and `spiffe://cluster.local/global/local-region/platform/data-plane/data-plane` for its Data Plane.
+The Identity Source `local-spire`, of kind `spiffe` and type `administration`, holds the root and the rule `spiffe://cluster.local/global/{region}/platform/{kind}/{name}` → `permguard://cluster.local/global/{region}/platform/{kind}/{name}`.
 The Platform Plane names it among the infrastructure's sources beside `local`, through `LAB_INFRASTRUCTURE`, which `docker-compose.lab.spiffe.yml` sets: without it in the Platform Plane's record, a Host proved by an SVID refuses to start.
 The Hosts' identity admits it beside `local`, and the Data Plane has an exact identity of its own admitting it alone, its subject the SPIFFE ID.
 

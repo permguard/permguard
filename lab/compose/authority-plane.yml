@@ -28,7 +28,7 @@ admin:
 
 platform:
   url: "https://platform-plane:11443"
-  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: /lab/pki/ca.crt
 credential:
   cert: /var/lib/permguard/credentials/host.crt

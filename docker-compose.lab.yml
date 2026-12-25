@@ -1,8 +1,9 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab (TD-3): five topologies of one partition, `permguard://permguard.lab/global/local`,
-# one per profile, each with the assertions it must pass (`scripts/compose-lab.sh`).
+# The Compose lab (TD-3): five topologies of one partition,
+# `permguard://cluster.local/global/local-region/platform`, one per profile, each with the
+# assertions it must pass (`scripts/compose-lab.sh`).
 #
 #   all-in-one         one Host running every Plane, the development baseline
 #   split-plane        the partition's Planes each on its Host, one Control Plane, one Data Plane
