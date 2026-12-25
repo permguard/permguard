@@ -16,6 +16,8 @@ mod committed;
 #[cfg(test)]
 mod identities_api;
 #[cfg(test)]
+mod names;
+#[cfg(test)]
 mod oidc;
 #[cfg(test)]
 mod revocations;
@@ -61,13 +63,13 @@ use crate::identities::{self, Assignment, Identity, IdentityRef, IdentityState};
 use crate::identity_sources::local::LocalSources;
 use crate::identity_sources::{IdentitySource, Settings, SourceRef, SourceState};
 use crate::issuing::Issuing;
-use crate::key::Key;
 use crate::ports::{
     BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
     IdentitySourcesChange,
 };
 use crate::state::files::FileTable;
 use crate::state::{self, Table};
+use crate::subject::Subject;
 use crate::tokens::files::FileTokens;
 use crate::tokens::{TokenStore, status};
 use permguard_host::x509::testing::Ca;
@@ -419,8 +421,8 @@ pub(crate) fn record_naming(
                 url: "https://authority.example:8443".to_owned(),
                 issuer: "https://authority.example:8443".to_owned(),
             },
-            shared("audit-plane"),
-            shared("inventory-plane"),
+            shared("audit-plane/default"),
+            shared("inventory-plane/default"),
         )
         .expect("a record"),
     );
@@ -838,7 +840,7 @@ pub(crate) fn spiffe_source(tenant: Tenant, name: &str, ca: &Ca) -> IdentitySour
 
 /// The name the bench gives the identity of `key`: a tenant's workload's the last segment of its
 /// identifier, any other's every segment after the partition.
-pub(crate) fn name_of(key: &Key) -> String {
+pub(crate) fn name_of(key: &Subject) -> String {
     let text = key.to_string();
     let path: Vec<&str> = text
         .trim_end_matches('/')
@@ -847,7 +849,7 @@ pub(crate) fn name_of(key: &Key) -> String {
         .unwrap_or("partition")
         .split('/')
         .collect();
-    if key.reaches_workloads() && matches!(key, Key::Identifier(_)) {
+    if key.reaches_workloads() && matches!(key, Subject::Exact(_)) {
         return path.last().copied().unwrap_or_default().to_owned();
     }
     let joined = path.join("-");
@@ -869,7 +871,7 @@ pub(crate) fn identity_admitting(
     source: &str,
     assignments: &[(&str, &[&str])],
 ) -> Identity {
-    let identifier = Key::parse(key).expect("a key");
+    let identifier = Subject::parse(key).expect("a key");
     let tenant = identities::owner_of(&identifier);
     let mut at = 0;
     let assignments = assignments
@@ -884,7 +886,7 @@ pub(crate) fn identity_admitting(
             at += 1;
             Assignment {
                 id: format!("0198f2b1-0000-7000-8000-{at:012}"),
-                resource: Key::parse(resource).expect("a destination"),
+                resource: Subject::parse(resource).expect("a destination"),
                 permission,
                 selector,
             }
@@ -895,8 +897,8 @@ pub(crate) fn identity_admitting(
         name: name_of(&identifier),
         r#type: identities::test_type(&identifier),
         subject: match &identifier {
-            Key::Identifier(exact) => Some(exact.to_string()),
-            Key::Prefix(_) => None,
+            Subject::Exact(exact) => Some(exact.to_string()),
+            Subject::Prefix(_) => None,
         },
         sources: vec![SourceRef {
             tenant: Tenant::Platform,
@@ -1059,9 +1061,9 @@ fn operator() -> Actor {
 /// A caller whose token holds `details`, as a Plane verified it: of a `sub` in a pool, its
 /// `permguard_tenant` the tenant its identifier names, of the type its test identity carries.
 pub(crate) fn bearer(subject: &str, details: &[(&[&str], &str)]) -> Actor {
-    let tenant = Key::parse(subject)
+    let tenant = Subject::parse(subject)
         .ok()
-        .filter(Key::in_pool)
+        .filter(Subject::in_pool)
         .and_then(|key| {
             Some(permguard_core::authz::TenantClaim {
                 id: key.tenant()?,
@@ -1133,7 +1135,7 @@ fn valid_tokens(bench: &Bench, subject: &str) -> usize {
         .live_tokens(0)
         .expect("the tokens read")
         .iter()
-        .filter(|token| token.subject == subject && token.status == status::VALID)
+        .filter(|token| token.subject.to_string() == subject && token.status == status::VALID)
         .count()
 }
 
@@ -2162,7 +2164,7 @@ fn sec_046_an_element_outside_the_tenant_refuses_the_token() {
 #[test]
 fn sec_047_no_token_toward_a_shared_plane_without_the_platform_record() {
     let bench = bench("sec-047");
-    let audit = "permguard://acme.com/global/eu-west-1/platform/audit-plane";
+    let audit = "permguard://acme.com/global/eu-west-1/platform/audit-plane/default";
     bench.seed(identity(DP, &[(audit, &["audit-member@plane/audit/*"])]));
     assert!(matches!(
         bench.issue(&Bench::certified(&bench.ca, DP, Some(audit))),
@@ -2194,7 +2196,7 @@ fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
         identifier(&format!("{planes}/platform-plane")),
     ));
     bench.authority.read_platform(Arc::clone(&held));
-    let audit = format!("{planes}/audit-plane");
+    let audit = format!("{planes}/audit-plane/default");
     let successor = format!("{planes}/audit-plane/2027");
     let shipping: &[&str] = &["audit-member@plane/audit/*"];
     bench.seed(identity(DP, &[(&audit, shipping), (&successor, shipping)]));
@@ -2229,7 +2231,7 @@ fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
                 issuer: "https://authority.example:8443".to_owned(),
             },
             shared(active, history),
-            shared(&format!("{planes}/inventory-plane"), &[]),
+            shared(&format!("{planes}/inventory-plane/default"), &[]),
         )
         .expect("a record")
     };
@@ -2289,7 +2291,7 @@ fn sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most() {
 
     let bench = bench("sec-047-cap");
     let planes = "permguard://acme.com/global/eu-west-1/platform";
-    let audit = format!("{planes}/audit-plane");
+    let audit = format!("{planes}/audit-plane/default");
     let shared = |active: &str| SharedPlane {
         identifier: identifier(active),
         peer: "https://peer.acme.internal:5445".to_owned(),
@@ -2305,7 +2307,7 @@ fn sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most() {
             issuer: "https://authority.example:8443".to_owned(),
         },
         shared(&audit),
-        shared(&format!("{planes}/inventory-plane")),
+        shared(&format!("{planes}/inventory-plane/default")),
     )
     .expect("a record");
     bench
@@ -2679,7 +2681,7 @@ fn administrator(identifier: &str, sources: &[&str]) -> Identity {
         tenant: Tenant::Platform,
         name: identifier.rsplit('/').next().unwrap_or_default().to_owned(),
         r#type: Some(permguard_core::identifier::TenantType::Administration),
-        identifier: Key::parse(identifier).expect("a key"),
+        identifier: Subject::parse(identifier).expect("a key"),
         subject: Some(identifier.to_owned()),
         sources: sources
             .iter()
@@ -2692,7 +2694,7 @@ fn administrator(identifier: &str, sources: &[&str]) -> Identity {
         description: String::new(),
         assignments: vec![crate::identities::Assignment {
             id: "0198f2aa-0000-7000-8000-000000000101".to_owned(),
-            resource: Key::parse(AP).expect("a destination"),
+            resource: Subject::parse(AP).expect("a destination"),
             permission: "authority-admin".to_owned(),
             selector: "plane/authority".to_owned(),
         }],
@@ -3889,13 +3891,13 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed() {
     );
     bench.seed(identity(&payroll, &[]));
     let draft = |subject: &str| crate::tokens::TokenDraft {
-        subject: subject.to_owned(),
-        audience: CP.to_owned(),
+        subject: crate::tokens::test_id(subject),
+        audience: crate::tokens::test_id(CP),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("catalog.read".to_owned()).collect(),
             selector: Selector::parse(&format!(
                 "plane/control/tenant/{}/profile/native/*",
-                tokens::tenant_of(subject)
+                tokens::test_id(subject).tenant()
             ))
             .expect("a selector"),
         }],

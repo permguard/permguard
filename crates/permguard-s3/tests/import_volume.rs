@@ -273,8 +273,14 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     let issued = tokens
         .issue(
             TokenDraft {
-                subject: "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01".to_owned(),
+                subject: permguard_core::identifier::PermguardId::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing",
+                )
+                .expect("an identifier"),
+                audience: permguard_core::identifier::PermguardId::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+                )
+                .expect("an identifier"),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -341,7 +347,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         std::iter::once((
             (Shipper::Host, "security/host".to_owned()),
             Acked {
-                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+                audit_plane: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
                     .to_owned(),
                 through: Some(2),
                 seal: None,

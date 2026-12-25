@@ -148,7 +148,7 @@ mod tests {
     use super::*;
     use crate::identities::IdentityState;
     use crate::identity_sources::SourceState;
-    use crate::key::Key;
+    use crate::subject::Subject;
     use permguard_core::identifier::Tenant;
     use permguard_host::x509::testing::Ca;
 
@@ -156,8 +156,8 @@ mod tests {
         Identity {
             tenant: Tenant::Platform,
             name: name.to_owned(),
-            r#type: crate::identities::test_type(&Key::parse(identifier).expect("a key")),
-            identifier: Key::parse(identifier).expect("a key"),
+            r#type: crate::identities::test_type(&Subject::parse(identifier).expect("a key")),
+            identifier: Subject::parse(identifier).expect("a key"),
             subject: None,
             sources: sources
                 .iter()

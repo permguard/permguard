@@ -30,11 +30,11 @@ use permguard_authority_plane::identity_sources::{
     ClientId, IdentitySource, IdentitySourceKind, Settings, SourceRef, SourceState, Subject,
     Verified,
 };
-use permguard_authority_plane::key::Key;
 use permguard_authority_plane::ports::{
     BackendError, Backends, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
     IdentitySourcesChange, PermissionCatalog,
 };
+use permguard_authority_plane::subject;
 use permguard_conformance::authority_plane::wire::{Request, Wire};
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{PermguardId, Tenant, TenantType};
@@ -462,7 +462,7 @@ fn person(name: &str, source: &str) -> Identity {
         tenant: Tenant::Platform,
         name: name.to_owned(),
         r#type: Some(TenantType::Application),
-        identifier: Key::parse(&format!("{POOL}/identity/{name}")).expect("a key"),
+        identifier: subject::Subject::parse(&format!("{POOL}/identity/{name}")).expect("a key"),
         subject: Some(format!("example://idp/{name}")),
         sources: vec![SourceRef {
             tenant: Tenant::Platform,
@@ -518,7 +518,7 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
                 );
                 identity.assignments = vec![Assignment {
                     id: "0198f2aa-0000-7000-8000-0000000000a1".to_owned(),
-                    resource: Key::parse(CONTROL_PLANE).expect("a key"),
+                    resource: subject::Subject::parse(CONTROL_PLANE).expect("a key"),
                     permission: LEDGER_BROWSER.to_owned(),
                     selector: "plane/control/tenant/platform/profile/native/*".to_owned(),
                 }];
@@ -951,7 +951,7 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
     // issuer's agent writes (`req1-iam-community.md` A tenant's workloads).
     let billing = Identity {
         name: "billing".to_owned(),
-        identifier: Key::parse(&format!("{POOL}/workload/billing")).expect("a key"),
+        identifier: subject::Subject::parse(&format!("{POOL}/workload/billing")).expect("a key"),
         subject: Some("pipeline/billing".to_owned()),
         ..person("billing", "corp-idp")
     };

@@ -252,7 +252,7 @@ fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String>
     use permguard_authority_plane::identities::check::{Giver, Rules, check};
     use permguard_authority_plane::identities::{Assignment, Identity, IdentityState};
     use permguard_authority_plane::identity_sources::{IdentitySource, SourceRef, SourceState};
-    use permguard_authority_plane::key::Key;
+    use permguard_authority_plane::subject::Subject;
     use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 
     let bundle: Bundle = serde_norway::from_str(text).map_err(|error| error.to_string())?;
@@ -284,7 +284,7 @@ fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String>
             sources.push(source(name, kind, Default::default()));
         }
     }
-    let key = |text: &str| Key::parse(text).map_err(|error| format!("{text}: {error}"));
+    let key = |text: &str| Subject::parse(text).map_err(|error| format!("{text}: {error}"));
     let mut identities = Vec::new();
     for document in &bundle.identities {
         let pooled = document.identifier.contains("/identity-pool/");

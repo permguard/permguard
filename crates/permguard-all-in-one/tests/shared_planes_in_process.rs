@@ -413,12 +413,12 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     // its own identifier, with the keys of its key sets; none of the Audit or Platform Plane.
     let audit = registry(&dir, Kind::AuditPlane);
     let enrolled = &audit.hosts[&host_id];
-    assert_eq!(enrolled.identifier, host.to_string());
+    assert_eq!(enrolled.identifier.to_string(), host.to_string());
     assert_eq!(enrolled.revoked_at, None);
     for (plane_id, identifier) in &registering {
         let held = &audit.spaces[&space_key(&host_id, &plane_id.to_string())];
         assert_eq!(held.host_id, host_id, "{identifier}");
-        assert_eq!(held.identifier, identifier.to_string());
+        assert_eq!(held.identifier.to_string(), identifier.to_string());
         assert_eq!(
             held.generation_kind, "claim",
             "{identifier}: a Host on a volume"
@@ -456,7 +456,10 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
                 .is_ok_and(|kept| kept.coordinators.contains_key(INVENTORY_PLANE))
     });
     let inventory = registry(&dir, Kind::InventoryPlane);
-    assert_eq!(inventory.hosts[&host_id].identifier, host.to_string());
+    assert_eq!(
+        inventory.hosts[&host_id].identifier.to_string(),
+        host.to_string()
+    );
     assert!(inventory.spaces.is_empty());
     // SEC-047: the Host enrolled and registered at the Audit and the Inventory Plane its Platform
     // Plane names, and nowhere else; what it keeps is what each acknowledged.

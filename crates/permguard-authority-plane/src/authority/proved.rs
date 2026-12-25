@@ -24,7 +24,7 @@ use permguard_core::identifier::{Tenant, TenantType};
 
 use super::{Authority, TokenRefusal};
 use crate::identity_sources::{ClientId, IdentitySource, Proved, SourceState, check};
-use crate::key::Key;
+use crate::subject::Subject;
 use crate::tokens::Spending;
 
 /// Says in the log why a credential was refused: `invalid_client`, which names no source.
@@ -163,11 +163,18 @@ impl Authority {
                 first.get_or_insert(refused("no rule, or two, map its subject"));
                 continue;
             };
+            // Admitted only as an object kind Community serves (D-021): a credential mapped to a
+            // `group`, a `role` or another of Enterprise's is no principal here.
+            if let Err(error) =
+                permguard_core::identifier::community_serves(identifier.object_kind())
+            {
+                first.get_or_insert(refused(error.message()));
+                continue;
+            }
             let outside = identifier.org() != self.own.org()
                 || identifier.partition() != self.own.partition()
                 || (source.source_type() != TenantType::Administration
-                    && !Key::Identifier(identifier.clone())
-                        .within_tenant(&self.own, source.tenant));
+                    && !Subject::Exact(identifier.clone()).within_tenant(&self.own, source.tenant));
             if outside {
                 first.get_or_insert(refused("it maps outside its source's namespace or tenant"));
                 continue;
@@ -177,9 +184,7 @@ impl Authority {
             // (SEC-053).
             let misnamed = !credential.client_id.is_empty()
                 && (kind.client_id() == ClientId::PermguardId
-                    || credential
-                        .client_id
-                        .starts_with(permguard_core::identifier::SCHEME))
+                    || permguard_core::identifier::has_scheme(credential.client_id))
                 && identifier.to_string() != credential.client_id;
             if source.source_type() == TenantType::Administration {
                 administration_sources.push(reference.clone());
@@ -230,9 +235,7 @@ impl Authority {
         // Named by no `client_id` that is a Permguard ID, a credential is the one Permguard ID its
         // sources map it to: two sources that map it to two are refused, never one chosen for it,
         // a certificate's, an SVID's and a JWT's alike (One CA, one source).
-        if !credential
-            .client_id
-            .starts_with(permguard_core::identifier::SCHEME)
+        if !permguard_core::identifier::has_scheme(credential.client_id)
             && proved
                 .iter()
                 .any(|other| other.identifier != proved[0].identifier)

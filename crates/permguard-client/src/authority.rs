@@ -95,6 +95,9 @@ pub struct ManagementAnswer {
 /// so a kind this client does not know is carried unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySource {
+    /// Its name, the `{id}` of its identifier: left empty on a create, the Authority Plane gives it
+    /// a UUID v7 and answers it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// `administration` or `application`, a source of `platform`'s: required at create, never
     /// changed; none for an Account ID tenant's, of type `application` by its tenant.

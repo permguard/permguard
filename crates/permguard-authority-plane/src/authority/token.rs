@@ -327,9 +327,9 @@ impl Authority {
                     .map(AuthorizationDetail::written)
                     .collect(),
             },
-            subject: token.subject.clone(),
+            subject: token.subject.to_string(),
             client_id: if request.client_id.is_empty() {
-                token.subject.clone()
+                token.subject.to_string()
             } else {
                 request.client_id.clone()
             },
@@ -567,8 +567,8 @@ impl Authority {
             .registry
             .issue(
                 TokenDraft {
-                    subject: identifier.to_string(),
-                    audience: resource.to_string(),
+                    subject: identifier.clone(),
+                    audience: resource.clone(),
                     details,
                     identity_source: Some(proved.source.key()),
                     // What the credential chained to: the CA certificate, or the JWKS key that
@@ -608,8 +608,8 @@ impl Authority {
                 other => TokenRefusal::Unavailable(other.to_string()),
             })?;
         // The subject the source's rules mapped, when it is not `sub`.
-        let subject =
-            Some(proved.subject.value.clone()).filter(|subject| *subject != token.subject);
+        let subject = Some(proved.subject.value.clone())
+            .filter(|subject| *subject != token.subject.to_string());
         Ok((
             token,
             tenant,
@@ -835,13 +835,6 @@ fn proof_thumbprint(proof: &str) -> Option<String> {
     )
     .ok()?;
     dpop::thumbprint(header.get("jwk")?)
-}
-
-/// The tenant a token's `sub` names, for the trail: never decided from the claim itself.
-pub fn tenant_of(subject: &str) -> Option<Tenant> {
-    PermguardId::parse(subject)
-        .ok()
-        .map(|identifier| identifier.tenant())
 }
 
 #[cfg(test)]

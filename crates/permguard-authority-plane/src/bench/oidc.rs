@@ -195,7 +195,7 @@ fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key() {
         .live_tokens(0)
         .expect("read")
         .into_iter()
-        .find(|held| held.subject == LUCIA)
+        .find(|held| held.subject.to_string() == LUCIA)
         .expect("recorded");
     assert_eq!(stored.anchor, Some(key.thumbprint()));
     assert_eq!(

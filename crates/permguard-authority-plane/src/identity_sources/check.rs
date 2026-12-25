@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 
 use super::settings::{self, SpiffeSettings};
 use super::{ANCHOR, IdentitySource, IdentitySourceKind, MAP, SPIFFE, SourceState, Subject, X509};
-use crate::key::Key;
 use permguard_host::x509;
 
 /// Why a source cannot be written.
@@ -39,21 +38,14 @@ pub enum Invalid {
     Taken(String),
 }
 
-/// Checks a name of a source: `[a-z0-9-]`, 1 to 63 characters, not starting with `-`.
+/// Checks a name of a source, the `{id}` of its identifier
+/// `…/identity-pool/default/identity-source/{id}` (`req1-iam-community.md` Names): a UUID v7 in
+/// its one spelling, or a chosen name, `[a-z0-9]` then `[a-z0-9-]`, 1 to 63 characters, ending
+/// with a letter or a digit, never shaped as a UUID.
 pub fn check_name(name: &str) -> Result<(), String> {
-    let valid = !name.is_empty()
-        && name.len() <= 63
-        && !name.starts_with('-')
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-    if valid {
-        Ok(())
-    } else {
-        Err(format!(
-            "`{name}` is not a source's name: 1 to 63 of a-z, 0-9 and `-`, not starting with `-`"
-        ))
-    }
+    permguard_core::identifier::Name::parse(name)
+        .map(drop)
+        .map_err(|why| format!("`{name}` is not a source's name: {why}"))
 }
 
 /// The rules of `source`, its `map`; none when it states none.
@@ -164,8 +156,9 @@ fn maps_inside(rule: &MapRule, own: &PermguardId, tenant: Tenant) -> bool {
         .split('/')
         .any(|segment| segment == tenant.to_string());
     named_tenant_literally
-        && PermguardId::parse(&written)
-            .is_ok_and(|identifier| Key::Identifier(identifier).within_tenant(own, tenant))
+        && PermguardId::parse(&written).is_ok_and(|identifier| {
+            crate::subject::Subject::Exact(identifier).within_tenant(own, tenant)
+        })
 }
 
 /// Why a source is refused for what another holds (One CA, one source).
@@ -451,7 +444,10 @@ pub fn overlaps(
         .into_iter()
         .filter_map(|(one, other)| {
             shared(sources[one], &held[one], sources[other], &held[other]).map(|shared| Overlap {
-                sources: vec![sources[one].identifier(own), sources[other].identifier(own)],
+                sources: vec![
+                    sources[one].identifier(own).to_string(),
+                    sources[other].identifier(own).to_string(),
+                ],
                 shared: shared.label(),
             })
         })

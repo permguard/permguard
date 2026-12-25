@@ -89,7 +89,7 @@ const CLOCK_SKEW: u64 = 60;
 #[serde(deny_unknown_fields)]
 pub struct EnrolledHost {
     /// Its identifier, `…/host/<host_id>`, as its token named it.
-    pub identifier: String,
+    pub identifier: PermguardId,
     /// The fingerprint of its identity's first key.
     pub host_key: String,
     /// The suite and the public key of the identity's epoch it enrolled at, base64url.
@@ -111,7 +111,7 @@ pub struct EnrolledHost {
 #[serde(deny_unknown_fields)]
 pub struct HeldRegistration {
     pub host_id: String,
-    pub identifier: String,
+    pub identifier: PermguardId,
     pub boot_id: String,
     /// `claim` or `lease`, and its value.
     pub generation_kind: String,
@@ -664,7 +664,7 @@ impl Registrar {
             ));
         }
         let host = EnrolledHost {
-            identifier: subject.to_string(),
+            identifier: subject.clone(),
             host_key: enrollment.host_key().to_owned(),
             suite: enrollment.identity().suite.name().to_owned(),
             epoch: enrollment.identity().epoch,
@@ -799,7 +799,7 @@ impl Registrar {
         }
         let held = HeldRegistration {
             host_id: host_id.clone(),
-            identifier: body.identifier.to_string(),
+            identifier: body.identifier.clone(),
             boot_id: uuid_text(&body.boot_id),
             generation_kind: match body.generation {
                 Generation::Claim(_) => "claim",

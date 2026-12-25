@@ -274,7 +274,7 @@ impl Authority {
             at: now,
         };
         let key = item.key();
-        let subject = identifier.to_string();
+        let subject = identifier.clone();
         let (answer, _) = self.transact(
             &principal,
             revocations::DOMAIN,
@@ -364,8 +364,10 @@ impl Authority {
     pub fn report_keys(&self, actor: &Actor, report: ReportKeys) -> Result<KeysReported, Refusal> {
         let principal = self.admit_on(actor, operations::KEYS_REPORT, &resource())?;
         self.admitted(actor, None, operations::KEYS_REPORT)?;
+        let host = PermguardId::parse(report.host.trim())
+            .map_err(|why| invalid(format!("`{}` is not an identifier: {why}", report.host)))?;
         let (host, keys) = key_report::verify(&KeyReport {
-            host: report.host.clone(),
+            host,
             enrollment: report.enrollment.clone(),
             registrations: report.registrations.clone(),
         })

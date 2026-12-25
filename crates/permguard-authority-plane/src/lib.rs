@@ -41,7 +41,6 @@ pub mod identity_sources;
 #[cfg(test)]
 mod instances;
 pub mod issuing;
-pub mod key;
 pub mod layout;
 pub mod listener;
 pub mod marks;
@@ -52,6 +51,7 @@ pub mod replay;
 pub mod revocations;
 pub mod security;
 pub mod state;
+pub mod subject;
 pub mod successions;
 pub mod tenants;
 pub mod tokens;

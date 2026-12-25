@@ -190,7 +190,7 @@ pub struct Standing {
     /// anchors is verified by it; one of an intermediate, which the source does not hold, is
     /// taken as the fetcher read it from the source's own address, so it only ever revokes.
     crls: BTreeMap<String, BTreeSet<String>>,
-    hosts: BTreeSet<String>,
+    hosts: BTreeSet<PermguardId>,
     keys: BTreeSet<String>,
 }
 
@@ -247,7 +247,7 @@ impl Standing {
         for item in revoked {
             match item {
                 Revoked::Host { identifier, .. } => {
-                    hosts.insert(identifier.to_string());
+                    hosts.insert(identifier.clone());
                 }
                 Revoked::Key { thumbprint, .. } | Revoked::Reported { thumbprint, .. } => {
                     keys.insert(thumbprint.clone());
@@ -352,7 +352,7 @@ fn still_mapped(source: &IdentitySource, token: &IssuedToken) -> bool {
         return false;
     };
     check::mapped(source, std::slice::from_ref(subject))
-        .is_ok_and(|(_, mapped)| mapped.to_string() == token.subject)
+        .is_ok_and(|(_, mapped)| mapped == token.subject)
 }
 
 #[cfg(test)]

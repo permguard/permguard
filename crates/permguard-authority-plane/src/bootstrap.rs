@@ -32,8 +32,8 @@ use crate::tokens::TokenStore;
 /// JSON file in the format `identity-sources apply` and `identities apply` read, without
 /// `revision`: `version: 1`, the tenant `platform`, its Identity Sources, each of type
 /// `administration`, and its identities with their assignments, each in a pool of type
-/// `administration`; the Control Planes by two identities, the exact `…/platform/control-plane`
-/// and the prefix `…/platform/control-plane/` (D-005).
+/// `administration`; every Control Plane, each named, by the one prefix
+/// `…/platform/control-plane/` (D-019 of iteration 3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bundle {

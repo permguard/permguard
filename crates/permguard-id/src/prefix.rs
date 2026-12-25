@@ -139,7 +139,7 @@ impl PermguardIdPrefix {
     }
 
     /// The prefix of segments that hold the rules of the grammar, with its canonical text.
-    fn write(org: &Org, partition: Partition, segments: Vec<Segment>) -> Self {
+    pub(crate) fn write(org: &Org, partition: Partition, segments: Vec<Segment>) -> Self {
         let mut text = format!("{SCHEME}{org}/{partition}/");
         for segment in &segments {
             text.push_str(segment.as_str());
@@ -170,6 +170,56 @@ impl PermguardIdPrefix {
     /// kind, as far as the prefix reaches.
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// The region, the first segment after the partition, when the prefix reaches it.
+    pub fn region(&self) -> Option<&Segment> {
+        self.segments.first()
+    }
+
+    /// The tenant, the fourth segment, when the prefix reaches it: `None` for a prefix above it,
+    /// which covers every tenant.
+    pub fn tenant(&self) -> Option<Tenant> {
+        self.segments
+            .get(1)
+            .and_then(|segment| Tenant::parse(segment.as_str()))
+    }
+
+    /// The kind every identifier it covers is of, the fifth segment, when the prefix reaches it.
+    pub fn kind(&self) -> Option<Kind> {
+        self.segments
+            .get(2)
+            .and_then(|segment| Kind::parse(segment.as_str()))
+    }
+
+    /// The pool every identifier it covers lies in, when the prefix reaches it below
+    /// `identity-pool/`.
+    pub fn pool(&self) -> Option<Name> {
+        match self.kind()? {
+            Kind::IdentityPool => self
+                .segments
+                .get(3)
+                .and_then(|segment| Name::parse(segment.as_str()).ok()),
+            _ => None,
+        }
+    }
+
+    /// The object kind every identifier it covers is of, when the prefix reaches it below
+    /// `identity-pool/{pool}/`.
+    pub fn object_kind(&self) -> Option<ObjectKind> {
+        match self.kind()? {
+            Kind::IdentityPool => self
+                .segments
+                .get(4)
+                .and_then(|segment| ObjectKind::parse(segment.as_str())),
+            _ => None,
+        }
+    }
+
+    /// How many segments it names after the partition: of two prefixes that cover one
+    /// identifier, the one with more is the longer match.
+    pub fn depth(&self) -> usize {
+        self.segments.len()
     }
 
     /// Whether `identifier` lies below this prefix: the same org and partition, then each of the

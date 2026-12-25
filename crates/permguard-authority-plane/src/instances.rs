@@ -341,8 +341,10 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
     let now = permguard_core::time::unix_now();
     let draft = || TokenDraft {
-        subject: "billing".to_owned(),
-        audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+        subject: crate::tokens::test_id("billing"),
+        audience: crate::tokens::test_id(
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+        ),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -422,8 +424,10 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
     let issued = registry
         .issue(
             TokenDraft {
-                subject: "billing".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+                subject: crate::tokens::test_id("billing"),
+                audience: crate::tokens::test_id(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+                ),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -473,8 +477,10 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     let issued = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database))
         .issue(
             TokenDraft {
-                subject: "billing".to_owned(),
-                audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+                subject: crate::tokens::test_id("billing"),
+                audience: crate::tokens::test_id(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+                ),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -631,7 +637,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
         )
         .expect("the source the Data Plane's identity admits");
     seed(&one, crate::bench::identity(dp, &[]));
-    let name = crate::bench::name_of(&crate::key::Key::parse(dp).expect("a key"));
+    let name = crate::bench::name_of(&crate::subject::Subject::parse(dp).expect("a key"));
     let toward = |resource: &str| AttachPermission {
         idempotency: permguard_core::idempotency::Idempotency::none(),
         resource: resource.to_owned(),
@@ -982,8 +988,10 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     let tokens = PostgresTokens::new(database.clone(), one);
     let now = permguard_core::time::unix_now();
     let draft = |subject: &str| TokenDraft {
-        subject: subject.to_owned(),
-        audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/x".to_owned(),
+        subject: crate::tokens::test_id(subject),
+        audience: crate::tokens::test_id(
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/x",
+        ),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -1095,11 +1103,11 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
                 issuer: "https://authority.example:8443".to_owned(),
             },
             shared(active, history),
-            shared(&format!("{planes}/inventory-plane"), &[]),
+            shared(&format!("{planes}/inventory-plane/default"), &[]),
         )
         .expect("a record")
     };
-    let audit = format!("{planes}/audit-plane");
+    let audit = format!("{planes}/audit-plane/default");
     let successor = format!("{planes}/audit-plane/2027");
     let one = following(&database, &rings);
     one.follow_platform(&record(&audit, &[]), true)
@@ -1139,7 +1147,7 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
         (
             "inventory-plane".to_owned(),
             None,
-            format!("{planes}/inventory-plane"),
+            format!("{planes}/inventory-plane/default"),
         ),
     ];
     assert_eq!(read(), expected);
@@ -1370,7 +1378,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
             .live_tokens(0)
             .expect("the tokens read")
             .into_iter()
-            .filter(|token| token.subject == BILLING)
+            .filter(|token| token.subject.to_string() == BILLING)
             .collect()
     };
 

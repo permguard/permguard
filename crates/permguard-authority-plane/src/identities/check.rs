@@ -41,7 +41,7 @@ use super::{
     check_name, effective, fits, is_person, owner_of, plane_of, resolved,
 };
 use crate::identity_sources::{self, IdentitySource, SourceRef, SourceState};
-use crate::key::Key;
+use crate::subject::Subject;
 
 /// Who makes a change: a principal by its identifier and the type its token's claim names, none
 /// for a Host or a Plane, or `authority bootstrap`, offline, every replica stopped, which is the
@@ -111,7 +111,7 @@ pub struct Checked {
 /// `platform.anchor`, never by an SVID (SEC-050).
 pub fn trust_root(identity: &Identity) -> bool {
     match &identity.identifier {
-        Key::Identifier(identifier) => {
+        Subject::Exact(identifier) => {
             identifier.object_kind().is_none()
                 && (matches!(
                     identifier.kind(),
@@ -120,7 +120,7 @@ pub fn trust_root(identity: &Identity) -> bool {
                     source.tenant == Tenant::Platform && source.name == identity_sources::ANCHOR
                 }))
         }
-        Key::Prefix(_) => false,
+        Subject::Prefix(_) => false,
     }
 }
 
@@ -197,8 +197,8 @@ fn names_a_managed_tenant(selector: &Selector) -> bool {
     }
 }
 
-fn is_management(key: &Key) -> bool {
-    matches!(key, Key::Identifier(identifier) if identifier.kind() == Kind::TenantPlane)
+fn is_management(key: &Subject) -> bool {
+    matches!(key, Subject::Exact(identifier) if identifier.kind() == Kind::TenantPlane)
 }
 
 impl Rules<'_> {
@@ -221,7 +221,7 @@ impl Rules<'_> {
         }
     }
 
-    fn in_namespace(&self, key: &Key) -> bool {
+    fn in_namespace(&self, key: &Subject) -> bool {
         key.org() == self.own.org() && key.partition() == self.own.partition()
     }
 
@@ -233,14 +233,14 @@ impl Rules<'_> {
 
     /// A destination: a Plane's or a Host's identifier, or a prefix of them, inside the
     /// namespace; one of a shared Plane's kind only the one the platform record names.
-    fn destination(&self, resource: &Key) -> Result<(), Refused> {
+    fn destination(&self, resource: &Subject) -> Result<(), Refused> {
         let mismatch = |why: &str| {
             Err(Refused::Invalid(
                 codes::iam::INFRASTRUCTURE_MISMATCH,
                 format!("the destination {resource} {why}"),
             ))
         };
-        if let Key::Identifier(identifier) = resource {
+        if let Subject::Exact(identifier) = resource {
             match identifier.kind() {
                 Kind::PlatformPlane => {
                     return match &self.platform {
@@ -272,8 +272,8 @@ impl Rules<'_> {
             )));
         }
         let plane = match resource {
-            Key::Identifier(identifier) => plane_of(identifier.kind()).is_some(),
-            Key::Prefix(_) => resource.reaches_host_or_plane(),
+            Subject::Exact(identifier) => plane_of(identifier.kind()).is_some(),
+            Subject::Prefix(_) => resource.reaches_host_or_plane(),
         };
         if plane {
             Ok(())
@@ -364,12 +364,12 @@ impl Rules<'_> {
         }
         self.infrastructure_admitted(identity)?;
         match named {
-            Key::Prefix(_) if identity.subject.is_some() => Err(invalid(format!(
+            Subject::Prefix(_) if identity.subject.is_some() => Err(invalid(format!(
                 "the prefix identity `{}` names no subject: it takes every subject its sources \
                  map under it",
                 identity.name
             ))),
-            Key::Identifier(_) if identity.subject.is_none() => Err(invalid(format!(
+            Subject::Exact(_) if identity.subject.is_none() => Err(invalid(format!(
                 "the exact identity `{}` names the subject its source vouches for",
                 identity.name
             ))),
@@ -407,7 +407,7 @@ impl Rules<'_> {
         let named = &identity.identifier;
         let trust_root = matches!(
             named,
-            Key::Identifier(identifier)
+            Subject::Exact(identifier)
                 if identifier.object_kind().is_none()
                     && matches!(
                         identifier.kind(),
@@ -594,7 +594,7 @@ impl Rules<'_> {
     /// The rules one operation an identity is given on `selector` holds.
     fn operation(
         &self,
-        key: &Key,
+        key: &Subject,
         assignment: &Assignment,
         operation: &str,
         selector: &Selector,
@@ -674,7 +674,7 @@ impl Rules<'_> {
         // its own exact identity names: a prefix reaching workloads gives none to all of them
         // (Configure).
         if self.profile.at_least(AssuranceProfile::Production)
-            && matches!(key, Key::Prefix(_))
+            && matches!(key, Subject::Prefix(_))
             && key.reaches_workloads()
             && privileged(operation)
         {
@@ -693,7 +693,7 @@ impl Rules<'_> {
 }
 
 /// The Control Plane destinations of `identity`.
-fn control_planes(identity: &Identity) -> Vec<&Key> {
+fn control_planes(identity: &Identity) -> Vec<&Subject> {
     identity
         .destinations()
         .into_iter()
@@ -704,15 +704,15 @@ fn control_planes(identity: &Identity) -> Vec<&Key> {
 
 /// The Control Plane an exact Data Plane identity names, when it names one.
 pub fn control_plane_of(identity: &Identity) -> Option<PermguardId> {
-    if !matches!(&identity.identifier, Key::Identifier(identifier) if identifier.kind() == Kind::DataPlane)
+    if !matches!(&identity.identifier, Subject::Exact(identifier) if identifier.kind() == Kind::DataPlane)
     {
         return None;
     }
     control_planes(identity)
         .into_iter()
         .find_map(|resource| match resource {
-            Key::Identifier(identifier) => Some(identifier.clone()),
-            Key::Prefix(_) => None,
+            Subject::Exact(identifier) => Some(identifier.clone()),
+            Subject::Prefix(_) => None,
         })
 }
 
@@ -726,14 +726,14 @@ fn one_cluster(before: Option<&Identity>, after: &Identity) -> Result<(), Refuse
     let named = control_planes(after);
     let conflict = |why: String| Err(Refused::Conflict(codes::iam::CLUSTER_CONFLICT, why));
     match key {
-        Key::Prefix(_) if !named.is_empty() => conflict(format!(
+        Subject::Prefix(_) if !named.is_empty() => conflict(format!(
             "{key} covers Data Planes: only a Data Plane's exact identity names a Control Plane"
         )),
-        Key::Identifier(_)
+        Subject::Exact(_)
             if named.len() > 1
                 || named
                     .iter()
-                    .any(|resource| matches!(resource, Key::Prefix(_))) =>
+                    .any(|resource| matches!(resource, Subject::Prefix(_))) =>
         {
             conflict(format!(
                 "{key} names one Control Plane at most, an identifier: detach the one it holds \
@@ -774,7 +774,7 @@ pub fn administrators(
     identities
         .iter()
         .filter(|identity| {
-            let Key::Identifier(identifier) = &identity.identifier else {
+            let Subject::Exact(identifier) = &identity.identifier else {
                 return false;
             };
             identity.tenant == Tenant::Platform
@@ -831,7 +831,7 @@ impl Standing<'_> {
     fn covers(
         &self,
         policy: &dyn PermissionPolicy,
-        resource: &Key,
+        resource: &Subject,
         operation: &str,
         selector: &Selector,
     ) -> bool {
@@ -1112,7 +1112,7 @@ fn shorter<'a>(identities: &'a [Identity], before: &Identity) -> Option<&'a Iden
 /// kind is known, every one when it covers several kinds.
 fn carried(
     assignments: &[&Assignment],
-    destination: &Key,
+    destination: &Subject,
     permissions: &[Permission],
 ) -> Vec<(String, Selector)> {
     let details = match destination.kind() {
@@ -1133,7 +1133,7 @@ fn carried(
         .collect()
 }
 
-type Reaching<'a> = (&'a Key, Vec<&'a Assignment>);
+type Reaching<'a> = (&'a Subject, Vec<&'a Assignment>);
 
 /// An identity a change removes, or takes destinations from (Manage identities and permissions,
 /// Widening): what the identifiers it covered reached before, through `before`, and reach after,
@@ -1148,7 +1148,7 @@ struct Removal<'a> {
 
 /// What a token toward `destination` is given before and after a removal.
 struct Reached<'a> {
-    destination: &'a Key,
+    destination: &'a Subject,
     was: Option<Reaching<'a>>,
     now: Option<Reaching<'a>>,
     /// The identifier of the identity that gives `now`.
@@ -1159,7 +1159,7 @@ struct Reached<'a> {
 
 impl<'a> Removal<'a> {
     /// Whether the destination `resource` of the identity as it stood is gone after the change.
-    fn removed(&self, resource: &Key) -> bool {
+    fn removed(&self, resource: &Subject) -> bool {
         self.after
             .is_none_or(|after| after.toward(resource).is_empty())
     }
@@ -1170,7 +1170,7 @@ impl<'a> Removal<'a> {
     /// destination goes unseen. An identity that stays is compared only where a destination it
     /// lost decided.
     fn reaches(&self) -> Vec<Reached<'a>> {
-        let mut destinations: Vec<&'a Key> = Vec::new();
+        let mut destinations: Vec<&'a Subject> = Vec::new();
         for assignment in self.before.assignments.iter().chain(
             self.applying
                 .iter()
@@ -1313,12 +1313,12 @@ mod tests {
     }
 
     fn identity(tenant: Tenant, name: &str, identifier: &str, sources: Vec<SourceRef>) -> Identity {
-        let key = Key::parse(identifier).expect("a key");
+        let key = Subject::parse(identifier).expect("a key");
         Identity {
             tenant,
             name: name.to_owned(),
             r#type: crate::identities::test_type(&key),
-            subject: matches!(key, Key::Identifier(_)).then(|| identifier.to_owned()),
+            subject: matches!(key, Subject::Exact(_)).then(|| identifier.to_owned()),
             identifier: key,
             sources,
             state: IdentityState::Active,
@@ -1496,8 +1496,8 @@ mod tests {
                 url: "https://ap.acme.com:8443".to_owned(),
                 issuer: "https://ap.acme.com:8443".to_owned(),
             },
-            shared("audit-plane"),
-            shared("inventory-plane"),
+            shared("audit-plane/default"),
+            shared("inventory-plane/default"),
         )
         .expect("a record")
     }
@@ -1578,7 +1578,7 @@ mod tests {
             .unwrap_or_else(|refused| panic!("{path}: {refused:?}"));
         }
         for (name, path) in [
-            ("audit-plane", "audit-plane"),
+            ("audit-plane", "audit-plane/default"),
             ("billing-dp-01", "data-plane/billing-dp-01"),
             ("mario", "identity-pool/default/identity/mario"),
         ] {
@@ -1684,7 +1684,7 @@ mod tests {
     #[test]
     fn toward_a_control_plane_the_data_planes_tree_fits_the_drain_controllers_reads() {
         let control = "permguard://acme.com/global/eu-west-1/platform/control-plane/main";
-        let audit = "permguard://acme.com/global/eu-west-1/platform/audit-plane";
+        let audit = "permguard://acme.com/global/eu-west-1/platform/audit-plane/default";
         let data = "plane/data/tenant/platform/profile/native/zone/z1/*";
         let reclaim = |toward: &str, assignments: &[&str]| {
             let mut identity = identity(
@@ -1700,7 +1700,7 @@ mod tests {
                     let (permission, selector) = written.split_once('@').expect("written");
                     Assignment {
                         id: format!("0198f2aa-0000-7000-8000-00000000000{at}"),
-                        resource: Key::parse(toward).expect("a destination"),
+                        resource: Subject::parse(toward).expect("a destination"),
                         permission: permission.to_owned(),
                         selector: selector.to_owned(),
                     }

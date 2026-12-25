@@ -34,6 +34,34 @@ fn reference_refused(text: &str) -> Reason {
 
 /// `named_tenant`: `platform` when the call names none; a refusal names `platform` or an Account
 /// ID, `invalid_argument`.
+/// `community_serves`: the four object kinds Community serves pass, and nothing else of a pool.
+#[test]
+fn community_serves_its_four_object_kinds_and_refuses_every_other() {
+    for object_kind in ObjectKind::ALL {
+        let checked = community_serves(Some(object_kind));
+        if ObjectKind::COMMUNITY.contains(&object_kind) {
+            assert!(checked.is_ok(), "{object_kind}");
+        } else {
+            let error = checked.expect_err("refused");
+            assert_eq!(
+                error.code(),
+                codes::common::INVALID_ARGUMENT,
+                "{object_kind}"
+            );
+            assert!(
+                error.message().contains(&format!("`{object_kind}`")),
+                "{}",
+                error.message()
+            );
+        }
+    }
+    assert!(community_serves(None).is_ok(), "a Plane, a Host or a pool");
+    let group = identifier(
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/group/admins",
+    );
+    assert!(community_serves(group.object_kind()).is_err());
+}
+
 #[test]
 fn a_named_tenant_is_platform_when_left_out_and_refused_otherwise() {
     assert_eq!(named_tenant(None).expect("platform"), Tenant::Platform);

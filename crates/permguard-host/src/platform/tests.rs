@@ -34,7 +34,7 @@ audit:
   url: https://audit.acme.com:9443
   history:{}
 inventory:
-  identifier: {PLANES}/inventory-plane
+  identifier: {PLANES}/inventory-plane/default
   peer: https://inventory.acme.internal:5445
   url: https://inventory.acme.com:10443
 ",
@@ -65,7 +65,7 @@ fn sources() -> Vec<permguard_core::platform::InfrastructureSource> {
 }
 
 fn first() -> PlatformRecord {
-    published("audit-plane", &[], "https://ap.acme.com:8443")
+    published("audit-plane/default", &[], "https://ap.acme.com:8443")
 }
 
 #[derive(Default)]
@@ -230,7 +230,7 @@ fn sec_047_the_host_holds_and_follows_only_what_the_platform_plane_declares() {
     assert!(lifecycle.ready(), "a record held: ready");
     assert_eq!(held.offer(first()), Offered::Held(Followed::Same));
 
-    let moved = published("audit-plane", &[], "https://ap-2.acme.com:8443");
+    let moved = published("audit-plane/default", &[], "https://ap-2.acme.com:8443");
     assert_eq!(held.offer(moved.clone()), Offered::Held(Followed::Moved));
     assert_eq!(
         held.current().expect("held").authority().url,
@@ -239,14 +239,14 @@ fn sec_047_the_host_holds_and_follows_only_what_the_platform_plane_declares() {
 
     let succeeded = published(
         "audit-plane/2027",
-        &["audit-plane"],
+        &["audit-plane/default"],
         "https://ap-2.acme.com:8443",
     );
     assert_eq!(
         held.offer(succeeded.clone()),
         Offered::Held(Followed::Succeeded(vec![Kind::AuditPlane]))
     );
-    let back = published("audit-plane", &[], "https://ap-2.acme.com:8443");
+    let back = published("audit-plane/default", &[], "https://ap-2.acme.com:8443");
     assert!(matches!(held.offer(back), Offered::Refused(_)));
     assert_eq!(
         held.current(),
@@ -285,9 +285,9 @@ fn sec_047_the_host_holds_and_follows_only_what_the_platform_plane_declares() {
     assert_eq!(
         *seen.lock().expect("lock"),
         [
-            id("audit-plane").to_string(),
-            id("audit-plane").to_string(),
-            id("audit-plane").to_string(),
+            id("audit-plane/default").to_string(),
+            id("audit-plane/default").to_string(),
+            id("audit-plane/default").to_string(),
             id("audit-plane/2027").to_string()
         ],
         "the first, the same read again, the new address, the succession"

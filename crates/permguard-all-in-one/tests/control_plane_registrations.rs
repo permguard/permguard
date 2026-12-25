@@ -418,7 +418,10 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     // SEC-019: the Host enrolled there with its own token, under its own identifier, and each
     // Data Plane registered on it, under its own identifier, with its `data.attest` key.
     let held = registry(&dir);
-    assert_eq!(held.hosts[&host_id].identifier, host.to_string());
+    assert_eq!(
+        held.hosts[&host_id].identifier.to_string(),
+        host.to_string()
+    );
     assert_eq!(held.hosts[&host_id].revoked_at, None);
     assert_eq!(
         held.spaces

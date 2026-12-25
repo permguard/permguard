@@ -38,9 +38,9 @@ use super::{
 use crate::identities::check::{self, Giver, Refused, Rules, identities_resource};
 use crate::identities::{self, Assignment, Identity, IdentityRef, IdentityState, Move, actions};
 use crate::identity_sources::{self, IdentitySource, SourceRef};
-use crate::key::Key;
 use crate::ports::IdentitiesChange;
 use crate::state;
+use crate::subject::Subject;
 
 /// The session lease of a moved Data Plane's memberships when the caller states none: an hour.
 pub const DEFAULT_MAX_SESSION: u64 = 3_600;
@@ -449,8 +449,8 @@ fn state_failure(error: state::StateError) -> Failure<ChangeError> {
     }
 }
 
-fn key_of(text: &str) -> Result<Key, Refusal> {
-    Key::parse(text.trim())
+fn key_of(text: &str) -> Result<Subject, Refusal> {
+    Subject::parse(text.trim())
         .map_err(|why| invalid(format!("`{text}` is not an identifier or a prefix: {why}")))
 }
 
@@ -484,6 +484,7 @@ fn source_names(own: &PermguardId, identity: &Identity) -> Vec<String> {
                 source.name.clone()
             } else {
                 identity_sources::identifier_of(own, source)
+                    .map_or_else(|_| source.to_string(), |identifier| identifier.to_string())
             }
         })
         .collect()
@@ -618,7 +619,7 @@ fn views(checked: &check::Checked) -> Vec<ChangeView> {
 }
 
 /// The identity, without what changes no permission: what a token's revocation compares.
-fn governing(identity: &Identity) -> (&Key, &Vec<SourceRef>, IdentityState, &Vec<Assignment>) {
+fn governing(identity: &Identity) -> (&Subject, &Vec<SourceRef>, IdentityState, &Vec<Assignment>) {
     (
         &identity.identifier,
         &identity.sources,
@@ -763,7 +764,7 @@ impl Authority {
             .iter()
             .map(|text| {
                 let text = text.trim();
-                if text.starts_with(permguard_core::identifier::SCHEME) {
+                if permguard_core::identifier::has_scheme(text) {
                     return identity_sources::named_by_identifier(&self.own, text)
                         .filter(|named| named.tenant == tenant || named.tenant == Tenant::Platform)
                         .ok_or_else(|| {
@@ -809,7 +810,7 @@ impl Authority {
         sources: &[SourceRef],
         subject: Option<&str>,
         identifier: Option<&str>,
-    ) -> Result<(Key, Option<String>), Refusal> {
+    ) -> Result<(Subject, Option<String>), Refusal> {
         let mut kinds = Vec::new();
         for reference in sources {
             kinds.push(self.source_held(reference)?);
@@ -822,7 +823,7 @@ impl Authority {
                     ));
                 };
                 let identifier = self.mapped(source, subject)?;
-                Ok((Key::Identifier(identifier), Some(subject.to_owned())))
+                Ok((Subject::Exact(identifier), Some(subject.to_owned())))
             }
             (None, Some(prefix)) => {
                 if !prefix.ends_with('/') {
@@ -856,13 +857,16 @@ impl Authority {
         };
         let identifier = identity_sources::check::subject_mapped(source, self.kinds(), subject)
             .map_err(|why| outside(&why))?;
+        // Created only as an object kind Community serves (D-021).
+        permguard_core::identifier::community_serves(identifier.object_kind())
+            .map_err(Refusal::Api)?;
         if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
             return Err(outside(
                 "it maps to an identifier of another trust domain or partition",
             ));
         }
         if source.source_type() == TenantType::Application
-            && !Key::Identifier(identifier.clone()).within_tenant(&self.own, source.tenant)
+            && !Subject::Exact(identifier.clone()).within_tenant(&self.own, source.tenant)
         {
             return Err(outside(
                 "it maps outside the source's tenant's identity pool",
@@ -945,6 +949,12 @@ impl Authority {
         if size == 0 || size > MAX_PAGE {
             return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
         }
+        // Read, and checked as Community serves its object kind (D-021), before any store is.
+        let covered = identifier
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(key_of)
+            .transpose()?;
         let tenants: BTreeMap<Tenant, Reach> = match tenant {
             Some(tenant) => BTreeMap::from([(tenant, self.reach(actor, op::READ, tenant)?)]),
             None => {
@@ -960,14 +970,9 @@ impl Authority {
                 .get(&identity.tenant)
                 .is_some_and(|reach| reach.admits(identity))
         };
-        let covered = identifier
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(key_of)
-            .transpose()?;
         let all = self.committed()?;
         let longest: Vec<IdentityRef> = match &covered {
-            Some(Key::Identifier(asked)) => identities::longest_among(&all, asked)
+            Some(Subject::Exact(asked)) => identities::longest_among(&all, asked)
                 .into_iter()
                 .map(Identity::reference)
                 .collect(),
@@ -1112,6 +1117,7 @@ impl Authority {
     fn explained(&self, identity: &Identity, resource: &str) -> Result<Explained, Refusal> {
         let toward = PermguardId::parse(resource.trim())
             .map_err(|why| invalid(format!("`{resource}` is not an identifier: {why}")))?;
+        permguard_core::identifier::community_serves(toward.object_kind()).map_err(Refusal::Api)?;
         let Some((destination, assignments)) = identity.destination(&toward) else {
             return Ok(Explained {
                 identity: identity.name.clone(),
@@ -2036,15 +2042,15 @@ impl Authority {
             let sources = self.sources_named(tenant, &document.sources)?;
             let identifier = key_of(&document.identifier)?;
             let (derived, subject) = match (&identifier, document.subject.as_deref()) {
-                (Key::Prefix(_), None) => {
+                (Subject::Prefix(_), None) => {
                     self.identifier_of(&sources, None, Some(&document.identifier))?
                 }
-                (Key::Prefix(_), Some(_)) => {
+                (Subject::Prefix(_), Some(_)) => {
                     return Err(invalid(format!(
                         "`{name}`: a prefix identity names no subject"
                     )));
                 }
-                (Key::Identifier(_), subject) => self.identifier_of(&sources, subject, None)?,
+                (Subject::Exact(_), subject) => self.identifier_of(&sources, subject, None)?,
             };
             if derived != identifier {
                 return Err(invalid(format!(
@@ -2335,7 +2341,7 @@ impl Authority {
             if !administers {
                 continue;
             }
-            let person = matches!(&identity.identifier, Key::Identifier(identifier)
+            let person = matches!(&identity.identifier, Subject::Exact(identifier)
                 if identities::is_person(identifier)
                     && identities::is_principal_of(&self.own, identifier)
                     && identifier.tenant() == Tenant::Platform)
@@ -2438,14 +2444,14 @@ impl Authority {
         let control_of = |identities: &[Identity], data_plane: &PermguardId| {
             identities
                 .iter()
-                .find(|identity| identity.identifier == Key::Identifier(data_plane.clone()))
+                .find(|identity| identity.identifier == Subject::Exact(data_plane.clone()))
                 .and_then(check::control_plane_of)
         };
         let data_planes: BTreeSet<PermguardId> = before
             .iter()
             .chain(&after)
             .filter_map(|identity| match &identity.identifier {
-                Key::Identifier(identifier) if identifier.kind() == Kind::DataPlane => {
+                Subject::Exact(identifier) if identifier.kind() == Kind::DataPlane => {
                     Some(identifier.clone())
                 }
                 _ => None,
@@ -2707,9 +2713,7 @@ impl Authority {
         now: u64,
     ) -> Result<RevokedTokens, Failure<ChangeError>> {
         let taken = |token: &crate::tokens::IssuedToken| {
-            let Ok(subject) = PermguardId::parse(&token.subject) else {
-                return false;
-            };
+            let subject = &token.subject;
             let admits = |identity: &Identity| {
                 token.identity_source.as_ref().is_some_and(|source| {
                     identity
@@ -2718,8 +2722,8 @@ impl Authority {
                         .any(|held| held.to_string() == *source)
                 })
             };
-            let was = identities::applying_for(before, &subject, admits);
-            let is = identities::applying_for(after, &subject, admits);
+            let was = identities::applying_for(before, subject, admits);
+            let is = identities::applying_for(after, subject, admits);
             was.map(|identity| (identity.reference(), governing(identity)))
                 != is.map(|identity| (identity.reference(), governing(identity)))
         };

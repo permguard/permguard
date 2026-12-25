@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use permguard_host::operations::journal::OperationId;
@@ -68,6 +68,11 @@ fn held_wrong(what: &str) -> Failure<TokenError> {
 
 fn id(bytes: Vec<u8>, what: &str) -> Result<[u8; 16], Failure<TokenError>> {
     bytes.try_into().map_err(|_| held_wrong(what))
+}
+
+/// A Permguard ID a row holds as its text.
+fn identifier(text: String, what: &str) -> Result<PermguardId, Failure<TokenError>> {
+    PermguardId::parse(&text).map_err(|_| held_wrong(what))
 }
 
 fn unsigned(value: i64, what: &str) -> Result<u64, Failure<TokenError>> {
@@ -119,8 +124,8 @@ fn tokens(
         let jti = id(row.get(0), "a token's id")?;
         if found.last().is_none_or(|last| last.jti != jti) {
             let draft = TokenDraft {
-                subject: row.get(3),
-                audience: row.get(4),
+                subject: identifier(row.get(3), "a token's subject")?,
+                audience: identifier(row.get(4), "a token's audience")?,
                 details: Vec::new(),
                 identity_source: row.get(5),
                 anchor: row.get(6),
@@ -174,7 +179,7 @@ fn source_subject(
 fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<TokenError>> {
     let entry = i32::try_from(token.index)
         .map_err(|_| Failure::Refused(TokenError::Invalid("an entry".into())))?;
-    let tenant = super::tenant_of(&token.subject).to_string();
+    let tenant = token.subject.tenant().to_string();
     unit.execute(
         "INSERT INTO permguard_authority_tokens
              (jti, list_id, entry, subject, audience, identity_source, anchor, certificate, key,
@@ -185,8 +190,8 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
             &token.jti.as_slice(),
             &token.list_id.as_slice(),
             &entry,
-            &token.subject,
-            &token.audience,
+            &token.subject.to_string(),
+            &token.audience.to_string(),
             &token.identity_source,
             &token.anchor,
             &token.certificate,
@@ -834,9 +839,10 @@ mod tests {
         };
         const NOW: u64 = 1_800_000_000;
         let draft = |source: &str, issuer: &str, jti: &str| TokenDraft {
-            subject: "lucia".to_owned(),
-            audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
-                .to_owned(),
+            subject: crate::tokens::test_id("lucia"),
+            audience: crate::tokens::test_id(
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+            ),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -945,9 +951,9 @@ mod tests {
         use crate::identities::{Identity, IdentityRef, IdentityState};
         use crate::identity_sources::SourceRef;
         use crate::issuing::Issuing;
-        use crate::key::Key;
         use crate::ports::{IdentitiesChange, IdentityDirectory as _};
         use crate::state::postgres::PostgresTable;
+        use crate::subject::Subject;
 
         let test = "sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql";
         let Some(server) = server(test) else {
@@ -995,7 +1001,7 @@ mod tests {
                 tenant: crate::test_account(),
                 name: name.clone(),
                 r#type: Some(permguard_core::identifier::TenantType::Application),
-                identifier: Key::parse(&format!(
+                identifier: Subject::parse(&format!(
                     "permguard://acme.com/global/x/1048293746102938/identity-pool/default/workload/{name}"
                 ))
                 .expect("a key"),
@@ -1041,10 +1047,10 @@ mod tests {
                             tokens
                                 .issue(
                                     TokenDraft {
-                                        subject: name.clone(),
-                                        audience:
-                                            "permguard://acme.com/global/x/platform/data-plane/y"
-                                                .to_owned(),
+                                        subject: crate::tokens::test_id(&name),
+                                        audience: crate::tokens::test_id(
+                                            "permguard://acme.com/global/x/platform/data-plane/y",
+                                        ),
                                         details: vec![scope.clone()],
                                         expires_at: NOW + 600,
                                         ..TokenDraft::default()
@@ -1089,7 +1095,12 @@ mod tests {
                                     )
                                     .map_err(|error| Failure::Indeterminate(error.to_string()))?;
                                 tokens
-                                    .invalidate(None, &|token| token.subject == name, "t", NOW)
+                                    .invalidate(
+                                        None,
+                                        &|token| token.subject == crate::tokens::test_id(&name),
+                                        "t",
+                                        NOW,
+                                    )
                                     .map_err(|error| Failure::Indeterminate(error.to_string()))?;
                                 Ok(Applied {
                                     revision: 0,
@@ -1118,7 +1129,9 @@ mod tests {
                 .live_tokens(NOW)
                 .expect("read")
                 .into_iter()
-                .filter(|token| token.subject == name && token.status == status::VALID)
+                .filter(|token| {
+                    token.subject == crate::tokens::test_id(&name) && token.status == status::VALID
+                })
                 .collect();
             assert!(
                 left.is_empty(),
@@ -1218,9 +1231,10 @@ mod tests {
         )
         .expect("opens");
         let draft = |subject: &str| TokenDraft {
-            subject: subject.to_owned(),
-            audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
-                .to_owned(),
+            subject: crate::tokens::test_id(subject),
+            audience: crate::tokens::test_id(
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+            ),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),

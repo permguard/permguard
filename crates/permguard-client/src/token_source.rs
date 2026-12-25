@@ -892,8 +892,8 @@ mod tests {
                 url: "https://ap.acme.com:8443".to_owned(),
                 issuer: "https://issuer.acme.com".to_owned(),
             },
-            shared("audit-plane"),
-            shared("inventory-plane"),
+            shared("audit-plane/default"),
+            shared("inventory-plane/default"),
             format!("sha256:{}", "0".repeat(64)),
         )
         .expect("a record");

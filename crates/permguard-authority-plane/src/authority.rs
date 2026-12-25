@@ -1470,19 +1470,17 @@ impl Authority {
     /// the subject now, by its type, and `plane/authority` when none does, or for a Host or a
     /// Plane.
     fn token_owner(&self, token: &IssuedToken) -> Result<Resource, String> {
-        let Ok(subject) = PermguardId::parse(&token.subject) else {
-            return Ok(resource());
-        };
+        let subject = &token.subject;
         let tenant = subject.tenant();
         if matches!(tenant, Tenant::Account(_)) {
             return Ok(tenant_resource(tenant));
         }
         let covering = self
             .identities
-            .covering(&subject)
+            .covering(subject)
             .map_err(|error| error.to_string())?;
         Ok(
-            crate::identities::applying_for(&covering, &subject, |identity| {
+            crate::identities::applying_for(&covering, subject, |identity| {
                 admits_token(identity, token)
             })
             .map_or_else(resource, |identity| {
@@ -1494,9 +1492,9 @@ impl Authority {
     fn token_view(&self, token: &IssuedToken) -> TokenView {
         TokenView {
             jti: token.jti_text(),
-            subject: token.subject.clone(),
-            tenant: token::tenant_of(&token.subject).map(|tenant| tenant.to_string()),
-            audience: token.audience.clone(),
+            subject: token.subject.to_string(),
+            tenant: Some(token.subject.tenant().to_string()),
+            audience: token.audience.to_string(),
             authorization_details: token.details.clone(),
             identity_source: token.identity_source.clone(),
             issued_at: rfc3339(token.issued_at),
@@ -1545,12 +1543,10 @@ impl Authority {
             .into_iter()
             .filter(|token| {
                 held.as_ref().is_none_or(|held| {
-                    PermguardId::parse(&token.subject).is_ok_and(|subject| {
-                        crate::identities::applying_for(&identities, &subject, |identity| {
-                            admits_token(identity, token)
-                        })
-                        .is_some_and(|applying| applying.reference() == held.reference())
+                    crate::identities::applying_for(&identities, &token.subject, |identity| {
+                        admits_token(identity, token)
                     })
+                    .is_some_and(|applying| applying.reference() == held.reference())
                 })
             })
             .filter(|token| wanted.is_none_or(|wanted| token.status == wanted))

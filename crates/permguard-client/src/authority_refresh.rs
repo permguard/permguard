@@ -851,8 +851,8 @@ mod tests {
                 url: url.to_owned(),
                 issuer: ISSUER.to_owned(),
             },
-            shared("permguard://acme.com/global/eu-west-1/platform/audit-plane"),
-            shared("permguard://acme.com/global/eu-west-1/platform/inventory-plane"),
+            shared("permguard://acme.com/global/eu-west-1/platform/audit-plane/default"),
+            shared("permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"),
         )
         .expect("a platform record")
     }

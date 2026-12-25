@@ -128,7 +128,8 @@ fn enrolled() -> std::path::PathBuf {
         registry.hosts.insert(
             host.to_owned(),
             EnrolledHost {
-                identifier: format!("{PARTITION}/host/{host}"),
+                identifier: PermguardId::parse(&format!("{PARTITION}/host/{host}"))
+                    .expect("an identifier"),
                 host_key: "sha256:seeded".to_owned(),
                 suite: "ed25519-sha256-v1".to_owned(),
                 epoch: 1,

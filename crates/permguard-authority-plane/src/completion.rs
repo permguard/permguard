@@ -28,7 +28,6 @@ use std::sync::Arc;
 
 use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::{AuthorizationDetail, reads_only_its_own_identity};
-use permguard_core::identifier::PermguardId;
 
 use crate::identities::{self, Identity, IdentityState};
 use crate::identity_sources::IdentitySourceKind;
@@ -58,9 +57,7 @@ impl Completed {
 /// `active`, admits the source that proved it, and gives toward its `aud`, by the catalogue's
 /// `permissions`, every element it carries, but the one that reads the caller's own identity.
 fn stands(identities: &[Identity], permissions: &[Permission], token: &IssuedToken) -> bool {
-    let Ok(subject) = PermguardId::parse(&token.subject) else {
-        return false;
-    };
+    let subject = &token.subject;
     let admits = |identity: &Identity| {
         token.identity_source.as_ref().is_none_or(|source| {
             identity
@@ -69,7 +66,7 @@ fn stands(identities: &[Identity], permissions: &[Permission], token: &IssuedTok
                 .any(|held| held.to_string() == *source)
         })
     };
-    let Some(identity) = identities::applying_for(identities, &subject, admits) else {
+    let Some(identity) = identities::applying_for(identities, subject, admits) else {
         return false;
     };
     if identity.state != IdentityState::Active || !admits(identity) {
@@ -78,13 +75,10 @@ fn stands(identities: &[Identity], permissions: &[Permission], token: &IssuedTok
     if reads_only_its_own_identity(&token.details) {
         return true;
     }
-    let Ok(audience) = PermguardId::parse(&token.audience) else {
+    let Some((_, assignments)) = identity.destination(&token.audience) else {
         return false;
     };
-    let Some((_, assignments)) = identity.destination(&audience) else {
-        return false;
-    };
-    let given = identities::effective(assignments, permissions, audience.kind(), |_, _| true);
+    let given = identities::effective(assignments, permissions, token.audience.kind(), |_, _| true);
     let covered = |detail: &AuthorizationDetail| {
         detail.actions.iter().all(|operation| {
             given.iter().any(|held| {
@@ -158,9 +152,9 @@ mod tests {
     use crate::identities::Assignment;
     use crate::identities::local::LocalDirectory;
     use crate::identity_sources::SourceRef;
-    use crate::key::Key;
     use crate::permissions::LocalCatalog;
     use crate::ports::IdentitiesChange;
+    use crate::subject::Subject;
     use crate::tokens::TokenDraft;
     use crate::tokens::files::FileTokens;
 
@@ -199,7 +193,7 @@ mod tests {
             tenant: Tenant::Platform,
             name: "workloads".to_owned(),
             r#type: Some(permguard_core::identifier::TenantType::Application),
-            identifier: Key::parse(WORKLOADS).expect("a key"),
+            identifier: Subject::parse(WORKLOADS).expect("a key"),
             subject: None,
             sources: [FIRST, SECOND]
                 .map(|name| SourceRef {
@@ -211,8 +205,10 @@ mod tests {
             description: String::new(),
             assignments: vec![Assignment {
                 id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
-                resource: Key::parse("permguard://acme.com/global/eu-west-1/platform/data-plane/")
-                    .expect("a destination"),
+                resource: Subject::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/data-plane/",
+                )
+                .expect("a destination"),
                 permission: "evaluator".to_owned(),
                 selector: ZONE.to_owned(),
             }],
@@ -241,8 +237,8 @@ mod tests {
         tokens
             .issue(
                 TokenDraft {
-                    subject: BILLING.to_owned(),
-                    audience: DP.to_owned(),
+                    subject: crate::tokens::test_id(BILLING),
+                    audience: crate::tokens::test_id(DP),
                     details: vec![AuthorizationDetail {
                         actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                         selector: Selector::parse(ZONE).expect("a selector"),

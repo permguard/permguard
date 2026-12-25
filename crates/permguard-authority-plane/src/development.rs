@@ -15,10 +15,13 @@
 //! | `…/platform/identity-pool/default/identity/administrator`     | `administration` | the Authority Plane               | `authority-admin@plane/authority`, what `authority bootstrap` gives  |
 //! | `…/platform/identity-pool/default/identity/developer`         | `application`    | every Plane of the partition      | every zone permission on `plane/<plane>/tenant/platform/…`           |
 //! | `…/platform/host/`                                            | none             | the Audit and the Inventory Plane | `host-member@plane/audit/*`, `host-member@plane/inventory/*`         |
-//! | `…/platform/control-plane`, `…/platform/control-plane/`       | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
+//! | `…/platform/control-plane/`                                   | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
 //! | `…/platform/data-plane/`, `…/platform/authority-plane`        | none             | the Audit Plane                   | `audit-member@plane/audit/*`                                         |
-//! | `…/platform/inventory-plane`                                  | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
-//! | `…/platform/audit-plane`                                      | none             | the Authority Plane               | `key-reporter@plane/authority`                                       |
+//! | `…/platform/inventory-plane/default`                          | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
+//! | `…/platform/audit-plane/default`                              | none             | the Authority Plane               | `key-reporter@plane/authority`                                       |
+//!
+//! The Audit and the Inventory Plane are the ones the shipped configurations name `default`
+//! (D-019 of iteration 3); one prefix covers every Control Plane, each named.
 //!
 //! Seeded once, through the store, never through the API: the first start is the one whose state
 //! holds no `local` source. The identities are written first and the source last, so a start a
@@ -28,17 +31,17 @@
 
 use std::sync::Arc;
 
-use permguard_core::identifier::{PermguardId, SCHEME, Tenant, TenantType};
+use permguard_core::identifier::{Kind, Name, PermguardId, PermguardIdPrefix, Tenant, TenantType};
 
 use crate::identities::{Assignment, Identity, IdentityState};
 use crate::identity_sources::settings::{Anchor, Crl, X509Settings, written};
 use crate::identity_sources::{IdentitySource, SourceRef, SourceState, X509, armoured_again};
-use crate::key::Key;
 use crate::ports::{
     BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
     IdentitySourcesChange,
 };
 use crate::state::StateError;
+use crate::subject::Subject;
 use permguard_host::x509;
 
 /// The local CA's source, of `platform`, of type `administration`: the one
@@ -77,17 +80,20 @@ fn local() -> SourceRef {
     }
 }
 
+/// The name the shipped configurations give the development Audit and Inventory Planes (D-019 of
+/// iteration 3).
+const DEFAULT_PLANE: &str = "default";
+
 /// An identity of the development partition, active, admitting `local`, of `tenant_type` when it
 /// lies in a pool, its assignments each `(destination, <permission>@<selector>)`: exact, its
 /// subject its own identifier, as the local CA writes it in its SAN URI; a prefix, none.
 fn identity(
     name: &str,
     tenant_type: Option<TenantType>,
-    identifier: &str,
-    assignments: &[(String, String)],
+    identifier: Subject,
+    assignments: &[(Subject, &str)],
     now: u64,
 ) -> Result<Identity, StateError> {
-    let identifier = Key::parse(identifier).map_err(StateError::Invalid)?;
     let assignments = assignments
         .iter()
         .map(|(resource, written)| {
@@ -97,7 +103,7 @@ fn identity(
             Ok(Assignment {
                 id: crate::identities::assignment_id(now.saturating_mul(1_000))
                     .map_err(StateError::Unavailable)?,
-                resource: Key::parse(resource).map_err(StateError::Invalid)?,
+                resource: resource.clone(),
                 permission: permission.to_owned(),
                 selector: selector.to_owned(),
             })
@@ -108,8 +114,8 @@ fn identity(
         name: name.to_owned(),
         r#type: tenant_type,
         subject: match &identifier {
-            Key::Identifier(exact) => Some(exact.to_string()),
-            Key::Prefix(_) => None,
+            Subject::Exact(exact) => Some(exact.to_string()),
+            Subject::Prefix(_) => None,
         },
         identifier,
         sources: vec![local()],
@@ -129,37 +135,40 @@ fn identity(
 /// `profile/native`).
 pub fn people(own: &PermguardId, now: u64) -> Result<[Identity; 2], StateError> {
     let [administrator, developer] = identities();
-    let partition = format!("{SCHEME}{}/{}/", own.org(), own.partition());
+    let partition = Subject::Prefix(PermguardIdPrefix::for_partition(own.org(), own.partition()));
     let platform = Tenant::Platform;
     let selectors = [
         format!("plane/control/tenant/{platform}/profile/native/*"),
         format!("plane/data/tenant/{platform}/profile/native/*"),
         format!("plane/audit/tenant/{platform}/*"),
     ];
-    let zone: Vec<(String, String)> = selectors
+    let written: Vec<String> = selectors
         .iter()
         .flat_map(|selector| {
             ZONE_PERMISSIONS
                 .iter()
-                .map(|permission| (partition.clone(), format!("{permission}@{selector}")))
-                .collect::<Vec<_>>()
+                .map(move |permission| format!("{permission}@{selector}"))
         })
+        .collect();
+    let zone: Vec<(Subject, &str)> = written
+        .iter()
+        .map(|written| (partition.clone(), written.as_str()))
         .collect();
     Ok([
         identity(
             "administrator",
             Some(TenantType::Administration),
-            &administrator.to_string(),
+            Subject::Exact(administrator),
             &[(
-                own.to_string(),
-                "authority-admin@plane/authority".to_owned(),
+                Subject::Exact(own.clone()),
+                "authority-admin@plane/authority",
             )],
             now,
         )?,
         identity(
             "developer",
             Some(TenantType::Application),
-            &developer.to_string(),
+            Subject::Exact(developer),
             &zone,
             now,
         )?,
@@ -172,66 +181,72 @@ pub fn people(own: &PermguardId, now: u64) -> Result<[Identity; 2], StateError> 
 /// Plane, where their spaces register their keys; and each coordinator that reads the
 /// revocations, every Control Plane, the Audit and the Inventory Plane, toward the Authority Plane
 /// (D-WP24a-6, D-WP88-3). A prefix that covers Data Planes names no Control Plane: that is each
-/// Data Plane's own exact identity. The first Control Plane, `…/platform/control-plane`, is
-/// covered by an exact identity, the further ones by the prefix, each with the same assignments
-/// (D-005). Each is `platform`'s and carries no type.
+/// Data Plane's own exact identity. One prefix covers every Control Plane, each named, the first
+/// among them (D-019 of iteration 3). Each is `platform`'s and carries no type.
 pub fn members(own: &PermguardId, now: u64) -> Result<Vec<Identity>, StateError> {
-    let base = format!(
-        "{SCHEME}{}/{}/{}/{}",
-        own.org(),
-        own.partition(),
-        own.region(),
-        Tenant::Platform
-    );
-    let toward = |plane: &str, written: &str| (format!("{base}/{plane}"), written.to_owned());
+    let scope = own.scope();
+    let platform = Tenant::Platform;
+    let invalid =
+        |error: permguard_core::identifier::ParseError| StateError::Invalid(error.to_string());
+    let default = Name::parse(DEFAULT_PLANE).map_err(invalid)?;
+    let named = |kind: Kind| -> Result<Subject, StateError> {
+        PermguardId::instance(scope, platform, kind, &default)
+            .map(Subject::Exact)
+            .map_err(invalid)
+    };
+    let every = |kind: Kind| -> Result<Subject, StateError> {
+        PermguardIdPrefix::for_instances(scope, platform, kind)
+            .map(Subject::Prefix)
+            .map_err(invalid)
+    };
+    let audit_plane = named(Kind::AuditPlane)?;
+    let inventory_plane = named(Kind::InventoryPlane)?;
+    let authority_plane =
+        Subject::Exact(PermguardId::singleton(scope, Kind::AuthorityPlane).map_err(invalid)?);
     let (audit_member, key_reporter) =
         ("audit-member@plane/audit/*", "key-reporter@plane/authority");
-    let member = |name: &str, identifier: &str, assignments: &[(String, String)]| {
-        identity(
-            name,
-            None,
-            &format!("{base}/{identifier}"),
-            assignments,
-            now,
-        )
+    let member = |name: &str, identifier: Subject, assignments: &[(Subject, &str)]| {
+        identity(name, None, identifier, assignments, now)
     };
-    let control_plane = [
-        toward("audit-plane", audit_member),
-        toward("authority-plane", key_reporter),
-    ];
     Ok(vec![
         member(
             "hosts",
-            "host/",
+            every(Kind::Host)?,
             &[
-                toward("audit-plane", "host-member@plane/audit/*"),
-                toward("inventory-plane", "host-member@plane/inventory/*"),
+                (audit_plane.clone(), "host-member@plane/audit/*"),
+                (inventory_plane.clone(), "host-member@plane/inventory/*"),
             ],
         )?,
-        member("control-plane", "control-plane", &control_plane)?,
-        member("control-planes", "control-plane/", &control_plane)?,
+        member(
+            "control-planes",
+            every(Kind::ControlPlane)?,
+            &[
+                (audit_plane.clone(), audit_member),
+                (authority_plane.clone(), key_reporter),
+            ],
+        )?,
         member(
             "data-planes",
-            "data-plane/",
-            &[toward("audit-plane", audit_member)],
+            every(Kind::DataPlane)?,
+            &[(audit_plane.clone(), audit_member)],
         )?,
         member(
             "authority-plane",
-            "authority-plane",
-            &[toward("audit-plane", audit_member)],
+            authority_plane.clone(),
+            &[(audit_plane.clone(), audit_member)],
         )?,
         member(
             "inventory-plane",
-            "inventory-plane",
+            inventory_plane,
             &[
-                toward("audit-plane", audit_member),
-                toward("authority-plane", key_reporter),
+                (audit_plane.clone(), audit_member),
+                (authority_plane.clone(), key_reporter),
             ],
         )?,
         member(
             "audit-plane",
-            "audit-plane",
-            &[toward("authority-plane", key_reporter)],
+            audit_plane,
+            &[(authority_plane, key_reporter)],
         )?,
     ])
 }
@@ -497,8 +512,8 @@ mod tests {
                 url: "https://localhost:8443".to_owned(),
                 issuer: "https://localhost:8443".to_owned(),
             },
-            shared("audit-plane"),
-            shared("inventory-plane"),
+            shared("audit-plane/default"),
+            shared("inventory-plane/default"),
             format!("sha256:{}", "0".repeat(64)),
         )
         .expect("a record");
@@ -537,34 +552,22 @@ mod tests {
                 })
         };
         for coordinator in [
-            "permguard://cluster.local/global/local-region/platform/control-plane",
             "permguard://cluster.local/global/local-region/platform/control-plane/",
-            "permguard://cluster.local/global/local-region/platform/audit-plane",
-            "permguard://cluster.local/global/local-region/platform/inventory-plane",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
+            "permguard://cluster.local/global/local-region/platform/inventory-plane/default",
         ] {
             assert!(reporter(coordinator), "{coordinator} reads the revocations");
         }
         assert!(!reporter(
             "permguard://cluster.local/global/local-region/platform/data-plane/"
         ));
-        // The first Control Plane by its exact identity, the further ones by the prefix, each
-        // with the same assignments; no member carries a type (D-005).
-        let assignments_of = |identifier: &str| {
+        // One prefix covers every Control Plane, the first among them, named (D-019): no exact
+        // identity of an unnamed first Control Plane is seeded; no member carries a type.
+        assert!(
             members
                 .iter()
-                .find(|identity| identity.identifier.to_string() == identifier)
-                .map(|identity| {
-                    identity
-                        .assignments
-                        .iter()
-                        .map(|assignment| (assignment.resource.to_string(), assignment.written()))
-                        .collect::<Vec<_>>()
-                })
-                .expect("a Control Planes' identity")
-        };
-        assert_eq!(
-            assignments_of("permguard://cluster.local/global/local-region/platform/control-plane"),
-            assignments_of("permguard://cluster.local/global/local-region/platform/control-plane/")
+                .all(|identity| identity.name != "control-plane"),
+            "no exact identity of a first Control Plane"
         );
         assert!(members.iter().all(|identity| identity.r#type.is_none()));
     }

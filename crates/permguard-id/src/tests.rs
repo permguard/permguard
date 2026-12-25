@@ -1268,3 +1268,103 @@ fn the_prefix_constructors_make_what_the_parser_reads() {
     assert!(platform.covers_prefix(&prefix(&format!("{P}/control-plane/"))));
     assert!(!platform.covers_prefix(&platform));
 }
+
+#[test]
+fn a_prefix_names_its_parts_as_far_as_it_reaches() {
+    let above = prefix("permguard://acme.com/global/");
+    assert_eq!(
+        (above.region(), above.tenant(), above.kind(), above.depth()),
+        (None, None, None, 0)
+    );
+    let tenant = prefix(&format!("permguard://acme.com/global/eu-west-1/{ACCOUNT}/"));
+    assert_eq!(tenant.region().map(Segment::as_str), Some("eu-west-1"));
+    assert_eq!((tenant.tenant(), tenant.kind()), (Some(account()), None));
+    let planes = prefix(&format!("{P}/control-plane/"));
+    assert_eq!(planes.kind(), Some(Kind::ControlPlane));
+    assert_eq!((planes.pool(), planes.object_kind()), (None, None));
+    let pool = prefix(&format!("{P}/identity-pool/default/"));
+    assert_eq!(pool.pool(), Some(name("default")));
+    assert_eq!(pool.object_kind(), None);
+    let groups = prefix(&format!("{P}/identity-pool/default/group/"));
+    assert_eq!(groups.object_kind(), Some(ObjectKind::Group));
+    assert_eq!(groups.depth(), 5);
+}
+
+#[test]
+fn every_prefix_that_covers_an_identifier_stops_short_of_it() {
+    for (text, expected) in [
+        (
+            format!("{P}/authority-plane"),
+            vec![
+                "permguard://acme.com/global/",
+                "permguard://acme.com/global/eu-west-1/",
+                "permguard://acme.com/global/eu-west-1/platform/",
+            ],
+        ),
+        (
+            format!("{P}/control-plane/default"),
+            vec![
+                "permguard://acme.com/global/",
+                "permguard://acme.com/global/eu-west-1/",
+                "permguard://acme.com/global/eu-west-1/platform/",
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/",
+            ],
+        ),
+        (
+            format!("{P}/identity-pool/default"),
+            vec![
+                "permguard://acme.com/global/",
+                "permguard://acme.com/global/eu-west-1/",
+                "permguard://acme.com/global/eu-west-1/platform/",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/",
+            ],
+        ),
+        (
+            format!("{P}/identity-pool/default/identity/mario"),
+            vec![
+                "permguard://acme.com/global/",
+                "permguard://acme.com/global/eu-west-1/",
+                "permguard://acme.com/global/eu-west-1/platform/",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/",
+                "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/",
+            ],
+        ),
+    ] {
+        let identifier = identifier(&text);
+        let prefixes = identifier.prefixes();
+        let written: Vec<&str> = prefixes.iter().map(PermguardIdPrefix::as_str).collect();
+        assert_eq!(written, expected, "{text}");
+        for (depth, covering) in prefixes.iter().enumerate() {
+            assert!(covering.covers(&identifier), "{covering}");
+            assert_eq!(covering.depth(), depth, "{covering}");
+            assert_eq!(covering, &prefix(covering.as_str()), "parsed alike");
+            assert!(covering.depth() < identifier.depth(), "{covering}");
+        }
+    }
+    assert_eq!(identifier(&format!("{P}/authority-plane")).depth(), 3);
+    assert_eq!(identifier(&format!("{P}/control-plane/default")).depth(), 4);
+    assert_eq!(
+        identifier(&format!("{P}/identity-pool/default/identity/mario")).depth(),
+        6
+    );
+}
+
+/// `has_scheme` tells a Permguard ID's text from another name by its scheme alone, in its one
+/// spelling, and says nothing of the rest.
+#[test]
+fn has_scheme_reads_the_scheme_alone() {
+    assert!(crate::has_scheme(
+        "permguard://cluster.local/global/local-region/platform/platform-plane"
+    ));
+    assert!(crate::has_scheme("permguard://not an identifier"));
+    for other in [
+        "spiffe://cluster.local/global/local-region/platform/data-plane/default",
+        "https://localhost:9443",
+        "PERMGUARD://cluster.local/global/local-region/platform/platform-plane",
+        "origin/tenants/platform/profile/native/zones/z/ledgers/l",
+        "",
+    ] {
+        assert!(!crate::has_scheme(other), "{other}");
+    }
+}

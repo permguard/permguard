@@ -775,7 +775,7 @@ fn the_longest_identity_applies_alone_and_its_longest_destination() {
     bench.seed(identity(
         DATA_PLANES,
         &[(
-            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
             &["audit-member@plane/audit/*"],
         )],
     ));
@@ -792,7 +792,7 @@ fn the_longest_identity_applies_alone_and_its_longest_destination() {
             bench.issue(&Bench::certified(
                 &bench.ca,
                 DP,
-                Some("permguard://acme.com/global/eu-west-1/platform/audit-plane")
+                Some("permguard://acme.com/global/eu-west-1/platform/audit-plane/default")
             )),
             Err(TokenRefusal::InvalidTarget(_))
         ),
@@ -815,12 +815,12 @@ fn the_longest_identity_applies_alone_and_its_longest_destination() {
             &admin,
             Tenant::Platform,
             "eu-west-1-platform-data-plane",
-            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
         )
         .expect("explained");
     assert_eq!(
         explained.destination,
-        "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+        "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
     );
     assert_eq!(explained.permissions, ["audit-member@plane/audit/*"]);
 }
@@ -1187,7 +1187,7 @@ fn a_removal_that_widens_is_refused_unless_allowed() {
     let mut prefix = identity(
         DATA_PLANES,
         &[(
-            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
             &["audit-member@plane/audit/*"],
         )],
     );
@@ -1200,7 +1200,7 @@ fn a_removal_that_widens_is_refused_unless_allowed() {
         DP,
         &[(CP, &["data-plane-member@plane/control/*"])],
     ));
-    let name = name_of(&Key::parse(DP).expect("a key"));
+    let name = name_of(&Subject::parse(DP).expect("a key"));
     assert_eq!(
         code(
             bench
@@ -1226,7 +1226,7 @@ fn a_removal_that_widens_is_refused_unless_allowed() {
         ],
     ));
     let orders = name_of(
-        &Key::parse("permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders").expect("a key"),
+        &Subject::parse("permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders").expect("a key"),
     );
     assert_eq!(
         code(bench.authority.detach_permission(
@@ -1263,7 +1263,7 @@ fn a_data_plane_names_one_control_plane_and_moves_through_the_barrier() {
     let bench = bench("identities-cluster");
     let admin = bench.administrator();
     bench.seed(identity(DP, &[]));
-    let name = name_of(&Key::parse(DP).expect("a key"));
+    let name = name_of(&Subject::parse(DP).expect("a key"));
     let member = "data-plane-member@plane/control/*";
     let payments = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
     bench

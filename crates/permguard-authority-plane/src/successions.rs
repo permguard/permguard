@@ -123,12 +123,21 @@ mod optional_identifier {
 const KINDS: [Kind; 2] = [Kind::AuditPlane, Kind::InventoryPlane];
 
 /// The active Plane of `kind` the state holds: the last succession recorded for it, and its T and
-/// the Plane before it.
+/// the Plane before it. A succession no row as late or later succeeds is the last one, so two
+/// recorded within one second are ordered by the chain they make, never by their names.
 pub fn active(held: &[Held], kind: Kind) -> Option<(&PermguardId, Option<&PermguardId>, u64)> {
-    held.iter()
+    let rows: Vec<&Succession> = held
+        .iter()
         .filter_map(Held::succession)
         .filter(|succession| succession.kind == kind.as_str())
-        .map(|succession| (&succession.to, succession.from.as_ref(), succession.at))
+        .collect();
+    let succeeded = |row: &Succession| {
+        rows.iter()
+            .any(|later| later.at >= row.at && later.from.as_ref() == Some(&row.to))
+    };
+    rows.iter()
+        .filter(|row| !succeeded(row))
+        .map(|row| (&row.to, row.from.as_ref(), row.at))
         .max_by_key(|(_, _, at)| *at)
 }
 

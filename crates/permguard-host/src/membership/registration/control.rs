@@ -266,7 +266,7 @@ impl ControlRegistrations {
         };
         let mut held = None;
         for registration in registry.spaces.values() {
-            if registration.identifier != subject.to_string() {
+            if registration.identifier != subject {
                 continue;
             }
             let registration = Registration::decode(&registration.bytes().map_err(unreadable)?)
@@ -588,7 +588,7 @@ mod tests {
         let registry = coordinating.control.registrar().registry().expect("read");
         let held = &registry.spaces[&space.plane_id.to_string()];
         assert_eq!(held.host_id, host.identity.host_id_text());
-        assert_eq!(held.identifier, DATA_PLANE);
+        assert_eq!(held.identifier.as_str(), DATA_PLANE);
         assert_eq!(held.digest, registered.digest);
     }
 
@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(acknowledged, 1);
         let reported = authority.0.lock().expect("held").clone();
         assert_eq!(reported.len(), 1);
-        assert_eq!(reported[0].host, host.host_identifier().to_string());
+        assert_eq!(reported[0].host, host.host_identifier());
         assert_eq!(reported[0].registrations.len(), 1);
         let (revoked_host, denied) = report::verify(&reported[0]).expect("the report verifies");
         assert_eq!(revoked_host, host.host_identifier());

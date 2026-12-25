@@ -8,7 +8,7 @@
 //!
 //! | Read                | How                                                                            |
 //! | ------------------- | ------------------------------------------------------------------------------ |
-//! | `covering`          | by the terms of every key that could cover the identifier, [`key::candidates`] |
+//! | `covering`          | by the terms of every key that could cover the identifier, [`subject::candidates`] |
 //! | `of_tenant`         | the items filed under the tenant                                               |
 //! | a tenant's revision | the table's revision of the tenant                                             |
 
@@ -19,9 +19,9 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
 use super::{Identity, IdentityRef};
-use crate::key;
 use crate::ports::{BackendError, IdentitiesChange, IdentityDirectory};
 use crate::state::{Table, Written};
+use crate::subject;
 
 /// The identities in the Authority Plane's own table.
 #[derive(Debug, Clone)]
@@ -63,7 +63,7 @@ impl IdentityDirectory for LocalDirectory {
     fn covering(&self, identifier: &PermguardId) -> Result<Vec<Identity>, BackendError> {
         Ok(self
             .table
-            .matching(&key::candidates(identifier))?
+            .matching(&subject::candidates(identifier))?
             .into_iter()
             .filter(|identity| identity.identifier.covers(identifier))
             .collect())
@@ -114,8 +114,8 @@ mod tests {
     use super::*;
     use crate::identities::{Assignment, IdentityState};
     use crate::identity_sources::SourceRef;
-    use crate::key::Key;
     use crate::state::files::FileTable;
+    use crate::subject::Subject;
 
     fn directory(tag: &str) -> LocalDirectory {
         let root = std::env::temp_dir().join(format!(
@@ -134,8 +134,8 @@ mod tests {
         Identity {
             tenant,
             name: name.to_owned(),
-            r#type: crate::identities::test_type(&Key::parse(identifier).expect("a key")),
-            identifier: Key::parse(identifier).expect("a key"),
+            r#type: crate::identities::test_type(&Subject::parse(identifier).expect("a key")),
+            identifier: Subject::parse(identifier).expect("a key"),
             subject: None,
             sources: vec![SourceRef {
                 tenant,
@@ -145,8 +145,10 @@ mod tests {
             description: String::new(),
             assignments: vec![Assignment {
                 id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
-                resource: Key::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
-                    .expect("a destination"),
+                resource: Subject::parse(
+                    "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
+                )
+                .expect("a destination"),
                 permission: "audit-member".to_owned(),
                 selector: "plane/audit/*".to_owned(),
             }],

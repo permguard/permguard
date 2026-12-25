@@ -36,8 +36,8 @@ use permguard_core::identifier::{Kind, ObjectKind, PermguardId, Tenant, TenantTy
 use serde::{Deserialize, Serialize};
 
 use crate::identity_sources::SourceRef;
-use crate::key::{self, Key};
 use crate::state::Item;
+use crate::subject::{self, Subject};
 
 pub mod check;
 pub mod local;
@@ -109,7 +109,7 @@ pub fn check_description(description: &str) -> Result<(), String> {
 
 /// The tenant an identity of `identifier` belongs to, read from its tenant segment, never given:
 /// `platform` for a prefix above that segment, which covers the platform's Hosts and Planes.
-pub fn owner_of(identifier: &Key) -> Tenant {
+pub fn owner_of(identifier: &Subject) -> Tenant {
     identifier.tenant().unwrap_or(Tenant::Platform)
 }
 
@@ -180,7 +180,7 @@ pub struct Assignment {
     /// A UUID, given when it is attached and kept until it is detached.
     pub id: String,
     /// The destination: a Plane's or a Host's identifier, or a prefix of them ending with `/`.
-    pub resource: Key,
+    pub resource: Subject,
     /// A permission of the catalogue, or an operation standing for itself.
     pub permission: String,
     /// The selector it is given on, in its canonical form.
@@ -240,7 +240,7 @@ pub struct Identity {
     pub r#type: Option<TenantType>,
     /// Its Permguard ID, or a prefix of them ending with `/`: the `sub` of every token it is the
     /// longest match for.
-    pub identifier: Key,
+    pub identifier: Subject,
     /// What its source vouches for, for an exact identity: a SAN URI or a DNS name, or a SPIFFE
     /// ID. None for a prefix, which takes every subject its sources map under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,7 +282,7 @@ impl Identity {
 
     /// Whether it is a prefix, covering every identifier under it.
     pub fn is_prefix(&self) -> bool {
-        matches!(self.identifier, Key::Prefix(_))
+        matches!(self.identifier, Subject::Prefix(_))
     }
 
     /// Whether it admits `source`.
@@ -291,8 +291,8 @@ impl Identity {
     }
 
     /// Its destinations, each with the assignments toward it, in the order first attached.
-    pub fn destinations(&self) -> Vec<(&Key, Vec<&Assignment>)> {
-        let mut destinations: Vec<(&Key, Vec<&Assignment>)> = Vec::new();
+    pub fn destinations(&self) -> Vec<(&Subject, Vec<&Assignment>)> {
+        let mut destinations: Vec<(&Subject, Vec<&Assignment>)> = Vec::new();
         for assignment in &self.assignments {
             match destinations
                 .iter_mut()
@@ -306,7 +306,7 @@ impl Identity {
     }
 
     /// The assignments toward `resource`, exactly that destination.
-    pub fn toward(&self, resource: &Key) -> Vec<&Assignment> {
+    pub fn toward(&self, resource: &Subject) -> Vec<&Assignment> {
         self.assignments
             .iter()
             .filter(|assignment| assignment.resource == *resource)
@@ -315,7 +315,7 @@ impl Identity {
 
     /// The destination that covers `resource`, the longest, alone (Identities and permissions,
     /// Longest destination), with its assignments.
-    pub fn destination(&self, resource: &PermguardId) -> Option<(&Key, Vec<&Assignment>)> {
+    pub fn destination(&self, resource: &PermguardId) -> Option<(&Subject, Vec<&Assignment>)> {
         self.destinations()
             .into_iter()
             .filter(|(key, _)| key.covers(resource))
@@ -323,7 +323,7 @@ impl Identity {
     }
 
     /// The destination of a token toward what `destination` covers: the longest that covers it.
-    pub fn reaching(&self, destination: &Key) -> Option<(&Key, Vec<&Assignment>)> {
+    pub fn reaching(&self, destination: &Subject) -> Option<(&Subject, Vec<&Assignment>)> {
         self.destinations()
             .into_iter()
             .filter(|(key, _)| key.covers_key(destination))
@@ -359,7 +359,7 @@ pub fn longest_among<'a>(
     identities: &'a [Identity],
     identifier: &PermguardId,
 ) -> Vec<&'a Identity> {
-    let Some(longest) = key::longest(identities, |identity| &identity.identifier, identifier)
+    let Some(longest) = subject::longest(identities, |identity| &identity.identifier, identifier)
     else {
         return Vec::new();
     };
@@ -587,7 +587,7 @@ pub fn is_person(identifier: &PermguardId) -> bool {
 /// pool, `application`; in `platform`'s, `application` for the people and workloads the tests
 /// give that type, `lucia`, `developer` and `billing`, and `administration` for every other.
 #[cfg(test)]
-pub(crate) fn test_type(key: &Key) -> Option<TenantType> {
+pub(crate) fn test_type(key: &Subject) -> Option<TenantType> {
     if !key.in_pool() {
         return None;
     }
@@ -608,7 +608,9 @@ pub(crate) fn test_type(key: &Key) -> Option<TenantType> {
 /// mapped by its source's rules into `platform`'s pool.
 #[cfg(test)]
 pub(crate) fn test_type_named(subject: Option<&str>, prefix: Option<&str>) -> Option<String> {
-    let key = prefix.or(subject).and_then(|text| Key::parse(text).ok());
+    let key = prefix
+        .or(subject)
+        .and_then(|text| Subject::parse(text).ok());
     match key {
         Some(key) => test_type(&key),
         None => Some(TenantType::Administration),

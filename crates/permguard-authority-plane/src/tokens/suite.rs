@@ -34,16 +34,17 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_objects::status_list::ENTRIES;
 
-use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status};
+use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status, test_id};
 use crate::identity_sources::Subject;
 
 const NOW: u64 = 1_800_000_000;
 
-fn draft(subject: &str) -> TokenDraft {
+fn draft(name: &str) -> TokenDraft {
     TokenDraft {
-        subject: subject.to_owned(),
-        audience: "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
-            .to_owned(),
+        subject: test_id(name),
+        audience: test_id(
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+        ),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -84,7 +85,8 @@ fn entry<S: TokenStore + ?Sized>(store: &S, token: &IssuedToken) -> u8 {
         .expect("the entry is in the list")
 }
 
-fn of<'a>(subject: &'a str) -> impl Fn(&IssuedToken) -> bool + 'a {
+fn of(name: &str) -> impl Fn(&IssuedToken) -> bool {
+    let subject = test_id(name);
     move |token| token.subject == subject
 }
 
@@ -290,7 +292,7 @@ fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
         assert_eq!(&held(store, token), token);
         assert_eq!(entry(store, token), status::VALID);
     }
-    assert_eq!(first.subject, "billing");
+    assert_eq!(first.subject, test_id("billing"));
     assert_eq!(first.identity_source.as_deref(), Some("platform/acme-ca"));
     assert_eq!(first.certificate.as_deref(), Some("x5t"));
     assert_eq!(

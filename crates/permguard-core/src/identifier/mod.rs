@@ -11,6 +11,7 @@
 //! | [`TenantType`]               | how far a principal reaches: its record's, never read from an identifier   |
 //! | [`administration_principal`] | whether a caller is a principal of type `administration`                   |
 //! | [`named_tenant`]             | the tenant a call names beside its zone, refused as an [`crate::ApiError`] |
+//! | [`community_serves`]         | the one check of an object kind at every Community boundary (D-021)        |
 //!
 //! Every refusal is [`crate::codes::common::INVALID_ARGUMENT`].
 
@@ -71,6 +72,30 @@ pub fn named_tenant(named: Option<&str>) -> Result<Tenant, crate::ApiError> {
                 format!("`{named}` is not a tenant: {}", Tenant::form()),
             )
         }),
+    }
+}
+
+/// The one check every Community boundary that creates, admits or resolves an object of an identity
+/// pool runs on its object kind, before any store is read (`req1-iam-community.md` Canonical form,
+/// D-021 of iteration 3): `identity`, `workload`, `application` and `identity-source` pass, as
+/// does what names no object kind, a Plane, a Host, a pool or a prefix above the object kinds.
+/// Any other object kind parses, since the grammar is Enterprise's too, but Community serves
+/// nothing of it: refused `invalid_argument`, naming it.
+pub fn community_serves(object_kind: Option<ObjectKind>) -> Result<(), crate::ApiError> {
+    match object_kind {
+        Some(object_kind) if !object_kind.is_served_by_community() => Err(crate::ApiError::new(
+            crate::ErrorClass::Validation,
+            crate::codes::common::INVALID_ARGUMENT,
+            format!(
+                "`{object_kind}` is an object kind Community does not serve: {}",
+                ObjectKind::COMMUNITY
+                    .iter()
+                    .map(|served| format!("`{served}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+        _ => Ok(()),
     }
 }
 
