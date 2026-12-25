@@ -135,9 +135,9 @@ pub fn learn(
             continue;
         };
         let enrolled = registry.hosts.get(&uuid_text(&host_id));
-        if enrolled.is_none_or(|enrolled| {
-            enrolled.revoked_at.is_some() || enrolled.identifier != host.to_string()
-        }) {
+        if enrolled
+            .is_none_or(|enrolled| enrolled.revoked_at.is_some() || enrolled.identifier != *host)
+        {
             continue;
         }
         registrar.revoke_host(initiator, &host_id, now)?;
