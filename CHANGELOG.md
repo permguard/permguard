@@ -17,7 +17,43 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **Every identifier is a Permguard ID: `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`, the tenant `platform` or an Account ID.**
+  This is a breaking release: an identifier, a selector or a workspace reference written before it is refused at parse time, `invalid_argument`, and is never read, converted or kept as a fallback.
+  Every store starts again at a new format version, so a volume, a PostgreSQL and S3 store, a workspace and a lab of before are made again.
+  The spellings it replaced:
+
+| Before                                                                                                           | After                                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `permguard://{org}/{partition}/{region}/{kind}[/{name}]`, the kind the fourth segment                            | `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`, the tenant the fourth |
+| a Plane or a Host, `…/{region}/{kind}[/{name}]`                                                                  | `…/{region}/platform/{kind}[/{name}]`                                                                         |
+| a Control Plane always named, `…/control-plane/{name}`                                                           | a tenant's first unnamed, `…/platform/control-plane`; each further one `…/platform/control-plane/{name}`      |
+| `…/authority-plane/tenants/administration/{principal}/{name}`                                                    | `…/platform/identity-pool/default/{principal}/{name}`, of type `administration`                               |
+| `…/authority-plane/tenants/application/{principal}/{name}`                                                       | `…/platform/identity-pool/default/{principal}/{name}`, of type `application`                                  |
+| a tenant's application, `…/application/tenants/{tenant}/{name}`                                                  | `…/{tenant}/identity-pool/default/application/{name}`, of type `application`                                  |
+| a platform application, `…/application/{name}`                                                                   | `…/platform/identity-pool/default/application/{name}`, of type `administration`                               |
+| the tenants `administration` and `application`                                                                   | the tenant `platform`                                                                                         |
+| a UUID tenant                                                                                                    | an Account ID, 16 digits, the first not 0                                                                     |
+| a tenant's type, from the tenant directory                                                                       | a principal's `type`, from its identity's record                                                              |
+| the Identity Sources `administration/acme-ca`, `application/acme-ca`                                             | `acme-ca`, of type `administration` or `application`                                                          |
+| `--tenant`, `application` when left out; `--tenant administration` for the platform's records                    | `--tenant`, `platform` when left out                                                                          |
+| `plane/<plane>/tenant/application/…`; `plane/<plane>/tenant/*`, every tenant but `administration`                | `plane/<plane>/tenant/platform/…`; `plane/<plane>/tenant/*`, every tenant, `platform` included                |
+| Community's region `default`, Data Plane `local`, `permguard://cluster.local/global/default/control-plane/local` | `local-region`, Data Plane `default`, `permguard://cluster.local/global/local-region/platform/control-plane`  |
+| the lab's org and trust domain `permguard.lab`, region `local`, Control Plane `control-plane/main`               | `cluster.local`, `local-region`, the Control Plane unnamed                                                    |
+| the lab's SPIFFE IDs `spiffe://{org}/{region}/{kind}/{name}`                                                     | `spiffe://{org}/global/local-region/platform/{kind}/{name}`                                                   |
+| `host/FORMAT` 1, the Authority Plane's manifest 1, the workspace format 2                                        | 2, 2 and 3: a store or a workspace of before is made again                                                    |
+
+- **The shipped defaults are Community's: `cluster.local`, `global`, `local-region`, the tenant `platform`, the first Control Plane unnamed, the Data Plane `default`, the identity pool `default`.**
+  The all-in-one configurations, the Helm chart's values and checks, the scripts, the Compose lab, the examples and the fixtures name the partition `permguard://cluster.local/global/local-region/platform`, or `permguard://acme.com/global/eu-west-1/platform` where an example names acme.
+  The development people are `…/platform/identity-pool/default/identity/administrator`, of type `administration`, and `…/identity/developer`, of type `application`.
+- **The Helm chart's bootstrap bundle is of the tenant `platform`: every Identity Source of type `administration`, the drain controller and the administrator in the identity pool `default`, of type `administration`.**
+  `values.schema.json` refuses an identifier of another grammar or another tenant before any template runs, and a drain controller other than a workload of the platform's pool is refused.
+  The tenant's first Control Plane, `…/platform/control-plane`, gets its exact identity beside the prefix of the further ones whenever this release runs it or an infrastructure source proves it.
+  Apply the bundle with `permguard authority identity-sources apply --file bootstrap.yaml --type administration`, then `permguard authority identities apply --file bootstrap.yaml`.
+- **The Compose lab's trust domain is `cluster.local`, its SPIFFE IDs `spiffe://cluster.local/global/local-region/platform/{kind}/{name}`.**
+  The Identity Source `local-spire` maps `spiffe://cluster.local/global/{region}/platform/{kind}/{name}` to `permguard://cluster.local/global/{region}/platform/{kind}/{name}`.
+  `lab-client` is a workload of type `application` and `lab-app` an application of the platform of type `administration`; each token's `permguard_tenant` says so.
 
 ## [0.5.0] - 2026-12-24
 
