@@ -6266,7 +6266,7 @@ gate:
   "SEC-045":
     tests:
       - crates/permguard-authority-plane/src/bench/identities_api.rs::a_giver_manages_its_tenants_and_gives_under_its_ceiling
-      - crates/permguard-authority-plane/src/key.rs::a_key_belongs_to_its_tenant_and_lies_in_a_pool_only_below_an_object_kind
+      - crates/permguard-authority-plane/src/subject.rs::a_key_belongs_to_its_tenant_and_lies_in_a_pool_only_below_an_object_kind
   "SEC-046":
     tests:
       - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse
