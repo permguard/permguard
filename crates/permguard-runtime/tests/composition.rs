@@ -87,7 +87,7 @@ fn fixture_with(name: &str, platform: bool) -> (PathBuf, PathBuf) {
     let named = if platform {
         format!(
             "platform:\n  url: https://platform.example:11443\n  identifier: \
-             permguard://localhost/global/local/platform-plane\n  anchor: {}\n",
+             permguard://cluster.local/global/default/platform-plane\n  anchor: {}\n",
             anchor.to_str().expect("a UTF-8 path")
         )
     } else {
@@ -257,7 +257,7 @@ async fn a_start_whose_configuration_drops_a_space_of_the_registry_stops_spaces_
 
     // An earlier start of this Host ran a Control Plane: its space is in the registry.
     let control = permguard_core::identifier::Identifier::parse(
-        "permguard://localhost/global/local/control-plane/billing",
+        "permguard://cluster.local/global/default/control-plane/billing",
     )
     .expect("an identifier");
     {

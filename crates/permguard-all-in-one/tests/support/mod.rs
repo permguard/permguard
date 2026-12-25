@@ -10,7 +10,7 @@ pub mod identities;
 pub mod ports;
 
 /// The identifier of the Platform Plane the tests run.
-pub const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
+pub const PLATFORM_PLANE: &str = "permguard://cluster.local/global/default/platform-plane";
 
 /// Where the Platform Plane names the Audit Plane and the Inventory Plane: the host name and port
 /// each one's listener serves, and the Peer API of their Host.
@@ -36,7 +36,7 @@ pub fn platform(port: u16, authority: &str, shared: &Shared<'_>) -> String {
     let peer = shared.peer;
     let plane = |name: &str, (host, port): (&str, u16)| {
         format!(
-            "  {name}:\n    identifier: permguard://localhost/global/local/{name}-plane\n    \
+            "  {name}:\n    identifier: permguard://cluster.local/global/default/{name}-plane\n    \
              peer: https://{name}-plane.localhost:{peer}\n    url: https://{host}:{port}\n    \
              history: []\n"
         )
@@ -45,7 +45,7 @@ pub fn platform(port: u16, authority: &str, shared: &Shared<'_>) -> String {
         "platform:\n  url: https://localhost:{port}\n  identifier: {PLATFORM_PLANE}\n  \
          anchor: tls/ca.pem\n\
          platformPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://localhost:{port}\" }}\n  \
-         authority:\n    identifier: permguard://localhost/global/local/authority-plane\n    \
+         authority:\n    identifier: permguard://cluster.local/global/default/authority-plane\n    \
          url: {authority}\n{}{}",
         // The Audit Plane's listener serves its credential, named by its own DNS name.
         plane("audit", shared.audit),

@@ -36,11 +36,11 @@ use permguard_client::narrate::Silent;
 use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 /// The Control Plane the tokens are asked for.
-const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
 /// The workloads the test's authority attests.
-const ATTESTED: &str = "permguard://localhost/global/local/application/";
+const ATTESTED: &str = "permguard://cluster.local/global/default/application/";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -153,7 +153,7 @@ fn pki(dir: &Path) -> Pki {
     let _ = issue(
         "data-plane",
         Vec::new(),
-        Some("permguard://localhost/global/local/data-plane/local".to_owned()),
+        Some("permguard://cluster.local/global/default/data-plane/local".to_owned()),
     );
     Pki {
         ca,

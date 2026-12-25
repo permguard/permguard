@@ -22,10 +22,10 @@ use permguard_core::{ProductIdentity, brand, build};
 use permguard_server::plane::{PlaneServer, addresses_for_plane, build_settings};
 
 /// The development Authority Plane, as its credential names it: the administrator's destination.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 
 /// The development administrator, the Permguard ID its certificate's URI SAN names.
-const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
 
 /// A loopback port reserved for this test ([`permguard_conformance::ports`]).
 fn free_port() -> u16 {
@@ -49,7 +49,7 @@ fn configure(dir: &Path, port: u16) -> PathBuf {
              host:\n  addr: 127.0.0.1:{}\n\
              runtime:\n  planes: [authority]\n\
              platform:\n  url: https://localhost:{}\n  \
-             identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
+             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: tls/ca.pem\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
              public_url: \"https://localhost:{port}\", \
              tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
@@ -170,7 +170,7 @@ async fn arch_014_the_external_profile_passes_against_the_managed_authority_plan
             &dir,
             &outside,
             port,
-            "permguard://localhost/global/local/control-plane/nowhere",
+            "permguard://cluster.local/global/default/control-plane/nowhere",
         )
         .await;
         let _ = stop.send(());

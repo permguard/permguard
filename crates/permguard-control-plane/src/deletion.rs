@@ -371,7 +371,7 @@ mod tests {
             .round(
                 "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
                 &Round {
-                    data_plane: "permguard://localhost/global/local/data-plane/dp-01".to_owned(),
+                    data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
                     plane_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
                     expire_after: Some(600),
                     acknowledged: vec![(tenant, generation, cleaned)],
@@ -406,7 +406,7 @@ mod tests {
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([1; 16]),
             permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/control-plane/billing",
+                "permguard://cluster.local/global/default/control-plane/billing",
             )
             .expect("an identifier"),
         )

@@ -218,7 +218,7 @@ platformPlane:
 ```
 
 </div>
-    <p class="pgx-anatomy__note">A change is a deployment: the process restarts with the new file. It starts alone, before anything else; on a Host that also runs the Authority, Audit or Inventory Plane it serves first, and the others read it there. In development the all-in-one runs it first of its Planes, at <code>https://localhost:11443</code>, as <code>permguard://localhost/global/local/platform-plane</code>.</p>
+    <p class="pgx-anatomy__note">A change is a deployment: the process restarts with the new file. It starts alone, before anything else; on a Host that also runs the Authority, Audit or Inventory Plane it serves first, and the others read it there. In development the all-in-one runs it first of its Planes, at <code>https://localhost:11443</code>, as <code>permguard://cluster.local/global/default/platform-plane</code>.</p>
   </section>
 
   <section class="pgx-section" id="infrastructure-sources">

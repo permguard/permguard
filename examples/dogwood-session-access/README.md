@@ -111,7 +111,7 @@ The volume's local authority attests every Plane, so it is both the Platform Pla
 
 ```bash
 v=$PWD/.volume/all-in-one-experimental-tls
-id=permguard://localhost/global/local
+id=permguard://cluster.local/global/default
 task cli -- config set auth.client.platform $id/platform-plane
 task cli -- config set auth.client.platform_anchor $v/tls/ca.pem
 task cli -- config set tls.ca_file $v/tls/ca.pem

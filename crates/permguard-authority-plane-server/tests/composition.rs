@@ -265,7 +265,7 @@ impl IdentitySourceRegistry for Memory {
 /// is read from the catalogue the composition serves.
 const LEDGER_BROWSER: &str = "ledger-browser";
 /// The Control Plane lucia's assignment of [`LEDGER_BROWSER`] is toward.
-const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/billing";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/billing";
 
 /// Permguard's permission catalogue, read-only, as the contract's document holds it, and
 /// [`LEDGER_BROWSER`], a set of registered operations of its own.
@@ -420,7 +420,7 @@ impl IdentitySourceKind for Example {
 }
 
 /// The development Authority Plane the composition runs as.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 
 /// The source of this crate's kind its backend holds, of `administration`: its rule maps
 /// `example://idp/<name>` to a person of the tenant `application`.
@@ -546,7 +546,7 @@ fn configure(dir: &std::path::Path, port: u16) -> std::path::PathBuf {
              host:\n  addr: 127.0.0.1:{}\n\
              runtime:\n  planes: [authority]\n\
              platform:\n  url: https://localhost:{}\n  \
-             identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
+             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: tls/ca.pem\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
              public_url: \"https://localhost:{port}\", \
              tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",

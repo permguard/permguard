@@ -7,7 +7,7 @@
 //! The Control Plane here answers `GET /control-plane/v1/ring-statement?challenge=` with a Host
 //! presentation, a `control.attest` ring statement and the first-contact proof, signed by a
 //! credential a test CA issued. The Authority Plane publishes its key sets and that CA as the
-//! authority of `permguard://localhost/global/local/`, and is reached proving its own credential
+//! authority of `permguard://cluster.local/global/default/`, and is reached proving its own credential
 //! under the anchor the CLI is given, `--platform-anchor`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -29,10 +29,10 @@ use permguard_host::first_contact;
 use permguard_host::x509::testing::Ca;
 use serde_json::Value;
 
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
-const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
-const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const PLATFORM_PLANE: &str = "permguard://cluster.local/global/default/platform-plane";
+const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -133,7 +133,7 @@ fn recorded(router: Router, by: &'static str, log: Log) -> Router {
 }
 
 /// The Authority Plane: its key sets, and the CA published as the authority of every workload of
-/// `permguard://localhost/global/local/`, reached under its credential of [`AUTHORITY_PLANE`];
+/// `permguard://cluster.local/global/default/`, reached under its credential of [`AUTHORITY_PLANE`];
 /// every request it receives recorded in `log`.
 fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
     let authority = Arc::new(TestAuthority::new());
@@ -151,7 +151,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
             bundle: None,
             map: Vec::new(),
             identities: vec![PublishedIdentity {
-                identifier: "permguard://localhost/global/local/".to_owned(),
+                identifier: "permguard://cluster.local/global/default/".to_owned(),
                 subject: None,
                 state: IdentityState::Active,
             }],
@@ -287,8 +287,8 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
             url: authority.to_owned(),
             issuer: authority.to_owned(),
         },
-        shared("permguard://localhost/global/local/audit-plane"),
-        shared("permguard://localhost/global/local/inventory-plane"),
+        shared("permguard://cluster.local/global/default/audit-plane"),
+        shared("permguard://cluster.local/global/default/inventory-plane"),
     )
     .expect("a document");
     let document = permguard_host::platform::document::encode(&record).expect("encoded");
@@ -719,7 +719,7 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
             &lab.ca,
             &lab.dir,
             "billing-workload",
-            "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing",
+            "permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing",
         );
         #[cfg(unix)]
         {

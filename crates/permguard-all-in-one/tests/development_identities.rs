@@ -27,9 +27,9 @@ use permguard_client::narrate::Silent;
 use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 /// The Control Plane the developer's token is asked for.
-const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));

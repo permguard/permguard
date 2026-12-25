@@ -43,16 +43,16 @@ use permguard_client::tls::{Secret, TlsOptions};
 use permguard_client::token_source::{self, AuthorityPlane, Jwt, Profile, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as its credential names it.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 /// The Control Plane, on a TLS listener: DPoP.
-const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
 /// The Data Plane, on a `credential` listener: mTLS.
-const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
 /// The workloads the test's authority attests.
-const ATTESTED: &str = "permguard://localhost/global/local/application/";
+const ATTESTED: &str = "permguard://cluster.local/global/default/application/";
 /// The workload of `administration` a JWT of the `oidc` source [`IDP`] proves.
 const JWT_WORKLOAD: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/pipeline";
+    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pipeline";
 /// The `oidc` source of `administration` that proves [`JWT_WORKLOAD`].
 const IDP: &str = "corp-idp";
 /// Its issuer, and the audience its JWTs name.
@@ -814,7 +814,7 @@ fn seed_oidc_source(
         "algorithms": ["ES256"],
         "map": [{
             "subject": "pipeline/{name}",
-            "permguard": "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{name}",
+            "permguard": "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{name}",
         }],
     }) else {
         unreachable!("an object")

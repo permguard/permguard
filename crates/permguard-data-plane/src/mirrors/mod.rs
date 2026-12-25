@@ -1108,7 +1108,7 @@ mod tests {
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([2; 16]),
             permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/dp-01",
+                "permguard://cluster.local/global/default/data-plane/dp-01",
             )
             .expect("an identifier"),
         )

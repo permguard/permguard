@@ -221,7 +221,7 @@ IDENTIFIERS_ACCEPTED = [
     "permguard://acme.com/" + U + "/eu-west-1/control-plane/billing",
     "permguard://acme.com/global/aws-eu-west-1/data-plane/payments-dp-01",
     "permguard://eu.acme.com/global/onprem-milan/control-plane/payments",
-    "permguard://localhost/global/dev/control-plane/local",
+    "permguard://cluster.local/global/dev/control-plane/local",
 ]
 
 IDENTIFIERS_REFUSED = [

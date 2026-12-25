@@ -32,21 +32,21 @@ use serde_json::Value;
 /// The issuer every token names: where a Host would reach the Authority Plane.
 const ISSUER: &str = "https://localhost:8443";
 /// The Authority Plane's identifier, the one URI SAN of its credential.
-const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
 /// Its region, where the workloads the tests give permissions to are named.
-const AUTHORITY_PLANE_ROOT: &str = "permguard://localhost/global/local";
+const AUTHORITY_PLANE_ROOT: &str = "permguard://cluster.local/global/default";
 /// The Data Plane the workloads' tokens are asked for.
-const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
 /// The Identity Source of the test's operators' CA, of `administration`.
 const OPERATORS: &str = "operators";
 
 /// The administrator, as `authority bootstrap` gives one: `authority-admin@plane/authority`.
 const ADMIN: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/identity/admin";
+    "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/admin";
 
 /// An operator proved by a certificate `acme-ca` issued (`req1-iam-community.md` Example 3).
 const MARIO: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario";
+    "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario";
 
 /// The identifier of the workload `name` of the tenant `tenant`.
 fn workload(tenant: &str, name: &str) -> String {
@@ -2483,14 +2483,14 @@ fn whoami_fails_when_its_own_identity_cannot_be_read() {
     let encode = |value: serde_json::Value| {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
     };
-    let subject = "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing";
+    let subject = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing";
     let token = format!(
         "{}.{}.c2lnbmF0dXJl",
         encode(serde_json::json!({ "alg": "EdDSA", "typ": "at+jwt" })),
         encode(serde_json::json!({
             "jti": "j-1",
             "sub": subject,
-            "aud": "permguard://localhost/global/local/authority-plane",
+            "aud": "permguard://cluster.local/global/default/authority-plane",
             "iss": ISSUER,
             "exp": 4_000_000_000_u64,
         }))

@@ -49,11 +49,11 @@ fn permguard() -> Command {
     command
         .env(
             "PERMGUARD_CONTROL_PLANE",
-            "permguard://localhost/global/local/control-plane/local",
+            "permguard://cluster.local/global/default/control-plane/local",
         )
         .env(
             "PERMGUARD_DATA_PLANE",
-            "permguard://localhost/global/local/data-plane/local",
+            "permguard://cluster.local/global/default/data-plane/local",
         );
     command
 }
@@ -108,8 +108,8 @@ fn pki(dir: &Path) -> Pki {
         let signed = params.signed_by(&key, &issuer).expect("signed");
         (signed, key)
     };
-    let (signed, server_key) = plane("permguard://localhost/global/local/control-plane/local");
-    let (data_signed, data_key) = plane("permguard://localhost/global/local/data-plane/local");
+    let (signed, server_key) = plane("permguard://cluster.local/global/default/control-plane/local");
+    let (data_signed, data_key) = plane("permguard://cluster.local/global/default/data-plane/local");
     let write = |name: &str, text: &str| {
         let path = dir.join(name);
         std::fs::write(&path, text).expect("written");
@@ -119,7 +119,7 @@ fn pki(dir: &Path) -> Pki {
     // Credential).
     let operator = |params: &mut rcgen::CertificateParams| {
         params.subject_alt_names = vec![rcgen::SanType::URI(
-            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator"
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/operator"
                 .try_into()
                 .expect("a URI"),
         )];
@@ -265,7 +265,7 @@ fn serve_platform(pki: &Pki, authority: &str) -> SocketAddr {
     use permguard_host::platform::document;
     let id = |path: &str| {
         permguard_core::identifier::Identifier::parse(&format!(
-            "permguard://localhost/global/local/{path}"
+            "permguard://cluster.local/global/default/{path}"
         ))
         .expect("an identifier")
     };
@@ -1762,7 +1762,7 @@ fn a_remote_that_is_a_data_plane_is_refused_by_name_on_both_transports() {
                 "remote",
                 "add",
                 "origin",
-                "permguard://localhost/global/local/data-plane/local",
+                "permguard://cluster.local/global/default/data-plane/local",
                 "--url",
                 &endpoint,
             ],
@@ -1951,7 +1951,7 @@ impl permguard_core::authz::Authenticator for Bearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
+                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -1961,7 +1961,7 @@ impl permguard_core::authz::Authenticator for Bearers {
                     expires_at: u64::MAX,
                     degraded: false,
                     // A token for the Host: what a call about the Host's own asks.
-                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    audience: "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: if name == ADMIN {
                         vec![AuthorizationDetail {
@@ -2486,11 +2486,11 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 "--platform-endpoint",
                 &endpoint,
                 "--platform",
-                "permguard://localhost/global/local/platform-plane",
+                "permguard://cluster.local/global/default/platform-plane",
                 "remote",
                 "add",
                 &format!("r{scheme}"),
-                "permguard://localhost/global/local/control-plane/local",
+                "permguard://cluster.local/global/default/control-plane/local",
                 "--url",
                 &endpoint,
             ],
@@ -2985,7 +2985,7 @@ fn inspect_reports_a_data_plane_over_grpcs_that_asks_a_certificate() {
         assert_eq!(with["planes"][at]["status"], "ready", "{with}");
     }
     assert_eq!(
-        with["planes"][1]["proves"], "permguard://localhost/global/local/data-plane/local",
+        with["planes"][1]["proves"], "permguard://cluster.local/global/default/data-plane/local",
         "{with}"
     );
     assert_eq!(status, Some(0), "{with}");
@@ -3365,7 +3365,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 "remote".into(),
                 "add".into(),
                 "origin".into(),
-                "permguard://localhost/global/local/control-plane/local".into(),
+                "permguard://cluster.local/global/default/control-plane/local".into(),
                 "--url".into(),
                 endpoint.clone(),
             ],
@@ -3373,7 +3373,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 "--platform-anchor".into(),
                 ca.into(),
                 "clone".into(),
-                "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger".into(),
+                "permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger".into(),
                 dir.join(format!("clone-{code}-{grpc}"))
                     .to_str()
                     .unwrap()
@@ -3404,7 +3404,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                     "--platform-endpoint",
                     authority.as_str(),
                     "--platform",
-                    "permguard://localhost/global/local/platform-plane",
+                    "permguard://cluster.local/global/default/platform-plane",
                 ]);
             }
             args.extend(command.iter().map(String::as_str));
@@ -3681,8 +3681,8 @@ fn sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anythin
             assert_eq!(failure["code"], "identity_mismatch", "{scheme}: {failure}");
             let message = failure["message"].as_str().unwrap_or_default();
             assert!(
-                message.contains("permguard://localhost/global/local/control-plane/local")
-                    && message.contains("permguard://localhost/global/local/data-plane/local"),
+                message.contains("permguard://cluster.local/global/default/control-plane/local")
+                    && message.contains("permguard://cluster.local/global/default/data-plane/local"),
                 "{scheme}: {message}"
             );
         }

@@ -136,13 +136,13 @@ fn coordinator(status: &str) -> Router {
         "epoch": 1,
         "revision": 1,
         "coordinator": space(
-            "permguard://localhost/global/local/control-plane/billing",
+            "permguard://cluster.local/global/default/control-plane/billing",
             "0198f2aa-0000-7000-8000-000000000025",
             "0198f2aa-0000-7000-8000-000000000001",
             "sha256:11",
         ),
         "member": space(
-            "permguard://localhost/global/local/data-plane/billing-1",
+            "permguard://cluster.local/global/default/data-plane/billing-1",
             "0198f2aa-0000-7000-8000-000000000026",
             &host_id,
             &pin,

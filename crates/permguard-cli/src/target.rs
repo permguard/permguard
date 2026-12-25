@@ -792,7 +792,7 @@ mod tests {
             config: None,
             control_plane: None,
             control_endpoint: None,
-            data_plane: Some("permguard://localhost/global/local/data-plane/local".to_owned()),
+            data_plane: Some("permguard://cluster.local/global/default/data-plane/local".to_owned()),
             data_endpoint: Some("http://127.0.0.1:1".to_owned()),
             credential_spiffe_socket: None,
             credential_spiffe_id: None,

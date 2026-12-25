@@ -230,7 +230,7 @@ fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
         ),
         Principal::of_subject(
             ISSUER,
-            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
         )
         .expect("a principal"),
         Principal::identified(

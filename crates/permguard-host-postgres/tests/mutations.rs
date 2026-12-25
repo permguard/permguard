@@ -984,7 +984,7 @@ fn an_undone_membership_entry_is_never_shown() {
     let new = || NewGrant {
         parent: None,
         admits: permguard_host::membership::record::Admits::parse(
-            "permguard://localhost/global/local/data-plane/",
+            "permguard://cluster.local/global/default/data-plane/",
         )
         .expect("a prefix"),
         approval: permguard_host::membership::record::Approval::Manual,
@@ -1078,7 +1078,7 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
     let new = || NewGrant {
         parent: None,
         admits: permguard_host::membership::record::Admits::parse(
-            "permguard://localhost/global/local/data-plane/",
+            "permguard://cluster.local/global/default/data-plane/",
         )
         .expect("a prefix"),
         approval: permguard_host::membership::record::Approval::Manual,
@@ -1294,7 +1294,7 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
     let new = || NewGrant {
         parent: None,
         admits: permguard_host::membership::record::Admits::parse(
-            "permguard://localhost/global/local/data-plane/",
+            "permguard://cluster.local/global/default/data-plane/",
         )
         .expect("a prefix"),
         approval: permguard_host::membership::record::Approval::Manual,
@@ -1443,9 +1443,9 @@ fn granted(
 ) -> Result<(), permguard_host::membership::MembershipError> {
     let now = permguard_core::time::unix_now();
     let maker = permguard_core::authz::Principal::identified(
-        "permguard://localhost/global/local/authority-plane",
+        "permguard://cluster.local/global/default/authority-plane",
         permguard_core::identifier::Identifier::parse(
-            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
         )
         .expect("an identifier"),
     );

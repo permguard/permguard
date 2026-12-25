@@ -22,8 +22,8 @@ use std::path::Path;
 
 use support::hosts::{self, ADMINISTRATOR, AUTHORITY, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
+const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
 const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000e1";
 /// The test the offline command lines run in.
 const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";

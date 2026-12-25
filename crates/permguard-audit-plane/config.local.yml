@@ -45,7 +45,7 @@ runtime:
 # Platform Plane's volume.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://localhost/global/local/platform-plane"
+  identifier: "permguard://cluster.local/global/default/platform-plane"
   anchor: ../platform-plane/tls/ca.pem
 
 audit:

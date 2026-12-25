@@ -2674,7 +2674,7 @@ async fn a_data_planes_side_follows_its_control_plane_beside_a_control_planes_si
     let control_space = crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes([0x26; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://localhost/global/local/control-plane/billing",
+            "permguard://cluster.local/global/default/control-plane/billing",
         )
         .expect("an identifier"),
     )

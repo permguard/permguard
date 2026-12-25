@@ -105,7 +105,7 @@ impl Ports {
 }
 
 /// The identifiers of the development partition `autogenerate` provisions.
-const PARTITION: &str = "permguard://localhost/global/local";
+const PARTITION: &str = "permguard://cluster.local/global/default";
 
 /// The configuration the run writes: the development profile on loopback, every Plane in one
 /// process, the Platform Plane first; the Platform, Authority, Audit, Inventory and Control Planes

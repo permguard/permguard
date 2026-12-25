@@ -318,7 +318,7 @@ mod tests {
     use crate::state::files::FileTable;
     use permguard_host::x509::testing::Ca;
 
-    const AP: &str = "permguard://localhost/global/local/authority-plane";
+    const AP: &str = "permguard://cluster.local/global/default/authority-plane";
 
     /// The first start seeds the local source, its CA with its CRL and no rule, and the two
     /// people's identities admitting it; a later start seeds nothing, even an identity an
@@ -445,7 +445,7 @@ mod tests {
 
         let own = Identifier::parse(AP).expect("an identifier");
         let shared = |kind: &str| permguard_core::platform::SharedPlane {
-            identifier: Identifier::parse(&format!("permguard://localhost/global/local/{kind}"))
+            identifier: Identifier::parse(&format!("permguard://cluster.local/global/default/{kind}"))
                 .expect("an identifier"),
             peer: "https://localhost:5445".to_owned(),
             url: "https://localhost".to_owned(),
@@ -453,7 +453,7 @@ mod tests {
         };
         let record = permguard_core::platform::PlatformRecord::new(
             permguard_core::platform::PlatformRecord::VERSION,
-            Identifier::parse("permguard://localhost/global/local/platform-plane")
+            Identifier::parse("permguard://cluster.local/global/default/platform-plane")
                 .expect("an identifier"),
             permguard_core::platform::development_infrastructure(),
             permguard_core::platform::AuthorityPlane {
@@ -500,12 +500,12 @@ mod tests {
                 })
         };
         for coordinator in [
-            "permguard://localhost/global/local/control-plane/",
-            "permguard://localhost/global/local/audit-plane",
-            "permguard://localhost/global/local/inventory-plane",
+            "permguard://cluster.local/global/default/control-plane/",
+            "permguard://cluster.local/global/default/audit-plane",
+            "permguard://cluster.local/global/default/inventory-plane",
         ] {
             assert!(reporter(coordinator), "{coordinator} reads the revocations");
         }
-        assert!(!reporter("permguard://localhost/global/local/data-plane/"));
+        assert!(!reporter("permguard://cluster.local/global/default/data-plane/"));
     }
 }

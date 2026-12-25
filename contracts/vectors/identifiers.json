@@ -296,7 +296,7 @@
         "name": "payments"
       },
       {
-        "text": "permguard://localhost/global/dev/control-plane/local",
+        "text": "permguard://cluster.local/global/dev/control-plane/local",
         "org": "localhost",
         "partition": "global",
         "region": "dev",

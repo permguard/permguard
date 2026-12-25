@@ -969,11 +969,11 @@ mod tests {
     #[test]
     fn the_prefix_that_covers_an_identifier_is_its_parent() {
         assert_eq!(
-            covering("permguard://localhost/global/local/authority-plane").as_deref(),
-            Some("permguard://localhost/global/local/")
+            covering("permguard://cluster.local/global/default/authority-plane").as_deref(),
+            Some("permguard://cluster.local/global/default/")
         );
-        assert_eq!(covering("permguard://localhost/global").as_deref(), None);
-        assert_eq!(covering("permguard://localhost").as_deref(), None);
+        assert_eq!(covering("permguard://cluster.local/global").as_deref(), None);
+        assert_eq!(covering("permguard://cluster.local").as_deref(), None);
     }
 
     #[test]

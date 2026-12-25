@@ -49,7 +49,7 @@ operations: {{ keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, 
 shutdown: {{ recover_drain: \"true\" }}
 platform:
   url: https://localhost:1
-  identifier: permguard://localhost/global/local/platform-plane
+  identifier: permguard://cluster.local/global/default/platform-plane
   anchor: tls/ca.pem
 dataPlane:
   public:
@@ -146,7 +146,7 @@ telemetry: {{ addr: 127.0.0.1:0 }}
 shutdown: {{ recover_drain: \"true\" }}
 platform:
   url: https://localhost:1
-  identifier: permguard://localhost/global/local/platform-plane
+  identifier: permguard://cluster.local/global/default/platform-plane
   anchor: tls/ca.pem
 dataPlane:
   public:

@@ -328,7 +328,7 @@ mod tests {
     fn token(name: &str, operation: &str, selector: &str) -> Actor {
         token_of(
             &format!(
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{name}"
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{name}"
             ),
             None,
             operation,
@@ -869,7 +869,7 @@ mod tests {
         );
         // SEC-066: the tenant's own workload is stopped as everyone else is.
         let workload = token_of(
-            "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing",
+            "permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing",
             Some(permguard_core::authz::TenantClaim {
                 id: Tenant::Application,
                 r#type: permguard_core::identifier::TenantType::Application,
@@ -1141,7 +1141,7 @@ mod tests {
         .expect("admitted");
         assert_eq!(
             source,
-            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/sensor",
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/sensor",
             "the principal, never the caller's word"
         );
         assert!(

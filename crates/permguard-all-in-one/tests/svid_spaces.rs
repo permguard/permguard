@@ -32,11 +32,11 @@ use std::time::{Duration, Instant};
 
 use support::hosts::{self, Cli, Scratch};
 
-const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
+const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
 const PAYMENTS_SVID: &str = "spiffe://localhost/payments";
-const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
 const AUDIT_SVID: &str = "spiffe://localhost/planes/audit";
-const INVENTORY: &str = "permguard://localhost/global/local/inventory-plane";
+const INVENTORY: &str = "permguard://cluster.local/global/default/inventory-plane";
 const INVENTORY_SVID: &str = "spiffe://localhost/planes/inventory";
 
 /// The ports the first Host listens on.
@@ -207,11 +207,11 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         first.join("spire.yml"),
         "name: spire\nkind: spiffe\ntrust_domain: localhost\nanchor: { file: spire.pem }\n\
          map:\n  - spiffe: \"spiffe://localhost/{name}\"\n    \
-         permguard: \"permguard://localhost/global/local/control-plane/{name}\"\n  \
+         permguard: \"permguard://cluster.local/global/default/control-plane/{name}\"\n  \
          - spiffe: \"spiffe://localhost/planes/audit\"\n    \
-         permguard: \"permguard://localhost/global/local/audit-plane\"\n  \
+         permguard: \"permguard://cluster.local/global/default/audit-plane\"\n  \
          - spiffe: \"spiffe://localhost/planes/inventory\"\n    \
-         permguard: \"permguard://localhost/global/local/inventory-plane\"\n",
+         permguard: \"permguard://cluster.local/global/default/inventory-plane\"\n",
     )
     .expect("written");
     let file = first.join("spire.yml").display().to_string();

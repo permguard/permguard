@@ -24,8 +24,8 @@ use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::store::VolumeRegistered;
 use support::hosts::{self, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
-const BILLING_DP: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
+const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
+const BILLING_DP: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
 
 /// Well inside both the minute a registering pass waits between two passes and the minute a join
 /// at start waits for its registration.

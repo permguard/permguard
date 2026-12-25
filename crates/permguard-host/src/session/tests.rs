@@ -253,7 +253,7 @@ fn sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier() {
     let expected = &c.coordinating().identifier;
     let server = c.host.server_certificate();
     let other = permguard_core::identifier::Identifier::parse(
-        "permguard://localhost/global/local/control-plane/payments",
+        "permguard://cluster.local/global/default/control-plane/payments",
     )
     .expect("an identifier");
     let checked = |proved: &[u8],
@@ -469,7 +469,7 @@ async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_ope
         .expect("encodes")
     };
 
-    let elsewhere = Identifier::parse("permguard://localhost/global/local/control-plane/payments")
+    let elsewhere = Identifier::parse("permguard://cluster.local/global/default/control-plane/payments")
         .expect("an identifier");
     let toward_another = testing::token_of(
         &space,
@@ -530,7 +530,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     let second = crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes([0x26; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://localhost/global/local/data-plane/second",
+            "permguard://cluster.local/global/default/data-plane/second",
         )
         .expect("an identifier"),
     )

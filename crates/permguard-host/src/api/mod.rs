@@ -1122,7 +1122,7 @@ pub(crate) mod testing {
             return principal;
         }
         let segment: String = name
-            .strip_prefix("permguard://localhost/global/local/authority-plane/tenants/administration/workload/")
+            .strip_prefix("permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/")
             .unwrap_or(name)
             .chars()
             .map(|c| match c {
@@ -1134,7 +1134,7 @@ pub(crate) mod testing {
         Principal::of_subject(
             "https://authority.test",
             &format!(
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/x{segment}"
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/x{segment}"
             ),
         )
         .expect("a principal")
@@ -1142,9 +1142,9 @@ pub(crate) mod testing {
 
     /// The bearer of a token of the Authority Plane holding `scopes`.
     /// The test's Control Plane space, as `keys::ring::testing::spaces` attests it.
-    pub(crate) const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+    pub(crate) const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
     /// The test's Data Plane space.
-    pub(crate) const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+    pub(crate) const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
 
     /// `actor` with its token for the space whose set `ring` is, or for the Host for a Host ring:
     /// what a call about that ring asks.
@@ -1152,7 +1152,7 @@ pub(crate) mod testing {
         let audience = match crate::keys::ring::space_of(ring) {
             Some(space) if space == crate::keys::ring::testing::CONTROL_SPACE => CONTROL_PLANE,
             Some(space) if space == crate::keys::ring::testing::DATA_SPACE => DATA_PLANE,
-            Some(_) => "permguard://localhost/global/local/authority-plane",
+            Some(_) => "permguard://cluster.local/global/default/authority-plane",
             None => HOST,
         };
         match actor {
@@ -1173,7 +1173,7 @@ pub(crate) mod testing {
 
     /// The Host a test's tokens are for, `…/host/<host_id>`: what a call about the Host's own asks.
     pub(crate) const HOST: &str =
-        "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+        "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 
     pub(crate) fn bearer(
         name: &str,
@@ -1236,7 +1236,7 @@ pub(crate) mod testing {
     }
 
     pub(crate) const ADMIN: &str =
-        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin";
+        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/admin";
 
     /// A facade whose administrator's token holds every Host operation, on a volume that
     /// outlives the test (the claim is leaked on purpose: the store keeps the directory open).

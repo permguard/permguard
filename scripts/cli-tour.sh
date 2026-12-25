@@ -33,7 +33,7 @@ NAME="${NAME:-permguard-tour}"
 TMP="${TMPDIR:-/tmp}"
 WORK="${WORK:-$(mktemp -d "${TMP%/}/permguard-tour.XXXXXX")}"
 # The development partition: what the all-in-one attests its Planes as.
-PARTITION=permguard://localhost/global/local
+PARTITION=permguard://cluster.local/global/default
 PLATFORM="${PARTITION}/platform-plane"
 CONTROL_PLANE="${PARTITION}/control-plane/local"
 DATA_PLANE="${PARTITION}/data-plane/local"

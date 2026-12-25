@@ -36,7 +36,7 @@ fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes(*host_id),
         permguard_core::identifier::Identifier::parse(&format!(
-            "permguard://localhost/global/local/data-plane/dp-{}",
+            "permguard://cluster.local/global/default/data-plane/dp-{}",
             hex(&host_id[10..])
         ))
         .expect("an identifier"),
@@ -50,7 +50,7 @@ fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     crate::spaces::Space::new(
         crate::keys::ring::testing::CONTROL_SPACE,
         permguard_core::identifier::Identifier::parse(&format!(
-            "permguard://localhost/global/local/control-plane/cp-{}",
+            "permguard://cluster.local/global/default/control-plane/cp-{}",
             hex(&host_id[10..])
         ))
         .expect("an identifier"),
@@ -405,9 +405,9 @@ pub(crate) fn offered_nothing() -> Offered<'static> {
 /// Who makes the tests' grants: an administrator of the Authority Plane `localhost`.
 pub(crate) fn maker() -> permguard_core::authz::Principal {
     permguard_core::authz::Principal::identified(
-        "permguard://localhost/global/local/authority-plane",
+        "permguard://cluster.local/global/default/authority-plane",
         permguard_core::identifier::Identifier::parse(
-            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
         )
         .expect("an identifier"),
     )
@@ -424,7 +424,7 @@ pub(crate) fn grant_tasks(coordinator: &Host, tasks: Vec<Task>) -> super::record
 pub(crate) fn new_grant(tasks: Vec<Task>) -> grants::NewGrant {
     grants::NewGrant {
         parent: None,
-        admits: super::record::Admits::parse("permguard://localhost/global/local/data-plane/")
+        admits: super::record::Admits::parse("permguard://cluster.local/global/default/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks,
@@ -1054,7 +1054,7 @@ fn a_grant_admits_only_the_identifiers_under_its_prefix() {
         &c,
         grants::NewGrant {
             admits: super::record::Admits::parse(
-                "permguard://localhost/global/local/data-plane/billing-dp-01",
+                "permguard://cluster.local/global/default/data-plane/billing-dp-01",
             )
             .expect("an identifier"),
             ..new_grant(vec![decisions("plane/data/*")])
@@ -3047,7 +3047,7 @@ fn sec_025_a_membership_is_answered_to_its_own_member_space_only() {
     };
     let other_identifier = crate::session::Member {
         identifier: permguard_core::identifier::Identifier::parse(
-            "permguard://localhost/global/local/data-plane/other",
+            "permguard://cluster.local/global/default/data-plane/other",
         )
         .expect("an identifier"),
         ..m.member()

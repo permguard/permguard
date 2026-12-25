@@ -610,7 +610,7 @@ mod tests {
                 (None, Some("scoped")) => Ok(Actor::Authenticated(ActorContext::of_token(
                     Principal::of_subject(
                         "https://authority.test",
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
+                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
                     )
                     .expect("p"),
                     permguard_core::authz::TokenGrant {
@@ -882,7 +882,7 @@ mod tests {
                 Ok(Actor::Authenticated(ActorContext::new(
                     Principal::of_subject(
                         "https://authority.test",
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
+                        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
                     )
                     .expect("p"),
                     Authentication::Certificate,

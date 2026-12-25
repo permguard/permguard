@@ -54,7 +54,7 @@ chmod 600 /tmp/permguard-tls/administrator.key
 Point the CLI at the Platform Plane, under that authority, and name the Control and Data Plane it talks to:
 
 ```sh
-L=permguard://localhost/global/local
+L=permguard://cluster.local/global/default
 T=/tmp/permguard-tls
 
 permguard config set auth.client.platform "$L/platform-plane"

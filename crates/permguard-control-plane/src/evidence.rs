@@ -252,7 +252,7 @@ mod tests {
         Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/auditor",
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/auditor",
             )
             .expect("a principal"),
             Authentication::Certificate,
@@ -432,7 +432,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/application/identity/lucia",
+                "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/lucia",
             )
             .expect("a principal"),
             TokenGrant {

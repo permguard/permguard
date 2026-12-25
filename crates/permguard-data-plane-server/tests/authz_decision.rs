@@ -4908,7 +4908,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
     let authenticated = Actor::Authenticated(ActorContext::new(
         Principal::of_subject(
             "https://authority.test",
-            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/pep",
+            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pep",
         )
         .expect("a principal"),
         Authentication::Certificate,
@@ -4920,7 +4920,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         assert_eq!(
             handed.actor.as_deref(),
             Some(
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/pep"
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pep"
             )
         );
         let handed = asker(&Actor::Anonymous, request, None).expect("handed on");
@@ -4943,7 +4943,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         let tokened = Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             permguard_core::authz::TokenGrant {
@@ -4964,7 +4964,7 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         assert_eq!(
             handed.actor.as_deref(),
             Some(
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing"
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing"
             )
         );
         let status = handed.token_status.expect("the list version");
@@ -5486,7 +5486,7 @@ mod signed_response {
     use permguard_languages::attestation::{Attestation, Payload};
 
     pub(super) const AUDIENCE: &str =
-        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/pep";
+        "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pep";
     pub(super) const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
     pub(super) const NOW: i64 = 1_790_000_000;
 
@@ -6815,7 +6815,7 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {

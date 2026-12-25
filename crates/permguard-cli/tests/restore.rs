@@ -383,7 +383,7 @@ fn vector(name: &str, n: usize) -> serde_json::Value {
 fn control_data(volume: &Path) -> PathBuf {
     let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
     let control = permguard_core::identifier::Identifier::parse(
-        "permguard://localhost/global/local/control-plane/test",
+        "permguard://cluster.local/global/default/control-plane/test",
     )
     .expect("an identifier");
     let opened = permguard_host::spaces::open(
@@ -869,9 +869,9 @@ fn registry_of(volume: &Path) -> permguard_host::spaces::Spaces {
         .unwrap_or_default()
 }
 
-const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
-const CONTROL: &str = "permguard://localhost/global/local/control-plane/test";
-const DATA: &str = "permguard://localhost/global/local/data-plane/test";
+const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
+const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/test";
+const DATA: &str = "permguard://cluster.local/global/default/data-plane/test";
 
 /// SEC-007 and WP-18 (Restore and clone): a `dr` keeps every space and its identifier; the
 /// Authority Plane's status lists are retired, so the restored Plane draws no entry the Host lost
@@ -1030,8 +1030,8 @@ fn a_damaged_space_layout_is_not_restored() {
     assert!(!plan.exists());
 }
 
-const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
-const INVENTORY: &str = "permguard://localhost/global/local/inventory-plane";
+const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
+const INVENTORY: &str = "permguard://cluster.local/global/default/inventory-plane";
 
 /// The Audit Plane's and the Inventory Plane's state in their spaces on `volume`, written by
 /// their own stores on a volume: a Host's registration, its contact, a trail of it kept under its
@@ -1060,7 +1060,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
         .register(
             &Registered {
                 identifier: format!(
-                    "permguard://localhost/global/local/host/{}",
+                    "permguard://cluster.local/global/default/host/{}",
                     permguard_host::identity::record::uuid_text(&HOST)
                 ),
                 host_id: HOST,
@@ -1171,7 +1171,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
     .expect("the Inventory Plane's Hosts");
     let host_id = permguard_host::identity::record::uuid_text(&HOST);
     let report = permguard_host::inventory::Report {
-        host: format!("permguard://localhost/global/local/host/{host_id}"),
+        host: format!("permguard://cluster.local/global/default/host/{host_id}"),
         host_id: HOST,
         boot_id: [9; 16],
         generation: permguard_host::inventory::Generation::Claim(1),

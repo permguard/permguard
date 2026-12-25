@@ -188,7 +188,7 @@ impl permguard_host::membership::task::TaskHandler for Echo {
 }
 
 const ADMIN: &str =
-    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin";
+    "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/admin";
 
 /// The administrator: an access token holding every operation on the Host and on the Planes' trees,
 /// where a grant's selector lies.
@@ -203,7 +203,7 @@ fn admin() -> permguard_core::authz::Actor {
             expires_at: u64::MAX,
             degraded: false,
             audience:
-                "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                     .to_owned(),
             confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
             details: [
@@ -663,7 +663,7 @@ async fn granted(
             permguard_host::api::members::CreateGrant {
                 idempotency: permguard_core::idempotency::Idempotency::none(),
                 parent: None,
-                prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
+                prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
                 selector: selector.to_owned(),
                 tasks,
                 approval: "manual".to_owned(),
@@ -2036,7 +2036,7 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
             permguard_host::api::members::CreateGrant {
                 idempotency: permguard_core::idempotency::Idempotency::none(),
                 parent: None,
-                prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
+                prefix: "permguard://cluster.local/global/default/data-plane/".to_owned(),
                 selector: "plane/data/tenant/application/*".to_owned(),
                 tasks: vec![permguard_host::api::members::TaskView {
                     task_id: "decisions-application".to_owned(),
@@ -3987,7 +3987,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                 "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n\
                  credential:\n  cert: {}\n  key: {}\n\
                  platform:\n  url: https://localhost:1\n  \
-                 identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n{extra}",
+                 identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: {}\n{extra}",
                 root.join(format!("embedded-volume-{}", extra.len()))
                     .display(),
                 root.join(format!("embedded-host-{}.pem", extra.len())).display(),
@@ -4003,7 +4003,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     permguard_host::credential::testing::write_credential(
         &root.join("embedded-data-plane.pem"),
         &root.join("embedded-data-plane.key"),
-        "permguard://localhost/global/local/data-plane/local",
+        "permguard://cluster.local/global/default/data-plane/local",
     )
     .expect("the Data Plane's credential");
     // The Data Plane's credential, and the Control Plane it follows when `follows`.
@@ -4365,7 +4365,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
              key_version: \"v1\"\ncredential:\n  cert: {host_cert}\n  key: {host_key}\n\
              platform:\n  url: https://localhost:1\n  \
-             identifier: permguard://localhost/global/local/platform-plane\n  anchor: {anchor}\n\
+             identifier: permguard://cluster.local/global/default/platform-plane\n  anchor: {anchor}\n\
              dataPlane:\n  credential:\n    cert: {plane_cert}\n    key: {plane_key}\n  \
              control:\n    url: \"{control_url}\"\n    identifier: \"{control}\"\n  \
              decisions:\n    log:\n      enabled: \"true\"\n",
@@ -4393,7 +4393,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     permguard_host::credential::testing::write_credential(
         &root.join("embedded-data-plane.pem"),
         &root.join("embedded-data-plane.key"),
-        "permguard://localhost/global/local/data-plane/local",
+        "permguard://cluster.local/global/default/data-plane/local",
     )
     .expect("the Data Plane's credential");
     let embedded = embedded
@@ -4423,7 +4423,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     // The mirrors live in the Data Plane's space: recorded before the Host's first start.
     let (_, mirrors) = permguard_host::spaces::testing::registered(
         config.working_dir(),
-        "permguard://localhost/global/local/data-plane/local",
+        "permguard://cluster.local/global/default/data-plane/local",
     )
     .expect("the Data Plane's space");
     examples::provision_as(&mirrors, "basics", ZONE_ID, LEDGER_ID);

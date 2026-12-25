@@ -21,11 +21,11 @@ fn permguard() -> Command {
     command
         .env(
             "PERMGUARD_CONTROL_PLANE",
-            "permguard://localhost/global/local/control-plane/local",
+            "permguard://cluster.local/global/default/control-plane/local",
         )
         .env(
             "PERMGUARD_DATA_PLANE",
-            "permguard://localhost/global/local/data-plane/local",
+            "permguard://cluster.local/global/default/data-plane/local",
         );
     command
 }
@@ -772,7 +772,7 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
     )
     .expect("the anchor");
     let anchor = anchor.display().to_string();
-    let reference = "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main";
+    let reference = "permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main";
     for url in ["https://127.0.0.1:1", "grpcs://127.0.0.1:1"] {
         for asked in [
             vec![
@@ -781,11 +781,11 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
                 "--platform-endpoint",
                 "https://127.0.0.1:1",
                 "--platform",
-                "permguard://localhost/global/local/platform-plane",
+                "permguard://cluster.local/global/default/platform-plane",
                 "remote",
                 "add",
                 "origin",
-                "permguard://localhost/global/local/control-plane/local",
+                "permguard://cluster.local/global/default/control-plane/local",
                 "--url",
                 url,
             ],
@@ -795,7 +795,7 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
                 "--platform-endpoint",
                 "https://127.0.0.1:1",
                 "--platform",
-                "permguard://localhost/global/local/platform-plane",
+                "permguard://cluster.local/global/default/platform-plane",
                 "clone",
                 reference,
                 "unreachable-clone",
@@ -2567,10 +2567,10 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
             "members",
             "grants",
             "--space",
-            "permguard://localhost/global/local/control-plane/billing",
+            "permguard://cluster.local/global/default/control-plane/billing",
             "create",
             "--prefix",
-            "permguard://localhost/global/local/data-plane/",
+            "permguard://cluster.local/global/default/data-plane/",
             "--selector",
             "plane/data/*",
             "--tasks",
@@ -2593,7 +2593,7 @@ fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
     // The certificate: a credential, read before its key.
     let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).issue(
-        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator",
+        "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/operator",
     );
     std::fs::write(dir.join("cert.pem"), pem_of(&certificate)).expect("the certificate");
     let with = |reference: &str, extra: &[(&str, &str)]| {
@@ -3201,11 +3201,11 @@ fn every_surface_reads_one_endpoint_grammar() {
                 "--platform-endpoint",
                 "https://127.0.0.1:1",
                 "--platform",
-                "permguard://localhost/global/local/platform-plane",
+                "permguard://cluster.local/global/default/platform-plane",
                 "remote",
                 "add",
                 "probe",
-                "permguard://localhost/global/local/control-plane/local",
+                "permguard://cluster.local/global/default/control-plane/local",
                 "--url",
                 &tls,
             ],
@@ -4343,8 +4343,8 @@ fn a_ledger_url_with_a_query_or_fragment_is_refused() {
     for written in [
         "http://127.0.0.1:1/shop/orders",
         "http://127.0.0.1:1/shop/orders?view=1",
-        "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders?view=1",
-        "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders#top",
+        "permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders?view=1",
+        "permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders#top",
     ] {
         let output = run(&dir, &["-o", "json", "clone", written]);
         assert_eq!(
@@ -4873,9 +4873,9 @@ fn spiffe_endpoint_socket_alone_never_changes_the_credential() {
 fn config_resolve_names_where_a_plane_is_reached() {
     let dir = scratch("resolve");
     for (key, url) in [
-        ("permguard://localhost/global/", "http://127.0.0.1"),
+        ("permguard://cluster.local/global/", "http://127.0.0.1"),
         (
-            "permguard://localhost/global/local/control-plane/local",
+            "permguard://cluster.local/global/default/control-plane/local",
             "http://127.0.0.1:1",
         ),
     ] {
@@ -4883,8 +4883,8 @@ fn config_resolve_names_where_a_plane_is_reached() {
         assert!(added.status.success(), "{}", stderr(&added));
     }
     for refused in [
-        "permguard://localhost/global/*",
-        "permguard://LOCALHOST/global/",
+        "permguard://cluster.local/global/*",
+        "permguard://cluster.local/global/",
         "https://localhost",
     ] {
         let output = run(
@@ -4901,7 +4901,7 @@ fn config_resolve_names_where_a_plane_is_reached() {
     let listed = run(&dir, &["-o", "json", "config", "resolve", "list"]);
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
     assert_eq!(
-        listed["entries"][0]["key"], "permguard://localhost/global/local/control-plane/local",
+        listed["entries"][0]["key"], "permguard://cluster.local/global/default/control-plane/local",
         "the longest first: {listed}"
     );
     let shown = run(&dir, &["-o", "json", "config", "show"]);
@@ -4916,7 +4916,7 @@ fn config_resolve_names_where_a_plane_is_reached() {
     let reached = run(&dir, &["-v", "zones", "list"]);
     assert_eq!(reached.status.code(), Some(69), "{}", stderr(&reached));
     assert!(
-        stderr(&reached).contains("is reached at http://127.0.0.1:1 [entry permguard://localhost/global/local/control-plane/local]"),
+        stderr(&reached).contains("is reached at http://127.0.0.1:1 [entry permguard://cluster.local/global/default/control-plane/local]"),
         "{}",
         stderr(&reached)
     );
@@ -4927,14 +4927,14 @@ fn config_resolve_names_where_a_plane_is_reached() {
             "config",
             "resolve",
             "remove",
-            "permguard://localhost/global/local/control-plane/local",
+            "permguard://cluster.local/global/default/control-plane/local",
         ],
     );
     assert!(removed.status.success(), "{}", stderr(&removed));
     let reached = run(&dir, &["-v", "zones", "list"]);
     assert!(
         stderr(&reached)
-            .contains("is reached at http://127.0.0.1:6443 [entry permguard://localhost/global/]"),
+            .contains("is reached at http://127.0.0.1:6443 [entry permguard://cluster.local/global/]"),
         "{}",
         stderr(&reached)
     );
