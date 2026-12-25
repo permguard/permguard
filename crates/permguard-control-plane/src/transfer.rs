@@ -86,6 +86,9 @@ pub enum State {
 pub struct Session {
     pub transfer_id: [u8; 16],
     pub direction: Direction,
+    /// The caller's authorization principal as it is written (`permguard_core::authz::Principal`),
+    /// what the session is bound to: a Permguard ID for a token's `sub`, but `cert:sha256:<hex>`
+    /// for the Host's recovery certificate or `cli` offline, so a text and not a Permguard ID.
     pub principal: String,
     pub authority_host_id: [u8; 16],
     pub zone: String,
