@@ -866,6 +866,17 @@ pub fn check_issuer_chain(chain: &[Vec<u8>], anchors: &[Vec<u8>]) -> Result<(), 
     Ok(())
 }
 
+/// The subject and the issuer of the certificate `der`, each its name's raw DER: what [`chained`]
+/// compares first, so many certificates are paired by name before a signature is verified. `None`
+/// for one that does not read.
+pub fn subject_and_issuer(der: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (_, certificate) = X509Certificate::from_der(der).ok()?;
+    Some((
+        certificate.subject().as_raw().to_vec(),
+        certificate.issuer().as_raw().to_vec(),
+    ))
+}
+
 /// Whether a CA certificate of `one` issued a certificate of `other`, or one of `other` a
 /// certificate of `one`, each DER: what two Identity Sources share when one is anchored at a CA and
 /// the other at a CA it issued, a certificate under the lower verifying under both
@@ -1589,5 +1600,18 @@ mod tests {
         assert!(!chained(&[root.der()], &[Ca::root("another root").der()]));
         assert!(!chained(&[root.der()], &[root.der()]));
         assert!(!chained(&[b"not a certificate".to_vec()], &[issuing.der()]));
+    }
+
+    #[test]
+    fn a_certificate_names_its_subject_and_its_issuer() {
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing");
+        let (root_subject, root_issuer) = subject_and_issuer(&root.der()).expect("the root reads");
+        let (issuing_subject, issuing_issuer) =
+            subject_and_issuer(&issuing.der()).expect("it reads");
+        assert_eq!(root_subject, root_issuer, "a root issued itself");
+        assert_eq!(issuing_issuer, root_subject, "the root issued it");
+        assert_ne!(issuing_subject, root_subject);
+        assert_eq!(subject_and_issuer(b"not a certificate"), None);
     }
 }

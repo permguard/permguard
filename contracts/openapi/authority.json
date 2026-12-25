@@ -5763,6 +5763,14 @@
             "type": "string",
             "description": "Where the next page starts; empty after the last.",
             "x-grpc-field": "next_page_token"
+          },
+          "overlaps": {
+            "type": "array",
+            "description": "On the first page, every two sources listed, of the tenant or of every tenant, that hold together what one source alone may (One CA, one source), each pair once; absent when none.",
+            "items": {
+              "$ref": "#/components/schemas/IdentitySourceOverlap"
+            },
+            "x-grpc-field": "overlaps"
           }
         },
         "required": [
@@ -5772,6 +5780,33 @@
         ],
         "additionalProperties": false,
         "x-grpc-message": "permguard.authority.v1.ListIdentitySourcesResponse"
+      },
+      "IdentitySourceOverlap": {
+        "type": "object",
+        "description": "Two sources that hold together what one source alone may: written before the rule judged them as it does now, or read by the fetcher before it judged what it read.",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "description": "The two sources, each `<tenant>/<name>`.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "x-grpc-field": "sources"
+          },
+          "shared": {
+            "type": "string",
+            "description": "What they share: the setting of a term their kind holds, `trust_domain` or `issuer` (with its audience), a CA `certificate`, or the CAs of one `chain`.",
+            "x-grpc-field": "shared"
+          }
+        },
+        "required": [
+          "sources",
+          "shared"
+        ],
+        "additionalProperties": false,
+        "x-grpc-message": "permguard.authority.v1.IdentitySourceOverlap"
       },
       "IdentitySourceGot": {
         "type": "object",
@@ -5797,6 +5832,11 @@
             "minimum": 0,
             "description": "The identities that admit it, of every tenant.",
             "x-grpc-field": "identities"
+          },
+          "refused_material": {
+            "$ref": "#/components/schemas/RefusedMaterial",
+            "description": "The last bundle the fetcher read and did not keep, while the one held serves; absent once a bundle is kept again.",
+            "x-grpc-field": "refused_material"
           }
         },
         "required": [
@@ -5806,6 +5846,28 @@
         ],
         "additionalProperties": false,
         "x-grpc-message": "permguard.authority.v1.GetIdentitySourceResponse"
+      },
+      "RefusedMaterial": {
+        "type": "object",
+        "description": "Material the fetcher read and did not keep: why, naming no source of another tenant, and since when.",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "When it was first refused for this reason, seconds.",
+            "x-grpc-field": "at"
+          },
+          "reason": {
+            "type": "string",
+            "x-grpc-field": "reason"
+          }
+        },
+        "required": [
+          "at",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "x-grpc-message": "permguard.authority.v1.RefusedMaterial"
       },
       "WriteIdentitySourceBody": {
         "type": "object",

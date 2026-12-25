@@ -17,6 +17,7 @@ use crate::authority::{
     UpdateIdentity,
 };
 use crate::bootstrap::Bundle;
+use crate::identity_sources::check::Overlap;
 
 /// The code of a refusal, whichever its kind.
 fn code<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
@@ -696,6 +697,70 @@ fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuse
         token["permguard_identity_source"]["name"], "corp-pki",
         "{token}"
     );
+}
+
+/// WP-20 final verification N3, `req1-iam-community.md` One CA, one source: two sources a release
+/// before stored, a tenant's intermediate of `administration`'s root, are found without a write.
+/// `list` of every tenant answers the pair once, on its first page, naming both and what they
+/// share; a tenant's own `list` does not name another tenant's source; the start reports it in its
+/// log and is not refused; once the operator disables the tenant's source, nothing is found.
+#[test]
+fn an_overlap_stored_before_is_listed_and_reported_at_start() {
+    let bench = bench("identities-overlap");
+    let root = Ca::root("corp root");
+    let issuing = root.intermediate("corp issuing");
+    bench.trust(&x509_source(Tenant::Administration, "corp-pki", &root));
+    let team_ca = x509_source(Tenant::Application, "team-ca", &issuing);
+    bench.trust(&team_ca);
+    let overlap = Overlap {
+        sources: vec![
+            "administration/corp-pki".to_owned(),
+            "application/team-ca".to_owned(),
+        ],
+        shared: "chain".to_owned(),
+    };
+    let listed = |tenant: Option<&str>, page_size: Option<usize>, page_token: Option<&str>| {
+        bench
+            .authority
+            .list_identity_sources(&operator(), tenant, page_size, page_token)
+            .expect("listed")
+    };
+    let every = listed(None, None, None);
+    assert_eq!(every.overlaps, std::slice::from_ref(&overlap));
+    let first = listed(None, Some(1), None);
+    assert_eq!(
+        first.overlaps,
+        [overlap],
+        "every source judged, not only the page's"
+    );
+    assert!(!first.next_page_token.is_empty());
+    assert_eq!(
+        listed(None, Some(1), Some(&first.next_page_token)).overlaps,
+        [],
+        "answered once, on the first page"
+    );
+    assert_eq!(listed(Some("application"), None, None).overlaps, []);
+    assert_eq!(listed(Some("administration"), None, None).overlaps, []);
+    let log = logged(|| bench.authority.report_overlaps());
+    assert_eq!(
+        log.matches("authority.identity_sources_overlap").count(),
+        1,
+        "{log}"
+    );
+    for named in [
+        "identity_source=administration/corp-pki",
+        "other_identity_source=application/team-ca",
+        "shared=chain",
+    ] {
+        assert!(log.contains(named), "{named}: {log}");
+    }
+
+    bench.trust(&IdentitySource {
+        state: SourceState::Disabled,
+        ..team_ca
+    });
+    assert_eq!(listed(None, None, None).overlaps, []);
+    assert!(logged(|| bench.authority.report_overlaps()).is_empty());
 }
 
 /// Longest match and one destination: of the identities that cover an identifier, the longest

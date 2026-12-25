@@ -7,8 +7,8 @@
 //!
 //! | Answer                      | Terminal                                                                 |
 //! | --------------------------- | ------------------------------------------------------------------------ |
-//! | a list by tenant            | `TENANT <tenant>  REVISION <n>`, then a table, `NAME` first              |
-//! | one identity or source      | `label:  value` lines, a list continued under its value                  |
+//! | a list by tenant            | `TENANT <tenant>  REVISION <n>`, then a table, `NAME` first; each overlap the listing answered a `warning:` on the error stream |
+//! | one identity or source      | `label:  value` lines, a list continued under its value; a source's `refused:` line the last bundle the fetcher read and did not keep |
 //! | a change of one             | `<what> <name> <verb>; revision <n>; tokens revoked: <m>`                |
 //! | an `oidc` source's create or update | the same, then `jwks fresh: <n> keys, fetched …, serves until …` or why none was read; a create names no tokens revoked |
 //! | an attach                   | `identity:`, `resource:`, `assignments:`, `operations:`, `revision:`, `revoked:` |
@@ -23,7 +23,7 @@ use std::io::{self, Write};
 
 use permguard_client::authority::{
     AssignmentList, AttachAnswer, Destination, Explained, Holder, IdentitiesAnswer, Identity,
-    IdentityAnswer, IdentitySource, IdentitySourceAnswer, IdentitySourceGot,
+    IdentityAnswer, IdentitySource, IdentitySourceAnswer, IdentitySourceGot, IdentitySourceOverlap,
     IdentitySourcesApplied, Jwks, ManagementAnswer, Permission, Plan, TenantIdentities,
     TenantIdentitySource, Token, TokenRevoked,
 };
@@ -231,6 +231,18 @@ impl Terminal for SourceTable {
     }
 }
 
+/// What `identity-sources list` warns of two sources its listing answered holding together what
+/// one source alone may (One CA, one source), on the error stream whatever the output, so the
+/// operator disables or changes one.
+pub(crate) fn overlap_warning(overlap: &IdentitySourceOverlap) -> String {
+    format!(
+        "the Identity Sources {} hold together what one source alone may ({}): disable or change \
+         one of them",
+        printable(&overlap.sources.join(" and ")),
+        printable(&overlap.shared)
+    )
+}
+
 /// What a source trusts, as `list` shows it: an `oidc` source's issuer, a `spiffe` source's
 /// bundle endpoint, or the CA certificate an `x509` source, or a `spiffe` source's fixed root,
 /// anchors on, its SHA-256 shortened.
@@ -420,6 +432,14 @@ impl Terminal for SourceView {
                 _ => "not yet".to_owned(),
             };
             field(out, width, "fetched", &fetched)?;
+        }
+        if let Some(refused) = &got.refused_material {
+            field(
+                out,
+                width,
+                "refused",
+                &format!("{}, since {}", refused.reason, time(refused.at)),
+            )?;
         }
         field(out, width, "identities", &got.identities.to_string())
     }
@@ -1058,7 +1078,9 @@ impl Terminal for BootstrappedView {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_client::authority::{Assignment, IdentitySummary, Jwks, JwksKey};
+    use permguard_client::authority::{
+        Assignment, IdentitySummary, Jwks, JwksKey, RefusedMaterial,
+    };
 
     use super::*;
 
@@ -1293,6 +1315,7 @@ mod tests {
                 fresh: true,
                 not_fetched: None,
             }),
+            refused_material: None,
         }));
         assert_eq!(
             printed,
@@ -1315,6 +1338,71 @@ mod tests {
                 time(fetched),
                 time(fetched + 86_400)
             )
+        );
+    }
+
+    /// WP-20 final verification N2, `req1-iam-community.md` One CA, one source: `get` of a
+    /// `spiffe` source whose last bundle read was refused prints why and since when, below its
+    /// rules.
+    #[test]
+    fn a_source_prints_the_bundle_it_refused() {
+        let refused_at = 1_798_020_000;
+        let reason = "`partner-spire`: another source already holds a root of its `bundle`: a CA \
+                      certificate, a trust domain and an issuer with its audience each belong to \
+                      one source of one tenant";
+        let printed = terminal_of(&SourceView(IdentitySourceGot {
+            identity_source: IdentitySource {
+                name: "partner-spire".to_owned(),
+                kind: "spiffe".to_owned(),
+                state: Some("active".to_owned()),
+                settings: serde_json::json!({
+                    "trust_domain": "partner.example",
+                    "bundle": { "url": "https://spire.partner.example:8443" },
+                    "map": [{}],
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            },
+            revision: 3,
+            identities: 0,
+            jwks: None,
+            refused_material: Some(RefusedMaterial {
+                at: refused_at,
+                reason: reason.to_owned(),
+            }),
+        }));
+        assert_eq!(
+            printed,
+            format!(
+                "name:          partner-spire\n\
+                 kind:          spiffe\n\
+                 state:         active\n\
+                 trust_domain:  partner.example\n\
+                 bundle:        https://spire.partner.example:8443\n\
+                 rules:         1\n\
+                 refused:       {reason}, since {}\n\
+                 identities:    0\n",
+                time(refused_at)
+            )
+        );
+    }
+
+    /// WP-20 final verification N3, `req1-iam-community.md` One CA, one source: `list` warns of
+    /// each overlap its listing answered, both sources by their tenant and name and what they
+    /// share.
+    #[test]
+    fn an_overlap_is_warned_of_naming_both_sources() {
+        assert_eq!(
+            overlap_warning(&IdentitySourceOverlap {
+                sources: vec![
+                    "administration/corp-pki".to_owned(),
+                    "application/team-ca".to_owned()
+                ],
+                shared: "chain".to_owned(),
+            }),
+            "the Identity Sources administration/corp-pki and application/team-ca hold together \
+             what one source alone may (chain): disable or change one of them"
         );
     }
 

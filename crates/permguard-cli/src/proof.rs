@@ -38,6 +38,9 @@ use crate::trace::Trace;
 
 /// The Platform Plane a first contact is checked under: the record it publishes, which names the
 /// Authority Plane, and the Platform Plane's anchor, under which that Authority Plane is reached.
+/// The record must be the one the Platform Plane served over a connection verified under this
+/// same `anchor`: one decoded from elsewhere names an Authority Plane and infrastructure sources
+/// nothing proved.
 pub struct Platform {
     pub record: PlatformRecord,
     pub anchor: Arc<PlatformAnchor>,

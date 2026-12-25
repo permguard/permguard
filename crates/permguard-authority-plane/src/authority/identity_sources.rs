@@ -12,7 +12,7 @@
 //! | Kinds                         | [`check::check`]: a kind this Authority Plane serves (`invalid_argument`)    |
 //! | Rules                         | [`check::check`]: each of its kind's forms, every Permguard ID in the namespace |
 //! | What a tenant's source proves | [`check::check`]: `identity_source_forbidden`                                |
-//! | One CA, one source            | [`check::one_source_each`]: `conflict`                                        |
+//! | One CA, one source            | [`check::one_source_each`]: `conflict`; two sources stored holding together what one alone may are answered by `list` and reported at start ([`Authority::report_overlaps`]) |
 //! | States                        | `active`, `disabled`, `retired` for good; `DELETE` empties a retired source no identity admits, its name kept |
 //! | Never locked out              | [`administrators`] before and after: `admin_lockout`                         |
 //! | Revision                      | the tenant's, against `expected_revision`; the sources' rises too            |
@@ -40,9 +40,9 @@ use super::{
     tenant_resource, token_failure, unavailable,
 };
 use crate::identities::check::administrators;
-use crate::identity_sources::check::{self, Invalid};
+use crate::identity_sources::check::{self, Invalid, Overlap};
 use crate::identity_sources::settings::{
-    self, Material, Profile, SpiffeSettings, X509Settings, pem_of,
+    self, Material, Profile, RefusedMaterial, SpiffeSettings, X509Settings, pem_of,
 };
 use crate::identity_sources::{
     ANCHOR, DOMAIN, IdentitySource, SPIFFE, Settings, SourceRef, SourceState, actions,
@@ -128,6 +128,10 @@ pub struct IdentitySourceList {
     /// The revision of the tenant listed, or the sources' for every tenant.
     pub revision: u64,
     pub next_page_token: String,
+    /// On the first page, every two sources listed, of the tenant or of every tenant, that hold
+    /// together what one source alone may (One CA, one source), each pair once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<Overlap>,
 }
 
 /// A source listed, with its tenant.
@@ -151,6 +155,10 @@ pub struct IdentitySourceGot {
     /// An `oidc` source's JWKS in force; none for any other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks: Option<JwksView>,
+    /// The last bundle the fetcher read and did not keep, while the one held serves: why, and
+    /// since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_material: Option<RefusedMaterial>,
 }
 
 /// An `oidc` source's JWKS as `get` shows it (`req1-iam-community.md` Register an `oidc` issuer as
@@ -453,6 +461,12 @@ impl Authority {
                 (held, self.identity_sources.revision().map_err(unavailable)?)
             }
         };
+        let first = page_token.is_none_or(str::is_empty);
+        let overlaps = if first {
+            check::overlaps(&listed, &self.kinds)
+        } else {
+            Vec::new()
+        };
         let (listed, next_page_token) = page(
             listed,
             |source| source.reference().key(),
@@ -461,6 +475,7 @@ impl Authority {
         )?;
         let admissions = self.admissions()?;
         Ok(IdentitySourceList {
+            overlaps,
             identity_sources: listed
                 .iter()
                 .map(|source| TenantIdentitySource {
@@ -505,7 +520,40 @@ impl Authority {
                 .tenant_revision(tenant)
                 .map_err(unavailable)?,
             jwks: JwksView::of(&source, self.now()),
+            refused_material: Material::of(&source)
+                .ok()
+                .and_then(|material| material.refused),
         })
+    }
+
+    /// Every two sources the state holds, of every tenant, that hold together what one source
+    /// alone may (One CA, one source): written on a release that did not judge them so, or read by
+    /// the fetcher before it did. Reported at start, never refusing it, so the operator disables
+    /// or changes one; `list` answers them too.
+    pub fn report_overlaps(&self) {
+        let held = match self.held_sources() {
+            Ok(held) => held,
+            Err(refusal) => {
+                tracing::warn!(
+                    event.name = "authority.overlaps_unread",
+                    component = crate::COMPONENT,
+                    refusal = ?refusal,
+                    "the Identity Sources could not be read for two holding what one source alone may"
+                );
+                return;
+            }
+        };
+        for overlap in check::overlaps(&held, &self.kinds) {
+            tracing::warn!(
+                event.name = "authority.identity_sources_overlap",
+                component = crate::COMPONENT,
+                identity_source = %overlap.sources[0],
+                other_identity_source = %overlap.sources[1],
+                shared = %overlap.shared,
+                "two Identity Sources hold what one source of one tenant alone may: a write of \
+                 either is refused until the other is disabled or changed"
+            );
+        }
     }
 
     /// `GET …/identity-sources:export`: one tenant's sources, in the format `apply` reads, with the

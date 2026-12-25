@@ -377,6 +377,146 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
     );
 }
 
+/// WP-20 final verification N2, `req1-iam-community.md` One CA, one source: a tenant's `spiffe`
+/// source reading its bundle from an endpoint it controls is judged on what the fetcher reads. A
+/// bundle holding `administration`'s CA, or a CA of its chain, is refused: the bundle held serves,
+/// the source keeps why, naming no source of another tenant, and since when, recorded as a change
+/// of it and shown by `get`, once a reason; the next bundle kept, or the one held read again,
+/// clears it.
+#[test]
+fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
+    const PARTNER: &str = "application/partner-spire";
+    const PARTNER_URL: &str = "https://spire.partner.example:8443";
+    let bench = bench("fetched-roots");
+    let root = Ca::root("corp root");
+    let issuing = root.intermediate("corp issuing");
+    let (first, next) = (
+        Ca::new("partner root 1", None),
+        Ca::new("partner root 2", None),
+    );
+    bench.trust(&x509_source(Tenant::Administration, "corp-pki", &root));
+    bench.trust(&IdentitySource {
+        tenant: Tenant::Application,
+        name: "partner-spire".to_owned(),
+        kind: crate::identity_sources::SPIFFE.to_owned(),
+        state: SourceState::Active,
+        settings: settings(serde_json::json!({
+            "trust_domain": "partner.example",
+            "bundle": { "url": PARTNER_URL },
+            "map": [{
+                "spiffe": "spiffe://partner.example/{name}",
+                "permguard": format!("{AP}/tenants/application/workload/{{name}}"),
+            }],
+        })),
+        material: bundle_read(&[&first], 1, 0),
+    });
+    let keep = |read: Read| {
+        bench
+            .authority
+            .keep_fetched(&held(&bench, PARTNER), PARTNER_URL, read)
+    };
+    let refused = |source: &IdentitySource| Material::of(source).expect("its material").refused;
+    let revision = || bench.authority.identity_sources().revision().expect("read");
+    let one_ca = "`partner-spire`: another source already holds a root of its `bundle`: a CA \
+                  certificate, a trust domain and an issuer with its audience each belong to one \
+                  source of one tenant";
+    let before = revision();
+
+    assert_eq!(
+        keep(bundle(&[&first, &root], 2)).expect("judged"),
+        Kept::Refused(one_ca.to_owned())
+    );
+    let partner = held(&bench, PARTNER);
+    let material = Material::of(&partner).expect("its material");
+    assert_eq!(
+        material.roots,
+        [first.pem()],
+        "the bundle held serves, never the refused one"
+    );
+    assert_eq!(material.sequence, Some(1));
+    let marked = refused(&partner).expect("why is kept on the source");
+    assert_eq!(marked.reason, one_ca);
+    assert!(revision() > before, "the refusal is a change of the source");
+    let got = bench
+        .authority
+        .get_identity_source(&operator(), "application", "partner-spire")
+        .expect("read");
+    assert_eq!(got.refused_material, Some(marked.clone()));
+    // Recorded whole in the tenant's trail, as every change of a source.
+    let after = bench
+        .recorded(
+            "plane/authority/tenant/application",
+            crate::identity_sources::actions::RECORDED,
+        )
+        .last()
+        .map(permguard_host::restore::reconcile::replay_bytes)
+        .expect("the source after");
+    let mut registry = permguard_core::security::MutationRegistry::default();
+    crate::security::register(&mut registry).expect("registered");
+    assert_eq!(
+        registry
+            .decode(crate::security::IDENTITY_SOURCES, 1, &after)
+            .expect("replayed"),
+        crate::security::Mutation::IdentitySource(partner.clone()),
+        "the record carries the refusal"
+    );
+
+    // The same refusal again changes nothing: one record a reason.
+    let marked_at = revision();
+    assert_eq!(
+        keep(bundle(&[&first, &root], 3)).expect("judged"),
+        Kept::Refused(one_ca.to_owned())
+    );
+    assert_eq!(revision(), marked_at);
+    // A CA its chain shares with administration's is refused the same way, for its own reason.
+    let chain = "`partner-spire`: another source holds a CA that issued, or was issued by, a root \
+                 of its `bundle`: the CAs of one chain belong to the sources of one tenant";
+    assert_eq!(
+        keep(bundle(&[&issuing], 3)).expect("judged"),
+        Kept::Refused(chain.to_owned())
+    );
+    assert_eq!(
+        refused(&held(&bench, PARTNER)).map(|refused| refused.reason),
+        Some(chain.to_owned())
+    );
+    for refusal in [one_ca, chain] {
+        assert!(
+            !refusal.contains("administration") && !refusal.contains("corp-pki"),
+            "{refusal}"
+        );
+    }
+
+    // The bundle held, read again, is what the endpoint serves: nothing is refused any more.
+    assert_eq!(
+        keep(bundle(&[&first], 1)).expect("the bundle held"),
+        Kept::Stored { revoked: 0 }
+    );
+    assert_eq!(refused(&held(&bench, PARTNER)), None);
+    // A refused bundle, then a good one kept: the refusal is gone with it.
+    assert!(matches!(
+        keep(bundle(&[&root], 4)).expect("judged"),
+        Kept::Refused(_)
+    ));
+    assert_eq!(
+        keep(bundle(&[&first, &next], 4)).expect("a good bundle"),
+        Kept::Stored { revoked: 0 }
+    );
+    let partner = held(&bench, PARTNER);
+    assert_eq!(refused(&partner), None);
+    assert_eq!(
+        Material::of(&partner).expect("its material").roots,
+        [first.pem(), next.pem()]
+    );
+    assert_eq!(
+        bench
+            .authority
+            .get_identity_source(&operator(), "application", "partner-spire")
+            .expect("read")
+            .refused_material,
+        None
+    );
+}
+
 /// SEC-013 for CRLs, `req1-iam-community.md` An external PKI (The CRLs, Fresh, or closed): a CRL
 /// the fetcher read is stored only when it is not issued before the one held from the same `url`,
 /// nor another at the same time; with a CRL to read, a chain through a CA whose CRL the source does
@@ -1012,6 +1152,14 @@ mod sec_042_on_postgresql {
         crate::bench::on_postgresql(
             "sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens_on_postgresql",
             super::sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens,
+        );
+    }
+
+    #[test]
+    fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves_on_postgresql() {
+        crate::bench::on_postgresql(
+            "a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves_on_postgresql",
+            super::a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves,
         );
     }
 

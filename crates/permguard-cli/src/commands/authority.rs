@@ -11,7 +11,8 @@ use std::process::ExitCode;
 
 use permguard_client::authority::{
     ApplyTerms, Attach, Detached, EVERY_TENANT, IdentitiesDocument, IdentityFilter, IdentitySource,
-    IdentitySourcesDocument, IdentityUpdate, Management, NewIdentity, Removal, SourceTerms,
+    IdentitySourceOverlap, IdentitySourcesDocument, IdentityUpdate, Management, NewIdentity,
+    Removal, SourceTerms,
 };
 use permguard_client::tls::Secret;
 
@@ -24,7 +25,7 @@ use crate::authority_out::{
     AssignmentsView, AttachedView, BootstrappedView, Catalogue, ExplainedView, Exported, Holders,
     IdentitiesChanged, IdentityChanged, IdentityTable, IdentityView, PermissionView, PlanView,
     RevokedView, Said, Shown, SourceChanged, SourceTable, SourceView, SourcesApplied,
-    TenantSources, Terminal, TokenTable,
+    TenantSources, Terminal, TokenTable, overlap_warning,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
@@ -494,17 +495,24 @@ fn every_page<T>(
 
 /// The Identity Sources `identity-sources list` reads, by tenant, each with its tenant's revision:
 /// `tenant`'s, or, when none is named, those of every tenant the caller manages, each tenant read
-/// by its own listing so its sources and its revision come from one answer.
+/// by its own listing so its sources and its revision come from one answer. Beside them, every two
+/// sources of that listing that hold together what one source alone may, as its first page
+/// answers them.
 fn sources_by_tenant(
     authority: &(dyn Management + Send + Sync),
     tenant: Option<String>,
-) -> Result<Vec<TenantSources>, Failure> {
-    let tenants = match tenant {
-        Some(tenant) => vec![tenant],
+) -> Result<(Vec<TenantSources>, Vec<IdentitySourceOverlap>), Failure> {
+    let named = tenant.is_some();
+    let mut overlaps = Vec::new();
+    let tenants = match &tenant {
+        Some(tenant) => vec![tenant.clone()],
         None => {
             let mut tenants: Vec<String> = Vec::new();
             for listed in every_page(|page| {
                 let listed = authority.identity_sources(EVERY_TENANT, page)?;
+                if page.is_none() {
+                    overlaps = listed.overlaps;
+                }
                 Ok((listed.identity_sources, listed.next_page_token))
             })? {
                 if !tenants.contains(&listed.tenant) {
@@ -518,20 +526,26 @@ fn sources_by_tenant(
         .into_iter()
         .map(|tenant| {
             let mut revision = 0;
+            let mut tenant_s = Vec::new();
             let sources = every_page(|page| {
                 let listed = authority.identity_sources(&tenant, page)?;
                 if page.is_none() {
                     revision = listed.revision;
+                    tenant_s = listed.overlaps;
                 }
                 Ok((listed.identity_sources, listed.next_page_token))
             })?;
+            if named {
+                overlaps = tenant_s;
+            }
             Ok(TenantSources {
                 tenant,
                 revision,
                 sources,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, Failure>>()
+        .map(|tenants| (tenants, overlaps))
 }
 
 /// `authority plans …`: a change under `operations.dual_control`, read and approved by another
@@ -885,7 +899,10 @@ fn identity_sources(
     };
     match action {
         IdentitySourcesAction::List { tenant } => {
-            let tenants = sources_by_tenant(authority.as_ref(), tenant)?;
+            let (tenants, overlaps) = sources_by_tenant(authority.as_ref(), tenant)?;
+            for overlap in &overlaps {
+                crate::trace::warn(overlap_warning(overlap));
+            }
             let sources: Vec<_> = tenants
                 .iter()
                 .flat_map(|tenant| tenant.sources.iter().cloned())

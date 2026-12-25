@@ -816,6 +816,14 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
                     .collect(),
                 revision: listed.revision,
                 next_page_token: listed.next_page_token,
+                overlaps: listed
+                    .overlaps
+                    .into_iter()
+                    .map(|overlap| v1::IdentitySourceOverlap {
+                        sources: overlap.sources,
+                        shared: overlap.shared,
+                    })
+                    .collect(),
             },
         )
     }
@@ -834,6 +842,10 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
                 revision: got.revision,
                 jwks: got.jwks.map(jwks_out),
                 identities: got.identities,
+                refused_material: got.refused_material.map(|refused| v1::RefusedMaterial {
+                    at: refused.at,
+                    reason: refused.reason,
+                }),
             },
         )
     }

@@ -11,13 +11,15 @@
 //! | Kinds                         | [`check`]: a kind the Authority Plane serves, its settings checked by it               |
 //! | Rules                         | [`check`]: 1 to 64, each of a form its kind maps, every Permguard ID in the namespace  |
 //! | What a tenant's source proves | [`check`]: its rules inside its tenant's identifiers (`identity_source_forbidden`)     |
-//! | One CA, one source            | [`one_source_each`]: a CA certificate, the CAs it issued, a trust domain and an issuer with its audience each one source of one tenant, `administration`'s first |
+//! | One CA, one source            | [`one_source_each`]: a CA certificate, the CAs it issued, a trust domain and an issuer with its audience each one source of one tenant, `administration`'s first; [`fetched_roots`]: a bundle's roots the fetcher read, judged the same way; [`overlaps`]: two sources stored holding together what one alone may |
 //! | Subject                       | [`mapped`], [`subject_mapped`]: exactly one subject mapped by exactly one rule; without rules, the one SAN URI |
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use permguard_authority_contract::published::{MapRule, RuleForm};
 use permguard_core::identifier::{Identifier, Tenant};
+use serde::{Deserialize, Serialize};
 
 use super::settings::{self, SpiffeSettings};
 use super::{ANCHOR, IdentitySource, IdentitySourceKind, MAP, SPIFFE, SourceState, Subject, X509};
@@ -156,6 +158,20 @@ struct Held {
     anchors: Vec<Vec<u8>>,
 }
 
+impl Held {
+    /// What `source` holds, as its kind among `kinds` says; nothing for a kind not served.
+    fn of(source: &IdentitySource, kinds: &[Arc<dyn IdentitySourceKind>]) -> Self {
+        kinds
+            .iter()
+            .find(|kind| kind.kind() == source.kind)
+            .map(|kind| Self {
+                terms: kind.terms(source),
+                anchors: kind.anchors(source),
+            })
+            .unwrap_or_default()
+    }
+}
+
 /// What two sources may not both hold (One CA, one source).
 enum Shared {
     /// A term of their kinds' ([`IdentitySourceKind::terms`]), `<setting>:<value>`.
@@ -164,6 +180,109 @@ enum Shared {
     Certificate,
     /// A CA certificate of one that issued, or was issued by, a CA certificate of the other.
     Chain,
+}
+
+impl Shared {
+    /// What an [`Overlap`] says two sources share: the setting of a term, `certificate` or
+    /// `chain`.
+    fn label(&self) -> String {
+        match self {
+            Self::Term(term) => term
+                .split_once(':')
+                .map_or(term.as_str(), |(setting, _)| setting)
+                .to_owned(),
+            Self::Certificate => "certificate".to_owned(),
+            Self::Chain => "chain".to_owned(),
+        }
+    }
+}
+
+/// Whether the rule judges `one` against `other`: two sources, neither retired, and not
+/// `administration`'s against a tenant's `disabled` one ([`administration_precedes`]).
+fn judged(one: &IdentitySource, other: &IdentitySource) -> bool {
+    one.reference() != other.reference()
+        && one.state != SourceState::Retired
+        && other.state != SourceState::Retired
+        && !administration_precedes(one, other)
+}
+
+/// A CA certificate `one` and `other` both hold, or, between two tenants, a CA of one that issued,
+/// or was issued by, a CA of the other.
+fn shared_certificates(
+    one: &IdentitySource,
+    mine: &Held,
+    other: &IdentitySource,
+    theirs: &Held,
+) -> Option<Shared> {
+    if theirs.anchors.iter().any(|der| mine.anchors.contains(der)) {
+        Some(Shared::Certificate)
+    } else if other.tenant != one.tenant && x509::chained(&mine.anchors, &theirs.anchors) {
+        Some(Shared::Chain)
+    } else {
+        None
+    }
+}
+
+/// What `one` and `other` share that one source alone may hold, when the rule judges them.
+fn shared(
+    one: &IdentitySource,
+    mine: &Held,
+    other: &IdentitySource,
+    theirs: &Held,
+) -> Option<Shared> {
+    if !judged(one, other) {
+        return None;
+    }
+    theirs
+        .terms
+        .iter()
+        .find(|term| mine.terms.contains(term))
+        .map(|term| Shared::Term(term.clone()))
+        .or_else(|| shared_certificates(one, mine, other, theirs))
+}
+
+/// Why `source` is refused for what `other` holds: the holder named by its name within `source`'s
+/// tenant, by its tenant and name to a write of `administration`'s source by a caller `readable`
+/// says may read that tenant's sources, and else as another source, what it holds unsaid.
+fn refusal(
+    source: &IdentitySource,
+    other: &IdentitySource,
+    shared: Shared,
+    readable: &dyn Fn(Tenant) -> bool,
+) -> String {
+    let holder = if other.tenant == source.tenant {
+        format!("the source `{}` of its tenant", other.name)
+    } else if source.tenant == Tenant::Administration && readable(other.tenant) {
+        format!(
+            "the source `{}` of the tenant `{}`",
+            other.name, other.tenant
+        )
+    } else {
+        "another source".to_owned()
+    };
+    let (certificates, a_certificate) = if source.settings.contains_key("bundle") {
+        ("a root of its `bundle`", "a root of its `bundle`")
+    } else {
+        ("its `anchor`", "a CA of its `anchor`")
+    };
+    let why = match shared {
+        Shared::Term(term) => {
+            let setting = match term.split_once(':').map(|(setting, _)| setting) {
+                Some("issuer") => "its `issuer` with its `audience`".to_owned(),
+                Some(setting) => format!("its `{setting}`"),
+                None => "one of its settings".to_owned(),
+            };
+            format!("{holder} already holds {setting}: {ONE_SOURCE}")
+        }
+        Shared::Certificate => {
+            format!("{holder} already holds {certificates}: {ONE_SOURCE}")
+        }
+        Shared::Chain => format!(
+            "{holder} holds a CA that issued, or was issued by, {a_certificate}: the CAs of one \
+             chain belong to the sources of one tenant"
+        ),
+    };
+    format!("`{}`: {why}", source.name)
 }
 
 /// Checks that each of `written`, among `after`, the sources of every tenant once a change
@@ -182,75 +301,116 @@ pub fn one_source_each(
     kinds: &[Arc<dyn IdentitySourceKind>],
     readable: &dyn Fn(Tenant) -> bool,
 ) -> Result<(), Invalid> {
-    let held = |source: &IdentitySource| {
-        kinds
-            .iter()
-            .find(|kind| kind.kind() == source.kind)
-            .map(|kind| Held {
-                terms: kind.terms(source),
-                anchors: kind.anchors(source),
-            })
-            .unwrap_or_default()
-    };
     let others: Vec<(&IdentitySource, Held)> = after
         .iter()
         .filter(|other| other.state != SourceState::Retired)
-        .map(|other| (other, held(other)))
+        .map(|other| (other, Held::of(other, kinds)))
         .collect();
     for source in written
         .iter()
         .filter(|source| source.state != SourceState::Retired)
     {
-        let Held { terms, anchors } = held(source);
+        let mine = Held::of(source, kinds);
         for (other, theirs) in &others {
-            if other.reference() == source.reference() || administration_precedes(source, other) {
-                continue;
+            if let Some(shared) = shared(source, &mine, other, theirs) {
+                return Err(Invalid::Taken(refusal(source, other, shared, readable)));
             }
-            let shared = if let Some(term) = theirs.terms.iter().find(|term| terms.contains(term)) {
-                Shared::Term(term.clone())
-            } else if theirs.anchors.iter().any(|der| anchors.contains(der)) {
-                Shared::Certificate
-            } else if other.tenant != source.tenant && x509::chained(&anchors, &theirs.anchors) {
-                Shared::Chain
-            } else {
-                continue;
-            };
-            let holder = if other.tenant == source.tenant {
-                format!("the source `{}` of its tenant", other.name)
-            } else if source.tenant == Tenant::Administration && readable(other.tenant) {
-                format!(
-                    "the source `{}` of the tenant `{}`",
-                    other.name, other.tenant
-                )
-            } else {
-                "another source".to_owned()
-            };
-            let (certificates, a_certificate) = if source.settings.contains_key("bundle") {
-                ("a root of its `bundle`", "a root of its `bundle`")
-            } else {
-                ("its `anchor`", "a CA of its `anchor`")
-            };
-            let why = match shared {
-                Shared::Term(term) => {
-                    let setting = match term.split_once(':').map(|(setting, _)| setting) {
-                        Some("issuer") => "its `issuer` with its `audience`".to_owned(),
-                        Some(setting) => format!("its `{setting}`"),
-                        None => "one of its settings".to_owned(),
-                    };
-                    format!("{holder} already holds {setting}: {ONE_SOURCE}")
-                }
-                Shared::Certificate => {
-                    format!("{holder} already holds {certificates}: {ONE_SOURCE}")
-                }
-                Shared::Chain => format!(
-                    "{holder} holds a CA that issued, or was issued by, {a_certificate}: the CAs \
-                     of one chain belong to the sources of one tenant"
-                ),
-            };
-            return Err(Invalid::Taken(format!("`{}`: {why}", source.name)));
         }
     }
     Ok(())
+}
+
+/// Checks the CA certificates `source` holds once a bundle the fetcher read is kept, its roots,
+/// against `after`, the sources of every tenant then: no other source holds one, and no source of
+/// another tenant a CA of their chain (One CA, one source), as when they are written. Its trust
+/// domain was judged when it was written, and is not judged again. The refusal is kept on the
+/// source for whoever reads it, so it names no source of another tenant.
+pub fn fetched_roots(
+    source: &IdentitySource,
+    after: &[IdentitySource],
+    kinds: &[Arc<dyn IdentitySourceKind>],
+) -> Result<(), String> {
+    let mine = Held::of(source, kinds);
+    for other in after.iter().filter(|other| judged(source, other)) {
+        if let Some(shared) = shared_certificates(source, &mine, other, &Held::of(other, kinds)) {
+            return Err(refusal(source, other, shared, &|_| false));
+        }
+    }
+    Ok(())
+}
+
+/// Two sources that hold together what one source alone may (One CA, one source): written before
+/// the rule judged them as it does now, or read by the fetcher before it judged what it read.
+/// Nothing changes either of them on its own: the operator disables or changes one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overlap {
+    /// The two sources, each `<tenant>/<name>`, in that order.
+    pub sources: Vec<String>,
+    /// What they share: a term's setting, `trust_domain` or `issuer` (with its audience), a CA
+    /// `certificate`, or the CAs of one `chain`.
+    pub shared: String,
+}
+
+/// Every two of `sources` that hold together what one source alone may, each pair once, ordered
+/// by their keys (One CA, one source). Sources are paired first by what they hold, a term, a CA
+/// certificate, or a CA's subject that another's CA names as its issuer, so only those pairs are
+/// judged, and a signature is verified only between CAs that name each other.
+pub fn overlaps(sources: &[IdentitySource], kinds: &[Arc<dyn IdentitySourceKind>]) -> Vec<Overlap> {
+    let mut sources: Vec<&IdentitySource> = sources
+        .iter()
+        .filter(|source| source.state != SourceState::Retired)
+        .collect();
+    sources.sort_by_key(|source| source.reference().key());
+    let held: Vec<Held> = sources
+        .iter()
+        .map(|source| Held::of(source, kinds))
+        .collect();
+    let mut by_term: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_certificate: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
+    let mut by_subject: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+    let mut issuers: Vec<(usize, Vec<u8>)> = Vec::new();
+    for (index, held) in held.iter().enumerate() {
+        for term in &held.terms {
+            by_term.entry(term).or_default().push(index);
+        }
+        for der in &held.anchors {
+            by_certificate.entry(der).or_default().push(index);
+            if let Some((subject, issuer)) = x509::subject_and_issuer(der) {
+                by_subject.entry(subject).or_default().push(index);
+                issuers.push((index, issuer));
+            }
+        }
+    }
+    let mut paired = BTreeSet::new();
+    let mut pair = |one: usize, other: usize| {
+        if one != other {
+            paired.insert((one.min(other), one.max(other)));
+        }
+    };
+    for holders in by_term.values().chain(by_certificate.values()) {
+        for (at, one) in holders.iter().enumerate() {
+            for other in &holders[at + 1..] {
+                pair(*one, *other);
+            }
+        }
+    }
+    for (below, issuer) in &issuers {
+        for above in by_subject.get(issuer).into_iter().flatten() {
+            pair(*below, *above);
+        }
+    }
+    paired
+        .into_iter()
+        .filter_map(|(one, other)| {
+            shared(sources[one], &held[one], sources[other], &held[other]).map(|shared| Overlap {
+                sources: vec![
+                    sources[one].reference().key(),
+                    sources[other].reference().key(),
+                ],
+                shared: shared.label(),
+            })
+        })
+        .collect()
 }
 
 /// Whether `administration`'s terms take precedence between `one` and `other`: one is
@@ -800,6 +960,190 @@ mod tests {
             taken(squatted, other_tenant)
                 .starts_with("`corp-ca`: another source already holds its `anchor`"),
             "between two tenants a disabled source still holds"
+        );
+    }
+    /// A `spiffe` source of `tenant` reading its bundle from an endpoint, holding `roots`, as the
+    /// fetcher keeps them.
+    fn fetching(tenant: Tenant, name: &str, trust_domain: &str, roots: &[&Ca]) -> IdentitySource {
+        let mut fetching = source(
+            tenant,
+            name,
+            SPIFFE,
+            serde_json::json!({
+                "trust_domain": trust_domain,
+                "bundle": { "url": format!("https://spire.{trust_domain}:8443") },
+                "map": [{ "spiffe": format!("spiffe://{trust_domain}/{{name}}"), "permguard": "permguard://acme.com/global/eu-west-1/application/tenants/application/{name}" }],
+            }),
+        );
+        fetching.material = Some(serde_json::json!({
+            "bundle_at": 1,
+            "roots": roots.iter().map(|ca| ca.pem()).collect::<Vec<_>>(),
+        }));
+        fetching
+    }
+
+    /// WP-20 final verification N2, `req1-iam-community.md` One CA, one source: the roots of a
+    /// bundle the fetcher read are judged as a write of them is, a root another source holds and a
+    /// CA of one chain with another tenant's refused, naming no source of another tenant whoever
+    /// reads the refusal later; its trust domain is not judged again.
+    #[test]
+    fn a_fetched_bundle_s_roots_keep_one_chain_with_one_tenant() {
+        let kinds = crate::identity_sources::kinds::community();
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing");
+        let corp_pki = pki(Tenant::Administration, "corp-pki", &root.pem());
+        let partner = fetching(
+            Tenant::Application,
+            "partner-spire",
+            "partner.example",
+            &[&root],
+        );
+        assert_eq!(
+            fetched_roots(&partner, &[corp_pki.clone(), partner.clone()], &kinds),
+            Err(format!(
+                "`partner-spire`: another source already holds a root of its `bundle`: \
+                 {ONE_SOURCE}"
+            ))
+        );
+        let below = fetching(
+            Tenant::Application,
+            "partner-spire",
+            "partner.example",
+            &[&issuing],
+        );
+        assert_eq!(
+            fetched_roots(&below, &[corp_pki.clone(), below.clone()], &kinds),
+            Err(
+                "`partner-spire`: another source holds a CA that issued, or was issued by, a \
+                 root of its `bundle`: the CAs of one chain belong to the sources of one tenant"
+                    .to_owned()
+            )
+        );
+        let platform_s = fetching(Tenant::Administration, "local-spire", "acme.com", &[&root]);
+        let squatted = pki(Tenant::Application, "corp-ca", &root.pem());
+        assert_eq!(
+            fetched_roots(&platform_s, &[squatted.clone(), platform_s.clone()], &kinds),
+            Err(format!(
+                "`local-spire`: another source already holds a root of its `bundle`: {ONE_SOURCE}"
+            )),
+            "kept on administration's source, the tenant's holder is not named"
+        );
+        let own = pki(Tenant::Application, "partner-root", &root.pem());
+        assert_eq!(
+            fetched_roots(&below, &[own, below.clone()], &kinds),
+            Ok(()),
+            "one tenant's chain in two of its sources"
+        );
+        let same_domain = fetching(
+            Tenant::Administration,
+            "acme-spire",
+            "partner.example",
+            &[&Ca::root("acme spire")],
+        );
+        let fresh = fetching(
+            Tenant::Application,
+            "partner-spire",
+            "partner.example",
+            &[&Ca::root("partner spire")],
+        );
+        assert_eq!(
+            fetched_roots(&fresh, &[same_domain, fresh.clone()], &kinds),
+            Ok(()),
+            "the trust domain was judged when the source was written"
+        );
+        let disabled = IdentitySource {
+            state: SourceState::Disabled,
+            ..squatted
+        };
+        assert_eq!(
+            fetched_roots(&platform_s, &[disabled, platform_s.clone()], &kinds),
+            Ok(()),
+            "a tenant's disabled source holds nothing against administration's"
+        );
+    }
+
+    /// WP-20 final verification N3, `req1-iam-community.md` One CA, one source: two sources the
+    /// state holds that hold together what one source alone may, written on a release that did
+    /// not judge them so, are found, each pair once, naming both and what they share; a retired
+    /// source, a tenant's disabled one against `administration`'s, and one tenant's chain in two
+    /// of its sources are none.
+    #[test]
+    fn two_sources_stored_holding_what_one_alone_may_are_found_once() {
+        let kinds = crate::identity_sources::kinds::community();
+        let other_tenant = Tenant::parse("0198f2aa-0000-7000-8000-00000000000a").expect("a tenant");
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing");
+        let copied = Ca::root("copied root");
+        let app_root = Ca::root("app root");
+        let app_issuing = app_root.intermediate("app issuing");
+        let spire = |tenant: Tenant, name: &str, ca: &Ca| {
+            source(
+                tenant,
+                name,
+                SPIFFE,
+                serde_json::json!({
+                    "trust_domain": "acme.com",
+                    "anchor": { "pem": ca.pem() },
+                    "map": [{ "spiffe": "spiffe://acme.com/{name}", "permguard": "permguard://acme.com/global/eu-west-1/data-plane/{name}" }],
+                }),
+            )
+        };
+        let held = vec![
+            pki(Tenant::Application, "team-ca", &issuing.pem()),
+            pki(Tenant::Administration, "corp-pki", &root.pem()),
+            spire(
+                Tenant::Administration,
+                "local-spire",
+                &Ca::root("spire root"),
+            ),
+            spire(Tenant::Application, "apps-spire", &Ca::root("apps root")),
+            pki(Tenant::Application, "copy", &copied.pem()),
+            pki(other_tenant, "copied", &copied.pem()),
+            IdentitySource {
+                state: SourceState::Retired,
+                ..pki(Tenant::Application, "old", &root.pem())
+            },
+            IdentitySource {
+                state: SourceState::Disabled,
+                ..pki(Tenant::Application, "parked", &root.pem())
+            },
+            pki(Tenant::Application, "app-root", &app_root.pem()),
+            pki(Tenant::Application, "app-issuing", &app_issuing.pem()),
+        ];
+        let found = |sources: [&str; 2], shared: &str| Overlap {
+            sources: sources.map(str::to_owned).to_vec(),
+            shared: shared.to_owned(),
+        };
+        assert_eq!(
+            overlaps(&held, &kinds),
+            [
+                found(
+                    [
+                        "0198f2aa-0000-7000-8000-00000000000a/copied",
+                        "application/copy"
+                    ],
+                    "certificate"
+                ),
+                found(["administration/corp-pki", "application/team-ca"], "chain"),
+                found(
+                    ["administration/local-spire", "application/apps-spire"],
+                    "trust_domain"
+                ),
+            ]
+        );
+        assert_eq!(
+            overlaps(
+                &[
+                    held[1].clone(),
+                    held[6].clone(),
+                    held[7].clone(),
+                    held[8].clone(),
+                    held[9].clone()
+                ],
+                &kinds
+            ),
+            Vec::<Overlap>::new(),
+            "retired, disabled against administration's, and one tenant's chain"
         );
     }
 }

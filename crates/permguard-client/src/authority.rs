@@ -123,10 +123,25 @@ pub struct IdentitySourceList {
     /// Empty on the last page.
     #[serde(default)]
     pub next_page_token: String,
+    /// On the first page, every two sources listed that hold together what one source alone may
+    /// (One CA, one source), each pair once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<IdentitySourceOverlap>,
 }
 
-/// One Identity Source, with its tenant's revision, the identities that admit it, and an `oidc`
-/// source's JWKS in force.
+/// Two Identity Sources that hold together what one source alone may: written before the rule
+/// judged them as it does now, or read by the fetcher before it judged what it read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentitySourceOverlap {
+    /// The two sources, each `<tenant>/<name>`.
+    pub sources: Vec<String>,
+    /// What they share: `trust_domain`, `issuer` (with its audience), a CA `certificate`, or the
+    /// CAs of one `chain`.
+    pub shared: String,
+}
+
+/// One Identity Source, with its tenant's revision, the identities that admit it, an `oidc`
+/// source's JWKS in force, and the last bundle the fetcher read and did not keep.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourceGot {
     pub identity_source: IdentitySource,
@@ -135,6 +150,17 @@ pub struct IdentitySourceGot {
     pub identities: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks: Option<Jwks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_material: Option<RefusedMaterial>,
+}
+
+/// Material the fetcher read and did not keep, the material held serving: why, and since when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedMaterial {
+    /// When it was first refused for this reason, seconds.
+    pub at: u64,
+    /// Why, naming no source of another tenant.
+    pub reason: String,
 }
 
 /// An `oidc` source's JWKS as the Authority Plane holds it: where it is read, each key in force,
@@ -2062,6 +2088,14 @@ impl Management for GrpcAuthority {
                 .collect::<Result<_, Failure>>()?,
             revision: answer.revision,
             next_page_token: answer.next_page_token,
+            overlaps: answer
+                .overlaps
+                .into_iter()
+                .map(|overlap| IdentitySourceOverlap {
+                    sources: overlap.sources,
+                    shared: overlap.shared,
+                })
+                .collect(),
         })
     }
 
@@ -2079,6 +2113,10 @@ impl Management for GrpcAuthority {
             revision: answer.revision,
             identities: answer.identities,
             jwks: answer.jwks.map(jwks_in),
+            refused_material: answer.refused_material.map(|refused| RefusedMaterial {
+                at: refused.at,
+                reason: refused.reason,
+            }),
         })
     }
 

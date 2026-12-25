@@ -153,6 +153,12 @@ legacy-ca   x509    retired  sha256:9b02…                 -      0
 
 `list` prints a table for each tenant, under the tenant's revision.
 TRUST is an `oidc` source's issuer, a `spiffe` source's bundle endpoint, or the SHA-256 of the CA certificate an `x509` source anchors on; RULES counts its `map`, and IDENTITIES the identities, of every tenant, that admit it.
+`list` also warns, on the error stream whatever the output, of every two sources it lists that hold together what one source alone may, as an earlier release could store them; without `--tenant` that is every tenant's, both sources named:
+
+```text
+warning: the Identity Sources administration/corp-pki and application/team-ca hold together what one source alone may (chain): disable or change one of them
+```
+
 `get` prints every setting of the source, and for an `oidc` source the JWKS in force:
 
 ```text
@@ -174,12 +180,16 @@ fetched:       2026-12-23T10:00:00Z, serves until 2026-12-24T10:00:00Z
 identities:    1
 ```
 
+A `spiffe` source whose last bundle read was refused prints why, and since when, as `refused:`, while the bundle it holds serves.
+
 `apply` prints a line for each source it adds (`+`), changes (`~`) or retires (`-`), then what it applied, or `nothing applied (--dry-run)`.
 
 A source belongs to the tenant of its route, fixed when it is created, and two tenants may each have one of the same name.
 A tenant's source maps only identifiers inside its tenant, refused `identity_source_forbidden` otherwise, and only that tenant's identities admit it.
 A CA certificate, a trust domain, and an issuer with its audience each belong to one source of one tenant, `administration` included: a second source holding one, in the same tenant or another, is refused `conflict`, naming the setting and nothing of the other source; two tenants may share an issuer with different audiences.
 The CAs of one chain belong to the sources of one tenant: a source whose anchor, or whose bundle's root, issued a CA another tenant's source holds, or was issued by one, is refused `conflict` too.
+Only direct issuance between the certificates sources hold is seen: an anchor two levels below another tenant's, with the CA between them held by no source, is admitted, and `/token` refuses `invalid_client` a credential both tenants' sources map unless its `client_id` names one.
+A bundle the fetcher reads is judged the same way: one whose root another source holds, or of whose chain another tenant's source holds a CA, is not kept, the bundle held serves, and the source keeps why, naming no other tenant.
 `administration`'s sources come first: a tenant's source holding what `administration` holds is never `active`, and `administration`'s source refused for what a tenant's `active` source holds names that source, its tenant and its name, to a caller who may read that tenant's sources, so the platform administrator can `disable` it before writing again; Permguard never changes another tenant's source itself.
 An anchor whose name constraints name a URI subtree is refused, `invalid_argument`: the CLI, as every TLS client that implements no URI subtree, would refuse every listener serving a credential under it.
 Limit the CA to the organisation's domain with a DNS subtree, `nameConstraints=critical,permitted;DNS:acme.com`, and the identifiers it proves with the identities that admit it.

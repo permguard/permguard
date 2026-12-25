@@ -699,6 +699,8 @@ fn compose(
     authority.feed_trust();
     // Its token listener asks a client certificate under the sources it holds from the start.
     authority.follow_identity_sources();
+    // Two sources a release before stored holding what one alone may are reported, never refused.
+    authority.report_overlaps();
     // A deleted tenant's identities and tokens, revoked and removed under `gc.manage` on
     // `plane/authority/tenant/<tenant>` (Tenants on the volume, deleting a tenant; D-885).
     if let Err(error) = registration.provide_gc_job(

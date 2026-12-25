@@ -310,6 +310,21 @@ pub struct Material {
     /// The JWKS answer's `Cache-Control` `max-age`, in seconds, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks_max_age: Option<u64>,
+    /// The last bundle read that was not kept, the one held serving, while no bundle read since
+    /// was kept: a root of it another source holds, or a CA of its chain another tenant's holds
+    /// (One CA, one source).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<RefusedMaterial>,
+}
+
+/// Material the fetcher read and did not keep: why, and since when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusedMaterial {
+    /// When it was first refused for this reason, seconds.
+    pub at: u64,
+    /// Why, naming no source of another tenant.
+    pub reason: String,
 }
 
 impl Material {

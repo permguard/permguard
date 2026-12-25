@@ -492,6 +492,19 @@ message ListIdentitySourcesResponse {
   uint64 revision = 2;
   // Empty on the last page.
   string next_page_token = 3;
+  // On the first page, every two sources listed, of the tenant or of every tenant, that hold
+  // together what one source alone may (One CA, one source), each pair once.
+  repeated IdentitySourceOverlap overlaps = 4;
+}
+
+// Two sources that hold together what one source alone may: written before the rule judged them
+// as it does now, or read by the fetcher before it judged what it read.
+message IdentitySourceOverlap {
+  // The two sources, each `<tenant>/<name>`.
+  repeated string sources = 1;
+  // What they share: `trust_domain`, `issuer` (with its audience), a CA `certificate`, or the CAs
+  // of one `chain`.
+  string shared = 2;
 }
 
 message GetIdentitySourceRequest {
@@ -507,6 +520,16 @@ message GetIdentitySourceResponse {
   Jwks jwks = 3;
   // The identities that admit it, of every tenant.
   uint64 identities = 4;
+  // The last bundle the fetcher read and did not keep, while the one held serves.
+  RefusedMaterial refused_material = 5;
+}
+
+// Material the fetcher read and did not keep: why, naming no source of another tenant, and since
+// when.
+message RefusedMaterial {
+  // When it was first refused for this reason, seconds.
+  uint64 at = 1;
+  string reason = 2;
 }
 
 // An `oidc` source's JWKS as `get` shows it: where it is read, each key in force, when it was

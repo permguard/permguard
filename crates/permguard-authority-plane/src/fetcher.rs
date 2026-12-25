@@ -21,6 +21,7 @@
 //! | Credentials | none sent: no client certificate, no token, no cookie                           |
 //! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
 //! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age` |
+//! | One CA, one source | a bundle whose roots another source holds, or of whose chain another tenant's holds a CA, is a failing fetch: the bundle held serves, and the source keeps why (`Authority::keep_fetched`) |
 //!
 //! A bundle endpoint is trusted by its profile: `https_web`, a public TLS certificate under the
 //! platform's roots; `https_spiffe`, an SVID of its own trust domain, `endpoint_spiffe_id`, under
@@ -780,7 +781,11 @@ where
                     })
                     .await
                     .map_err(|error| error.to_string())
-                    .and_then(|kept| kept),
+                    .and_then(|kept| kept)
+                    .and_then(|kept| match kept {
+                        crate::authority::Kept::Refused(why) => Err(why),
+                        kept => Ok(kept),
+                    }),
                     Err(refused) => Err(refused.to_string()),
                 };
                 let now = permguard_core::time::unix_now();

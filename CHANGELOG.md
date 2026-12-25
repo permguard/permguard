@@ -222,6 +222,15 @@ Nothing yet.
   A write of `administration`'s source that a tenant's source stands in the way of is refused naming that source and its tenant to a caller that may read that tenant's sources, `identity-sources.read`, and another source to any other caller; the operator disables the tenant's source, and nothing changes it on its own.
   Any other refusal names the source of the writer's own tenant, never another tenant or what it holds.
   At `/token`, a source of a tenant never takes nor refuses an SVID or certificate that `administration`'s maps outside every tenant, to a Host, a Plane or a platform application, or into another tenant; the two-IDs refusal applies to every credential whose `client_id` is not a Permguard ID, an SVID's SPIFFE ID included.
+  Only direct issuance between the CA certificates sources hold is refused at the write: an anchor two levels below another tenant's, the CA between them held by no source, is admitted, and `/token` refuses `invalid_client` a credential both tenants' sources map unless its `client_id` names one.
+- **The trust fetcher judges a `spiffe` source's bundle by One CA, one source, as a write of it is.**
+  A bundle whose root another source holds, or of whose chain another tenant's source holds a CA, is not kept: the bundle held serves, the fetch fails as any refused material does, and the source keeps why and since when, recorded in its tenant's trail as every change of it, answered as `refused_material` by `GetIdentitySource` and `GET …/identity-sources/{name}`, and printed as `refused:` by `identity-sources get`; the reason names no source of another tenant.
+  The same refusal read again records nothing more, and the next bundle kept, or the one held read again, clears it.
+  A source written with no bundle, reading it from an endpoint its tenant controls, stored whatever roots the endpoint served, `administration`'s included.
+- **Two Identity Sources holding together what one source alone may are found without a write.**
+  `ListIdentitySources` and `GET …/identity-sources` answer them on the first page, `overlaps`, each pair once with both sources, `<tenant>/<name>`, and what they share, `trust_domain`, `issuer`, `certificate` or `chain`: across tenants only to a caller listing every tenant, who reads them all.
+  `identity-sources list` warns of each on the error stream, whatever the output, and the Authority Plane logs each at start, `authority.identity_sources_overlap`, and starts.
+  Such a pair surfaced only when a write of either was refused `conflict`.
 - The JWT the command line reads from `credential.jwt.file` is wiped from memory once used, and so is every secret a `permguard_client::tls::Secret` holds once its last clone is dropped.
   The file was read into a buffer that grew as it read, leaving copies of the JWT behind, and the text taken from it was copied again before it was wiped.
 - The Audit Plane refuses to start on a credential whose certificate names the identifier of another kind, as the Inventory Plane does; an SVID, or a certificate an external PKI names by its own names, is mapped at start by its Host.
@@ -278,6 +287,12 @@ Nothing yet.
 - The Helm chart under `developmentMode` with `autogenerate` composes what the Docker all-in-one does, so a fresh install publishes, mirrors and records decisions: the Control Plane's signing ring, `operations.keys`, and its store of shipped decisions; the Data Plane's mirror, the all-in-one's of its own Control Plane and each group's of its memberships; the all-in-one's decision log, when its volume persists, and the pseudonyms of every decision log.
   Without them `remote add` was `route_unknown`, the Data Plane answered `ledger_not_served`, `decisions list` was `route_unknown`, and a group recording decisions refused to start; an `extraConfig` of `"false"` turns each off, and nothing is composed outside development.
   `NOTES.txt` and `allInOne.ports` say that a port-forward keeps each port to itself, since a token's DPoP proof names the URL the caller dials.
+
+### Upgrade
+
+- From a 0.5.0 pre-release, two Identity Sources may hold together what one source alone may now: a CA certificate, a CA of one chain across two tenants, a trust domain, or an issuer with its audience, written before the rule judged them, or a bundle the fetcher kept before it judged its roots.
+  Nothing is refused or changed for it: the Authority Plane starts and logs each pair, `authority.identity_sources_overlap`, and `permguard authority identity-sources list` without `--tenant` warns of each.
+  Disable or change one source of each pair, a tenant's before `administration`'s; until then a write of either is refused `conflict`, the offline `authority bootstrap` included.
 
 ## [0.1.40] - 2026-12-20
 
