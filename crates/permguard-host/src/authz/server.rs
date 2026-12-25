@@ -533,6 +533,7 @@ mod tests {
 
     fn source(name: &str, state: &str, ca: &Ca, identities: &[&str]) -> PublishedIdentitySource {
         PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             tenant: "platform".to_owned(),
             name: name.to_owned(),
             kind: SourceKind::X509,
@@ -796,6 +797,7 @@ mod tests {
         let (svid, _) =
             spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
         let spiffe = |fresh_until: u64| PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             kind: SourceKind::Spiffe,
             trust_domain: Some("acme.com".to_owned()),
             bundle: Some(PublishedBundle {
@@ -876,6 +878,7 @@ mod tests {
         let (svid, _) =
             spire.issue_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
         let spiffe = |name: &str, identities: &[&str], fresh_until: u64| PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             kind: SourceKind::Spiffe,
             trust_domain: Some("acme.com".to_owned()),
             bundle: Some(PublishedBundle {
@@ -1017,6 +1020,7 @@ mod tests {
         let spire = Ca::new("acme SPIRE", None);
         let stranger = Ca::new("another CA", None);
         let spiffe = PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             kind: SourceKind::Spiffe,
             trust_domain: Some("acme.com".to_owned()),
             map: vec![MapRule {
@@ -1070,6 +1074,7 @@ mod tests {
     fn a_peer_of_an_external_pki_is_proved_by_the_name_its_rules_map() {
         let pki = Ca::new("corp PKI", None);
         let corp = PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             map: vec![MapRule {
                 spiffe: None,
                 uri: None,
@@ -1134,6 +1139,7 @@ mod tests {
         let (revoked, _) = pki.issue_named(&[], &["revoked.dp.acme.internal"]);
         let corp = |crls: Vec<permguard_authority_contract::published::PublishedCrl>| {
             PublishedIdentitySource {
+                r#type: permguard_authority_contract::published::SourceType::Administration,
                 map: vec![MapRule {
                     spiffe: None,
                     uri: None,
@@ -1239,6 +1245,7 @@ mod tests {
         );
         let elsewhere = document(
             vec![PublishedIdentitySource {
+                r#type: permguard_authority_contract::published::SourceType::Administration,
                 identities: vec![admitting(
                     "permguard://acme.com/global/eu-west-1/platform/control-plane/",
                 )],
@@ -1276,6 +1283,7 @@ mod tests {
             permguard: permguard.to_owned(),
         };
         let spiffe = |identity: PublishedIdentity| PublishedIdentitySource {
+            r#type: permguard_authority_contract::published::SourceType::Administration,
             kind: SourceKind::Spiffe,
             trust_domain: Some("acme.com".to_owned()),
             map: vec![

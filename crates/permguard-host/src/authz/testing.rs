@@ -230,6 +230,7 @@ pub fn signed_identity_sources(
 /// One `x509` source of `platform`, of type `administration`, `id`, admitted by the identity `prefix`.
 pub fn identity_source(id: &str, prefix: &str) -> PublishedIdentitySource {
     PublishedIdentitySource {
+        r#type: permguard_authority_contract::published::SourceType::Administration,
         tenant: "platform".to_owned(),
         name: id.to_owned(),
         kind: SourceKind::X509,
