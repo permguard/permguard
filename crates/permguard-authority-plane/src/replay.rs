@@ -58,7 +58,7 @@ pub fn apply(
             moved,
             move_ended,
         } => {
-            let key = identifier;
+            let key = identifier.to_string();
             let change = match after {
                 Some(after) => Some(IdentitiesChange {
                     written: vec![*after],

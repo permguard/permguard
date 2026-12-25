@@ -51,7 +51,8 @@ pub enum Mutation {
     /// Data Plane to another cluster, steps 2 and 4).
     Identity {
         identity: crate::identities::IdentityRef,
-        identifier: String,
+        /// The identity's key, as its record names it in its canonical text.
+        identifier: crate::subject::Subject,
         after: Option<Box<crate::identities::Identity>>,
         moved: Option<Box<crate::identities::Move>>,
         move_ended: bool,
@@ -127,6 +128,8 @@ fn decode_identity(record: &[u8]) -> Result<Mutation, String> {
         tenant,
         name: read.name,
     };
+    let identifier = crate::subject::Subject::parse(&read.identifier)
+        .map_err(|error| format!("the identity's identifier: {error}"))?;
     let after: Option<crate::identities::Identity> = read
         .after
         .as_deref()
@@ -134,21 +137,24 @@ fn decode_identity(record: &[u8]) -> Result<Mutation, String> {
         .transpose()
         .map_err(|error| format!("the identity after: {error}"))?;
     if after.as_ref().is_some_and(|recorded| {
-        recorded.reference() != identity || recorded.identifier.to_string() != read.identifier
+        recorded.reference() != identity || recorded.identifier != identifier
     }) {
         return Err("the identity recorded is not the one its record names".to_owned());
     }
     let moved = match (read.moved_from, read.moved_at) {
         (None, None) => None,
         (Some(from), Some(at)) => {
-            let data_plane = permguard_core::identifier::PermguardId::parse(&read.identifier)
-                .ok()
-                .filter(|identifier| {
-                    identifier.kind() == permguard_core::identifier::Kind::DataPlane
-                })
-                .ok_or_else(|| {
-                    "a move is recorded for a Data Plane's exact identity only".to_owned()
-                })?;
+            let data_plane = match &identifier {
+                crate::subject::Subject::Exact(exact)
+                    if exact.kind() == permguard_core::identifier::Kind::DataPlane =>
+                {
+                    Some(exact.clone())
+                }
+                _ => None,
+            }
+            .ok_or_else(|| {
+                "a move is recorded for a Data Plane's exact identity only".to_owned()
+            })?;
             let control_plane = permguard_core::identifier::PermguardId::parse(&from)
                 .map_err(|error| format!("`moved_from` is not an identifier: {error}"))?;
             Some(Box::new(crate::identities::Move {
@@ -161,7 +167,7 @@ fn decode_identity(record: &[u8]) -> Result<Mutation, String> {
     };
     Ok(Mutation::Identity {
         identity,
-        identifier: read.identifier,
+        identifier,
         after: after.map(Box::new),
         moved,
         move_ended: read.move_ended,

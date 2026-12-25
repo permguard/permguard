@@ -76,6 +76,9 @@ impl Item for HeldPlan {
 /// One approval, as the API shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalView {
+    /// The approver as its principal is written (`permguard_core::authz::Principal`): a Permguard
+    /// ID for a token's `sub`, but `cert:sha256:<hex>` for the Host's recovery certificate, so a
+    /// text and not a Permguard ID.
     pub principal: String,
     /// RFC 3339.
     pub approved_at: String,
@@ -92,11 +95,13 @@ pub struct PlanView {
     /// What an approver holds, the change's operation, on `resource`.
     pub approved_with: String,
     pub resource: String,
-    /// The key of what it changes: a source's `<tenant>/<name>`, a Data Plane's identifier.
+    /// The key of what it changes: a source's `<tenant>/<name>`, a Data Plane's identifier. Not
+    /// a Permguard ID, since a source's key is none: the key as the plan's table writes it.
     pub target: String,
     /// The change asked, but its plan.
     pub request: serde_json::Value,
-    /// The planner, who alone runs it.
+    /// The planner, who alone runs it, as its principal is written: a text and not a Permguard
+    /// ID, as [`ApprovalView::principal`].
     pub principal: String,
     /// RFC 3339.
     pub expires: String,
@@ -131,6 +136,7 @@ pub(super) struct Controlled<'a> {
     /// The operation it runs under, which an approver holds too.
     pub operation: &'static str,
     pub resource: Resource,
+    /// The key of what it changes, as [`PlanView::target`]: a text, not a Permguard ID.
     pub target: &'a str,
     /// The change asked, its plan left out.
     pub request: serde_json::Value,
