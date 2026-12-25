@@ -41,7 +41,7 @@ spec:
 {{- $resolved := include "permguard.dataPlaneGroups" . | fromJson }}
 {{- range $g := $resolved.groups }}
 {{- $stateful := $g.persistence.enabled }}
-{{- $tls := include "permguard.publicTls" $dp.tls | fromYaml }}
+{{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $dp.tls "kind" "data-plane") | fromYaml }}
 {{- /* The group's configuration: shared static values, the group's own, then what the chart owns. */ -}}
 {{- $config := dict
       "development_mode" $.Values.developmentMode
@@ -50,8 +50,7 @@ spec:
       "log" (dict "level" $.Values.logging.level "format" $.Values.logging.format)
       "host" (dict "addr" (printf "0.0.0.0:%d" (int $dp.ports.telemetry)))
 }}
-{{- $scheme := ternary "https" "http" (or (not (empty $dp.tls.secretName)) (eq (toString (dig "public" "http" "tls" "enabled" false $g.extraConfig)) "true")) }}
-{{- $publicUrl := $dp.publicUrl | default (printf "%s://%s:%d" $scheme $g.base (int $dp.ports.http)) | trimSuffix "/" }}
+{{- $publicUrl := $dp.publicUrl | default (printf "%s://%s:%d" (include "permguard.listenerScheme" (dict "tls" $tls)) $g.base (int $dp.ports.http)) | trimSuffix "/" }}
 {{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.http)) "public_url" $publicUrl }}
 {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.grpc)) }}
 {{- if $tls }}
@@ -61,17 +60,17 @@ spec:
 {{- $_ := set $config "dataPlane" (dict "public" (dict "http" $http "grpc" $grpc)) }}
 {{- /*
 The Control Plane it follows: where each replica joins at start, and who must answer there
-(`req1-iam-community.md` Run a Plane with its attestation).
+(`req1-iam-community.md` Run a Plane with its credential).
 */ -}}
 {{- if $g.control.url }}
 {{- $_ := set $config.dataPlane "control" $g.control }}
 {{- end }}
 {{- /*
-Its attestations: in the file when its replicas share them, else each replica's by its ordinal, in
+Its credentials: in the file when its replicas share them, else each replica's by its ordinal, in
 its environment (`permguard.groupPodSpec`).
 */ -}}
 {{- if not $stateful }}
-{{- $config = mergeOverwrite $config (include "permguard.attestationConfig" (dict "attestations" $g.attestations "spaces" (list "host" "data")) | fromYaml) }}
+{{- $config = mergeOverwrite $config (include "permguard.credentialConfig" (dict "credentials" $g.credentials "spaces" (list "host" "data")) | fromYaml) }}
 {{- end }}
 {{- with $dp.tls.trustedProxies }}
 {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
@@ -81,7 +80,7 @@ its environment (`permguard.groupPodSpec`).
 {{- $merged := mergeOverwrite $config (deepCopy $g.extraConfig) }}
 {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
 {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" $g.assurance | fromYaml) }}
-{{- /* The Host listener (TD-2): memberships, shipping and the drain receipt need it. */ -}}
+{{- /* The Operations API (TD-2): memberships, shipping and the drain receipt need it. */ -}}
 {{- with (include "permguard.hostListenerConfig" (dict "listener" $dp.hostListener) | fromYaml) }}
 {{- $merged = mergeOverwrite $merged . }}
 {{- end }}
@@ -275,7 +274,7 @@ spec:
       targetPort: telemetry
       protocol: TCP
     {{- if $dp.hostListener.enabled }}
-    # Each replica's Host listener, its Operations API.
+    # Each replica's Operations API.
     - name: host
       port: {{ $dp.hostListener.port }}
       targetPort: host

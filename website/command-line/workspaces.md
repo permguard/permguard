@@ -107,8 +107,8 @@ Remote added. `origin` -> permguard://localhost/global/local/control-plane/local
 
 A remote is trusted twice: as the identifier it names, and through the Host identity that signs for its Control Plane.
 
-At every new connection the Control Plane gives a first-contact proof: its attestation, and a signature by its key over a challenge of this run's, the identifier, its Host identity's fingerprint and the digest of its key ring.
-The CLI checks that the attestation chains to an authority the Authority Plane publishes for that identifier, under `auth.client.platform_anchor`, and that the identifier proved is the one the remote names.
+At every new connection the Control Plane gives a first-contact proof: its credential, and a signature by its key over a challenge of this run's, the identifier, its Host identity's fingerprint and the digest of its key ring.
+The CLI checks that the credential chains to an authority the Authority Plane publishes for that identifier, under `auth.client.platform_anchor`, and that the identifier proved is the one the remote names.
 The proof is checked on a connection that carries no credential: no token is asked or sent before it holds.
 Without `auth.client.platform_anchor` no proof can be checked, so every workspace remote is refused; a gateway that routes the remote to another Control Plane is refused too, since its proof names another identifier.
 

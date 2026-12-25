@@ -15,7 +15,9 @@
 
 use std::fmt;
 
-use permguard_core::authz::{Actor, ActorContext, Authenticator, Credential, Presented, Principal};
+use permguard_core::authz::{
+    Actor, ActorContext, Authentication, Authenticator, Presented, Principal,
+};
 use permguard_core::{AccessDenial, PeerIdentity};
 
 /// Why the mapper did not build: a configuration mistake, named.
@@ -83,7 +85,7 @@ impl PrincipalMapper {
         (peer.fingerprint().eq_ignore_ascii_case(hex)).then(|| {
             ActorContext::new(
                 principal.clone(),
-                Credential::Certificate,
+                Authentication::Certificate,
                 Some(peer.label().to_owned()),
             )
         })
@@ -149,7 +151,7 @@ mod tests {
             context.authorization_principal().to_string(),
             format!("cert:sha256:{}", "bb".repeat(32))
         );
-        assert_eq!(context.credential(), Credential::Certificate);
+        assert_eq!(context.authentication(), Authentication::Certificate);
         assert_eq!(context.display(), Some("operator"));
         let stranger = mapper
             .authenticate(&Presented::new(Some(&peer(&"cc".repeat(32))), None))

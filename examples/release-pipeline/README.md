@@ -59,7 +59,7 @@ task run-as-tls:all
 
 Every Plane of a development partition in one process, over TLS: the Platform Plane on `:11443`, the Authority Plane on `:8443`, the Control Plane on `:6443`, the Data Plane on `:7443`, mirroring and decision shipping already wired.
 
-Connect the CLI once, as [step A1 of the basics lab](../basics/README.md#a1-start-connect-the-cli-and-create-the-ledger) does: the Platform Plane and its anchor, the development administrator's certificate, `control-plane.identifier` and `data-plane.identifier`, and the administrator's rights toward the Control Plane and the Data Plane.
+Connect the CLI once, as [step A1 of the basics lab](../basics/README.md#a1-start-connect-the-cli-and-create-the-ledger) does: the Platform Plane and its anchor, the development administrator's certificate, `control-plane.identifier` and `data-plane.identifier`, and the administrator's permissions toward the Control Plane and the Data Plane.
 A CLI already connected for the basics lab needs nothing more.
 
 ## Step 2 — Create the zone and the ledger

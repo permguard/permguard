@@ -939,7 +939,7 @@ pub struct Recovered {
 /// The gate of one subsystem (iteration 03, decision E26): the stores of a subsystem change
 /// together under it, and what must be read as they stand together is read under it.
 ///
-/// An operation whose domain write spans two stores of one subsystem, an account and its
+/// An operation whose domain write spans two stores of one subsystem, an identity and its
 /// tokens, holds the gate from the first write to the last, so no other operation of the
 /// subsystem and no gated read falls between the two. It is the file backend's unit of work
 /// over those stores; a backend with transactions has one instead.
@@ -1096,10 +1096,10 @@ pub const BARRIER_OPERATIONS: [&str; 3] = ["backup.prepare", "backup.finalize", 
 /// finalized: the snapshot may not hold it.
 pub const CUT_OFF_OPERATIONS: [&str; 5] = [
     "authority.tokens.revoke",
-    "authority.keys.delete",
-    "authority.accounts.suspend",
-    "authority.accounts.delete",
-    "authority.accounts.scopes",
+    "authority.identities.credentials.revoke",
+    "authority.identities.suspend",
+    "authority.identities.delete",
+    "authority.identities.permissions.detach",
 ];
 
 /// An operation admitted past the barrier; dropping it lets a waiting barrier go on.

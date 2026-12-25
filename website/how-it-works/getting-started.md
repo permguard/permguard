@@ -61,8 +61,8 @@ permguard config set auth.client.platform "$L/platform-plane"
 permguard config set auth.client.platform_endpoint https://localhost:11443
 permguard config set auth.client.platform_anchor "$T/ca.pem"
 permguard config set tls.ca_file "$T/ca.pem"
-permguard config set tls.cert_file "$T/administrator.pem"
-permguard config set tls.key_file "$T/administrator.key"
+permguard config set credential.cert "$T/administrator.pem"
+permguard config set credential.key "$T/administrator.key"
 permguard config set control-plane.identifier "$L/control-plane/local"
 permguard config set data-plane.identifier "$L/data-plane/local"
 ```
@@ -75,18 +75,20 @@ permguard authority whoami
 ```
 
 `inspect` lists the Platform, Control and Data Planes, each ready and proving its identifier.
-`whoami` shows the administrator, of the tenant `administration`, with the rights the first start gave it: `authority-admin@plane/authority`, toward the Authority Plane only.
-Give it the [rights](./glossary#rights) this quickstart needs, on the Control and Data Plane:
+`whoami` shows the administrator, an identity of the tenant `administration` proved by the volume's CA, the Identity Source `local`, with the permission the first start gave it: `authority-admin@plane/authority`, toward the Authority Plane only.
+Attach the [permissions](./glossary#permission) this quickstart needs, on the Control and Data Plane:
 
 ```sh
-ADMIN="$L/authority-plane/tenants/administration/identity/administrator"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource "$L/control-plane/local" \
+  --permission "zone-manager@plane/control/*" \
+  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" \
+  --permission "evidence-reader@plane/control/tenant/application/profile/native/*"
 
-permguard authority rights set "$ADMIN" --resource "$L/control-plane/local" \
-  --scope "zone-manager@plane/control/*" \
-  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
-
-permguard authority rights set "$ADMIN" --resource "$L/data-plane/local" \
-  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource "$L/data-plane/local" \
+  --permission "evaluator@plane/data/tenant/application/profile/native/*"
 ```
 
 ## 3. Create a workspace
@@ -159,7 +161,8 @@ permguard -w /tmp/permguard-quickstart plan
 permguard -w /tmp/permguard-quickstart apply -m "first policy"
 ```
 
-`remote add` checks the Control Plane's proof under the platform anchor, then asks you to pin its Host identity.
+`remote add` checks the Control Plane's proof under the platform anchor.
+The first `checkout` shows the Host identity the Control Plane presents and asks you to pin it; a script names it with `--accept-identity`, as the refusal prints it.
 `apply` uploads missing content-addressed objects and advances the signed ledger head.
 
 ## 6. Ask the Data Plane

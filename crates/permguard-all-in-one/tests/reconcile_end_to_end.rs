@@ -44,6 +44,8 @@ use permguard_core::security::SecuritySeq;
 use permguard_host::restore::RestoreStore as _;
 use permguard_host::spaces::PlaneId;
 
+#[path = "support/identities.rs"]
+mod identities;
 #[path = "support/ports.rs"]
 mod ports;
 
@@ -189,7 +191,7 @@ fn configure_platform(dir: &Path, ports: Ports, succeeded: bool) {
 }
 
 /// A Host running the successor Audit Plane alone, on its own Peer API and public listener, its
-/// attestation the successor's identifier.
+/// credential the successor's identifier.
 fn configure_successor(dir: &Path, ports: Ports) {
     write(
         dir,
@@ -206,7 +208,7 @@ fn configure_successor(dir: &Path, ports: Ports) {
     );
 }
 
-/// Issues the attestation of `identifier` under the local authority the volume `dir` holds, to
+/// Issues the credential of `identifier` under the local authority the volume `dir` holds, to
 /// `tls/<stem>.pem` and `.key`, for client and server use, under the DNS name `name`: what the
 /// operator's CA gives a Plane whose development identifier is not the one it runs as.
 fn attest(dir: &Path, stem: &str, identifier: &str, name: &str) {
@@ -267,20 +269,20 @@ fn configure_shared(dir: &Path, ports: Ports) {
     );
 }
 
-/// A Host running a Control Plane, its public listener and its Operations API asking for an
-/// attestation.
+/// A Host running a Control Plane, its public listener and its Operations API asking for a
+/// credential.
 fn configure_control(dir: &Path, ports: Ports) {
     write(
         dir,
         &format!(
             "{common}host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{admin}\n  \
-             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [control]\n\
              controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
-             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: attestation }} }}\n",
+             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: credential }} }}\n",
             common = common(ports),
             host = free_port(),
             admin = ports.control_admin,
@@ -376,9 +378,9 @@ fn credential(shared: &Path, ports: Ports) -> Vec<String> {
         shared.join("cli/config.yml").display().to_string(),
         "--tls-ca-file".to_owned(),
         path("ca.pem"),
-        "--tls-cert-file".to_owned(),
+        "--credential-cert".to_owned(),
         path("administrator.pem"),
-        "--tls-key-file".to_owned(),
+        "--credential-key".to_owned(),
         path("administrator.key"),
         "--platform-endpoint".to_owned(),
         format!("https://localhost:{}", ports.platform),
@@ -418,8 +420,8 @@ fn cli(shared: &Path, ports: Ports, args: &[&str]) -> Answered {
     }
 }
 
-/// A command line that succeeds, and its report; the first call after a change of rights may meet
-/// the token it revoked, dropped, and the next asks a new one.
+/// A command line that succeeds, and its report; the first call after a change of permissions may
+/// meet the token it revoked, dropped, and the next asks a new one.
 fn ok(shared: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let mut answered = cli(shared, ports, args);
     if answered.status != 0 && answered.code == "unauthenticated" {
@@ -485,11 +487,20 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// Copies the tree `from` to `to` as it is found while another process writes it: `None` when a
-/// file goes away under the copy.
+/// file goes away under the copy. A temporary, `.tmp-…`, is a write under way, renamed or removed
+/// by its writer and swept at the next open: no part of what a volume holds, and left out as a
+/// snapshot's inventory leaves it out.
 fn copy_tree_as_found(from: &Path, to: &Path) -> Option<()> {
     std::fs::create_dir_all(to).ok()?;
     for entry in std::fs::read_dir(from).ok()? {
         let entry = entry.ok()?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(permguard_host::storage::dir::TEMP_PREFIX)
+        {
+            continue;
+        }
         let target = to.join(entry.file_name());
         if entry.file_type().ok()?.is_dir() {
             copy_tree_as_found(&entry.path(), &target)?;
@@ -498,6 +509,28 @@ fn copy_tree_as_found(from: &Path, to: &Path) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// Copies the `entries` of the running volume `volume` to `snapshot` inside a backup's barrier,
+/// as a storage snapshot is taken: at once. The barrier holds the mutations, not the writers
+/// outside the transaction, the audit trail and the stream engine among them, so a file one of
+/// them renames or removes under the copy tears it: the copy is then taken again, whole.
+fn snapshot_inside_barrier(volume: &Path, entries: &[String], snapshot: &Path) {
+    let copied = (0..20).any(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        entries.iter().all(|name| {
+            let (from, to) = (volume.join(name), snapshot.join(name));
+            if from.is_dir() {
+                let _ = std::fs::remove_dir_all(&to);
+                copy_tree_as_found(&from, &to).is_some()
+            } else {
+                std::fs::create_dir_all(snapshot).is_ok() && std::fs::copy(&from, &to).is_ok()
+            }
+        })
+    });
+    assert!(copied, "the volume copies whole inside the barrier");
 }
 
 /// What a restore brings back of a volume: everything but the configuration, the certificates the
@@ -730,11 +763,11 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         .map(str::to_owned),
     );
     let control_plane =
-        permguard_host::attestation::identifier_of(&control_dir.join("tls/control-plane.pem"))
-            .expect("the Control Plane's attestation")
+        permguard_host::credential::identifier_of(&control_dir.join("tls/control-plane.pem"))
+            .expect("the Control Plane's credential")
             .to_string();
 
-    // The rights of the specification's table, and the administrator's: zones and fences on the
+    // The permissions of the specification's table, and the administrator's: zones and fences on the
     // Control Plane, and the trails at the Audit Plane, which reconcile reads (D-635).
     let host_prefix = format!("{PREFIX}/host/");
     let control_prefix = format!("{PREFIX}/control-plane/");
@@ -774,25 +807,17 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         ),
         (ADMINISTRATOR, AUDIT_PLANE, "auditor@plane/audit/*"),
     ] {
-        ok(
-            &shared_dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        identities::attach(
+            &|args| ok(&shared_dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 
     let control = start(&control_dir, true);
-    let host = permguard_host::attestation::identifier_of(&control_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     let space = permguard_host::spaces::space_at(&control_dir, Kind::ControlPlane)
@@ -855,15 +880,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     );
     let snapshot = world.control_dir.join("snapshot");
     let entries = volume_entries(&world.control_dir);
-    for name in &entries {
-        let from = world.control_dir.join(name);
-        if from.is_dir() {
-            copy_tree(&from, &snapshot.join(name));
-        } else {
-            std::fs::create_dir_all(&snapshot).expect("the snapshot");
-            std::fs::copy(&from, snapshot.join(name)).expect("copied");
-        }
-    }
+    snapshot_inside_barrier(&world.control_dir, &entries, &snapshot);
     ok(
         &world.shared_dir,
         ports,
@@ -880,7 +897,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         ],
     );
 
-    // Through a handover: the successor deployed, given the rights the first one has, then named
+    // Through a handover: the successor deployed, given the permissions the first one has, then named
     // by the Platform Plane deployed again, the first one at the head of its `history`; the
     // changes past the snapshot are made once the Authority Plane has recorded the succession.
     let audit_dir = if handover {
@@ -908,34 +925,18 @@ fn restored_through(name: &str, handover: bool) -> Restored {
             (INVENTORY_PLANE, "audit-member@plane/audit/*"),
             (ADMINISTRATOR, "auditor@plane/audit/*"),
         ] {
-            ok(
-                &world.shared_dir,
-                ports,
-                &[
-                    "authority",
-                    "rights",
-                    "set",
-                    identifier,
-                    "--resource",
-                    SUCCESSOR,
-                    "--scope",
-                    scope,
-                ],
+            identities::attach(
+                &|args| ok(&world.shared_dir, ports, args),
+                identifier,
+                SUCCESSOR,
+                &[scope],
             );
         }
-        ok(
-            &world.shared_dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                SUCCESSOR,
-                "--resource",
-                AUTHORITY_PLANE,
-                "--scope",
-                "key-reporter@plane/authority",
-            ],
+        identities::attach(
+            &|args| ok(&world.shared_dir, ports, args),
+            SUCCESSOR,
+            AUTHORITY_PLANE,
+            &["key-reporter@plane/authority"],
         );
         world.platform.take().expect("the Platform Plane").stop();
         configure_platform(&platform_dir, ports, true);
@@ -955,8 +956,21 @@ fn restored_through(name: &str, handover: bool) -> Restored {
                     .then_some(())
             },
         );
-        // Every Host follows within `platform.refresh`.
-        std::thread::sleep(Duration::from_secs(5));
+        // Every Host follows within `platform.refresh`: each says so, naming the new document.
+        for dir in world.dirs() {
+            wait_for(
+                &world.dirs(),
+                &format!("the succession followed by the Host of {}", dir.display()),
+                || {
+                    logged(dir)
+                        .lines()
+                        .any(|line| {
+                            line.contains("host.platform_followed") && line.contains(&digest)
+                        })
+                        .then_some(())
+                },
+            );
+        }
         successor_dir
     } else {
         world.shared_dir.clone()
@@ -1177,8 +1191,8 @@ fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_e
     // At the successor, each trail of the space the first Audit Plane holds starts with a handover
     // naming it, so what came before is only there; a trail begun past the cutover starts with its
     // first record.
-    let host = permguard_host::attestation::identifier_of(&world.control_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&world.control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     let space = Some(*world.plane_id.as_bytes());
@@ -1304,7 +1318,7 @@ fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_
 }
 
 /// One Host running the Authority, Audit, Inventory and Control Plane, its Operations API asking
-/// for an attestation, its Audit Plane admitting each certificate of `recovery` as a recovery
+/// for a credential, its Audit Plane admitting each certificate of `recovery` as a recovery
 /// principal of `host` for that Host's Authority Plane's export (D-892).
 fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
     let recovery = if recovery.is_empty() {
@@ -1323,7 +1337,7 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
         &format!(
             "{common}host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{admin}\n  \
-             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [authority, audit, inventory, control]\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
@@ -1331,7 +1345,7 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
              inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory}, public_url: \"https://inventory-plane.localhost:{inventory}\", tls: {{ cert: tls/inventory-plane.pem, key: tls/inventory-plane.key }} }}\n\
              controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
-             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: attestation }} }}\n",
+             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: credential }} }}\n",
             common = common(ports),
             host = free_port(),
             admin = ports.control_admin,
@@ -1453,13 +1467,13 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     let _platform = start(&platform_dir, false);
     share_authority(&platform_dir, &whole_dir);
 
-    // A first start makes the Host and its attestations; stopped, its Audit Plane is told the
+    // A first start makes the Host and its credentials; stopped, its Audit Plane is told the
     // administrator recovers its Authority Plane, and the administrator is its recovery
     // principal on the Operations API, offline.
     configure_whole(&whole_dir, ports, "", &[]);
     start(&whole_dir, true).stop();
-    let host = permguard_host::attestation::identifier_of(&whole_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&whole_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     // The administrator, also this Host's recovery principal on its Operations API, and the
@@ -1488,8 +1502,8 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     );
     let whole = start(&whole_dir, true);
     let control_plane =
-        permguard_host::attestation::identifier_of(&whole_dir.join("tls/control-plane.pem"))
-            .expect("the Control Plane's attestation")
+        permguard_host::credential::identifier_of(&whole_dir.join("tls/control-plane.pem"))
+            .expect("the Control Plane's credential")
             .to_string();
     let space_of = |kind: Kind| {
         permguard_host::spaces::space_at(&whole_dir, kind)
@@ -1511,19 +1525,11 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         ),
         (ADMINISTRATOR, AUDIT_PLANE, "auditor@plane/audit/*"),
     ] {
-        ok(
-            &whole_dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        identities::attach(
+            &|args| ok(&whole_dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
     let zones = |args: &[&str]| {
@@ -1598,24 +1604,9 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         ],
     );
     // The Host's own Audit Plane takes batches inside the barrier, a writer the barrier does not
-    // pause, and may remove a file the copy is reaching: the copy is taken again, whole, as a
-    // storage snapshot is taken at once.
+    // pause, and may remove a file the copy is reaching.
     let entries = volume_entries(&whole_dir);
-    let copied = (0..20).any(|attempt| {
-        if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        entries.iter().all(|name| {
-            let (from, to) = (whole_dir.join(name), copy_dir.join(name));
-            if from.is_dir() {
-                let _ = std::fs::remove_dir_all(&to);
-                copy_tree_as_found(&from, &to).is_some()
-            } else {
-                std::fs::create_dir_all(&copy_dir).is_ok() && std::fs::copy(&from, &to).is_ok()
-            }
-        })
-    });
-    assert!(copied, "the volume copies whole inside the barrier");
+    snapshot_inside_barrier(&whole_dir, &entries, &copy_dir);
     ok(
         &whole_dir,
         ports,
@@ -1636,19 +1627,11 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
 
     // Past the snapshot: the Control and the Authority Plane each change, shipped and sealed.
     zones(&["zones", "create", "after"]);
-    ok(
-        &whole_dir,
-        ports,
-        &[
-            "authority",
-            "rights",
-            "set",
-            ADMINISTRATOR,
-            "--resource",
-            INVENTORY_PLANE,
-            "--scope",
-            "inventory-reader@plane/inventory/*",
-        ],
+    identities::attach(
+        &|args| ok(&whole_dir, ports, args),
+        ADMINISTRATOR,
+        INVENTORY_PLANE,
+        &["inventory-reader@plane/inventory/*"],
     );
     for (space, what) in [
         (control_id, "the Control Plane"),

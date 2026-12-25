@@ -596,7 +596,7 @@ impl Custodian {
     }
 
     /// The provider of a key `custody` holds that no ring of this Host made, named by the one
-    /// reference `slots` keeps, as `ring`'s: an attestation's key, made by its workload and kept in
+    /// reference `slots` keeps, as `ring`'s: a credential's key, made by its workload and kept in
     /// the token or the KMS the Host's rings use (`req1-iam-community.md` The key is the identity).
     /// Only `pkcs11` and `kms` hold such a key.
     pub fn held(
@@ -610,7 +610,7 @@ impl Custodian {
             KeyCustody::Kms => self.kms.as_ref(),
             KeyCustody::Development | KeyCustody::File => {
                 return Err(KeyError::Malformed(format!(
-                    "the `{}` custody holds no key this Host did not make: an attestation's key is \
+                    "the `{}` custody holds no key this Host did not make: a credential's key is \
                      a file, or held by `pkcs11` or `kms`",
                     custody.as_str()
                 )));

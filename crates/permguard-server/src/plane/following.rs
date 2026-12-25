@@ -2,23 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Control Plane a Data Plane follows, reached on its Peer API (`req1-iam-community.md` Run a
-//! Plane with its attestation, `dataPlane.control`; Memberships, step 3): once the Data Plane is
+//! Plane with its credential, `dataPlane.control`; Memberships, step 3): once the Data Plane is
 //! composed, its space publishes to its Host the calls the Host enrolls and registers the space's
 //! keys there with ([`Followed`]).
 //!
 //! | Rule        | Here                                                                         |
 //! | ----------- | ---------------------------------------------------------------------------- |
 //! | where       | `control.url`, the Control Plane's Peer API                                   |
-//! | who         | `control.identifier`, proved by the server's attestation under the authorities the Authority Plane publishes, before anything is sent ([`UnderPublished`]) |
-//! | with what   | the Host's own token, and the space's, each from its attestation, toward that Control Plane alone (D-236) |
+//! | who         | `control.identifier`, proved by the server's credential under the Identity Sources the Authority Plane publishes, before anything is sent ([`UnderPublished`]) |
+//! | with what   | the Host's own token, and the space's, each from its credential, toward that Control Plane alone (D-236) |
 
 use std::sync::Arc;
 
 use permguard_client::registration::PeerCoordinator;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
-use permguard_host::attestation::SpaceAttestations;
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::server::UnderPublished;
+use permguard_host::credential::SpaceCredentials;
 use permguard_host::membership::registration::host::Followed;
 
 use super::in_process::{Parts, Registrants};
@@ -41,12 +41,12 @@ fn following(
         .identifier()
         .ok_or("the Data Plane has no identifier")?;
     let space = context
-        .extension::<SpaceAttestations>()
-        .and_then(|attestations| attestations.of(own).and_then(|held| held.space))
+        .extension::<SpaceCredentials>()
+        .and_then(|credentials| credentials.of(own).and_then(|held| held.space))
         .ok_or("the Data Plane has no space of its own")?;
     let trust = context
         .extension::<AuthorityTrust>()
-        .ok_or("the Host holds no published authorities")?;
+        .ok_or("the Host holds no published Identity Sources")?;
     let registrants = Arc::new(Registrants::made(&Parts::of(context))?);
     let coordinator = PeerCoordinator::new(
         control.identifier.clone(),

@@ -15,14 +15,18 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// The `platformPlane` section of the specification's example, its attestation in `dir`.
+/// The `platformPlane` section of the specification's example, its credential in `dir`.
 fn section(dir: &std::path::Path) -> permguard_core::Value {
     serde_norway::from_str(&format!(
-        "attestation:
+        "credential:
   cert: {cert}
   key: {key}
 public:
   http: {{ addr: 0.0.0.0:11443, public_url: \"https://platform.acme.com:11443\" }}
+infrastructure:
+  sources:
+    - {{ name: acme-ca, kind: x509 }}
+    - {{ name: acme-spire, kind: spiffe }}
 authority:
   identifier: {PLANES}/authority-plane
   url: https://ap.acme.com:8443
@@ -55,18 +59,18 @@ fn config(settings: Vec<(String, String)>) -> Config {
     .expect("the test configuration builds")
 }
 
-/// ARCH-009: the Platform Plane is configuration only. Its identifier comes from its attestation,
+/// ARCH-009: the Platform Plane is configuration only. Its identifier comes from its credential,
 /// what it publishes from its section, with no other Plane running; its listener serves that
-/// attestation, HTTP only, and the document holds nothing of the file but named fields.
+/// credential, HTTP only, and the document holds nothing of the file but named fields.
 #[test]
 fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     let dir = scratch("publishes");
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),
         &format!("{PLANES}/platform-plane"),
     )
-    .expect("the attestation");
+    .expect("the credential");
     let value = section(&dir);
     let settings = platform_plane_settings(&value).expect("the section's settings");
     let keys = PlaneSettingKeys::PLATFORM;
@@ -81,7 +85,7 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     assert_eq!(
         setting(keys.http().tls.cert),
         Some(dir.join("platform-plane.pem").display().to_string()),
-        "the listener serves the attestation"
+        "the listener serves the credential"
     );
     let config = config(settings);
     let parsed = PlatformPlaneConfig::parse(&value).expect("parsed");
@@ -93,6 +97,12 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     );
     let read = document::decode(platform.document()).expect("a Host reads it");
     assert_eq!(&read, platform.record());
+    let names: Vec<(&str, &str)> = read
+        .infrastructure()
+        .iter()
+        .map(|source| (source.name.as_str(), source.kind.as_str()))
+        .collect();
+    assert_eq!(names, [("acme-ca", "x509"), ("acme-spire", "spiffe")]);
     let text = String::from_utf8(platform.document().to_vec()).expect("text");
     assert!(!text.contains("platform-plane.key"), "{text}");
     assert!(
@@ -100,13 +110,13 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
         "its own listener is no Plane it names: {text}"
     );
 
-    // Attested as another org: every Plane it names is of another partition, refused.
-    permguard_host::attestation::testing::write_attestation(
+    // Proved as another org: every Plane it names is of another partition, refused.
+    permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),
         "permguard://pluto.com/global/eu-west-1/platform-plane",
     )
-    .expect("the attestation");
+    .expect("the credential");
     let said = startup_check(&config, Some(&parsed)).expect_err("another partition");
     assert!(said.contains("another org or partition"), "{said}");
     // Without its section it is dormant, as every Plane given no address is.
@@ -115,13 +125,13 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
 }
 
 /// ARCH-009, Configuration, the source: under `autogenerate`, before provisioning wrote its
-/// attestation, the Platform Plane's section is checked against the identifier the development
-/// attestation will carry, `permguard://localhost/global/local/platform-plane`: a section naming
+/// credential, the Platform Plane's section is checked against the identifier the development
+/// credential will carry, `permguard://localhost/global/local/platform-plane`: a section naming
 /// another org's Planes is refused at start, never left to serve no route.
 #[test]
 fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
     let dir = scratch("autogenerate");
-    // The specification's section, its attestation left to provisioning.
+    // The specification's section, its credential left to provisioning.
     let value: permguard_core::Value = serde_norway::from_str(
         &serde_norway::to_string(&section(&dir))
             .expect("YAML")
@@ -143,7 +153,7 @@ fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
     let config = config(settings);
     assert!(config.autogenerate());
     let parsed = PlatformPlaneConfig::parse(&value).expect("parsed");
-    assert!(parsed.attestation().is_none());
+    assert!(parsed.credential().is_none());
     let said = startup_check(&config, Some(&parsed)).expect_err("another org");
     assert!(said.contains("another org or partition"), "{said}");
 
@@ -169,18 +179,70 @@ inventory:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// D-961: the Platform Plane's listener takes its attestation's key by reference, held by the
-/// Host's custody (`pkcs11:`, `kms:`), as every Plane's attestation does: its listener names the
-/// reference, which the server signs through, never a file; its SVID stays refused (D-507).
+/// The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Required;
+/// D29): a Platform Plane whose section names none is refused at start, naming the setting, but
+/// under `autogenerate`, where it publishes the development CA's, `{ name: local, kind: x509 }`,
+/// the source the development Authority Plane registers.
 #[test]
-fn the_platform_planes_listener_takes_its_key_from_the_custody() {
-    let dir = scratch("custody");
-    permguard_host::attestation::testing::write_attestation(
+fn d29_the_infrastructure_s_sources_are_required_but_under_autogenerate() {
+    let dir = scratch("infrastructure");
+    permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),
         &format!("{PLANES}/platform-plane"),
     )
-    .expect("the attestation");
+    .expect("the credential");
+    let mut value = section(&dir);
+    value
+        .as_mapping_mut()
+        .expect("a mapping")
+        .remove("infrastructure")
+        .expect("the sources");
+    let parsed = PlatformPlaneConfig::parse(&value).expect("parsed");
+    assert_eq!(parsed.infrastructure(), None);
+    let settings = platform_plane_settings(&value).expect("the section's settings");
+
+    let said = startup_check(&config(settings.clone()), Some(&parsed)).expect_err("required");
+    assert!(
+        said.starts_with("platformPlane.infrastructure.sources is required"),
+        "{said}"
+    );
+    let said = Platform::compose(&config(settings.clone()), &parsed).expect_err("required");
+    assert!(
+        said.contains("platformPlane.infrastructure.sources"),
+        "{said}"
+    );
+
+    let mut developing = settings;
+    developing.push((
+        permguard_core::config::SETTING_AUTOGENERATE.to_owned(),
+        "true".to_owned(),
+    ));
+    let config = config(developing);
+    startup_check(&config, Some(&parsed)).expect("the development CA's under autogenerate");
+    let platform = Platform::compose(&config, &parsed).expect("composed");
+    let published: Vec<(&str, &str)> = platform
+        .record()
+        .infrastructure()
+        .iter()
+        .map(|source| (source.name.as_str(), source.kind.as_str()))
+        .collect();
+    assert_eq!(published, [("local", "x509")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// D-961: the Platform Plane's listener takes its credential's key by reference, held by the
+/// Host's custody (`pkcs11:`, `kms:`), as every Plane's credential does: its listener names the
+/// reference, which the server signs through, never a file; its SVID stays refused (D-507).
+#[test]
+fn the_platform_planes_listener_takes_its_key_from_the_custody() {
+    let dir = scratch("custody");
+    permguard_host::credential::testing::write_credential(
+        &dir.join("platform-plane.pem"),
+        &dir.join("platform-plane.key"),
+        &format!("{PLANES}/platform-plane"),
+    )
+    .expect("the credential");
     let held = format!("{}", dir.join("platform-plane.key").display());
     let text = serde_norway::to_string(&section(&dir))
         .expect("YAML")
@@ -200,7 +262,7 @@ fn the_platform_planes_listener_takes_its_key_from_the_custody() {
         "the listener names the key the custody holds"
     );
     assert_eq!(
-        setting(keys.attestation().key).as_deref(),
+        setting(keys.credential().key).as_deref(),
         Some("pkcs11:platform-plane")
     );
     let listener = permguard_core::planes::settings::tls_for(&config(settings), keys.http().tls)
@@ -208,8 +270,8 @@ fn the_platform_planes_listener_takes_its_key_from_the_custody() {
         .expect("served over TLS");
     assert_eq!(listener.held_key(), Some("pkcs11:platform-plane"));
     let svid: permguard_core::Value = serde_norway::from_str(&text.replace(
-        "attestation:\n  cert:",
-        "attestation:\n  spiffe: { socket: unix:///run/spire.sock, id: spiffe://acme.com/platform }\n  x_cert:",
+        "credential:\n  cert:",
+        "credential:\n  spiffe: { socket: unix:///run/spire.sock, id: spiffe://acme.com/platform }\n  x_cert:",
     ))
     .expect("YAML");
     assert!(

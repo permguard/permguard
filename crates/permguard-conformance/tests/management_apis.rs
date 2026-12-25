@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The contract every management API keeps (`req1-iam-community.md`, Management APIs), for the
-//! part a contract states: SEC-041 and ARCH-006. The rights, the roles, the authorities, the
-//! service accounts with their keys, the revocations and the plans of the Authority Plane, the
+//! part a contract states: SEC-041 and ARCH-006. The Identity Sources, the identities with their
+//! assignments, the permission catalogue, the revocations and the plans of the Authority Plane, the
 //! zones and the tenant fences of the Control Plane and the grants and memberships of a
 //! coordinating space are read from their protos, the
 //! shapes every REST surface shares from `common.json`, and the stable codes from `codes.json`;
@@ -27,11 +27,26 @@ use serde_json::{Value, json};
 
 /// The management services, their package and, for a service that also carries other calls, its
 /// management methods: every one of the service when none is named.
-const SERVICES: [(&str, &str, &[&str]); 10] = [
-    ("permguard.authority.v1", "RightsService", &[]),
-    ("permguard.authority.v1", "RolesService", &[]),
-    ("permguard.authority.v1", "AttestationService", &[]),
-    ("permguard.authority.v1", "ServiceAccountService", &[]),
+const SERVICES: [(&str, &str, &[&str]); 9] = [
+    // The sources; the published document the same service carries is the runtime's.
+    (
+        "permguard.authority.v1",
+        "IdentitySourceService",
+        &[
+            "ListIdentitySources",
+            "GetIdentitySource",
+            "CreateIdentitySource",
+            "UpdateIdentitySource",
+            "DeleteIdentitySource",
+            "DisableIdentitySource",
+            "EnableIdentitySource",
+            "RetireIdentitySource",
+            "ExportIdentitySources",
+            "ApplyIdentitySources",
+        ],
+    ),
+    ("permguard.authority.v1", "IdentityService", &[]),
+    ("permguard.authority.v1", "PermissionService", &[]),
     ("permguard.authority.v1", "RevocationService", &[]),
     ("permguard.authority.v1", "PlanService", &[]),
     // The zones; the ledgers the same service carries are no management API.
@@ -72,18 +87,19 @@ const SERVICES: [(&str, &str, &[&str]); 10] = [
 
 /// The changes that compare the revision of what they change when they name one: `Update` of the
 /// contract.
-const REVISED: [&str; 15] = [
-    "permguard.authority.v1.RightsService/SetGrant",
-    "permguard.authority.v1.RightsService/DeleteGrant",
-    "permguard.authority.v1.AttestationService/SetAuthority",
-    "permguard.authority.v1.AttestationService/DisableAuthority",
-    "permguard.authority.v1.AttestationService/EnableAuthority",
-    "permguard.authority.v1.AttestationService/RetireAuthority",
-    "permguard.authority.v1.ServiceAccountService/UpdateServiceAccount",
-    "permguard.authority.v1.ServiceAccountService/DeleteServiceAccount",
-    "permguard.authority.v1.ServiceAccountService/SuspendServiceAccount",
-    "permguard.authority.v1.ServiceAccountService/ResumeServiceAccount",
-    "permguard.authority.v1.ServiceAccountService/DeleteAccessKey",
+const REVISED: [&str; 16] = [
+    "permguard.authority.v1.IdentitySourceService/CreateIdentitySource",
+    "permguard.authority.v1.IdentitySourceService/UpdateIdentitySource",
+    "permguard.authority.v1.IdentitySourceService/DeleteIdentitySource",
+    "permguard.authority.v1.IdentitySourceService/DisableIdentitySource",
+    "permguard.authority.v1.IdentitySourceService/EnableIdentitySource",
+    "permguard.authority.v1.IdentitySourceService/RetireIdentitySource",
+    "permguard.authority.v1.IdentityService/UpdateIdentity",
+    "permguard.authority.v1.IdentityService/SuspendIdentity",
+    "permguard.authority.v1.IdentityService/ResumeIdentity",
+    "permguard.authority.v1.IdentityService/DeleteIdentity",
+    "permguard.authority.v1.IdentityService/AttachPermission",
+    "permguard.authority.v1.IdentityService/DetachPermission",
     "permguard.control.v1.TenantFenceService/SetFence",
     "permguard.host.v1.GrantService/SuspendGrant",
     "permguard.host.v1.GrantService/ResumeGrant",
@@ -104,9 +120,14 @@ const ALWAYS_REVISED: [&str; 9] = [
     "permguard.host.v1.MembershipService/AppraiseMember",
 ];
 
-/// The reads: a list, a get, an explanation and an export change nothing.
+/// The one list that is not a collection: an identity's assignments are a member of the identity,
+/// answered whole as `GetIdentity` answers them, never paged apart from it.
+const WHOLE: [&str; 1] = ["permguard.authority.v1.IdentityService/ListAssignments"];
+
+/// The reads: a list, a get, an explanation, an export and the caller's own identity change
+/// nothing.
 fn is_read(method: &str) -> bool {
-    ["List", "Get", "Explain", "Export"]
+    ["List", "Get", "Explain", "Export", "Whoami"]
         .iter()
         .any(|verb| method.starts_with(verb))
 }
@@ -177,6 +198,7 @@ fn arch_006_every_management_list_is_paginated_within_bounds() {
             .rsplit('/')
             .next()
             .is_some_and(|name| name.starts_with("List"))
+            || WHOLE.contains(&rpc.as_str())
         {
             continue;
         }
@@ -192,8 +214,8 @@ fn arch_006_every_management_list_is_paginated_within_bounds() {
     }
     assert_eq!(
         lists, 9,
-        "the rights, the roles, the authorities, the service accounts, their keys, the \
-         revocations, the zones, the grants and the memberships are listed"
+        "the Identity Sources, the identities, an identity's tokens, the permissions, their \
+         holders, the revocations, the zones, the grants and the memberships are listed"
     );
 
     // REST: `page_size` 100 by default and at most 1 000, `page_token` the page before's.
@@ -275,7 +297,7 @@ fn arch_006_every_management_change_takes_expected_revision_and_answers_how_far_
             "{package}.ManagementAnswer is common.json's"
         );
     }
-    assert_eq!(changes, 36, "every change of the ten services was checked");
+    assert_eq!(changes, 36, "every change of the nine services was checked");
     for rpc in REVISED.iter().chain(&ALWAYS_REVISED) {
         assert!(
             methods(&set).iter().any(|(held, ..)| held == *rpc),
@@ -446,11 +468,18 @@ fn the_dpop_refusals_are_in_the_common_contract() {
 fn arch_006_an_export_is_a_versioned_document_apply_reads_back() {
     let set = descriptors();
     let methods = methods(&set);
-    for (export, apply) in [
-        ("RightsService/ExportRights", "RightsService/ApplyRights"),
+    // An apply of identities may let a shorter identity apply in place of one it removes; an
+    // apply of sources holds no prefix, so nothing widens (Register the CA as an Identity Source).
+    for (export, apply, flags) in [
         (
-            "AttestationService/ExportAuthorities",
-            "AttestationService/ApplyAuthorities",
+            "IdentityService/ExportIdentities",
+            "IdentityService/ApplyIdentities",
+            &["prune", "dry_run", "allow_widen"][..],
+        ),
+        (
+            "IdentitySourceService/ExportIdentitySources",
+            "IdentitySourceService/ApplyIdentitySources",
+            &["prune", "dry_run"][..],
         ),
     ] {
         let find = |name: &str| {
@@ -475,7 +504,7 @@ fn arch_006_an_export_is_a_versioned_document_apply_reads_back() {
             assert_eq!(held.r#type(), Type::Uint64, "{written}: {member}");
             assert_ne!(held.label(), Label::Repeated, "{written}: {member}");
         }
-        for flag in ["prune", "dry_run", "allow_widen"] {
+        for flag in flags {
             assert!(
                 field(message(&set, &input), flag).is_some_and(|held| held.r#type() == Type::Bool),
                 "{apply}: {flag}"
@@ -630,7 +659,7 @@ type Row = (&'static str, &'static str, Option<(u16, GrpcCode)>);
 
 #[test]
 fn every_code_of_the_specification_travels_as_its_table_says() {
-    let table: [Row; 32] = [
+    let table: [Row; 40] = [
         (
             "TENANT_FORBIDDEN",
             iam::TENANT_FORBIDDEN,
@@ -642,28 +671,28 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             Some((400, GrpcCode::InvalidArgument)),
         ),
         (
-            "ROLE_UNKNOWN",
-            iam::ROLE_UNKNOWN,
+            "PERMISSION_UNKNOWN",
+            iam::PERMISSION_UNKNOWN,
             Some((400, GrpcCode::InvalidArgument)),
         ),
         (
-            "ROLE_FORBIDDEN",
-            iam::ROLE_FORBIDDEN,
+            "PERMISSION_FORBIDDEN",
+            iam::PERMISSION_FORBIDDEN,
             Some((403, GrpcCode::PermissionDenied)),
         ),
         (
-            "RIGHTS_LOCKOUT",
-            iam::RIGHTS_LOCKOUT,
+            "ADMIN_LOCKOUT",
+            iam::ADMIN_LOCKOUT,
             Some((409, GrpcCode::FailedPrecondition)),
         ),
         (
-            "RIGHTS_WIDENING",
-            iam::RIGHTS_WIDENING,
+            "ASSIGNMENT_WIDENING",
+            iam::ASSIGNMENT_WIDENING,
             Some((409, GrpcCode::FailedPrecondition)),
         ),
         (
-            "RIGHTS_CEILING",
-            iam::RIGHTS_CEILING,
+            "ASSIGNMENT_CEILING",
+            iam::ASSIGNMENT_CEILING,
             Some((403, GrpcCode::PermissionDenied)),
         ),
         (
@@ -682,14 +711,19 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             Some((409, GrpcCode::FailedPrecondition)),
         ),
         (
-            "AUTHORITY_FORBIDDEN",
-            iam::AUTHORITY_FORBIDDEN,
+            "IDENTITY_SOURCE_FORBIDDEN",
+            iam::IDENTITY_SOURCE_FORBIDDEN,
             Some((403, GrpcCode::PermissionDenied)),
         ),
         (
             "TRUST_WIDENING",
             iam::TRUST_WIDENING,
             Some((409, GrpcCode::FailedPrecondition)),
+        ),
+        (
+            "SUBJECT_OUTSIDE_SOURCE",
+            iam::SUBJECT_OUTSIDE_SOURCE,
+            Some((400, GrpcCode::InvalidArgument)),
         ),
         (
             "INFRASTRUCTURE_MISMATCH",
@@ -707,7 +741,7 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             Some((400, GrpcCode::InvalidArgument)),
         ),
         // The OAuth words the specification names: `invalid_client` at `/token`, reused (CL
-        // Contracts), `invalid_scope` beyond the rights (Roles), `invalid_token` a token a Plane
+        // Contracts), `invalid_scope` beyond the identity's permissions (Permissions), `invalid_token` a token a Plane
         // refuses (Tenants, Token verification).
         (
             "INVALID_CLIENT",
@@ -753,6 +787,15 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
         ("SPACES_MISMATCH", iam::SPACES_MISMATCH, None),
         // Logged by a Host whose platform record changed: no API answers it.
         ("PLATFORM_CHANGED", iam::PLATFORM_CHANGED, None),
+        // The reasons a JWT of an `oidc` source is refused at `/token`, recorded in the trail and
+        // the log: the wire answers `invalid_client`, naming no source.
+        ("ISSUER_UNKNOWN", iam::ISSUER_UNKNOWN, None),
+        ("ASSERTION_MALFORMED", iam::ASSERTION_MALFORMED, None),
+        ("ASSERTION_AUDIENCE", iam::ASSERTION_AUDIENCE, None),
+        ("ASSERTION_EXPIRED", iam::ASSERTION_EXPIRED, None),
+        ("ASSERTION_REPLAYED", iam::ASSERTION_REPLAYED, None),
+        ("ASSERTION_SIGNATURE", iam::ASSERTION_SIGNATURE, None),
+        ("JWKS_STALE", iam::JWKS_STALE, None),
         (
             "DPOP_PROOF_REPLAYED",
             iam::DPOP_PROOF_REPLAYED,
@@ -902,6 +945,7 @@ fn the_platform_document_is_open_read_only_and_holds_no_secret() {
         "authority": { "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
         "audit": { "identifier": "permguard://acme.com/global/eu-west-1/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
         "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
+        "infrastructure": { "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] },
         "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     });
     doc.check_json("PlatformDocument", &document);
@@ -1032,4 +1076,59 @@ fn an_inventory_report_carries_the_endpoints_of_the_host_and_of_each_space() {
     let mut operations = view;
     operations["report"]["admin"] = json!("https://h-01a26437.acme.internal:5444");
     assert!(!doc.accepts_json("HostView", &operations));
+}
+
+/// D10 (`req1-iam-community.md` The old vocabulary, checked): the Authority Plane serves its token,
+/// its Identity Sources, its identities, its catalogue, its plans and its revocations, each one
+/// service, beside the plane's own; no service of before is declared, and the published Identity
+/// Sources are `IdentitySourceService/GetPublished`, never a method of `TokenService`.
+#[test]
+fn the_authority_plane_declares_the_services_of_d10_and_none_of_before() {
+    let set = descriptors();
+    let services: BTreeSet<&str> = set
+        .file
+        .iter()
+        .filter(|file| file.package() == "permguard.authority.v1")
+        .flat_map(|file| file.service.iter().map(|service| service.name()))
+        .collect();
+    assert_eq!(
+        services,
+        BTreeSet::from([
+            "AuthorityPlane",
+            "TokenService",
+            "IdentitySourceService",
+            "IdentityService",
+            "PermissionService",
+            "PlanService",
+            "RevocationService",
+        ])
+    );
+    let methods_of = |name: &str| -> BTreeSet<String> {
+        set.file
+            .iter()
+            .flat_map(|file| file.service.iter())
+            .filter(|service| service.name() == name)
+            .flat_map(|service| service.method.iter().map(|method| method.name().to_owned()))
+            .collect()
+    };
+    assert!(methods_of("IdentitySourceService").contains("GetPublished"));
+    assert!(!methods_of("TokenService").contains("GetAuthorities"));
+    assert_eq!(
+        methods_of("PermissionService"),
+        ["GetPermission", "ListHolders", "ListPermissions"]
+            .map(str::to_owned)
+            .into()
+    );
+    for (method, input) in [
+        ("AttachPermission", "AttachPermissionRequest"),
+        ("DetachPermission", "DetachPermissionRequest"),
+        ("ListAssignments", "ListAssignmentsRequest"),
+        ("ListIdentityTokens", "ListIdentityTokensRequest"),
+    ] {
+        assert!(methods_of("IdentityService").contains(method), "{method}");
+        let asked = message(&set, &format!("permguard.authority.v1.{input}"));
+        for member in ["tenant", "name"] {
+            assert!(field(asked, member).is_some(), "{input}.{member}");
+        }
+    }
 }

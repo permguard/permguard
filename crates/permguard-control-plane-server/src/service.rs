@@ -1023,11 +1023,11 @@ mod tests {
                         false,
                     ),
                     permguard_core::ListenerReport::of(
-                        "host-api",
-                        permguard_core::ListenerClass::Host,
+                        "operations-api",
+                        permguard_core::ListenerClass::Operations,
                         Some(
                             &permguard_core::TlsSettings::new("c", "k")
-                                .with_client_auth(permguard_core::ClientAuth::Attestation),
+                                .with_client_auth(permguard_core::ClientAuth::Credential),
                         ),
                         false,
                     ),

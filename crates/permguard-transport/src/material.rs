@@ -5,15 +5,15 @@
 //!
 //! # What a client certificate is checked against
 //!
-//! Nothing but itself, on an `attestation` listener (`req1-iam-community.md` Configure a
+//! Nothing but itself, on a `credential` listener (`req1-iam-community.md` Configure a
 //! listener): the client proves its key in the handshake and the certificate is within its dates.
 //! The Authority Plane checked the chain at `/token`, and its own listener, which asks for a
-//! certificate without requiring one, verifies it against the authorities it holds now. No listener
+//! certificate without requiring one, verifies it against the anchors it holds now. No listener
 //! reads a client authority, an allow list or a revocation list off the disk.
 //!
 //! # Every connection proves the key
 //!
-//! An `attestation` listener resumes no session and takes no early data: a resumed session would
+//! A `credential` listener resumes no session and takes no early data: a resumed session would
 //! carry a certificate's proof from an earlier handshake, and early data would arrive before any
 //! proof at all.
 
@@ -57,12 +57,12 @@ impl rustls::server::ResolvesServerCert for HeldCertificate {
     }
 }
 
-/// The configuration of a listener that serves `attestations`, each picked by its server name: TLS
+/// The configuration of a listener that serves `credentials`, each picked by its server name: TLS
 /// 1.3 only, a client certificate required and its key proved in a full handshake, its dates
-/// checked and no authority, as an `attestation` listener (`req1-iam-community.md` Configure a
+/// checked and no authority, as a `credential` listener (`req1-iam-community.md` Configure a
 /// listener), no session resumed and no early data.
-pub(crate) fn attestations_config(
-    attestations: Arc<crate::attestations::Attestations>,
+pub(crate) fn credentials_config(
+    credentials: Arc<crate::credentials::Credentials>,
 ) -> Result<Arc<ServerConfig>> {
     // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
     #[allow(deprecated)]
@@ -70,8 +70,8 @@ pub(crate) fn attestations_config(
     let mut config = ServerConfig::builder_with_provider(permguard_tls::provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("the pinned algorithm policy refuses TLS 1.3")?
-        .with_client_cert_verifier(permguard_tls::AttestationClients::new())
-        .with_cert_resolver(attestations);
+        .with_client_cert_verifier(permguard_tls::CredentialClients::new())
+        .with_cert_resolver(credentials);
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
     config.max_early_data_size = 0;
@@ -118,7 +118,7 @@ pub(crate) fn build(
         .context("the pinned algorithm policy refuses these TLS versions")?;
 
     let verifier: Option<Arc<dyn ClientCertVerifier>> = match (settings.client_auth(), trust) {
-        (ClientAuth::Attestation, _) => Some(permguard_tls::AttestationClients::new()),
+        (ClientAuth::Credential, _) => Some(permguard_tls::CredentialClients::new()),
         (ClientAuth::None, Some(trust)) => {
             Some(permguard_tls::TrustedClients::new(Arc::clone(trust)))
         }

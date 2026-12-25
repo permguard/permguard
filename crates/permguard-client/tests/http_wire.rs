@@ -228,7 +228,7 @@ fn an_advertised_ref_is_read_and_an_absent_one_is_not_an_error() {
     assert!(remote.get_ref("feature/none").expect("answers").is_none());
 }
 
-/// BUG-0485: a checkout reads the ledger alone, which names its zone's id, so an account granted
+/// BUG-0485: a checkout reads the ledger alone, which names its zone's id, so an identity given
 /// the one ledger and refused the zone's own record binds it.
 #[test]
 fn resolve_reads_the_ledger_and_its_zones_id_without_the_zone() {
@@ -533,9 +533,7 @@ fn a_token_never_travels_over_rest_in_the_clear() {
     let refused = HttpRemote::connect(
         &format!("http://{}", stub.address),
         &TlsOptions {
-            token: Some(permguard_client::tls::Credential::new(
-                b"op-token-456".to_vec(),
-            )),
+            token: Some(permguard_client::tls::Secret::new(b"op-token-456".to_vec())),
             ..TlsOptions::default()
         },
         Box::new(Silent),

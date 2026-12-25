@@ -1,12 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The operator's bearer token, read from its file the one way the CLI reads it, so a program that
-//! embeds the CLI refuses the same files the command does.
+//! The operator's bearer token and the JWT of a `credential.jwt.file`, each read from its file the
+//! one way the CLI reads it, so a program that embeds the CLI refuses the same files the command
+//! does.
 
 use std::path::Path;
 
-use permguard_client::tls::Credential;
+use permguard_client::tls::Secret;
 
 /// The most a token file may hold: a token is a line, not a document.
 const TOKEN_FILE_MAX: u64 = 64 * 1024;
@@ -20,7 +21,7 @@ const TOKEN_FILE_MAX: u64 = 64 * 1024;
 /// dropped, and UTF-16, what Windows PowerShell 5 writes with `>`, is refused with how to save it.
 /// On Windows a file whose access list grants anybody else is refused, as a mode open to the group
 /// or to others is on Unix (BUG-0325).
-pub fn read(path: &Path) -> Result<Credential, String> {
+pub fn read(path: &Path) -> Result<Secret, String> {
     use std::io::Read as _;
 
     let refused = |why: &str| format!("the token file {}: {why}", path.display());
@@ -73,7 +74,7 @@ pub fn read(path: &Path) -> Result<Credential, String> {
     if !token.bytes().all(|byte| (0x21..0x7f).contains(&byte)) {
         return Err(refused("does not hold one printable word"));
     }
-    Ok(Credential::new(token.as_bytes().to_vec()))
+    Ok(Secret::new(token.as_bytes().to_vec()))
 }
 
 /// The file's text: UTF-8, its byte order mark dropped. UTF-16 is named, never read as garbage.
@@ -141,6 +142,15 @@ pub fn write(path: &Path, token: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&aside);
         format!("writing {}: {error}", path.display())
     })
+}
+
+/// Reads the JWT of a `credential.jwt.file` from `path` exactly as the CLI's
+/// `--credential-jwt-file` does: the reader's own file that nobody else reads, or root's that its
+/// group may only read, a symbolic link refused, and what it holds one compact JWS. The refusal
+/// says why, never what the file holds. Every copy the reading makes of the JWT is wiped when it
+/// is dropped.
+pub fn read_jwt(path: &Path) -> Result<zeroize::Zeroizing<String>, String> {
+    crate::client_token::read_jwt_file(path).map_err(|failure| failure.message)
 }
 
 #[cfg(all(test, unix))]

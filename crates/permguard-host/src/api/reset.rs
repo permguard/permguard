@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The identity reset on the Host API (WP-4.1, owner decisions of 2026-10-09): two steps under
-//! `identity.admin`, a destructive mutation that leaves a new `host_id` for the next start.
+//! The identity reset on the Operations API (WP-4.1, owner decisions of 2026-10-09): two steps
+//! under `identity.admin`, a destructive mutation that leaves a new `host_id` for the next start.
 //!
 //! | Route                                   | Answer                                                         |
 //! | --------------------------------------- | -------------------------------------------------------------- |

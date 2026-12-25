@@ -15,7 +15,7 @@ publish = false
 
 [dependencies]
 permguard-core.workspace = true
-# The Platform Plane's space and its attestation, and the document a Host reads (`platform`).
+# The Platform Plane's space and its credential, and the document a Host reads (`platform`).
 permguard-host.workspace = true
 
 [dev-dependencies]

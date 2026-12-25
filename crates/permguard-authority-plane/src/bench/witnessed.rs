@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `witnessed` on a whole Authority (`req1-iam-community.md` Restore and clone, `regulated`;
-//! Management APIs): a change of the rights applies at once, and is answered witnessed only once
-//! the Audit Plane, on another Host, acknowledged its record.
+//! Management APIs): a change of the identities applies at once, and is answered witnessed only
+//! once the Audit Plane, on another Host, acknowledged its record.
 
 #![allow(clippy::expect_used)]
 
@@ -17,9 +17,10 @@ use permguard_host::audit::witness::{SpaceWitness, testing};
 use permguard_host::authz::Authorization;
 
 use super::*;
-use crate::authority::SetGrant;
+use crate::authority::AttachPermission;
 
-const ADMIN: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin";
+const ADMIN: &str =
+    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/root";
 
 /// A bench under `profile`, its answers witnessed by a witness over its trails whose nudge
 /// acknowledges when `acknowledging`, its active Audit Plane one of this Host's spaces when
@@ -54,38 +55,48 @@ fn answered(tag: &str, profile: AssuranceProfile, acknowledging: bool, own: bool
         bearer(
             subject,
             &[(
-                &[operations::RIGHTS_READ, operations::RIGHTS_WRITE],
+                &[operations::IDENTITIES_READ, operations::IDENTITIES_WRITE],
                 "plane/authority",
             )],
         )
     };
+    let attach = |resource: &str, assignment: &str| AttachPermission {
+        idempotency: permguard_core::idempotency::Idempotency::none(),
+        resource: resource.to_owned(),
+        assignments: vec![assignment.to_owned()],
+        expected_revision: None,
+        barrier: None,
+        expire_after: None,
+        max_session: None,
+        plan: None,
+    };
+    bench.seed(root());
+    bench.seed(identity(MARIO, &[]));
+    bench.seed(identity(LUCIA, &[]));
+    let mario = name_of(&crate::key::Key::parse(MARIO).expect("a key"));
+    let lucia = name_of(&crate::key::Key::parse(LUCIA).expect("a key"));
     // The first administrator, as `bootstrap` gives it.
     bench
         .authority
-        .set_grant(
+        .attach_permission(
             &giver(ADMIN),
-            SetGrant {
-                identifier: MARIO.to_owned(),
-                resource: AP.to_owned(),
-                scopes: vec!["authority-admin@plane/authority".to_owned()],
-                ..SetGrant::default()
-            },
+            Tenant::Administration,
+            &mario,
+            attach(AP, "authority-admin@plane/authority"),
         )
         .expect("mario");
     let answer = bench
         .authority
-        .set_grant(
+        .attach_permission(
             &giver(MARIO),
-            SetGrant {
-                identifier: LUCIA.to_owned(),
-                resource: CP.to_owned(),
-                scopes: vec![
-                    "ledger-reader@plane/control/tenant/application/profile/native/*".to_owned(),
-                ],
-                ..SetGrant::default()
-            },
+            Tenant::Application,
+            &lucia,
+            attach(
+                CP,
+                "ledger-reader@plane/control/tenant/application/profile/native/*",
+            ),
         )
-        .expect("set");
+        .expect("attached");
     (answer.answer.witnessed, nudges.load(Ordering::SeqCst))
 }
 

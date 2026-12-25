@@ -1,23 +1,8 @@
 {
-  "artifact": "The Authority Plane's journals: a service account as it stands after each change, the token registry's transitions, and each change of the rights table and of the trusted authorities",
-  "authority": "req1-iam-community.md Authority Plane, Rights, Attestation; 2-security/9-security-token-status.md#the-list; crates/permguard-authority-plane/src/accounts/files.rs (AccountRecord), crates/permguard-authority-plane/src/tokens/files.rs (TokenTransition), crates/permguard-authority-plane/src/state/files.rs (Change)",
+  "artifact": "The Authority Plane's journals: the token registry's transitions, and each change of a table of its state, the identities with their assignments and the Identity Sources among them, with its commit for a table of the tenants' data",
+  "authority": "req1-iam-community.md Authority Plane, Identities and permissions, Credentials, Tenants on the volume; 2-security/9-security-token-status.md#the-list; crates/permguard-authority-plane/src/tokens/files.rs (TokenTransition), crates/permguard-authority-plane/src/state/files.rs (Change, Commit)",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
-    "account_record": {
-      "keys": "int",
-      "fields": [
-        { "label": 1, "name": "name", "type": "text", "occurs": "required", "note": "the account's name, an identifier segment, unique within its tenant" },
-        { "label": 2, "name": "revision", "type": "uint", "occurs": "required", "note": "the accounts journal revision the record is" },
-        { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds UTC" },
-        { "label": 4, "name": "by", "type": "text", "occurs": "required", "note": "who made the change" },
-        { "label": 5, "name": "operation_id", "type": "bytes", "occurs": "optional", "note": "exactly 16 bytes: the security mutation that made it" },
-        { "label": 6, "name": "status", "type": "text", "occurs": "required", "note": "active, suspended or deleted" },
-        { "label": 7, "name": "description", "type": "text", "occurs": "optional", "note": "absent once deleted" },
-        { "label": 8, "name": "tenant", "type": "text", "occurs": "required", "note": "the tenant the account belongs to" },
-        { "label": 9, "name": "keys", "type": "array<map:access_key>", "occurs": "optional", "note": "absent once deleted" },
-        { "label": 10, "name": "created_at", "type": "uint", "occurs": "optional", "note": "seconds UTC; absent once deleted" }
-      ]
-    },
     "detail": {
       "keys": "int",
       "fields": [
@@ -25,13 +10,11 @@
         { "label": 2, "name": "selector", "type": "text", "occurs": "required", "note": "a selector of the resource tree" }
       ]
     },
-    "access_key": {
+    "subject": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "access_key", "type": "text", "occurs": "required", "note": "pgak_ and 20 base32 characters" },
-        { "label": 2, "name": "secret_hash", "type": "text", "occurs": "required", "note": "the secret key's Argon2id PHC string, never the secret" },
-        { "label": 3, "name": "created_at", "type": "uint", "occurs": "required", "note": "seconds UTC" },
-        { "label": 4, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "seconds UTC; never expires when absent" }
+        { "label": 1, "name": "form", "type": "text", "occurs": "required", "note": "spiffe, uri, dns or subject: the key of the rule that maps it" },
+        { "label": 2, "name": "value", "type": "text", "occurs": "required", "note": "the SPIFFE ID, SAN URI, SAN DNS name or claim's value" }
       ]
     },
     "state_change": {
@@ -41,21 +24,27 @@
         { "label": 2, "name": "at", "type": "uint", "occurs": "required", "note": "seconds UTC" },
         { "label": 3, "name": "by", "type": "text", "occurs": "required", "note": "who made it" },
         { "label": 4, "name": "operation_id", "type": "bytes", "occurs": "optional", "note": "exactly 16 bytes: the security mutation that made it" },
-        { "label": 5, "name": "items", "type": "array<map:state_item>", "occurs": "required", "note": "the items the change writes, rights entries or authorities" }
+        { "label": 5, "name": "items", "type": "array<map:state_item>", "occurs": "required", "note": "the items the change writes: of the space's own state in its table's journal, or of one tenant in that tenant's journal of a table of the tenants' data" }
       ]
     },
     "state_item": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "key", "type": "text", "occurs": "required", "note": "the item's key: an identifier or prefix for an entry, <owner>/<id> for an authority" },
-        { "label": 2, "name": "owner", "type": "text", "occurs": "required", "note": "platform, or the owning tenant" },
-        { "label": 3, "name": "value", "type": "bytes", "occurs": "optional", "note": "the item as JSON; absent for a removal" }
+        { "label": 1, "name": "key", "type": "text", "occurs": "required", "note": "the item's key, one item a key whatever its tenant" },
+        { "label": 2, "name": "value", "type": "bytes", "occurs": "optional", "note": "the item as JSON; absent for a removal" }
+      ]
+    },
+    "state_commit": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "revision", "type": "uint", "occurs": "required", "note": "the table's revision the change leaves" },
+        { "label": 2, "name": "tenants", "type": "array<text>", "occurs": "required", "note": "the tenants whose journals hold the change's items, each once" }
       ]
     },
     "token_transition": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "kind", "type": "text", "occurs": "required", "note": "list.open, list.draw, token.status or list.retire in the lists' journal at the space's root; token.issue in the journal of the tenant its subject names" },
+        { "label": 1, "name": "kind", "type": "text", "occurs": "required", "note": "list.open, list.draw, token.status, list.retire or assertion.spend in the lists' journal at the space's root; token.issue in the journal of the tenant its subject names" },
         { "label": 2, "name": "revision", "type": "uint", "occurs": "required", "note": "the registry revision the transition is" },
         { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds UTC" },
         { "label": 4, "name": "by", "type": "text", "occurs": "required", "note": "who made it" },
@@ -64,20 +53,21 @@
         { "label": 7, "name": "index", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, token.status: the entry, below 2^20" },
         { "label": 8, "name": "jti", "type": "bytes", "occurs": "optional", "note": "list.draw, token.issue, token.status: a UUIDv7" },
         { "label": 9, "name": "subject", "type": "text", "occurs": "optional", "note": "token.issue: its sub, the identifier it was issued to" },
-        { "label": 10, "name": "access_key", "type": "text", "occurs": "optional", "note": "token.issue: the access key it was obtained with; absent for an attestation" },
-        { "label": 11, "name": "details", "type": "array<map:detail>", "occurs": "optional", "note": "token.issue: the authorization_details it carries, 1 to 64" },
-        { "label": 12, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue: seconds UTC" },
-        { "label": 13, "name": "status", "type": "uint", "occurs": "optional", "note": "token.status: 0 valid, 1 invalid, 2 suspended" },
-        { "label": 14, "name": "audience", "type": "text", "occurs": "optional", "note": "token.issue: its aud, the one destination it is for" },
-        { "label": 15, "name": "authority", "type": "text", "occurs": "optional", "note": "token.issue: the authority that attested its credential, <owner>/<id>" },
-        { "label": 16, "name": "anchor", "type": "text", "occurs": "optional", "note": "token.issue: the SHA-256 of the anchor the credential chained to, hex" },
-        { "label": 17, "name": "certificate", "type": "text", "occurs": "optional", "note": "token.issue: the x5t#S256 of the certificate it was obtained with" },
-        { "label": 18, "name": "key", "type": "text", "occurs": "optional", "note": "token.issue: the RFC 7638 thumbprint of the key it is bound to, or of its certificate's key, whichever confirmation it carries" },
-        { "label": 19, "name": "serial", "type": "text", "occurs": "optional", "note": "token.issue: the serial number of the certificate it was obtained with, hex: what its authority's CRL names" },
-        { "label": 20, "name": "spiffe_id", "type": "text", "occurs": "optional", "note": "token.issue: the SPIFFE ID of the X.509-SVID it was obtained with, which its authority's rules mapped to its sub" }
+        { "label": 10, "name": "details", "type": "array<map:detail>", "occurs": "optional", "note": "token.issue: the authorization_details it carries, 1 to 64" },
+        { "label": 11, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, assertion.spend: seconds UTC" },
+        { "label": 12, "name": "status", "type": "uint", "occurs": "optional", "note": "token.status: 0 valid, 1 invalid" },
+        { "label": 13, "name": "audience", "type": "text", "occurs": "optional", "note": "token.issue: its aud, the one destination it is for" },
+        { "label": 14, "name": "identity_source", "type": "text", "occurs": "optional", "note": "token.issue: the Identity Source that proved its credential; assertion.spend: the Identity Source that admitted the JWT, whose bound of unexpired jtis it counts in; <tenant>/<name>" },
+        { "label": 15, "name": "anchor", "type": "text", "occurs": "optional", "note": "token.issue: the SHA-256 of the anchor the credential chained to, hex, or the RFC 7638 thumbprint of the JWKS key that signed its JWT" },
+        { "label": 16, "name": "certificate", "type": "text", "occurs": "optional", "note": "token.issue: the x5t#S256 of the certificate it was obtained with" },
+        { "label": 17, "name": "key", "type": "text", "occurs": "optional", "note": "token.issue: the RFC 7638 thumbprint of the key it is bound to, or of its certificate's key, whichever confirmation it carries" },
+        { "label": 18, "name": "serial", "type": "text", "occurs": "optional", "note": "token.issue: the serial number of the certificate it was obtained with, hex: what a CRL of its Identity Source names" },
+        { "label": 19, "name": "source_subject", "type": "map:subject", "occurs": "optional", "note": "token.issue: the subject its Identity Source vouched for, which the source's rules mapped to its sub" },
+        { "label": 20, "name": "assertion", "type": "text", "occurs": "optional", "note": "assertion.spend: the jti of a JWT, spent with the token it obtained, its issuer in issuer, kept until expires_at" },
+        { "label": 21, "name": "issuer", "type": "text", "occurs": "optional", "note": "assertion.spend: the iss of the JWT whose jti it spends: a jti is spent once an issuer, whichever source admits it, and counts in the bound of the source in identity_source" }
       ]
     }
   },
   "arrays": {},
-  "root": ["account_record", "token_transition", "state_change"]
+  "root": ["token_transition", "state_change", "state_commit"]
 }

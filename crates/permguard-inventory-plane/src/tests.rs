@@ -72,9 +72,9 @@ fn record(inventory: &str, history: &[&str]) -> PlatformRecord {
         })
         .collect();
     let text = format!(
-        "attestation:
-  cert: /etc/permguard/attestation/platform-plane.pem
-  key: /etc/permguard/attestation/platform-plane.key
+        "credential:
+  cert: /etc/permguard/credentials/platform-plane.pem
+  key: /etc/permguard/credentials/platform-plane.key
 authority:
   identifier: {PARTITION}/authority-plane
   url: https://ap.acme.com:8443
@@ -97,7 +97,12 @@ inventory:
     );
     let section: permguard_core::Value = serde_norway::from_str(&text).expect("YAML");
     let config = PlatformPlaneConfig::parse(&section).expect("a platformPlane section");
-    permguard_host::platform::document::publish(&config, &id("platform-plane")).expect("published")
+    permguard_host::platform::document::publish(
+        &config,
+        &id("platform-plane"),
+        permguard_core::platform::development_infrastructure(),
+    )
+    .expect("published")
 }
 
 /// A directory of a test's own.
@@ -269,7 +274,7 @@ impl Bench {
         authenticator
             .authenticate(
                 &Presented::new(Some(&peer), Some(&token))
-                    .on(ListenerProfile::Attestation, &audiences),
+                    .on(ListenerProfile::Credential, &audiences),
             )
             .expect("the token verifies")
     }

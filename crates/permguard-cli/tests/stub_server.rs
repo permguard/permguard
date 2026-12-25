@@ -2677,7 +2677,7 @@ fn host_members_name_the_space_their_call_is_about() {
     assert_eq!(host.status.code(), Some(64), "{}", stderr(&host));
     assert!(stderr(&host).contains("--space"), "{}", stderr(&host));
     assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
-    // `--space` after the subcommand reaches the Host listener, whose side of that space answers.
+    // `--space` after the subcommand reaches the Operations API, whose side of that space answers.
     let listed = run(
         &dir,
         &[
@@ -2712,10 +2712,11 @@ fn refusal(output: &Output) -> (String, String) {
 
 /// `req1-iam-community.md` CL CLI ("Every form of today the table changes is refused with the
 /// target form in the message; nothing of today stays as an alias"; `authority scopes get`, `set`:
-/// "Removed: `authority rights`"; `service-accounts create` "takes no scope"), D-1042: each form
-/// exits 64 before anything is sent, naming what replaces it.
+/// an identity's permissions), D-1042: each form exits 64 before anything is sent, naming what
+/// replaces it. The service accounts are gone with their commands (D33): a line that names one is
+/// a command that does not exist, refused before anything is sent.
 #[test]
-fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
+fn the_scopes_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
     let stub = serve_owned(HashMap::new());
     let endpoint = format!("http://{}", stub.address);
     let dir = scratch("removed-scopes");
@@ -2729,7 +2730,7 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
                 "get",
                 "billing",
             ],
-            "permguard authority rights",
+            "permguard authority identities permissions",
         ),
         (
             vec![
@@ -2742,22 +2743,7 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
                 "--scope",
                 "catalog.read",
             ],
-            "permguard authority rights set",
-        ),
-        (
-            vec![
-                "--control-endpoint",
-                &endpoint,
-                "authority",
-                "service-accounts",
-                "create",
-                "billing",
-                "--tenant",
-                "application",
-                "--scope",
-                "catalog.read",
-            ],
-            "`--tenant <tenant>` alone",
+            "permguard authority identities permissions attach",
         ),
         (
             vec!["--endpoint", &endpoint, "zones", "list"],
@@ -2782,6 +2768,27 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
         assert!(message.contains("is removed"), "{args:?}: {message}");
         assert!(message.contains(said), "{args:?}: {message}");
     }
+    let gone = run(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--control-endpoint",
+            &endpoint,
+            "authority",
+            "service-accounts",
+            "create",
+            "billing",
+            "--tenant",
+            "application",
+            "--scope",
+            "catalog.read",
+        ],
+    );
+    assert_eq!(gone.status.code(), Some(64), "{}", stderr(&gone));
+    let (code, message) = refusal(&gone);
+    assert_eq!(code, "usage", "{message}");
+    assert!(message.contains("unrecognized subcommand"), "{message}");
     assert!(
         stub.requests.lock().unwrap().is_empty(),
         "nothing is sent: {:?}",
@@ -2789,29 +2796,13 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
     );
 }
 
-/// An access key's key file, owner-only, as `authority keys create` writes one.
-fn access_key_file(dir: &Path) -> PathBuf {
-    let file = dir.join("billing.key");
-    std::fs::write(
-        &file,
-        "access_key: pgak_0123456789abcdef\nsecret_key: pgsk_0123456789abcdef0123456789abcdef\n",
-    )
-    .expect("written");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
-    }
-    file
-}
-
 /// `req1-iam-community.md` APIs ("A call to the Operations API carries a token for what it is
 /// about"), After the token (one `aud` per destination), CL CLI ("Refuse more than one credential
 /// configured together"): a `host` command naming neither `--host` nor `--space` never sends a
 /// token its credential obtains, the Authority Plane's included, to whatever answers at
-/// `--host-endpoint`. An access key or an SVID is refused naming `--host` and `--space`; two
+/// `--host-endpoint`. An SVID is refused naming `--host` and `--space`; two
 /// credentials are refused as one configuration; a call that names its Host with no Platform
-/// Plane to ask the token of is refused naming it. The Host listener and the Platform Plane
+/// Plane to ask the token of is refused naming it. The Operations API and the Platform Plane
 /// receive nothing.
 #[test]
 fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
@@ -2820,8 +2811,6 @@ fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
     let host_endpoint = format!("http://{}", host.address);
     let platform_endpoint = format!("https://{}", platform.address);
     let dir = scratch("host-names-nothing");
-    let key = access_key_file(&dir);
-    let key = key.to_str().expect("a UTF-8 path");
     let certificate = dir.join("operator.pem");
     let certificate_key = dir.join("operator.key");
     std::fs::write(&certificate, "not read before the refusal").expect("written");
@@ -2829,20 +2818,19 @@ fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
     let named_host = format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}");
     for (credential, said) in [
         (
-            vec!["--secret-key-file", key],
-            "an access key asks its token for what a call is about",
-        ),
-        (
-            vec!["--spiffe-socket", "unix:///run/spire/sockets/agent.sock"],
+            vec![
+                "--credential-spiffe-socket",
+                "unix:///run/spire/sockets/agent.sock",
+            ],
             "an SVID asks its token for what a call is about",
         ),
         (
             vec![
-                "--secret-key-file",
-                key,
-                "--tls-cert-file",
+                "--credential-spiffe-socket",
+                "unix:///run/spire/sockets/agent.sock",
+                "--credential-cert",
                 certificate.to_str().expect("a UTF-8 path"),
-                "--tls-key-file",
+                "--credential-key",
                 certificate_key.to_str().expect("a UTF-8 path"),
             ],
             "one credential per configuration",
@@ -2882,8 +2870,8 @@ fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
             "json",
             "--host-endpoint",
             &host_endpoint,
-            "--secret-key-file",
-            key,
+            "--credential-spiffe-socket",
+            "unix:///run/spire/sockets/agent.sock",
             "host",
             "status",
             "--host",
@@ -2896,7 +2884,7 @@ fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
     assert!(message.contains("--platform-endpoint"), "{message}");
     assert!(
         host.requests.lock().unwrap().is_empty(),
-        "the Host listener receives nothing: {:?}",
+        "the Operations API receives nothing: {:?}",
         host.requests.lock().unwrap()
     );
     assert!(

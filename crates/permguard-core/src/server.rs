@@ -245,7 +245,7 @@ pub struct ServerContext<'a> {
     /// The Host's credential mapper, which every Plane surface decides its actor with (WP-2.4).
     /// The composition sets it; a Plane never reaches it, its context having no accessor.
     authenticator: Option<Arc<dyn crate::authz::Authenticator>>,
-    /// The identifiers this Host answers as, each read from its attestation: the Host's own, under
+    /// The identifiers this Host answers as, each read from its credential: the Host's own, under
     /// [`HOST_IDENTIFIER`], and each Plane's, under its Plane id. A listener admits only tokens
     /// whose `aud` is the identifier of what it serves (`req1-iam-community.md` One audience a
     /// Plane).
@@ -422,7 +422,7 @@ impl<'a> ServerContext<'a> {
     }
 
     /// What `plane`, a Plane id or [`HOST_IDENTIFIER`], answers as: the audience its listener
-    /// admits; `None` when the composition read no attestation for it.
+    /// admits; `None` when the composition read no credential for it.
     pub fn identifier(&self, plane: &str) -> Option<&crate::identifier::Identifier> {
         self.identifiers.get(plane)
     }
@@ -530,7 +530,7 @@ impl<'a> ServerContext<'a> {
             .and_then(|handles| Arc::clone(handles).downcast::<T>().ok())
     }
 
-    /// Returns what the Host listener serves with, as the type the composition stored it as;
+    /// Returns what the Operations API serves with, as the type the composition stored it as;
     /// `None` when the composition built none or the type does not match.
     /// The handle of type `T` the composition handed with [`ServerContext::with_extension`].
     pub fn extension<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
@@ -640,7 +640,7 @@ pub trait Service: Send + Sync {
 
     /// Finishes the work in flight before `deadline`, the drain deadline: in-flight requests
     /// complete, and work cut at the deadline is reported [`Drained::Incomplete`]. Called after
-    /// every service's intake stopped, in reverse order. The Host listener's service ships the
+    /// every service's intake stopped, in reverse order. The Operations API's service ships the
     /// stream producers to their required subscriptions here and reports `unshipped` when they
     /// cannot (WP-5.8).
     fn drain<'a>(

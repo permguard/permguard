@@ -12,8 +12,10 @@ use crate::api::testing::{actor, admin, facade, facade_with, grant_to};
 use crate::keys::ring::HOST_OPERATIONS;
 use crate::keys::ring::testing::{CONTROL_ATTEST, DATA_ATTEST};
 
-const SECOND: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/second";
-const THIRD: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/third";
+const SECOND: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/second";
+const THIRD: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/third";
 
 fn code(refusal: &Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
@@ -485,7 +487,7 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
     assert_eq!(offline.approvals_required, 2);
     let alice = Principal::of_subject(
         "https://authority.test",
-        &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{ALICE}"),
+        &format!("permguard://localhost/global/local/authority-plane/tenants/administration/workload/{ALICE}"),
     )
     .expect("a principal");
     assert_eq!(
@@ -499,7 +501,8 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
         "no dual control"
     );
 
-    // Planned offline, as `host identity reset plan` keeps it; alice approves over the Host API.
+    // Planned offline, as `host identity reset plan` keeps it; alice approves over the Operations
+    // API.
     api.replay
         .plan(
             &crate::operations::mutation::Applying::for_tests(1),
@@ -550,7 +553,7 @@ async fn a_receipt_of_another_host_identity_runs_nothing() {
     let planner =
         Principal::of_subject(
             "https://authority.test",
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/planner",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/planner",
         )
         .expect("a principal");
     let this = api.identity.as_ref().expect("an identity").host_id();

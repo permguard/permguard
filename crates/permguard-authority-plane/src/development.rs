@@ -1,17 +1,18 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The development Authority Plane's first start (`req1-iam-community.md` What goes away): the
-//! local CA provisioning wrote, `tls/ca.pem` with its `tls/ca.crl`, registered as the platform's
-//! authority `local`, the two people it attests given their rights, and the Hosts and Planes it
-//! attests given the member rows of the specification's Rights table, so a development process
-//! that runs the Audit, Inventory and Control Planes registers, ships and reads the revocations
-//! with no step of its own.
+//! The development Authority Plane's first start (`req1-iam-community.md` What goes away, The
+//! infrastructure's sources): the local CA provisioning wrote, `tls/ca.pem` with its `tls/ca.crl`,
+//! registered as the `x509` Identity Source `local` of `administration`, which writes Permguard
+//! IDs and so maps by no rule; the two people it proves made identities admitting it, and the Hosts
+//! and Planes it proves made the member identities of the specification's Identities and
+//! permissions, so a development process that runs the Audit, Inventory and Control Planes
+//! registers, ships and reads the revocations with no step of its own.
 //!
-//! | Identity                                              | Destination                     | Scopes |
+//! | Identity                                              | Destination                     | Assignments |
 //! | ----------------------------------------------------- | ------------------------------- | ------ |
-//! | `…/authority-plane/tenants/administration/identity/administrator` | the Authority Plane | `authority-admin@plane/authority`, what `authority rights bootstrap` gives |
-//! | `…/authority-plane/tenants/application/identity/developer` | every Plane of the partition | every zone role on `plane/<plane>/tenant/application/…` |
+//! | `…/authority-plane/tenants/administration/identity/administrator` | the Authority Plane | `authority-admin@plane/authority`, what `authority bootstrap` gives |
+//! | `…/authority-plane/tenants/application/identity/developer` | every Plane of the partition | every zone permission on `plane/<plane>/tenant/application/…` |
 //! | `…/host/` | the Audit and the Inventory Plane | `host-member@plane/audit/*`, `host-member@plane/inventory/*` |
 //! | `…/control-plane/` | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority` |
 //! | `…/data-plane/`, `…/authority-plane` | the Audit Plane | `audit-member@plane/audit/*` |
@@ -19,194 +20,292 @@
 //! | `…/audit-plane` | the Authority Plane | `key-reporter@plane/authority` |
 //!
 //! Seeded once, through the store, never through the API: the first start is the one whose state
-//! holds no `local` authority. The entries are written first and the authority last, so a start a
+//! holds no `local` source. The identities are written first and the source last, so a start a
 //! crash cut short seeds again what it had not finished, and a later start never brings back an
-//! entry or an authority an administrator changed. The development identities are people: no
+//! identity or a source an administrator changed. The development identities are people: no
 //! certificate is any principal's anywhere but at `/token`.
 
 use std::sync::Arc;
 
 use permguard_core::identifier::{Identifier, SCHEME, Tenant};
 
-use crate::authorities::{Crl, State, Trusted, X509};
+use crate::identities::{Assignment, Identity, IdentityState};
+use crate::identity_sources::settings::{Anchor, Crl, X509Settings, written};
+use crate::identity_sources::{IdentitySource, SourceRef, SourceState, X509, armoured_again};
 use crate::key::Key;
-use crate::rights::{Entry, Grant, Rights, Written};
-use crate::state::{self, StateError, Table};
+use crate::ports::{
+    BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
+    IdentitySourcesChange,
+};
+use crate::state::StateError;
 use permguard_host::x509;
 
-/// The local authority's `id`.
-pub const LOCAL: &str = "local";
+/// The local CA's source, of `administration`: the one `infrastructure.sources` names under
+/// `autogenerate`.
+pub const LOCAL: &str = permguard_core::platform::DEVELOPMENT_SOURCE;
 /// The local CA's certificate and CRL, below the working directory, as provisioning writes them.
 pub const LOCAL_CA: (&str, &str) = ("tls/ca.pem", "tls/ca.crl");
 /// Who the seeded changes name as their author.
 const BY: &str = "development";
-/// The zone roles the developer holds on each Plane of `application`.
-const ZONE_ROLES: &str =
-    "ledger-reader,ledger-pusher,ledger-manager,evidence-reader,evaluator,event-producer,auditor";
+/// The zone permissions the developer holds on each Plane of `application`.
+const ZONE_PERMISSIONS: [&str; 7] = [
+    "ledger-reader",
+    "ledger-pusher",
+    "ledger-manager",
+    "evidence-reader",
+    "evaluator",
+    "event-producer",
+    "auditor",
+];
 
-/// The two people the local authority attests, as provisioning wrote their certificates
-/// (`permguard_host::attestation::DEVELOPMENT_PEOPLE`): the administrator of `administration`,
+/// The two people the local source proves, as provisioning wrote their certificates
+/// (`permguard_host::credential::DEVELOPMENT_PEOPLE`): the administrator of `administration`,
 /// then the developer of `application`.
 pub fn identities() -> [Identifier; 2] {
-    permguard_host::attestation::DEVELOPMENT_PEOPLE.map(|person| {
+    permguard_host::credential::DEVELOPMENT_PEOPLE.map(|person| {
         Identifier::parse(person.identifier)
             .unwrap_or_else(|_| unreachable!("a development identity is canonical"))
     })
 }
 
-/// The entries the two people are given: the administrator `authority-admin@plane/authority`
-/// toward the Authority Plane, as `authority rights bootstrap` gives it; the developer every zone
-/// role on each Plane's `application` tenant, toward every Plane of the partition, its Control and
-/// Data Plane selectors in the native form (Resource profile: a zone operation outside
+/// The source every development identity admits: the platform's `local` authority.
+fn local() -> SourceRef {
+    SourceRef {
+        tenant: Tenant::Administration,
+        name: LOCAL.to_owned(),
+    }
+}
+
+/// An identity of the development partition, active, admitting `local`, its assignments each
+/// `(destination, <permission>@<selector>)`: exact, its subject its own identifier, as the local
+/// CA writes it in its SAN URI; a prefix, none.
+fn identity(
+    name: &str,
+    identifier: &str,
+    assignments: &[(String, String)],
+    now: u64,
+) -> Result<Identity, StateError> {
+    let identifier = Key::parse(identifier).map_err(StateError::Invalid)?;
+    let assignments = assignments
+        .iter()
+        .map(|(resource, written)| {
+            let (permission, selector) = written
+                .split_once('@')
+                .unwrap_or_else(|| unreachable!("a built-in assignment reads"));
+            Ok(Assignment {
+                id: crate::identities::assignment_id(now.saturating_mul(1_000))
+                    .map_err(StateError::Unavailable)?,
+                resource: Key::parse(resource).map_err(StateError::Invalid)?,
+                permission: permission.to_owned(),
+                selector: selector.to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, StateError>>()?;
+    Ok(Identity {
+        tenant: crate::identities::owner_of(&identifier),
+        name: name.to_owned(),
+        subject: match &identifier {
+            Key::Identifier(exact) => Some(exact.to_string()),
+            Key::Prefix(_) => None,
+        },
+        identifier,
+        sources: vec![local()],
+        state: IdentityState::Active,
+        description: "a development identity".to_owned(),
+        assignments,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+/// The identities of the two people: the administrator `authority-admin@plane/authority` toward
+/// the Authority Plane, as `authority bootstrap` gives it; the developer every zone permission on
+/// each Plane's `application` tenant, toward every Plane of the partition, its Control and Data
+/// Plane selectors in the native form (Resource profile: a zone operation outside
 /// `administration` names `profile/native`).
-pub fn entries(own: &Identifier) -> [Entry; 2] {
-    let key = |text: &str| Key::parse(text).unwrap_or_else(|_| unreachable!("a canonical key"));
-    let scope = |text: &str| {
-        permguard_core::authz::Scope::parse(text)
-            .map(Written)
-            .unwrap_or_else(|_| unreachable!("a built-in scope reads"))
-    };
+pub fn people(own: &Identifier, now: u64) -> Result<[Identity; 2], StateError> {
     let [administrator, developer] = identities();
     let partition = format!("{SCHEME}{}/{}/", own.org(), own.partition());
     let application = Tenant::Application;
-    [
-        Entry {
-            identifier: key(&administrator.to_string()),
-            grants: vec![Grant {
-                resource: key(&own.to_string()),
-                scopes: vec![scope("authority-admin@plane/authority")],
-            }],
-        },
-        Entry {
-            identifier: key(&developer.to_string()),
-            grants: vec![Grant {
-                resource: key(&partition),
-                scopes: vec![
-                    scope(&format!(
-                        "{ZONE_ROLES}@plane/control/tenant/{application}/profile/native/*"
-                    )),
-                    scope(&format!(
-                        "{ZONE_ROLES}@plane/data/tenant/{application}/profile/native/*"
-                    )),
-                    scope(&format!("{ZONE_ROLES}@plane/audit/tenant/{application}/*")),
-                ],
-            }],
-        },
-    ]
+    let selectors = [
+        format!("plane/control/tenant/{application}/profile/native/*"),
+        format!("plane/data/tenant/{application}/profile/native/*"),
+        format!("plane/audit/tenant/{application}/*"),
+    ];
+    let zone: Vec<(String, String)> = selectors
+        .iter()
+        .flat_map(|selector| {
+            ZONE_PERMISSIONS
+                .iter()
+                .map(|permission| (partition.clone(), format!("{permission}@{selector}")))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    Ok([
+        identity(
+            "administrator",
+            &administrator.to_string(),
+            &[(
+                own.to_string(),
+                "authority-admin@plane/authority".to_owned(),
+            )],
+            now,
+        )?,
+        identity("developer", &developer.to_string(), &zone, now)?,
+    ])
 }
 
-/// The member rows of the specification's Rights table, for the partition and the region of the
-/// Authority Plane `own`: each Host toward the Audit and the Inventory Plane; each Control Plane,
-/// Data Plane, the Authority and the Inventory Plane toward the Audit Plane, where its space
-/// registers its keys; and each coordinator that reads the revocations, every Control Plane, the
-/// Audit and the Inventory Plane, toward the Authority Plane (D-WP24a-6, D-WP88-3). An entry that
-/// covers a Data Plane names no Control Plane: that is each Data Plane's own exact entry.
-pub fn members(own: &Identifier) -> Vec<Entry> {
+/// The member identities of the specification's Identities and permissions, for the partition and
+/// the region of the Authority Plane `own`: the Hosts toward the Audit and the Inventory Plane;
+/// the Control Planes, the Data Planes, the Authority and the Inventory Plane toward the Audit
+/// Plane, where their spaces register their keys; and each coordinator that reads the
+/// revocations, every Control Plane, the Audit and the Inventory Plane, toward the Authority Plane
+/// (D-WP24a-6, D-WP88-3). A prefix that covers Data Planes names no Control Plane: that is each
+/// Data Plane's own exact identity.
+pub fn members(own: &Identifier, now: u64) -> Result<Vec<Identity>, StateError> {
     let base = format!("{SCHEME}{}/{}/{}", own.org(), own.partition(), own.region());
-    let key = |text: String| Key::parse(&text).unwrap_or_else(|_| unreachable!("a canonical key"));
-    let scope = |text: &str| {
-        permguard_core::authz::Scope::parse(text)
-            .map(Written)
-            .unwrap_or_else(|_| unreachable!("a built-in scope reads"))
-    };
-    let toward = |plane: &str, scopes: &[&str]| Grant {
-        resource: key(format!("{base}/{plane}")),
-        scopes: scopes.iter().map(|text| scope(text)).collect(),
-    };
-    let entry = |identifier: &str, grants: Vec<Grant>| Entry {
-        identifier: key(format!("{base}/{identifier}")),
-        grants,
-    };
+    let toward = |plane: &str, written: &str| (format!("{base}/{plane}"), written.to_owned());
     let (audit_member, key_reporter) =
         ("audit-member@plane/audit/*", "key-reporter@plane/authority");
-    vec![
-        entry(
+    let member = |name: &str, identifier: &str, assignments: &[(String, String)]| {
+        identity(name, &format!("{base}/{identifier}"), assignments, now)
+    };
+    Ok(vec![
+        member(
+            "hosts",
             "host/",
-            vec![
-                toward("audit-plane", &["host-member@plane/audit/*"]),
-                toward("inventory-plane", &["host-member@plane/inventory/*"]),
+            &[
+                toward("audit-plane", "host-member@plane/audit/*"),
+                toward("inventory-plane", "host-member@plane/inventory/*"),
             ],
-        ),
-        entry(
+        )?,
+        member(
+            "control-planes",
             "control-plane/",
-            vec![
-                toward("audit-plane", &[audit_member]),
-                toward("authority-plane", &[key_reporter]),
+            &[
+                toward("audit-plane", audit_member),
+                toward("authority-plane", key_reporter),
             ],
-        ),
-        entry("data-plane/", vec![toward("audit-plane", &[audit_member])]),
-        entry(
+        )?,
+        member(
+            "data-planes",
+            "data-plane/",
+            &[toward("audit-plane", audit_member)],
+        )?,
+        member(
             "authority-plane",
-            vec![toward("audit-plane", &[audit_member])],
-        ),
-        entry(
+            "authority-plane",
+            &[toward("audit-plane", audit_member)],
+        )?,
+        member(
             "inventory-plane",
-            vec![
-                toward("audit-plane", &[audit_member]),
-                toward("authority-plane", &[key_reporter]),
+            "inventory-plane",
+            &[
+                toward("audit-plane", audit_member),
+                toward("authority-plane", key_reporter),
             ],
-        ),
-        entry(
+        )?,
+        member(
             "audit-plane",
-            vec![toward("authority-plane", &[key_reporter])],
-        ),
-    ]
+            "audit-plane",
+            &[toward("authority-plane", key_reporter)],
+        )?,
+    ])
 }
 
 /// What the first start seeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seeded {
-    /// The local authority and the entries the state did not hold yet.
+    /// The local source and the identities the state did not hold yet.
     Now,
-    /// Nothing: the state already holds the local authority, so this is not the first start.
+    /// Nothing: the state already holds the local source, so this is not the first start.
     Before,
 }
 
-/// Seeds, at the first start of the development Authority Plane `own`, the local authority, the
-/// CA certificate `anchor` with its CRL `crl`, both PEM, attesting the whole partition, the two
-/// people's entries and the member rows ([`members`]).
+fn unavailable(error: BackendError) -> StateError {
+    match error {
+        BackendError::Invalid(detail) => StateError::Invalid(detail),
+        BackendError::Unavailable(detail) => StateError::Unavailable(detail),
+    }
+}
+
+/// Seeds, at the first start of the development Authority Plane `own`, the local source, the CA
+/// certificate `anchor` with its CRL `crl`, both PEM, the two people's identities ([`people`]) and
+/// the member identities ([`members`]), each admitting it.
 pub fn seed(
     own: &Identifier,
-    rights: &Arc<dyn Table<Entry>>,
-    authorities: &dyn Table<Trusted>,
+    directory: &Arc<dyn IdentityDirectory>,
+    sources: &dyn IdentitySourceRegistry,
     anchor: &str,
     crl: &str,
     now: u64,
 ) -> Result<Seeded, StateError> {
-    let key = format!("{}/{LOCAL}", state::PLATFORM);
-    if authorities.get(&key)?.is_some() {
+    let local = SourceRef {
+        tenant: Tenant::Administration,
+        name: LOCAL.to_owned(),
+    };
+    if sources.get(&local).map_err(unavailable)?.is_some() {
         return Ok(Seeded::Before);
     }
     x509::pem_certificates(anchor)
         .map_err(|why| StateError::Invalid(format!("the local CA: {why}")))?;
     x509::pem_crl(crl).map_err(|why| StateError::Invalid(format!("the local CRL: {why}")))?;
-    let seeding = Rights::new(Arc::clone(rights), own.clone());
-    for entry in entries(own).into_iter().chain(members(own)) {
-        if rights.get(&entry.identifier.to_string())?.is_none() {
-            seeding.seed(entry, BY, now)?;
+    let mut seeding = Vec::new();
+    for identity in people(own, now)?.into_iter().chain(members(own, now)?) {
+        if directory
+            .get(&identity.reference())
+            .map_err(unavailable)?
+            .is_none()
+        {
+            seeding.push(identity);
         }
     }
-    let partition = Key::parse(&format!("{SCHEME}{}/{}/", own.org(), own.partition()))
-        .map_err(StateError::Invalid)?;
-    authorities.change(
-        None,
-        vec![state::Written::put(Trusted {
-            owner: state::PLATFORM.to_owned(),
-            id: LOCAL.to_owned(),
-            state: State::Active,
-            format: X509.to_owned(),
-            anchors: vec![anchor.to_owned()],
-            crl: Some(Crl {
-                url: None,
-                pem: Some(crl.to_owned()),
-            }),
-            prefixes: vec![partition],
-            spiffe: None,
-            fetched: None,
-        })],
-        BY,
-        now,
-    )?;
+    if !seeding.is_empty() {
+        directory
+            .change(
+                None,
+                IdentitiesChange {
+                    written: seeding,
+                    removed: Vec::new(),
+                },
+                BY,
+                now,
+            )
+            .map_err(unavailable)?;
+    }
+    let mut settings = written(&X509Settings {
+        anchor: Anchor {
+            pem: anchor.to_owned(),
+        },
+        crl: vec![Crl {
+            url: None,
+            pem: Some(crl.to_owned()),
+            issuer: None,
+        }],
+        map: Vec::new(),
+    })
+    .map_err(StateError::Invalid)?;
+    // Held in the one form every source is, whatever line ends the provisioned PEM was written
+    // with.
+    armoured_again(&mut settings).map_err(StateError::Invalid)?;
+    sources
+        .change(
+            None,
+            IdentitySourcesChange {
+                written: vec![IdentitySource {
+                    tenant: Tenant::Administration,
+                    name: LOCAL.to_owned(),
+                    kind: X509.to_owned(),
+                    state: SourceState::Active,
+                    settings,
+                    material: None,
+                }],
+                removed: Vec::new(),
+            },
+            BY,
+            now,
+        )
+        .map_err(unavailable)?;
     Ok(Seeded::Now)
 }
 
@@ -215,100 +314,133 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::identities::local::LocalDirectory;
     use crate::state::files::FileTable;
     use permguard_host::x509::testing::Ca;
 
     const AP: &str = "permguard://localhost/global/local/authority-plane";
 
-    /// The first start seeds the local authority, attesting the partition with its CRL, and the
-    /// two people's entries; a later start seeds nothing, even an entry an administrator removed.
+    /// The first start seeds the local source, its CA with its CRL and no rule, and the two
+    /// people's identities admitting it; a later start seeds nothing, even an identity an
+    /// administrator removed.
     #[test]
-    fn the_first_start_seeds_the_local_authority_and_the_two_people() {
+    fn the_first_start_seeds_the_local_source_and_the_two_people() {
         let root = std::env::temp_dir().join(format!("pg-authority-dev-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
         let dir = permguard_host::storage::Dir::open(&root).expect("a directory");
         let options = permguard_host::storage::journal::Options::default();
-        let rights: Arc<dyn Table<Entry>> =
-            FileTable::<Entry>::open(&dir, crate::rights::DIRECTORY, options)
+        let directory: Arc<dyn IdentityDirectory> = Arc::new(LocalDirectory::new(
+            FileTable::<Identity>::of_tenants(&dir, crate::identities::STORE, options)
                 .expect("opens")
-                .0;
-        let authorities = FileTable::<Trusted>::open(&dir, crate::authorities::DIRECTORY, options)
-            .expect("opens")
-            .0;
+                .0,
+        ));
+        let sources = crate::identity_sources::local::LocalSources::new(
+            FileTable::<IdentitySource>::of_tenants(&dir, crate::identity_sources::STORE, options)
+                .expect("opens")
+                .0,
+        );
         let own = Identifier::parse(AP).expect("an identifier");
         let ca = Ca::new("local", None);
         let crl = ca.crl_pem(&[]);
+        // Provisioned with `\r\n` line ends, as on Windows, and held in the one form every source
+        // is (D-WP16.gh2): an export of it applied back changes nothing.
+        let crlf = |pem: &str| pem.replace("\r\n", "\n").replace('\n', "\r\n");
+        let canonical = |pem: &str| {
+            let mut settings = crate::identity_sources::Settings::new();
+            settings.insert("pem".to_owned(), serde_json::json!(pem));
+            armoured_again(&mut settings).expect("PEM");
+            settings["pem"].as_str().expect("text").to_owned()
+        };
 
         assert_eq!(
-            seed(&own, &rights, &*authorities, &ca.pem(), &crl, 1).expect("seeded"),
+            seed(&own, &directory, &sources, &crlf(&ca.pem()), &crlf(&crl), 1).expect("seeded"),
             Seeded::Now
         );
-        let local = authorities
-            .get("platform/local")
+        let local = sources
+            .get(&SourceRef {
+                tenant: Tenant::Administration,
+                name: LOCAL.to_owned(),
+            })
             .expect("read")
-            .expect("the local authority");
-        assert_eq!(local.state, State::Active);
-        assert_eq!(
-            local.prefixes[0].to_string(),
-            "permguard://localhost/global/"
+            .expect("the local source");
+        assert_eq!(local.state, SourceState::Active);
+        assert_eq!(local.kind, X509);
+        let settings: X509Settings =
+            crate::identity_sources::settings::read(&local.settings).expect("x509 settings");
+        assert_eq!(settings.anchor.pem, canonical(&ca.pem()));
+        assert!(
+            !settings.anchor.pem.contains('\r'),
+            "{}",
+            settings.anchor.pem
         );
-        assert_eq!(local.crl.and_then(|crl| crl.pem), Some(crl.clone()));
+        assert!(settings.map.is_empty(), "the local CA writes Permguard IDs");
+        assert_eq!(settings.crl[0].pem, Some(canonical(&crl)));
         let [administrator, developer] = identities();
         assert_eq!(
             administrator.to_string(),
             format!("{AP}/tenants/administration/identity/administrator")
         );
-        let given = rights
-            .get(&administrator.to_string())
+        let reference = |tenant, name: &str| crate::identities::IdentityRef {
+            tenant,
+            name: name.to_owned(),
+        };
+        let given = directory
+            .get(&reference(Tenant::Administration, "administrator"))
             .expect("read")
-            .expect("the administrator's entry");
-        assert_eq!(given.grants[0].resource.to_string(), AP);
+            .expect("the administrator");
+        assert_eq!(given.identifier.to_string(), administrator.to_string());
+        assert_eq!(given.sources, vec![local_source()]);
+        assert_eq!(given.assignments[0].resource.to_string(), AP);
         assert_eq!(
-            given.grants[0].scopes[0].0.to_string(),
+            given.assignments[0].written(),
             "authority-admin@plane/authority"
         );
-        let given = rights
-            .get(&developer.to_string())
+        let given = directory
+            .get(&reference(Tenant::Application, "developer"))
             .expect("read")
-            .expect("the developer's entry");
-        assert_eq!(given.owner(), Some(Tenant::Application));
+            .expect("the developer");
+        assert_eq!(given.identifier.to_string(), developer.to_string());
         assert!(
-            given.grants[0]
-                .scopes
+            given
+                .assignments
                 .iter()
-                .all(|scope| { scope.0.to_string().contains("/tenant/application/") })
+                .all(|assignment| assignment.selector.contains("/tenant/application/"))
         );
 
         // An administrator removes the developer: a later start brings nothing back.
-        rights
+        directory
             .change(
                 None,
-                vec![state::Written {
-                    key: developer.to_string(),
-                    owner: Tenant::Application.to_string(),
-                    item: None,
-                }],
+                IdentitiesChange {
+                    written: Vec::new(),
+                    removed: vec![given.reference()],
+                },
                 "an administrator",
                 2,
             )
             .expect("removed");
         assert_eq!(
-            seed(&own, &rights, &*authorities, &ca.pem(), &crl, 3).expect("read"),
+            seed(&own, &directory, &sources, &ca.pem(), &crl, 3).expect("read"),
             Seeded::Before
         );
-        assert!(rights.get(&developer.to_string()).expect("read").is_none());
+        assert!(directory.get(&given.reference()).expect("read").is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The member rows the development Authority Plane seeds are the specification's Rights table
-    /// for its partition and region: they pass the one check `rights set` runs, and every
-    /// coordinator that reads the revocations, each Control Plane (D-WP24a-6) and the Inventory
-    /// Plane (D-WP88-3) beside the Audit Plane, is given `key-reporter@plane/authority` toward
-    /// the Authority Plane, so none of them fails closed `revocation.max_staleness` after start.
+    fn local_source() -> SourceRef {
+        local()
+    }
+
+    /// The member identities the development Authority Plane seeds are the specification's for
+    /// its partition and region: with the two people they pass the one check every change runs,
+    /// and every coordinator that reads the revocations, each Control Plane (D-WP24a-6) and the
+    /// Inventory Plane (D-WP88-3) beside the Audit Plane, is given `key-reporter@plane/authority`
+    /// toward the Authority Plane, so none of them fails closed `revocation.max_staleness` after
+    /// start.
     #[test]
-    fn the_member_rows_give_every_coordinator_its_read_of_the_revocations() {
-        use crate::rights::check::{Giver, Rules, check};
+    fn the_member_identities_give_every_coordinator_its_read_of_the_revocations() {
+        use crate::identities::check::{Giver, Rules, check};
         use permguard_core::extension::{FixedTenants, TenantBound};
 
         let own = Identifier::parse(AP).expect("an identifier");
@@ -323,6 +455,7 @@ mod tests {
             permguard_core::platform::PlatformRecord::VERSION,
             Identifier::parse("permguard://localhost/global/local/platform-plane")
                 .expect("an identifier"),
+            permguard_core::platform::development_infrastructure(),
             permguard_core::platform::AuthorityPlane {
                 identifier: own.clone(),
                 url: "https://localhost:8443".to_owned(),
@@ -333,30 +466,36 @@ mod tests {
             format!("sha256:{}", "0".repeat(64)),
         )
         .expect("a record");
-        let account = |_: Tenant, _: &str| Ok(true);
+        let sources = [IdentitySource {
+            tenant: Tenant::Administration,
+            name: LOCAL.to_owned(),
+            kind: X509.to_owned(),
+            state: SourceState::Active,
+            settings: crate::identity_sources::Settings::new(),
+            material: None,
+        }];
         let rules = Rules {
             own: &own,
             directory: &FixedTenants,
             policy: &TenantBound,
             platform: Some(record),
             profile: permguard_core::assurance::AssuranceProfile::Development,
-            authorities: &[],
-            account: &account,
+            sources: &sources,
+            permissions: &permguard_authority_contract::permissions::catalog().permissions,
         };
-        let members = members(&own);
-        check(&rules, &Giver::Offline, &[], &members, false).expect("the one check passes");
+        let mut seeded: Vec<Identity> = people(&own, 1).expect("the people").into();
+        let members = members(&own, 1).expect("the members");
+        seeded.extend(members.clone());
+        check(&rules, &Giver::Offline, &[], &seeded, false).expect("the one check passes");
 
         let reporter = |identifier: &str| {
             members
                 .iter()
-                .find(|entry| entry.identifier.to_string() == identifier)
-                .is_some_and(|entry| {
-                    entry.grants.iter().any(|grant| {
-                        grant.resource.to_string() == AP
-                            && grant
-                                .scopes
-                                .iter()
-                                .any(|scope| scope.0.to_string() == "key-reporter@plane/authority")
+                .find(|identity| identity.identifier.to_string() == identifier)
+                .is_some_and(|identity| {
+                    identity.assignments.iter().any(|assignment| {
+                        assignment.resource.to_string() == AP
+                            && assignment.written() == "key-reporter@plane/authority"
                     })
                 })
         };

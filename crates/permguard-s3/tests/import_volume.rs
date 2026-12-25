@@ -254,7 +254,14 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     .roots()
     .expect("minted");
 
-    // The Authority Plane's state, in its space of the Host's registry.
+    // The Authority Plane's state, in its space of the Host's registry, laid out at version 1 as
+    // its first start does.
+    permguard_host::storage::layout::Layout::open(
+        &volume,
+        permguard_authority_plane::layout::SUBSYSTEM,
+    )
+    .and_then(|layout| layout.declare(permguard_authority_plane::layout::VERSION, NOW))
+    .expect("laid out");
     let authority =
         permguard_host::spaces::state_dir(&root, opened.spaces.of(&identifier).expect("its space"))
             .expect("a directory");
@@ -266,20 +273,20 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     let issued = tokens
         .issue(
             TokenDraft {
-                subject: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing".to_owned(),
-                access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
+                subject: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing".to_owned(),
                 audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
-                authority: None,
+                identity_source: None,
                 anchor: None,
                 certificate: None,
                 key: None,
                 serial: None,
-                spiffe_id: None,
+                source_subject: None,
                 expires_at: NOW + 3_600,
+                spent: None,
             },
             NOW,
         )
@@ -487,6 +494,21 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     let authority = shared
         .handle::<permguard_authority_plane::plane::AuthorityStores>()
         .expect("the Authority Plane's stores");
+    // The backend is laid out at version 1, its manifest written before any store (SEC-055).
+    let manifest = connected
+        .bucket
+        .get(
+            &permguard_s3::backend::authority_manifest_key(),
+            permguard_host::storage::layout::MAX_RECORD_BYTES,
+        )
+        .expect("answered")
+        .expect("the manifest");
+    let manifest =
+        permguard_host::storage::layout::LayoutManifest::decode(&manifest).expect("reads");
+    assert_eq!(
+        (manifest.subsystem.as_str(), manifest.version),
+        ("authority", permguard_authority_plane::layout::VERSION)
+    );
     let authority = (authority.space)(opened.spaces.of(&identifier).expect("its space").plane_id())
         .expect("its space's stores");
     assert_eq!(

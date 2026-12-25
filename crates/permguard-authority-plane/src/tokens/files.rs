@@ -6,7 +6,8 @@
 //! (`req1-iam-community.md` Files on the volume, Tenants on the volume).
 //!
 //! ```text
-//! spaces/<plane_id>/data/lists/journal/                      list.open, list.draw, token.status, list.retire
+//! spaces/<plane_id>/data/lists/journal/                      list.open, list.draw, token.status, list.retire;
+//!                                                            assertion.spend: one per JWT's jti spent
 //! spaces/<plane_id>/data/tenants/<tenant>/tokens/journal/    token.issue: one frame per token of the tenant
 //! ```
 //!
@@ -23,24 +24,29 @@
 //! | 7     | `index`        | uint          | `list.draw`, `token.issue`, `token.status`: the entry of the list |
 //! | 8     | `jti`          | bytes, 16     | `list.draw`, `token.issue`, `token.status`  |
 //! | 9     | `subject`      | text          | `token.issue`: its `sub`                    |
-//! | 10    | `access_key`   | text          | `token.issue`: the key it was obtained with, empty for an attestation |
-//! | 11    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
-//! | 12    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`                  |
-//! | 13    | `status`       | uint          | `token.status`: 0 valid, 1 invalid, 2 suspended |
-//! | 14    | `audience`     | text          | `token.issue`: its `aud`                    |
-//! | 15    | `authority`    | text, optional | `token.issue`: `<owner>/<id>` of the authority that attested it |
-//! | 16    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to |
-//! | 17    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
-//! | 18    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
-//! | 19    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
-//! | 20    | `spiffe_id`    | text, optional | `token.issue`: the SPIFFE ID of the X.509-SVID it was obtained with |
+//! | 10    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
+//! | 11    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`: when it is forgotten |
+//! | 12    | `status`       | uint          | `token.status`: 0 valid, 1 invalid |
+//! | 13    | `audience`     | text          | `token.issue`: its `aud`                    |
+//! | 14    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it; `assertion.spend`: of the one that admitted the JWT, whose bound it counts in |
+//! | 15    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT |
+//! | 16    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
+//! | 17    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
+//! | 18    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
+//! | 19    | `source_subject` | `{1 form, 2 value}`, optional | `token.issue`: the subject its Identity Source vouched for, its form `spiffe`, `uri`, `dns` or `subject` |
+//! | 20    | `assertion`    | text, optional | `assertion.spend`: the JWT's `jti`           |
+//! | 21    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`           |
 //!
 //! A list is what every Plane reads a token's status in, so it is kept whole at the space's root:
 //! its entries drawn, each entry's status and its retirement, never under a tenant. An index is
 //! the next of the counter of one of the open lists (`list.draw`), and never drawn again in that
-//! list, whatever tenant's directory is removed later. Up to [`OPEN_LISTS`] lists are open, each
-//! until every entry is drawn; a list retires once every entry is drawn and every token it holds
-//! has expired, and its tokens are forgotten with it. `INVALID` is terminal. A token is drawn at
+//! list, whatever tenant's directory is removed later. A JWT's `jti` is spent (`assertion.spend`)
+//! by its issuer at the root, the space's own, whichever tenant's source admitted it, so removing
+//! a tenant forgets none. It counts in the bound of that source. It is spent before the token it
+//! obtains is drawn: a crash between the two leaves the JWT spent and no token, and the caller
+//! presents a new one. Up to [`OPEN_LISTS`] lists are open, each until every entry is drawn; a
+//! list retires once every entry is drawn and every token it holds has expired, and its tokens
+//! are forgotten with it. `INVALID` is terminal. A token is drawn at
 //! the root first, then filed under its tenant: a crash between the two leaves an entry drawn and
 //! no token, which no token ever takes again.
 //!
@@ -52,6 +58,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use permguard_authority_contract::published::RuleForm;
+use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::Tenant;
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
@@ -65,8 +73,12 @@ use permguard_objects::cbor::Value;
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::rand::SecureRandom as _;
 
-use super::{BITS, IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
+use super::{
+    IssuedToken, ListView, MAX_SPENT_PER_SOURCE, OPEN_LISTS, Spending, Spent, TokenDraft,
+    TokenError, TokenStore, status,
+};
 use crate::cbor::{self, RecordError};
+use crate::identity_sources::Subject;
 use crate::tenants::{TenantJournals, merge};
 
 /// The tokens' folder below `spaces/<plane_id>/data/tenants/<tenant>/`.
@@ -84,6 +96,8 @@ pub mod kinds {
     pub const LIST_RETIRE: &str = "list.retire";
     pub const TOKEN_ISSUE: &str = "token.issue";
     pub const TOKEN_STATUS: &str = "token.status";
+    /// A JWT's `jti` spent, by its issuer: at the root, before the token it obtains.
+    pub const ASSERTION_SPEND: &str = "assertion.spend";
 }
 
 impl From<StorageError> for TokenError {
@@ -110,17 +124,18 @@ pub struct TokenTransition {
     pub index: Option<u64>,
     pub jti: Option<[u8; 16]>,
     pub subject: Option<String>,
-    pub access_key: Option<String>,
     pub details: Option<Vec<AuthorizationDetail>>,
     pub expires_at: Option<u64>,
     pub status: Option<u64>,
     pub audience: Option<String>,
-    pub authority: Option<String>,
+    pub identity_source: Option<String>,
     pub anchor: Option<String>,
     pub certificate: Option<String>,
     pub key: Option<String>,
     pub serial: Option<String>,
-    pub spiffe_id: Option<String>,
+    pub source_subject: Option<Subject>,
+    pub assertion: Option<String>,
+    pub issuer: Option<String>,
 }
 
 fn scope_value(scope: &AuthorizationDetail) -> Value {
@@ -140,6 +155,23 @@ fn scope_of(value: Value) -> Result<AuthorizationDetail, RecordError> {
         actions: operations,
         selector,
     })
+}
+
+fn subject_value(subject: &Subject) -> Value {
+    cbor::map(vec![
+        (1, Some(Value::Text(subject.form.as_str().to_owned()))),
+        (2, Some(Value::Text(subject.value.clone()))),
+    ])
+}
+
+fn subject_of(value: Value) -> Result<Subject, RecordError> {
+    let mut read = cbor::Labelled::new(value, 2)?;
+    let form = read.text(1)?;
+    let form = RuleForm::named(&form)
+        .ok_or_else(|| RecordError::Malformed(format!("a subject's form `{form}`")))?;
+    let value = read.text(2)?;
+    read.finish()?;
+    Ok(Subject { form, value })
 }
 
 impl TokenTransition {
@@ -163,27 +195,28 @@ impl TokenTransition {
             (7, self.index.map(cbor::uint).transpose()?),
             (8, id(self.jti)),
             (9, self.subject.clone().map(Value::Text)),
-            (10, self.access_key.clone().map(Value::Text)),
             (
-                11,
+                10,
                 self.details
                     .as_ref()
                     .map(|details| Value::Array(details.iter().map(scope_value).collect())),
             ),
-            (12, self.expires_at.map(cbor::uint).transpose()?),
-            (13, self.status.map(cbor::uint).transpose()?),
-            (14, self.audience.clone().map(Value::Text)),
-            (15, self.authority.clone().map(Value::Text)),
-            (16, self.anchor.clone().map(Value::Text)),
-            (17, self.certificate.clone().map(Value::Text)),
-            (18, self.key.clone().map(Value::Text)),
-            (19, self.serial.clone().map(Value::Text)),
-            (20, self.spiffe_id.clone().map(Value::Text)),
+            (11, self.expires_at.map(cbor::uint).transpose()?),
+            (12, self.status.map(cbor::uint).transpose()?),
+            (13, self.audience.clone().map(Value::Text)),
+            (14, self.identity_source.clone().map(Value::Text)),
+            (15, self.anchor.clone().map(Value::Text)),
+            (16, self.certificate.clone().map(Value::Text)),
+            (17, self.key.clone().map(Value::Text)),
+            (18, self.serial.clone().map(Value::Text)),
+            (19, self.source_subject.as_ref().map(subject_value)),
+            (20, self.assertion.clone().map(Value::Text)),
+            (21, self.issuer.clone().map(Value::Text)),
         ]))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        let mut read = cbor::decode(bytes, 20)?;
+        let mut read = cbor::decode(bytes, 21)?;
         let transition = Self {
             kind: read.text(1)?,
             revision: read.uint(2)?,
@@ -194,20 +227,21 @@ impl TokenTransition {
             index: read.optional_uint(7)?,
             jti: read.optional_id(8)?,
             subject: read.optional_text(9)?,
-            access_key: read.optional_text(10)?,
             details: {
-                let details = read.array(11, scope_of)?;
+                let details = read.array(10, scope_of)?;
                 (!details.is_empty()).then_some(details)
             },
-            expires_at: read.optional_uint(12)?,
-            status: read.optional_uint(13)?,
-            audience: read.optional_text(14)?,
-            authority: read.optional_text(15)?,
-            anchor: read.optional_text(16)?,
-            certificate: read.optional_text(17)?,
-            key: read.optional_text(18)?,
-            serial: read.optional_text(19)?,
-            spiffe_id: read.optional_text(20)?,
+            expires_at: read.optional_uint(11)?,
+            status: read.optional_uint(12)?,
+            audience: read.optional_text(13)?,
+            identity_source: read.optional_text(14)?,
+            anchor: read.optional_text(15)?,
+            certificate: read.optional_text(16)?,
+            key: read.optional_text(17)?,
+            serial: read.optional_text(18)?,
+            source_subject: read.optional(19, subject_of)?,
+            assertion: read.optional_text(20)?,
+            issuer: read.optional_text(21)?,
         };
         read.finish()?;
         Ok(transition)
@@ -250,6 +284,69 @@ struct State {
     tokens: BTreeMap<[u8; 16], IssuedToken>,
     /// The revision each operation produced and what it named.
     operations: BTreeMap<OperationId, (u64, String)>,
+    /// The JWTs' `jti`s spent.
+    spent: SpentJtis,
+}
+
+/// The JWTs' `jti`s spent: each by its issuer and `jti`, with when it is forgotten and the source
+/// that admitted it; and by that source, in the order they end, what its bound counts.
+#[derive(Clone, Default)]
+struct SpentJtis {
+    /// By `(issuer, jti)`: its end and its source.
+    until: BTreeMap<(String, String), (u64, String)>,
+    /// By source: each `(end, issuer, jti)` it admitted.
+    by_source: BTreeMap<String, BTreeSet<(u64, String, String)>>,
+}
+
+impl SpentJtis {
+    /// Forgets every `jti` `source` admitted whose end has passed at `now`.
+    fn expire(&mut self, source: &str, now: u64) {
+        let Some(ends) = self.by_source.get_mut(source) else {
+            return;
+        };
+        while let Some(first) = ends.first().cloned()
+            && first.0 <= now
+        {
+            ends.remove(&first);
+            let (_, issuer, jti) = first;
+            self.until.remove(&(issuer, jti));
+        }
+    }
+
+    /// How many `source` admitted that are unexpired at `now`.
+    fn unexpired(&self, source: &str, now: u64) -> usize {
+        self.by_source.get(source).map_or(0, |ends| {
+            ends.len()
+                - ends
+                    .range(..(now.saturating_add(1), String::new(), String::new()))
+                    .count()
+        })
+    }
+
+    /// Whether `jti` of `issuer` may be spent through `source` at `now`.
+    fn spending(&self, source: &str, issuer: &str, jti: &str, now: u64) -> Spending {
+        let key = (issuer.to_owned(), jti.to_owned());
+        if self.until.get(&key).is_some_and(|(until, _)| *until > now) {
+            Spending::Spent
+        } else if self.unexpired(source, now) >= MAX_SPENT_PER_SOURCE {
+            Spending::Full
+        } else {
+            Spending::Unspent
+        }
+    }
+
+    fn insert(&mut self, spent: &Spent) {
+        let key = (spent.issuer.clone(), spent.jti.clone());
+        if let Some((until, source)) = self.until.insert(key, (spent.until, spent.source.clone()))
+            && let Some(ends) = self.by_source.get_mut(&source)
+        {
+            ends.remove(&(until, spent.issuer.clone(), spent.jti.clone()));
+        }
+        self.by_source
+            .entry(spent.source.clone())
+            .or_default()
+            .insert((spent.until, spent.issuer.clone(), spent.jti.clone()));
+    }
 }
 
 /// Where the tokens and their lists are journaled.
@@ -362,6 +459,17 @@ impl FileTokens {
                 .iter()
                 .map(|(id, (revision, named))| (*id, *revision, named.clone()))
                 .collect(),
+            spent: state
+                .spent
+                .until
+                .iter()
+                .map(|((issuer, jti), (until, source))| Spent {
+                    source: source.clone(),
+                    issuer: issuer.clone(),
+                    jti: jti.clone(),
+                    until: *until,
+                })
+                .collect(),
         }
     }
 }
@@ -384,6 +492,25 @@ impl TokenStore for FileTokens {
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let mut transitions = Vec::new();
         let by = draft.subject.clone();
+        if let Some(spent) = &draft.spent {
+            state.spent.expire(&spent.source, now);
+            match state
+                .spent
+                .spending(&spent.source, &spent.issuer, &spent.jti, now)
+            {
+                Spending::Unspent => {}
+                Spending::Spent => return Err(TokenError::Replayed),
+                Spending::Full => return Err(TokenError::Saturated),
+            }
+            let mut spend = TokenTransition::new(kinds::ASSERTION_SPEND);
+            spend.at = now;
+            spend.by.clone_from(&by);
+            spend.identity_source = Some(spent.source.clone());
+            spend.issuer = Some(spent.issuer.clone());
+            spend.assertion = Some(spent.jti.clone());
+            spend.expires_at = Some(spent.until);
+            transitions.push(spend);
+        }
         let open: Vec<[u8; 16]> = state
             .lists
             .iter()
@@ -419,15 +546,14 @@ impl TokenStore for FileTokens {
         issued.index = Some(index as u64);
         issued.jti = Some(jti);
         issued.subject = Some(draft.subject);
-        issued.access_key = Some(draft.access_key);
         issued.audience = Some(draft.audience);
         issued.details = Some(draft.details);
-        issued.authority = draft.authority;
+        issued.identity_source = draft.identity_source;
         issued.anchor = draft.anchor;
         issued.certificate = draft.certificate;
         issued.key = draft.key;
         issued.serial = draft.serial;
-        issued.spiffe_id = draft.spiffe_id;
+        issued.source_subject = draft.source_subject;
         issued.expires_at = Some(draft.expires_at);
         transitions.push(issued);
         self.write(&mut journals, &mut state, transitions)?;
@@ -438,19 +564,23 @@ impl TokenStore for FileTokens {
             .ok_or_else(|| TokenError::NotFound("the token just issued".to_owned()))
     }
 
-    fn set_status(
+    fn spending(
+        &self,
+        source: &str,
+        issuer: &str,
+        jti: &str,
+        now: u64,
+    ) -> Result<Spending, TokenError> {
+        Ok(self.read().spent.spending(source, issuer, jti, now))
+    }
+
+    fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         by: &str,
         now: u64,
     ) -> Result<usize, TokenError> {
-        if !matches!(value, status::VALID | status::INVALID | status::SUSPENDED) {
-            return Err(TokenError::Invalid(format!(
-                "{value} is not a token status"
-            )));
-        }
         let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let transitions: Vec<TokenTransition> = state
@@ -461,7 +591,6 @@ impl TokenStore for FileTokens {
                 // revoked, and its list kept.
                 token.expires_at.saturating_add(CLOCK_SKEW) > now
                     && token.status != status::INVALID
-                    && token.status != value
                     && matches(token)
             })
             .enumerate()
@@ -472,7 +601,7 @@ impl TokenStore for FileTokens {
                 transition.list_id = Some(token.list_id);
                 transition.index = Some(token.index);
                 transition.jti = Some(token.jti);
-                transition.status = Some(u64::from(value));
+                transition.status = Some(u64::from(status::INVALID));
                 // One operation names its first transition: what recovery observes.
                 if position == 0 {
                     transition.operation_id = applying.map(Applying::operation_id);
@@ -572,16 +701,6 @@ impl TokenStore for FileTokens {
         Ok(tokens)
     }
 
-    fn last_used(&self, access_key: &str) -> Result<Option<u64>, TokenError> {
-        Ok(self
-            .read()
-            .tokens
-            .values()
-            .filter(|token| token.access_key == access_key)
-            .map(|token| token.issued_at)
-            .max())
-    }
-
     fn list(&self, list_id: &[u8; 16]) -> Result<Option<ListView>, TokenError> {
         Ok(self.read().lists.get(list_id).map(|list| ListView {
             list_id: *list_id,
@@ -632,16 +751,26 @@ fn rebuilt(journals: &Journals) -> Result<State, TokenError> {
     let mut tenant_last: BTreeMap<Tenant, u64> = BTreeMap::new();
     for (tenant, frame) in journals.tokens.frames()? {
         let transition = transition_of(frame.kind, &frame.payload, "a tenant's tokens")?;
-        if transition.kind != kinds::TOKEN_ISSUE || filed_under(&transition)? != tenant {
-            return Err(TokenError::Invalid(format!(
-                "the tokens journal of `{tenant}` holds a `{}` that is not one of its tokens",
-                transition.kind
-            )));
-        }
         let held = tenant_last.entry(tenant).or_default();
         *held = follows(*held, transition.revision, "a tenant's tokens")?;
         revision = revision.max(transition.revision);
-        issue_of(&mut state, &retired, &transition)?;
+        let filed = match transition.kind.as_str() {
+            kinds::TOKEN_ISSUE => {
+                issue_of(&mut state, &retired, &transition)?;
+                filed_under(&transition)?
+            }
+            other => {
+                return Err(TokenError::Invalid(format!(
+                    "the tokens journal of `{tenant}` holds a `{other}`, which is not a token's"
+                )));
+            }
+        };
+        if filed != tenant {
+            return Err(TokenError::Invalid(format!(
+                "the tokens journal of `{tenant}` holds a `{}` that is not one of its own",
+                transition.kind
+            )));
+        }
     }
     state.revision = revision;
     Ok(state)
@@ -677,6 +806,9 @@ fn on_lists(
     let corrupt = |detail: String| {
         TokenError::Invalid(format!("the lists' journal at revision {at}: {detail}"))
     };
+    if transition.kind == kinds::ASSERTION_SPEND {
+        return spend_of(state, transition);
+    }
     let list_id = transition
         .list_id
         .ok_or_else(|| corrupt(format!("a `{}` names no list", transition.kind)))?;
@@ -733,9 +865,7 @@ fn on_lists(
                 let value = transition
                     .status
                     .and_then(|value| u8::try_from(value).ok())
-                    .filter(|value| {
-                        matches!(*value, status::VALID | status::INVALID | status::SUSPENDED)
-                    })
+                    .filter(|value| matches!(*value, status::VALID | status::INVALID))
                     .ok_or_else(|| corrupt("a status names no value".to_owned()))?;
                 let list = state.lists.get_mut(&list_id).ok_or_else(|| {
                     corrupt(format!("the list {} is not held", uuid_text(&list_id)))
@@ -768,6 +898,38 @@ fn on_lists(
     if let Some(operation_id) = transition.operation_id {
         state.operations.insert(operation_id, (at, named));
     }
+    Ok(())
+}
+
+/// Keeps the `jti` one `assertion.spend` names, by its issuer, counted in its source's bound.
+fn spend_of(state: &mut State, transition: &TokenTransition) -> Result<(), TokenError> {
+    let corrupt = |detail: &str| {
+        TokenError::Invalid(format!(
+            "the lists' journal at revision {}: a spent jti {detail}",
+            transition.revision
+        ))
+    };
+    let source = transition
+        .identity_source
+        .clone()
+        .ok_or_else(|| corrupt("names no Identity Source"))?;
+    let issuer = transition
+        .issuer
+        .clone()
+        .ok_or_else(|| corrupt("names no issuer"))?;
+    let jti = transition
+        .assertion
+        .clone()
+        .ok_or_else(|| corrupt("names no jti"))?;
+    let until = transition
+        .expires_at
+        .ok_or_else(|| corrupt("names no end"))?;
+    state.spent.insert(&Spent {
+        source,
+        issuer,
+        jti,
+        until,
+    });
     Ok(())
 }
 
@@ -812,10 +974,6 @@ fn issue_of(
             .subject
             .clone()
             .ok_or_else(|| missing("subject"))?,
-        access_key: transition
-            .access_key
-            .clone()
-            .ok_or_else(|| missing("access key"))?,
         audience: transition
             .audience
             .clone()
@@ -824,13 +982,14 @@ fn issue_of(
             .details
             .clone()
             .ok_or_else(|| missing("element"))?,
-        authority: transition.authority.clone(),
+        identity_source: transition.identity_source.clone(),
         anchor: transition.anchor.clone(),
         certificate: transition.certificate.clone(),
         key: transition.key.clone(),
         serial: transition.serial.clone(),
-        spiffe_id: transition.spiffe_id.clone(),
+        source_subject: transition.source_subject.clone(),
         expires_at,
+        spent: None,
     };
     let mut token = IssuedToken::of(draft, jti, list_id, index, transition.at);
     token.status = entry;
@@ -857,7 +1016,6 @@ mod tests {
     fn draft(subject: &str) -> TokenDraft {
         TokenDraft {
             subject: subject.to_owned(),
-            access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
             audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
@@ -866,6 +1024,98 @@ mod tests {
             expires_at: NOW + 3_600,
             ..TokenDraft::default()
         }
+    }
+
+    /// SEC-064 on a volume: a JWT's `jti` spent is spent again after a restart, filed by its
+    /// issuer at the space's root, so removing a tenant forgets none; a source holding as many
+    /// unexpired `jti`s as it may is refused `Saturated` with nothing written, while another
+    /// source of the same issuer spends (WP-20 security review 2); once its entries expire it
+    /// spends again.
+    #[test]
+    fn sec_064_a_spent_jti_survives_a_restart_and_a_full_source_is_refused() {
+        let dir = scratch("spent");
+        let asserted = |source: &str, issuer: &str, jti: &str, until: u64| TokenDraft {
+            spent: Some(Spent {
+                source: source.to_owned(),
+                issuer: issuer.to_owned(),
+                jti: jti.to_owned(),
+                until,
+            }),
+            ..draft("lucia")
+        };
+        let tenant_idp = "https://idp.application.example";
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("opened");
+        store
+            .issue(
+                asserted("application/application-idp", tenant_idp, "j-1", NOW + 360),
+                NOW,
+            )
+            .expect("spent");
+        drop(store);
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
+        assert_eq!(
+            store
+                .spending("application/application-idp", tenant_idp, "j-1", NOW)
+                .expect("read"),
+            Spending::Spent
+        );
+        assert_eq!(
+            store
+                .remove_tenant(Tenant::Application, NOW + 7_200)
+                .expect("removed"),
+            0
+        );
+        assert_eq!(
+            store
+                .spending("application/application-idp", tenant_idp, "j-1", NOW)
+                .expect("read"),
+            Spending::Spent,
+            "the space's own: removing a tenant forgets none"
+        );
+        // A tenant's source of `corp`'s issuer at its bound.
+        let corp = "https://idp.acme.com";
+        let (copied, ours) = ("application/copied-idp", "administration/corp-idp");
+        {
+            let mut state = store.state.write().unwrap_or_else(PoisonError::into_inner);
+            for at in 0..MAX_SPENT_PER_SOURCE {
+                state.spent.insert(&Spent {
+                    source: copied.to_owned(),
+                    issuer: corp.to_owned(),
+                    jti: format!("seeded-{at}"),
+                    until: NOW + 600,
+                });
+            }
+        }
+        assert_eq!(
+            store.spending(copied, corp, "j-2", NOW).expect("read"),
+            Spending::Full
+        );
+        let revision = store.revision().expect("read");
+        assert!(matches!(
+            store.issue(asserted(copied, corp, "j-2", NOW + 360), NOW),
+            Err(TokenError::Saturated)
+        ));
+        assert_eq!(store.revision().expect("read"), revision, "nothing written");
+        assert_eq!(
+            store.spending(ours, corp, "j-2", NOW).expect("read"),
+            Spending::Unspent
+        );
+        store
+            .issue(asserted(ours, corp, "j-2", NOW + 360), NOW)
+            .expect("another source of the same issuer is served");
+        store
+            .issue(asserted(copied, corp, "j-3", NOW + 1_200), NOW + 600)
+            .expect("once its entries expire");
+        drop(store);
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
+        for (source, jti) in [(ours, "j-2"), (copied, "j-3")] {
+            assert_eq!(
+                store.spending(source, corp, jti, NOW).expect("read"),
+                Spending::Spent,
+                "read back from the journal with its source"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir.path());
     }
 
     /// WP-18 (Restore and clone: a `dr` of the Authority Plane opens new status lists, and no list
@@ -912,46 +1162,16 @@ mod tests {
         assert_eq!(registry.list_ids().expect("read").len(), 2);
         assert_eq!(
             registry
-                .set_status(
-                    None,
-                    &|token| token.subject == "billing",
-                    status::SUSPENDED,
-                    "t",
-                    NOW
-                )
-                .expect("set"),
+                .invalidate(None, &|token| token.subject == "billing", "t", NOW)
+                .expect("invalidated"),
             1
         );
         assert_eq!(
             registry
-                .set_status(
-                    None,
-                    &|token| token.subject == "billing",
-                    status::INVALID,
-                    "t",
-                    NOW
-                )
-                .expect("set"),
-            1
-        );
-        assert_eq!(
-            registry
-                .set_status(
-                    None,
-                    &|token| token.subject == "billing",
-                    status::VALID,
-                    "t",
-                    NOW
-                )
+                .invalidate(None, &|token| token.subject == "billing", "t", NOW)
                 .expect("nothing"),
             0,
             "INVALID is terminal"
-        );
-        assert_eq!(
-            registry
-                .last_used("pgak_AAAAAAAAAAAAAAAAAAAA")
-                .expect("read"),
-            Some(NOW)
         );
         drop(registry);
         let (reopened, _) = FileTokens::open(&dir, Options::default()).expect("reopens");
@@ -987,7 +1207,7 @@ mod tests {
         let dir = scratch("by-tenant");
         let tenant = "0198f2aa-0000-7000-8000-000000000077";
         let principal = format!(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/service-account/billing"
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/workload/billing"
         );
         let workload = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
         let (registry, _) = FileTokens::open(&dir, Options::default()).expect("opens");
@@ -997,13 +1217,7 @@ mod tests {
         let platform = registry.issue(draft(workload), NOW).expect("issued");
         assert_eq!(
             registry
-                .set_status(
-                    None,
-                    &|token| token.subject == principal,
-                    status::INVALID,
-                    "t",
-                    NOW
-                )
+                .invalidate(None, &|token| token.subject == principal, "t", NOW)
                 .expect("revoked"),
             OPEN_LISTS
         );
@@ -1072,22 +1286,69 @@ mod tests {
         let mut transition = TokenTransition::new(kinds::TOKEN_ISSUE);
         transition.revision = 3;
         transition.at = NOW;
-        transition.by = "sa:billing".to_owned();
+        transition.by = "authority".to_owned();
         transition.list_id = Some([1; 16]);
         transition.index = Some(7);
         transition.jti = Some([2; 16]);
         transition.subject = Some("billing".to_owned());
-        transition.access_key = Some("pgak_AAAAAAAAAAAAAAAAAAAA".to_owned());
         transition.details = Some(draft("billing").details);
         transition.audience = Some("permguard://acme.com/global/eu-west-1/data-plane/x".to_owned());
-        transition.authority = Some("platform/acme-ca".to_owned());
+        transition.identity_source = Some("administration/acme-ca".to_owned());
         transition.certificate = Some("x5t".to_owned());
         transition.key = Some("jkt".to_owned());
         transition.serial = Some("0a1b".to_owned());
+        transition.source_subject = Some(Subject {
+            form: RuleForm::Dns,
+            value: "billing-dp-01.dp.eu-west-1.acme.internal".to_owned(),
+        });
         transition.expires_at = Some(NOW + 1);
         let bytes = transition.encode().expect("encoded");
         assert_eq!(
             TokenTransition::decode(&bytes).expect("decoded"),
+            transition
+        );
+    }
+
+    /// A subject's form is one a rule takes, and a transition past the registry's last label is
+    /// refused (`contracts/cbor/authority.json`).
+    #[test]
+    fn a_transition_refuses_a_form_or_a_label_the_registry_does_not_hold() {
+        let mut transition = TokenTransition::new(kinds::TOKEN_ISSUE);
+        transition.by = "authority".to_owned();
+        let mut bytes = cbor::map(vec![
+            (1, Some(Value::Text(kinds::TOKEN_ISSUE.to_owned()))),
+            (2, Some(Value::Int(0))),
+            (3, Some(Value::Int(0))),
+            (4, Some(Value::Text("authority".to_owned()))),
+            (
+                19,
+                Some(cbor::map(vec![
+                    (1, Some(Value::Text("cn".to_owned()))),
+                    (2, Some(Value::Text("billing".to_owned()))),
+                ])),
+            ),
+        ]);
+        let refused = TokenTransition::decode(&cbor::encode(&bytes).expect("encoded"))
+            .expect_err("no rule maps a CN");
+        assert!(
+            refused.to_string().contains("a subject's form `cn`"),
+            "{refused}"
+        );
+        bytes = cbor::map(vec![
+            (1, Some(Value::Text(kinds::TOKEN_ISSUE.to_owned()))),
+            (2, Some(Value::Int(0))),
+            (3, Some(Value::Int(0))),
+            (4, Some(Value::Text("authority".to_owned()))),
+            (22, Some(Value::Text("jti".to_owned()))),
+        ]);
+        let refused = TokenTransition::decode(&cbor::encode(&bytes).expect("encoded"))
+            .expect_err("label 22 is no label of a transition");
+        assert!(
+            refused.to_string().contains("unknown label 22"),
+            "{refused}"
+        );
+        assert_eq!(
+            TokenTransition::decode(&transition.encode().expect("encoded")).expect("decoded"),
             transition
         );
     }

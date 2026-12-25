@@ -10,24 +10,26 @@
 //! platform:
 //!   url: "https://platform.acme.com:11443"
 //!   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-//!   anchor: /etc/permguard/attestation/chain.pem   # what attests the Platform and Authority Plane
+//!   anchor: /etc/permguard/credentials/chain.pem   # what attests the Platform and Authority Plane
 //!   refresh: 5m
 //!
 //! # the Platform Plane
 //! platformPlane:
-//!   attestation: { cert: …, key: …, chain: … }
+//!   credential: { cert: …, key: …, chain: … }
 //!   public:
 //!     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
+//!   infrastructure:
+//!     sources: [{ name: acme-ca, kind: x509 }, { name: acme-spire, kind: spiffe }]
 //!   authority: { identifier: "permguard://acme.com/global/eu-west-1/authority-plane", url: … }
 //!   audit: { identifier: …, peer: …, url: …, history: [] }
 //!   inventory: { identifier: …, peer: …, url: …, history: [] }
 //! ```
 //!
 //! Every identifier is read as an [`Identifier`] and checked for its kind; the org and partition
-//! they must share come from an attestation, the Host's or the Platform Plane's own, never from a
+//! they must share come from a credential, the Host's or the Platform Plane's own, never from a
 //! setting, so the checks against it take that identifier ([`Platform::check_host`],
 //! [`PlatformPlaneConfig::check_own`]). Every address is `https`: whoever answers there is checked
-//! by its attestation, which only TLS carries.
+//! by its credential, which only TLS carries.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,16 +37,40 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::attestation::{Attestation, AttestationSection};
 use crate::config::{SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_URL, check_listen_address};
+use crate::credential::{Credential, CredentialSection};
 use crate::identifier::{Identifier, Kind};
 
 mod record;
 
 use record::Misnamed;
 pub use record::{
-    AuthorityPlane, Followed, PlatformError, PlatformRecord, Predecessor, SharedPlane, Unfollowed,
+    AuthorityPlane, Followed, InfrastructureSource, PlatformError, PlatformRecord, Predecessor,
+    SharedPlane, SourceKind, Unfollowed,
 };
+
+/// The setting that names the infrastructure's sources (`req1-iam-community.md` The
+/// infrastructure's sources).
+pub const SETTING_INFRASTRUCTURE_SOURCES: &str = "platformPlane.infrastructure.sources";
+
+/// The source `infrastructure.sources` holds under `autogenerate` when the configuration names
+/// none: the development CA's, which provisioning writes and the development Authority Plane
+/// registers.
+pub const DEVELOPMENT_SOURCE: &str = "local";
+
+/// The built-in `x509` Identity Source of `administration` made from `platform.anchor`: the trust
+/// root's, when its CA is not among `infrastructure.sources`, admitted only by the trust root's
+/// exact identities (`req1-iam-community.md` The infrastructure's sources, The trust root).
+pub const ANCHOR: &str = "anchor";
+
+/// The infrastructure's sources under `autogenerate`: the development CA's, `[{ name: local, kind:
+/// x509 }]`.
+pub fn development_infrastructure() -> Vec<InfrastructureSource> {
+    vec![InfrastructureSource {
+        name: DEVELOPMENT_SOURCE.to_owned(),
+        kind: SourceKind::X509,
+    }]
+}
 
 /// How often a Host reads the Platform Plane's document again: 5 minutes.
 pub const DEFAULT_PLATFORM_REFRESH: Duration = Duration::from_secs(5 * 60);
@@ -81,14 +107,14 @@ impl Platform {
         &self.identifier
     }
 
-    /// The certificate of the authority that attests the Platform Plane and the Authority Plane,
+    /// The certificate of the CA that certifies the Platform Plane and the Authority Plane,
     /// as the configuration writes it.
     pub fn anchor(&self) -> &Path {
         &self.anchor
     }
 
     /// Refuses a Platform Plane of another org or partition than `host`'s, the Host's own
-    /// identifier as its attestation states it.
+    /// identifier as its credential states it.
     pub fn check_host(&self, host: &Identifier) -> Result<()> {
         if !same_partition(&self.identifier, host) {
             bail!(
@@ -105,9 +131,10 @@ impl Platform {
 /// it publishes is this, and a change is a deployment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformPlaneConfig {
-    attestation: Option<Attestation>,
+    credential: Option<Credential>,
     addr: String,
     public_url: Option<String>,
+    infrastructure: Option<Vec<InfrastructureSource>>,
     authority: PublishedPlane,
     audit: SuccessivePlane,
     inventory: SuccessivePlane,
@@ -160,18 +187,16 @@ impl SuccessivePlane {
 }
 
 impl PlatformPlaneConfig {
-    /// Reads and checks the `platformPlane` section: its attestation, its one public listener,
-    /// and the Authority, Audit and Inventory Plane it names, each of its kind, all of one org and
-    /// partition; anything else is refused.
+    /// Reads and checks the `platformPlane` section: its credential, its one public listener, the
+    /// infrastructure's sources, and the Authority, Audit and Inventory Plane it names, each of
+    /// its kind, all of one org and partition; anything else is refused.
     pub fn parse(section: &crate::Value) -> Result<Self> {
         let section: PlatformPlaneSection =
             serde_norway::from_value(section.clone()).context("parsing `platformPlane`")?;
 
         // Required, as every space's: the Platform Plane's start refuses it absent, unless
         // `autogenerate` writes the development one.
-        let attestation = section
-            .attestation
-            .attestation("platformPlane.attestation")?;
+        let credential = section.credential.credential("platformPlane.credential")?;
 
         let http = section.public.http.unwrap_or_default();
         let addr = match http.addr {
@@ -185,6 +210,10 @@ impl PlatformPlaneConfig {
             check_https(url).context("platformPlane.public.http.public_url")?;
         }
 
+        let infrastructure = section
+            .infrastructure
+            .map(InfrastructureSection::sources)
+            .transpose()?;
         let authority = section
             .authority
             .published(Kind::AuthorityPlane, "platformPlane.authority")?;
@@ -196,9 +225,10 @@ impl PlatformPlaneConfig {
             .successive(Kind::InventoryPlane, "platformPlane.inventory")?;
 
         let config = Self {
-            attestation,
+            credential,
             addr,
             public_url: http.public_url,
+            infrastructure,
             authority,
             audit,
             inventory,
@@ -216,11 +246,11 @@ impl PlatformPlaneConfig {
     }
 
     /// Refuses Planes of another org or partition than `own`, the Platform Plane's own identifier
-    /// as its attestation states it, and an attestation of another kind.
+    /// as its credential states it, and a credential of another kind.
     pub fn check_own(&self, own: &Identifier) -> Result<()> {
         if own.kind() != Kind::PlatformPlane {
             bail!(
-                "platformPlane.attestation names `{own}`, a `{}`: the Platform Plane is attested \
+                "platformPlane.credential names `{own}`, a `{}`: the Platform Plane is attested \
                  as a `platform-plane`",
                 own.kind()
             );
@@ -228,16 +258,16 @@ impl PlatformPlaneConfig {
         if !same_partition(own, &self.authority.identifier) {
             bail!(
                 "platformPlane names the Planes of another org or partition than its own \
-                 attestation, `{own}`: the Platform Plane names its own partition's Planes"
+                 credential, `{own}`: the Platform Plane names its own partition's Planes"
             );
         }
         Ok(())
     }
 
     /// Who the Platform Plane is, and how it proves it: `None` when the section states none, which
-    /// only `autogenerate` makes good with the development attestation.
-    pub fn attestation(&self) -> Option<&Attestation> {
-        self.attestation.as_ref()
+    /// only `autogenerate` makes good with the development credential.
+    pub fn credential(&self) -> Option<&Credential> {
+        self.credential.as_ref()
     }
 
     /// Where its one public listener binds: port `11443` unless stated.
@@ -255,6 +285,32 @@ impl PlatformPlaneConfig {
     /// The public URL, when the configuration states one.
     pub fn stated_public_url(&self) -> Option<&str> {
         self.public_url.as_deref()
+    }
+
+    /// The Identity Sources that prove the partition's Hosts and Planes, as the configuration
+    /// names them: `None` when it names none, which only `autogenerate` makes good with the
+    /// development CA's ([`Self::infrastructure_or_development`]).
+    pub fn infrastructure(&self) -> Option<&[InfrastructureSource]> {
+        self.infrastructure.as_deref()
+    }
+
+    /// The infrastructure's sources the Platform Plane publishes: those the configuration names,
+    /// else under `autogenerate` the development CA's, `[{ name: local, kind: x509 }]`; refused
+    /// otherwise, naming the setting (`req1-iam-community.md` The infrastructure's sources,
+    /// Required).
+    pub fn infrastructure_or_development(
+        &self,
+        autogenerate: bool,
+    ) -> Result<Vec<InfrastructureSource>> {
+        match (&self.infrastructure, autogenerate) {
+            (Some(sources), _) => Ok(sources.clone()),
+            (None, true) => Ok(development_infrastructure()),
+            (None, false) => bail!(
+                "{SETTING_INFRASTRUCTURE_SOURCES} is required: it names the Identity Sources, of \
+                 kind `x509` or `spiffe`, that prove the partition's Hosts and Planes, as \
+                 `[{{ name, kind }}]`"
+            ),
+        }
     }
 
     pub fn authority(&self) -> &PublishedPlane {
@@ -327,12 +383,66 @@ fn default_addr() -> String {
 #[serde(deny_unknown_fields)]
 struct PlatformPlaneSection {
     #[serde(default)]
-    attestation: AttestationSection,
+    credential: CredentialSection,
     #[serde(default)]
     public: PublicSection,
+    #[serde(default)]
+    infrastructure: Option<InfrastructureSection>,
     authority: PublishedSection,
     audit: SuccessiveSection,
     inventory: SuccessiveSection,
+}
+
+/// `platformPlane.infrastructure`: the Identity Sources that prove the partition's Hosts and
+/// Planes, each by its name at the Authority Plane and its kind.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InfrastructureSection {
+    #[serde(default)]
+    sources: Vec<SourceSection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceSection {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+impl InfrastructureSection {
+    /// At least one source, each with a name and a kind, `spiffe` or `x509`, no name twice
+    /// (`req1-iam-community.md` The infrastructure's sources, Required).
+    fn sources(self) -> Result<Vec<InfrastructureSource>> {
+        if self.sources.is_empty() {
+            bail!(
+                "{SETTING_INFRASTRUCTURE_SOURCES} names no source: at least one Identity Source, \
+                 of kind `x509` or `spiffe`, proves the partition's Hosts and Planes"
+            );
+        }
+        let mut sources: Vec<InfrastructureSource> = Vec::with_capacity(self.sources.len());
+        for (at, source) in self.sources.into_iter().enumerate() {
+            let field = format!("{SETTING_INFRASTRUCTURE_SOURCES}[{at}]");
+            let name = source
+                .name
+                .filter(|name| !name.is_empty())
+                .with_context(|| format!("{field}.name is required: the Identity Source's name"))?;
+            let kind = source
+                .kind
+                .with_context(|| format!("{field}.kind is required: `x509` or `spiffe`"))?;
+            let kind = SourceKind::parse(&kind).with_context(|| {
+                format!(
+                    "{field}.kind is `{kind}`: the infrastructure's sources are `x509` or `spiffe`"
+                )
+            })?;
+            if sources.iter().any(|named| named.name == name) {
+                bail!("{field}.name names `{name}` again: each source is named once");
+            }
+            sources.push(InfrastructureSource { name, kind });
+        }
+        Ok(sources)
+    }
 }
 
 /// One public listener, HTTP: the Platform Plane has no gRPC service.
@@ -459,7 +569,7 @@ fn same_partition(one: &Identifier, other: &Identifier) -> bool {
 /// Refuses a URL that is not `https`, with a host and no credentials or fragment.
 fn check_https(url: &str) -> Result<()> {
     crate::authz::check_service_url(url, false).map_err(|why| {
-        anyhow::anyhow!("{why}: the Plane there is checked by its attestation, so it is https")
+        anyhow::anyhow!("{why}: the Plane there is checked by its credential, so it is https")
     })
 }
 

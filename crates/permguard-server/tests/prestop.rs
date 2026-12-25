@@ -70,10 +70,22 @@ async fn drain_without_a_wait_asks_and_returns() {
 
 #[tokio::test]
 async fn drain_reports_a_server_that_outlives_its_budget() {
-    // A server that ignores the request: the shell ignores SIGTERM, and so does its `sleep`.
-    let mut server = spawn("trap '' TERM; sleep 60");
+    // A server that ignores the request: the shell ignores SIGTERM, and so does the `sleep` it
+    // becomes, which inherits that. It says so once it does, and only then is it asked to drain.
+    let mut server = Command::new("sh")
+        .args(["-c", "trap '' TERM; echo armed; exec sleep 60"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the stand-in server starts");
     let pid = server.id();
-    std::thread::sleep(Duration::from_millis(200));
+    let mut armed = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(server.stdout.take().expect("its output is piped")),
+        &mut armed,
+    )
+    .expect("the stand-in says it ignores SIGTERM");
+    assert_eq!(armed, "armed\n");
 
     let started = std::time::Instant::now();
     let error = drain(pid, Duration::from_secs(1), &mut Vec::new())

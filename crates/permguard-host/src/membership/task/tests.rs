@@ -2988,7 +2988,7 @@ async fn sec_007_another_boot_than_the_registrations_is_refused_as_a_clone() {
         ))
         .cloned()
         .expect("the registration held");
-    let (attesting, key) = copy.attestation("data");
+    let (credential, key) = copy.credential("data");
     let data = crate::membership::registration::host::RingKey(
         copy.rings
             .iter()
@@ -3002,7 +3002,7 @@ async fn sec_007_another_boot_than_the_registrations_is_refused_as_a_clone() {
             &registrations,
             &copy.identity,
             &copy.data_space(),
-            &attesting,
+            &credential,
             &key,
             &[&data],
             crate::membership::registration::record::Generation::Claim(held.generation + 1),

@@ -4,7 +4,7 @@
 //! A Control Plane reads the Authority Plane's revocations under the development configuration
 //! with no step of its own, and fails closed once it cannot (`req1-iam-community.md` Revocation:
 //! `revocation.refresh`, `revocation.max_staleness`, "Past it, the Plane runs in degraded mode";
-//! Rights: `…/control-plane/` toward `…/authority-plane`, `key-reporter@plane/authority`; SEC-003,
+//! Identities and permissions: `…/control-plane/` toward `…/authority-plane`, `key-reporter@plane/authority`; SEC-003,
 //! SEC-008; D-WP24a-6, D-WP88-1).
 //!
 //! The all-in-one runs the Platform, Authority, Control and Data Planes on a development volume,
@@ -65,9 +65,9 @@ impl Drop for Running {
     }
 }
 
-/// The development configuration of `config.local.yml`: the Planes a Control Plane reads its
-/// revocations through, the Operations API its Host serves its memberships on, and the bounds of
-/// this test. Answers the Platform Plane's port.
+/// A development configuration: the Planes a Control Plane reads its revocations through, the
+/// Operations API its Host serves its memberships on, and the bounds of this test. Answers the
+/// Platform Plane's port.
 fn configure(dir: &Path) -> u16 {
     let (platform, authority) = (free_port(), free_port());
     std::fs::write(
@@ -146,7 +146,7 @@ fn control_plane_logged(dir: &Path, event: &str) -> usize {
 
 /// Runs the CLI with `args` as the development administrator, finding the Authority Plane through
 /// the Platform Plane; a refusal fails the test.
-fn cli(dir: &Path, platform: u16, args: &[&str]) {
+fn cli(dir: &Path, platform: u16, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{platform}");
@@ -159,9 +159,9 @@ fn cli(dir: &Path, platform: u16, args: &[&str]) {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -181,6 +181,7 @@ fn cli(dir: &Path, platform: u16, args: &[&str]) {
         "{args:?}: {}",
         String::from_utf8_lossy(&captured.stderr)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
 #[cfg(unix)]
@@ -206,17 +207,11 @@ fn sec_008_a_control_plane_reads_its_revocations_under_the_development_configura
 
     // 2. The read taken away: the Control Plane's token toward the Authority Plane is revoked
     //    with it, and no new one is issued, so past `revocation.max_staleness` it fails closed.
-    cli(
-        &dir,
-        platform,
-        &[
-            "authority",
-            "rights",
-            "delete",
-            CONTROL_PLANES,
-            "--resource",
-            AUTHORITY_PLANE,
-        ],
+    support::identities::detach(
+        &|args| cli(&dir, platform, args),
+        CONTROL_PLANES,
+        AUTHORITY_PLANE,
+        &[],
     );
     let deadline = Instant::now() + MAX_STALENESS * 2;
     while control_plane_logged(&dir, "revocations.degraded") == 0 {

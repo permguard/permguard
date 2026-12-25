@@ -6,15 +6,15 @@
 //! on the volume; SEC-018, ARCH-010).
 //!
 //! The all-in-one runs two Control Planes, `control-plane/billing` and `control-plane/payments`,
-//! its `controlPlane` section a list with one entry per space, each with its own attestation and
+//! its `controlPlane` section a list with one entry per space, each with its own credential and
 //! listeners. Each answers as its own identifier: a zone created on one is held by it alone, in its
 //! own space, with its own audit trails, and a token for one is refused by the other. The Peer API,
-//! one listener, shows each space's attestation by the server name asked. On the volume no
+//! one listener, shows each space's credential by the server name asked. On the volume no
 //! directory names a resource profile. The same Host on `postgresql-s3` keeps each Control Plane's
 //! catalog and trails under its own plane id in the shared state; that test needs both servers,
 //! as `permguard_host_postgres::testing` and `permguard_s3::testing` say. Two Data Planes beside the two
 //! Control Planes each keep their own side of their memberships in their own space. The Authority
-//! Plane beside them groups its root stores under `data/{rights, lists, trust}`.
+//! Plane beside them groups its root stores under `data/{lists, trust}`.
 
 #![allow(clippy::expect_used)]
 
@@ -125,28 +125,28 @@ fn configure(dir: &Path, ports: Ports, control: bool, data: Option<&str>, storag
         ),
         (false, _) => ("[platform, authority]", String::new()),
     };
-    // Each Data Plane its own attestation: billing's the attestation `data` gives, payments' a
+    // Each Data Plane its own credential: billing's the credential `data` gives, payments' a
     // certificate its listener shows.
     let data = data.map_or_else(String::new, |billing| {
         format!(
             "dataPlane:\n\
-             \x20 - attestation: {billing}\n\
+             \x20 - credential: {billing}\n\
              \x20   public:\n      {}\n\
-             \x20 - attestation: {{ cert: tls/payments-dp-01.pem, key: tls/payments-dp-01.key }}\n\
+             \x20 - credential: {{ cert: tls/payments-dp-01.pem, key: tls/payments-dp-01.key }}\n\
              \x20   public:\n      {}\n",
-            public(ports.billing_dp, "server", "attestation"),
-            public(ports.payments_dp, "payments-dp-01", "attestation"),
+            public(ports.billing_dp, "server", "credential"),
+            public(ports.payments_dp, "payments-dp-01", "credential"),
         )
     });
     let control = if control {
         format!(
             "controlPlane:\n\
-             \x20 - attestation: {{ cert: tls/billing.pem, key: tls/billing.key }}\n\
+             \x20 - credential: {{ cert: tls/billing.pem, key: tls/billing.key }}\n\
              \x20   public:\n      {}\n\
-             \x20 - attestation: {{ cert: tls/payments.pem, key: tls/payments.key }}\n\
+             \x20 - credential: {{ cert: tls/payments.pem, key: tls/payments.key }}\n\
              \x20   public:\n      {}\n",
-            public(ports.billing, "billing", "attestation"),
-            public(ports.payments, "payments", "attestation"),
+            public(ports.billing, "billing", "credential"),
+            public(ports.payments, "payments", "credential"),
         )
     } else {
         String::new()
@@ -206,7 +206,7 @@ fn start(dir: &Path) -> Running {
     running
 }
 
-/// Issues the attestation of the Control Plane `identifier` under the volume's local authority,
+/// Issues the credential of the Control Plane `identifier` under the volume's local authority,
 /// `tls/ca.pem`, to `tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API, which
 /// its public listener serves too.
 fn attest(dir: &Path, stem: &str, identifier: &str) {
@@ -271,9 +271,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> Answered {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -299,11 +299,22 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> Answered {
     }
 }
 
+/// A command line that succeeds, and its report: the first call after a change of permissions may
+/// meet the token it revoked, dropped, and the next asks a new one.
+fn ok(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
+    let mut answered = cli(dir, ports, args);
+    if answered.status != 0 && answered.code == "unauthenticated" {
+        answered = cli(dir, ports, args);
+    }
+    assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+    answered.report
+}
+
 /// A command toward the Control Plane `identifier` at `port`: the first call after a change of
-/// rights may meet the token it revoked, dropped, and the next asks a new one.
+/// permissions may meet the token it revoked, dropped, and the next asks a new one.
 fn toward(dir: &Path, ports: Ports, identifier: &str, port: u16, args: &[&str]) -> Answered {
     let endpoint = format!("https://localhost:{port}");
-    // Each Control Plane's listener serves its attestation, which names it by its own DNS name
+    // Each Control Plane's listener serves its credential, which names it by its own DNS name
     // beside the identifier the CLI proves (D-883).
     let named = if identifier == LOCAL_CONTROL {
         None
@@ -381,7 +392,7 @@ impl rustls::client::danger::ServerCertVerifier for Shown {
     }
 }
 
-/// The URI SAN of the attestation the Peer API at `port` shows a caller asking `name`.
+/// The URI SAN of the credential the Peer API at `port` shows a caller asking `name`.
 fn shown(dir: &Path, port: u16, name: &str) -> Option<String> {
     use rustls::pki_types::pem::PemObject as _;
     use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
@@ -451,7 +462,7 @@ struct Served {
 
 /// Runs two Control Planes on one Host over `dir`, its state where `storage` keeps it, and proves
 /// end to end that each answers as its own identifier and serves its own state: one Peer API
-/// listener showing each space's attestation by the server name asked, a zone created on each held
+/// listener showing each space's credential by the server name asked, a zone created on each held
 /// by it alone, and a token for one refused by the other. Answers the zones, the process stopped.
 #[cfg(unix)]
 fn two_control_planes(dir: &Path, storage: &str) -> Served {
@@ -465,14 +476,14 @@ fn two_control_planes(dir: &Path, storage: &str) -> Served {
         payments_dp: free_port(),
     };
     // The first start provisions the volume and its local authority; each Control Plane is then
-    // given an attestation of its own under it, as an operator gives each space its certificate.
+    // given a credential of its own under it, as an operator gives each space its certificate.
     configure(dir, ports, false, None, storage);
     start(dir).stop();
     attest(dir, "billing", BILLING);
     attest(dir, "payments", PAYMENTS);
     configure(dir, ports, true, None, storage);
     let running = start(dir);
-    // One Peer API listener, every space: the attestation shown is the space the name asks.
+    // One Peer API listener, every space: the credential shown is the space the name asks.
     assert_eq!(
         shown(dir, ports.peer, "billing.localhost").as_deref(),
         Some(BILLING)
@@ -482,25 +493,14 @@ fn two_control_planes(dir: &Path, storage: &str) -> Served {
         Some(PAYMENTS)
     );
 
-    // The administrator's rights toward each Control Plane, by its identifier.
-    // A change of rights revokes the tokens it changes: the next call meets the one it revoked,
-    // dropped, and asks a new one.
+    // The administrator's permissions toward each Control Plane, by its identifier.
     for control in [BILLING, PAYMENTS] {
-        let line = [
-            "authority",
-            "rights",
-            "set",
+        support::identities::attach(
+            &|args| ok(dir, ports, args),
             ADMINISTRATOR,
-            "--resource",
             control,
-            "--scope",
-            "zone-manager@plane/control/*",
-        ];
-        let mut set = cli(dir, ports, &line);
-        if set.status != 0 && set.code == "unauthenticated" {
-            set = cli(dir, ports, &line);
-        }
-        assert_eq!(set.status, 0, "{control}: {}", set.said);
+            &["zone-manager@plane/control/*"],
+        );
     }
 
     // A zone on each, through its own listener and a token for it alone.
@@ -590,19 +590,20 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
             space.identifier()
         );
     }
-    // Files on the volume (Authority Plane: `spaces/<plane_id>/data/{rights, lists, trust}`;
-    // D-613): its root stores are grouped by the decision they record, none at the data's root.
+    // Files on the volume (Authority Plane: `spaces/<plane_id>/data/{lists, trust, tenants}`;
+    // D-613): its root stores are grouped by the decision they record, a tenant's under its own
+    // directory, none at the data's root.
     let (_, authority_data) = permguard_host::spaces::testing::registered(&dir, AUTHORITY)
         .expect("the Authority Plane's space");
     for grouped in [
-        "rights",
-        "rights/moves",
         "lists",
-        "trust/authorities",
+        "trust/moves",
         "trust/published",
         "trust/plans",
         "trust/revocations",
         "trust/successions",
+        "tenants/administration/identity-sources",
+        "tenants/administration/identities",
     ] {
         assert!(
             authority_data.join(grouped).is_dir(),
@@ -611,7 +612,8 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
         );
     }
     for loose in [
-        "authorities",
+        "identity-sources",
+        "identities",
         "published",
         "plans",
         "revocations",
@@ -939,7 +941,7 @@ fn presenting(dir: &Path, stem: &str, token: Option<&str>) -> permguard_client::
         ca_file: Some(tls.join("ca.pem")),
         cert_file: Some(tls.join(format!("{stem}.pem"))),
         key_file: Some(tls.join(format!("{stem}.key"))),
-        token: token.map(|token| permguard_client::tls::Credential::new(token.as_bytes().to_vec())),
+        token: token.map(|token| permguard_client::tls::Secret::new(token.as_bytes().to_vec())),
         ..permguard_client::tls::TlsOptions::default()
     }
 }
@@ -989,7 +991,7 @@ fn decided(
 /// `req1-iam-community.md` Host (one Host runs several Data Planes), Host Space Capabilities
 /// ("Two Planes never share keys, signatures, streams or audit trails, even two of the same
 /// kind"), SEC-018; D-604, D-WP84-6: one Host runs a Control Plane and two Data Planes,
-/// `billing-dp-01` and `payments-dp-01`, each with its own attestation, listener and space. Each
+/// `billing-dp-01` and `payments-dp-01`, each with its own credential, listener and space. Each
 /// decides on its own listener, from its own mirrors, for a token toward itself, which the other
 /// refuses before deciding anything.
 #[cfg(unix)]
@@ -1017,11 +1019,11 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
     attest(&dir, "payments-dp-01", PAYMENTS_DP);
     let data_plane = |stem: &str, port: u16| {
         format!(
-            "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+            "\x20 - credential: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
              \x20   public:\n      {}\n\
              \x20   mirrors: {{ enabled: \"true\", interval: 1s }}\n\
              \x20   decisions: {{ log: {{ enabled: \"true\" }} }}\n",
-            public(port, "server", "attestation"),
+            public(port, "server", "credential"),
         )
     };
     std::fs::write(
@@ -1047,7 +1049,7 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
             ),
             authority =
                 public(ports.authority, "authority-plane", "none").replace("\n      ", "\n    "),
-            control = public(ports.billing, "control-plane", "attestation").replace("\n      ", "\n    "),
+            control = public(ports.billing, "control-plane", "credential").replace("\n      ", "\n    "),
             billing = data_plane("billing-dp-01", ports.billing_dp),
             payments = data_plane("payments-dp-01", ports.payments_dp),
         ),
@@ -1056,23 +1058,15 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
     let running = start(&dir);
 
     // A zone and a ledger on the Control Plane, made by the administrator.
-    let line = [
-        "authority",
-        "rights",
-        "set",
+    support::identities::attach(
+        &|args| ok(&dir, ports, args),
         ADMINISTRATOR,
-        "--resource",
         LOCAL_CONTROL,
-        "--scope",
-        "zone-manager@plane/control/*",
-        "--scope",
-        "ledger-manager@plane/control/tenant/application/profile/native/*",
-    ];
-    let mut set = cli(&dir, ports, &line);
-    if set.status != 0 && set.code == "unauthenticated" {
-        set = cli(&dir, ports, &line);
-    }
-    assert_eq!(set.status, 0, "{}", set.said);
+        &[
+            "zone-manager@plane/control/*",
+            "ledger-manager@plane/control/tenant/application/profile/native/*",
+        ],
+    );
     let created = toward(
         &dir,
         ports,
@@ -1101,19 +1095,19 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
         .to_owned();
 
     // Each decides on its own listener, for a token toward itself, from its own mirrors, which
-    // hold no head of a ledger just created: answered as any ledger out of scope. The other refuses
-    // that token before any decision.
+    // hold no head of a ledger just created: a ledger not served yet, to a token covering the
+    // tenant's native resources. The other refuses that token before any decision.
     let for_billing = developer_toward(&dir, ports, BILLING_DP);
     let answered = decided(&dir, ports.billing_dp, &for_billing, &zone, &ledger)
         .expect_err("no mirror of a ledger with no head");
-    assert!(answered.starts_with("forbidden"), "{answered}");
+    assert!(answered.starts_with("ledger_not_served"), "{answered}");
     let crossed = decided(&dir, ports.payments_dp, &for_billing, &zone, &ledger)
         .expect_err("a token for billing's Data Plane");
     assert!(crossed.starts_with("unauthenticated"), "{crossed}");
     let for_payments = developer_toward(&dir, ports, PAYMENTS_DP);
     let answered = decided(&dir, ports.payments_dp, &for_payments, &zone, &ledger)
         .expect_err("no mirror of a ledger with no head");
-    assert!(answered.starts_with("forbidden"), "{answered}");
+    assert!(answered.starts_with("ledger_not_served"), "{answered}");
     let crossed = decided(&dir, ports.billing_dp, &for_payments, &zone, &ledger)
         .expect_err("a token for payments' Data Plane");
     assert!(crossed.starts_with("unauthenticated"), "{crossed}");

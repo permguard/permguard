@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The garbage-collection jobs a Plane provides to the Host API (WP-7.11b,
-//! `7-contracts/8-contract-host-api.md` lifecycle, configuration and operations).
+//! The garbage-collection jobs a Plane provides to the Operations API (WP-7.11b,
+//! `7-contracts/8-contract-operations-peer-apis.md` lifecycle, configuration and operations).
 //!
 //! The Host owns the plan receipt, its consumption and the audit of `POST /host/v1/gc/{job}/plan`
 //! and `…/run`; the Plane that declared a job only answers what its sweep would remove and what
@@ -29,7 +29,7 @@ pub const OBJECTS: &str = "objects";
 /// The Control Plane's deletion of a tenant's data (`req1-iam-community.md`, Tenants on the
 /// volume, step 6), on `plane/control/tenant/<tenant>`.
 pub const TENANT: &str = "tenant";
-/// Every job the Host API plans and runs.
+/// Every job the Operations API plans and runs.
 pub const JOBS: &[&str] = &[OBJECTS, TENANT];
 
 /// The most resources a report lists one by one: the rest are counted in
@@ -147,9 +147,9 @@ pub trait GcJob: Send + Sync {
     fn run(&self, scope: &Resource, plan_id: &str) -> Result<Report, GcError>;
 }
 
-/// The jobs the Planes provide: filled at registration, read by the Host API. Each Plane of a kind
-/// provides the jobs it declared in its own space, so a Host running several of one kind holds a
-/// job once per space (`req1-iam-community.md` Host Space Capabilities, Mutations and jobs).
+/// The jobs the Planes provide: filled at registration, read by the Operations API. Each Plane of a
+/// kind provides the jobs it declared in its own space, so a Host running several of one kind holds
+/// a job once per space (`req1-iam-community.md` Host Space Capabilities, Mutations and jobs).
 #[derive(Default)]
 pub struct Jobs(Mutex<BTreeMap<&'static str, Vec<Provider>>>);
 

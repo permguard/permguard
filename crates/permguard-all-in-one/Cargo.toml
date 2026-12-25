@@ -42,6 +42,9 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tikv-jemallocator.workspace = true
 
 [dev-dependencies]
+# The Authority Plane's contract: the permission catalogue the routes are checked against and the
+# element type a token carries (`tests/every_route.rs`, `tests/plane_resources.rs`).
+permguard-authority-contract.workspace = true
 # Transport parity (owner decision of 2026-11-15): every plane's documents read through the client
 # library's facade, over REST and over gRPC.
 permguard-client = { workspace = true, features = ["full"] }
@@ -67,8 +70,8 @@ permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["backend", "test-support"] }
 # Certificate-bound tokens (iteration 06, D16): a PKI of the test's own, and the certificate's
-# thumbprint the token must name; the rights table the attested workload's entry is seeded in,
-# offline, as `authority rights bootstrap` writes one.
+# thumbprint the token must name; the identities the attested workload's is seeded in, offline,
+# as `authority bootstrap` writes one.
 permguard-authority-plane.workspace = true
 # A Host whose shared Planes run in another process (`tests/shared_planes_elsewhere.rs`): what
 # the Audit and the Inventory Plane keep of it, read on their volume.
@@ -76,15 +79,20 @@ permguard-audit-plane.workspace = true
 permguard-inventory-plane.workspace = true
 rcgen.workspace = true
 ring.workspace = true
-# A handshake with the Peer API, and the attestation it shows (`tests/peer_api.rs`).
+# A handshake with the Peer API, and the credential it shows (`tests/peer_api.rs`).
 rustls.workspace = true
 x509-parser.workspace = true
 # A SPIFFE Workload API of the test's own, serving a Data Plane's X.509-SVID
 # (`tests/several_control_planes.rs`).
 async-stream.workspace = true
 # The Audit and Inventory Planes' reads over gRPC (`tests/partition_reads_end_to_end.rs`), beside
-# the REST answers the CLI reads.
-permguard-contracts = { workspace = true, features = ["audit-client", "inventory-client"] }
+# the REST answers the CLI reads; the Authority Plane's services, asked beside its routes
+# (`tests/authority_api.rs`).
+permguard-contracts = { workspace = true, features = [
+    "audit-client",
+    "authority-client",
+    "inventory-client",
+] }
 futures-core.workspace = true
 http.workspace = true
 tonic.workspace = true

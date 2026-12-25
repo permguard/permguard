@@ -87,7 +87,7 @@ item, or nothing.
   image: {{ $iv.verifier.image }}
   imagePullPolicy: IfNotPresent
   args:
-    - attestation
+    - credential
     - verify
     - {{ printf "oci://%s" (include "permguard.image" .) | quote }}
     - --repo
@@ -239,10 +239,23 @@ controls must not decide what this deployment publishes about itself.
 {{- if $plane.publicUrl -}}
 {{ $plane.publicUrl | trimSuffix "/" }}
 {{- else -}}
-{{- /* The Platform Plane's listener always serves its attestation. */ -}}
-{{- $scheme := ternary "https" "http" (or (eq $component "platform-plane") (not (empty (dig "secretName" "" ($plane.tls | default dict)))) (eq (toString (dig "public" "http" "tls" "enabled" false ($plane.extraConfig | default dict))) "true")) -}}
-{{ $scheme }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
+{{- /* The Platform Plane's listener serves its credential; any other the TLS its values render. */ -}}
+{{- $tls := include "permguard.listenerTls" (dict "root" $root "tls" $plane.tls "kind" $component) | fromYaml -}}
+{{ include "permguard.listenerScheme" (dict "tls" $tls "credential" (eq $component "platform-plane")) }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The scheme a listener is reached at, which its `public_url` and every URL naming it say
+(`req1-iam-community.md` What a Plane checks: `public_url` is `https://` and the listener's address;
+D-731). `https` when the listener serves TLS, its Plane's credential (`credential`) or the `cert` of
+its rendered TLS, and when TLS is terminated in front of it (`terminated_upstream`): a client dials
+TLS either way, and a DPoP proof's `htu` names the URL it dials. `http` only for a listener in the
+clear, which `checks.yaml` refuses for every Plane listener. Takes `(dict "tls" … "credential" …)`,
+`tls` the answer of `permguard.listenerTls`.
+*/}}
+{{- define "permguard.listenerScheme" -}}
+{{- if or .credential (not (empty .tls)) }}https{{ else }}http{{ end -}}
 {{- end -}}
 
 {{/*
@@ -353,8 +366,8 @@ is verified first, by its own `verify-cli` (TD-4).
       readOnly: true
     {{- end }}
     {{- include "permguard.platformAnchorMount" .root | nindent 4 }}
-    {{- with .attestations }}
-    {{- include "permguard.attestationMounts" . | nindent 4 }}
+    {{- with .credentials }}
+    {{- include "permguard.credentialMounts" . | nindent 4 }}
     {{- end }}
     {{- with .extraVolumeMounts }}
     {{- toYaml . | nindent 4 }}
@@ -384,24 +397,24 @@ or the all-in-one's, Service on its authority port, the URL the Platform Plane p
 {{- if .Values.allInOne.enabled -}}
 {{ include "permguard.serviceUrl" (dict "root" . "name" "all-in-one" "port" .Values.allInOne.ports.authority) }}
 {{- else -}}
-https://{{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.authority }}
+{{ include "permguard.serviceUrl" (dict "root" . "name" "control-plane" "port" .Values.controlPlane.ports.authority) }}
 {{- end -}}
 {{- end -}}
 
 {{/*
 The TLS of a listener the Hosts reach over https only, the Authority Plane's and the Audit and
 Inventory Planes' (`req1-iam-community.md` Platform Plane: every address is https; Who the server
-is: the Authority Plane's listener serves its own attestation): the Plane's attestation when it is
-stated with its key file (`attestation`, the Authority Plane's), else the component's `tls`
-Secret, else, under `autogenerate`, the development attestation of `kind` the Host writes
-(`tls/<kind>.pem`). Takes `(dict "root" $ "tls" $values "kind" … "attestation" $a)`; answers
+is: the Authority Plane's listener serves its own credential): the Plane's credential when it is
+stated with its key file (`credential`, the Authority Plane's), else the component's `tls`
+Secret, else, under `autogenerate`, the development credential of `kind` the Host writes
+(`tls/<kind>.pem`). Takes `(dict "root" $ "tls" $values "kind" … "credential" $a)`; answers
 YAML, empty when none.
 */}}
 {{- define "permguard.listenerTls" -}}
 {{- $tls := include "permguard.publicTls" .tls | fromYaml -}}
-{{- $a := .attestation | default dict -}}
+{{- $a := .credential | default dict -}}
 {{- if and $a.secretName (not $a.key) -}}
-{{- $dir := printf "/etc/permguard-attestation/%s" (trimSuffix "-plane" .kind) -}}
+{{- $dir := printf "/etc/permguard-credentials/%s" (trimSuffix "-plane" .kind) -}}
 {{- toYaml (dict "cert" (printf "%s/tls.crt" $dir) "key" (printf "%s/tls.key" $dir)) -}}
 {{- else if $tls -}}
 {{- toYaml $tls -}}
@@ -425,7 +438,7 @@ tls/ca.pem
 {{/*
 The `platform` section of every workload's configuration (`req1-iam-community.md` Platform Plane,
 Configure): the one value naming the partition's Platform Plane, its identifier and the anchor its
-attestation is proved under. No workload names its Authority, Audit or Inventory Plane.
+credential is proved under. No workload names its Authority, Audit or Inventory Plane.
 */}}
 {{- define "permguard.platformConfig" -}}
 {{- toYaml (dict "platform" (dict "url" (include "permguard.platformUrl" .) "identifier" .Values.platform.identifier "anchor" (include "permguard.platformAnchorPath" .))) }}
@@ -433,36 +446,39 @@ attestation is proved under. No workload names its Authority, Audit or Inventory
 
 {{/*
 `permguard://<org>/<partition>/<region>` of `platform.identifier`: where this release names the
-partition's shared Planes it runs, and the member rows it states.
+partition's shared Planes it runs, and the identities of its bootstrap bundle.
 */}}
 {{- define "permguard.partitionBase" -}}
 {{- trimSuffix "/platform-plane" (toString .Values.platform.identifier) -}}
 {{- end -}}
 
 {{/*
-The drain controller's identifier (D-962): a service account of `administration` at the Authority
-Plane the Platform Plane names, `reclaim` unless stated, the one URI SAN of its certificate.
+The drain controller's identifier (D-962): a workload of `administration` at the Authority Plane
+the Platform Plane names, `reclaim` unless stated, the one URI SAN of its certificate.
 */}}
 {{- define "permguard.drainControllerIdentifier" -}}
 {{- $authority := (include "permguard.platformNames" . | fromJson).authority.identifier -}}
-{{- .Values.dataPlane.drainController.identifier | default (printf "%s/tenants/administration/service-account/reclaim" $authority) -}}
+{{- .Values.dataPlane.drainController.identifier | default (printf "%s/tenants/administration/workload/reclaim" $authority) -}}
 {{- end -}}
 
 {{/*
-A Service of this release, `https://<fullname>-<name>:<port>`: how one Plane names another this
-release runs. Takes `(dict "root" $ "name" … "port" …)`.
+A Service of this release, `<scheme>://<fullname>-<name>:<port>`: how one Plane names another this
+release runs. Takes `(dict "root" $ "name" … "port" … "tls" …)`, `tls` the listener's rendered TLS
+(`permguard.listenerTls`), left out for a listener that serves its Plane's credential: the Peer API,
+the Platform Plane's and the Authority Plane's.
 */}}
 {{- define "permguard.serviceUrl" -}}
+{{- $scheme := include "permguard.listenerScheme" (dict "tls" .tls "credential" (not (hasKey . "tls"))) -}}
 {{- if include "permguard.developmentLocal" .root -}}
-https://{{ has .name (list "audit-plane" "inventory-plane") | ternary (printf "%s.localhost" .name) "localhost" }}:{{ int .port }}
+{{ $scheme }}://{{ has .name (list "audit-plane" "inventory-plane") | ternary (printf "%s.localhost" .name) "localhost" }}:{{ int .port }}
 {{- else -}}
-https://{{ include "permguard.fullname" .root }}-{{ .name }}:{{ int .port }}
+{{ $scheme }}://{{ include "permguard.fullname" .root }}-{{ .name }}:{{ int .port }}
 {{- end -}}
 {{- end -}}
 
 {{/*
 An all-in-one under `autogenerate` with no anchor stated: every Plane in one process, each proved by
-the development attestation its Host writes, signed by the volume's local authority and naming
+the development credential its Host writes, signed by the volume's local authority and naming
 `localhost`, `audit-plane.localhost` and `inventory-plane.localhost` for the two Planes its Peer API
 tells apart by name. It names its Planes there, as the shipped development configurations do, and
 proves them under that authority, `tls/ca.pem` on its volume: reached from outside by a
@@ -473,10 +489,118 @@ port-forward, never by another Host.
 {{- end -}}
 
 {{/*
+What a development rendering, `developmentMode` with `autogenerate`, composes for a Host so that a
+fresh install publishes, mirrors and records decisions, each as the Docker all-in-one sets it
+(`crates/permguard-all-in-one/config.docker-tls.yml`):
+
+| Kind           | Composed                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| `controlPlane` | the signing ring, `operations.keys`, and the store of what its groups ship, `decisions`  |
+| `dataPlane`    | the mirror of its memberships' `policy.mirror` tasks; the pseudonyms its records need    |
+| `allInOne`     | the ring, the in-process mirror of its own Control Plane, the decision log on its volume |
+
+Without the ring a Control Plane serves no git-like store, so no workspace adds it as a remote or
+publishes to it; without `mirrors` a Data Plane serves no ledger. A decision log names its subjects
+by pseudonyms, `operations.audit.pseudonym` under a key of the `directory` secret store, which the
+first start writes under `autogenerate`, and a Host refuses a log without them: a group gets them
+when it records decisions (`records`), the all-in-one with its log. The all-in-one records only
+where its volume persists (`persists`), as `checks.yaml` requires of any decision log. Booleans
+are strings, so an `extraConfig` of `"false"` turns each off: `mergeOverwrite` keeps `true` over a
+boolean `false`. Nothing is composed outside development: a deployment above it states its own
+signing-key lifecycle, custody, secret store and decision log, which no default can know.
+Takes `(dict "root" $ "kind" … "persists" … "records" …)`; answers YAML, empty outside
+development. A unit's `extraConfig` is merged over it.
+*/}}
+{{- define "permguard.developmentConfig" -}}
+{{- if and .root.Values.developmentMode .root.Values.autogenerate -}}
+{{- $ring := dict "enabled" "true" "publish_ahead" "5m" "rotate_every" "1h" "retain" "1d" -}}
+{{- $mirrors := dict "enabled" "true" "interval" "15s" "timeout" "1m" "parallelism" "4" -}}
+{{- $pseudonyms := dict
+      "secrets" (dict "provider" "directory")
+      "audit" (dict "pseudonym" (dict "enabled" "true" "key_ref" "audit-pseudonym" "key_version" "v1"))
+-}}
+{{- $log := dict
+      "enabled" "true"
+      "mode" "required"
+      "spool" (dict "bytes" "64M" "age" "24h")
+      "sample" (dict "permits" "1.0")
+      "include" (dict "subject_properties" list "resource_properties" list "context" list)
+-}}
+{{- $config := dict -}}
+{{- if eq .kind "controlPlane" -}}
+{{- $config = dict "operations" (dict "keys" $ring) "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
+{{- else if eq .kind "dataPlane" -}}
+{{- $config = dict "dataPlane" (dict "mirrors" $mirrors) -}}
+{{- if .records -}}
+{{- $_ := set $config "operations" $pseudonyms -}}
+{{- end -}}
+{{- else if eq .kind "allInOne" -}}
+{{- $config = dict "operations" (dict "keys" $ring) "dataPlane" (dict "mirrors" $mirrors) -}}
+{{- if .persists -}}
+{{- $_ := set $config "operations" (merge (dict "keys" $ring) $pseudonyms) -}}
+{{- $_ := set $config "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
+{{- $_ := set $config.dataPlane "decisions" (dict "log" $log) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $config -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Whether this release runs the partition's Platform Plane: its own workload, or the all-in-one's.
 */}}
 {{- define "permguard.runsPlatform" -}}
 {{- if or .Values.allInOne.enabled .Values.platformPlane.enabled }}true{{ end -}}
+{{- end -}}
+
+{{/*
+Whether this release runs Permguard's Authority Plane (`authorityPlane.enabled`): beside the
+control plane, or in the all-in-one. Otherwise the partition's is the one `platformPlane.authority`
+names, of another release or of another product.
+*/}}
+{{- define "permguard.runsAuthority" -}}
+{{- if and .Values.authorityPlane.enabled (or .Values.allInOne.enabled .Values.controlPlane.enabled) }}true{{ end -}}
+{{- end -}}
+
+{{/*
+Whether the Authority Plane this release runs keeps its state in the shared `postgresql-s3` store,
+beside a split Control Plane on that backend, rather than on its workload's volume: then
+`authority bootstrap` is given no `--volume`.
+*/}}
+{{- define "permguard.authorityShared" -}}
+{{- if and (not .Values.allInOne.enabled) (eq (toString (dig "backend" "files" (.Values.controlPlane.storage | default dict))) "postgresql-s3") }}true{{ end -}}
+{{- end -}}
+
+{{/*
+The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources):
+`platformPlane.infrastructure.sources` as stated, else under `autogenerate` the development CA's,
+`{ name: local, kind: x509 }`. Answers `{"sources": […]}` as JSON.
+*/}}
+{{- define "permguard.infrastructureSources" -}}
+{{- $sources := dig "infrastructure" "sources" list .Values.platformPlane | default list -}}
+{{- if and (not $sources) .Values.autogenerate -}}
+{{- $sources = list (dict "name" "local" "kind" "x509") -}}
+{{- end -}}
+{{- dict "sources" $sources | toJson -}}
+{{- end -}}
+
+{{/*
+How the bootstrap bundle proves an exact identity: by the first `spiffe` infrastructure source,
+its subject the SPIFFE ID `platformPlane.infrastructure.svids` gives its identifier, when it gives
+one; else by the first `x509` infrastructure source, its subject its identifier, the one URI SAN
+of the chart's credentials. Takes `(dict "root" $ "identifier" …)`; answers `{"kind": …,
+"source": …, "subject": …}` as JSON, `source` empty when no source is of that kind.
+*/}}
+{{- define "permguard.exactProof" -}}
+{{- $svid := toString (get (dig "infrastructure" "svids" dict .root.Values.platformPlane | default dict) .identifier) -}}
+{{- $kind := ternary "spiffe" "x509" (ne $svid "") -}}
+{{- $source := "" -}}
+{{- range (include "permguard.infrastructureSources" .root | fromJson).sources -}}
+{{- if and (not $source) (eq (toString .kind) $kind) -}}
+{{- $source = .name -}}
+{{- end -}}
+{{- end -}}
+{{- dict "kind" $kind "source" $source "subject" (ternary $svid .identifier (eq $kind "spiffe")) | toJson -}}
 {{- end -}}
 
 {{/*
@@ -504,7 +628,7 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- $pp := .Values.platformPlane -}}
 {{- $aio := .Values.allInOne.enabled -}}
 {{- $authorityUrl := "" -}}
-{{- if or $aio (and .Values.controlPlane.enabled .Values.controlPlane.authority.enabled) -}}
+{{- if include "permguard.runsAuthority" . -}}
 {{- $authorityUrl = include "permguard.authorityUrl" . -}}
 {{- end -}}
 {{- $names := dict -}}
@@ -516,10 +640,12 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- $url := "" -}}
 {{- $peer := "" -}}
 {{- if $aio -}}
-{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" (get $.Values.allInOne.ports $kind)) -}}
+{{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $.Values.allInOne.tls "kind" (printf "%s-plane" $kind)) | fromYaml -}}
+{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" (get $.Values.allInOne.ports $kind) "tls" $tls) -}}
 {{- $peer = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $.Values.allInOne.ports.peer) -}}
 {{- else if $values.enabled -}}
-{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $values.ports.http) -}}
+{{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $values.tls "kind" (printf "%s-plane" $kind)) | fromYaml -}}
+{{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $values.ports.http "tls" $tls) -}}
 {{- $peer = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $values.ports.peer) -}}
 {{- end -}}
 {{- $_ := set $names $kind (dict
@@ -532,34 +658,34 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- end -}}
 
 {{/*
-The configuration section of a space's attestation: `host` is the Host's own, top level; every
+The configuration section of a space's credential: `host` is the Host's own, top level; every
 other is its Plane's section.
 */}}
-{{- define "permguard.attestationSection" -}}
+{{- define "permguard.credentialSection" -}}
 {{- get (dict "host" "" "platform" "platformPlane" "authority" "authorityPlane" "audit" "auditPlane" "inventory" "inventoryPlane" "control" "controlPlane" "data" "dataPlane") . -}}
 {{- end -}}
 
 {{/*
-A workload's attestations (`req1-iam-community.md` Run a Plane with its attestation), each from
-its Secret, mounted at `/etc/permguard-attestation/<space>/`: `{"attestations": [{"space",
+A workload's credentials (`req1-iam-community.md` Run a Plane with its credential), each from
+its Secret, mounted at `/etc/permguard-credentials/<space>/`: `{"credentials": [{"space",
 "section", "secretName", "dir", "cert", "key", "chain"}]}` as JSON, one per space of `spaces` whose
 Secret is stated. `ordinal`, when stated (a group's replicas, each a Host of its own), names each
 replica's files, `<ordinal>.crt` and `<ordinal>.key`, and replaces `{ordinal}` in its custody key:
 `$(POD_INDEX)` in a replica, `__ORDINAL__` in a drain Job, which its controller fills in. Takes
-`(dict "attestations" $a "spaces" list "ordinal" "")`.
+`(dict "credentials" $a "spaces" list "ordinal" "")`.
 */}}
-{{- define "permguard.attestations" -}}
+{{- define "permguard.credentials" -}}
 {{- $out := list -}}
 {{- range $space := .spaces -}}
-{{- $a := get ($.attestations | default dict) $space | default dict -}}
+{{- $a := get ($.credentials | default dict) $space | default dict -}}
 {{- if $a.secretName -}}
-{{- $dir := printf "/etc/permguard-attestation/%s" $space -}}
+{{- $dir := printf "/etc/permguard-credentials/%s" $space -}}
 {{- $file := $.ordinal | default "tls" -}}
 {{- $key := printf "%s/%s.key" $dir $file -}}
 {{- with $a.key }}{{ $key = replace "{ordinal}" ($.ordinal | default "{ordinal}") (toString .) }}{{ end -}}
 {{- $out = append $out (dict
       "space" $space
-      "section" (include "permguard.attestationSection" $space)
+      "section" (include "permguard.credentialSection" $space)
       "secretName" $a.secretName
       "dir" $dir
       "cert" (printf "%s/%s.crt" $dir $file)
@@ -567,35 +693,35 @@ replica's files, `<ordinal>.crt` and `<ordinal>.key`, and replaces `{ordinal}` i
       "chain" (printf "%s/ca.crt" $dir)) -}}
 {{- end -}}
 {{- end -}}
-{{- dict "attestations" $out | toJson -}}
+{{- dict "credentials" $out | toJson -}}
 {{- end -}}
 
 {{/*
-The attestations of a workload whose replicas share one configuration file, as configuration:
-`attestation` for the Host, `<section>.attestation` for each Plane. Takes the dict of
-`permguard.attestations`; answers YAML.
+The credentials of a workload whose replicas share one configuration file, as configuration:
+`credential` for the Host, `<section>.credential` for each Plane. Takes the dict of
+`permguard.credentials`; answers YAML.
 */}}
-{{- define "permguard.attestationConfig" -}}
+{{- define "permguard.credentialConfig" -}}
 {{- $config := dict -}}
-{{- range $a := (include "permguard.attestations" . | fromJson).attestations -}}
+{{- range $a := (include "permguard.credentials" . | fromJson).credentials -}}
 {{- $files := dict "cert" $a.cert "key" $a.key "chain" $a.chain -}}
 {{- if $a.section -}}
-{{- $_ := set $config $a.section (dict "attestation" $files) -}}
+{{- $_ := set $config $a.section (dict "credential" $files) -}}
 {{- else -}}
-{{- $_ := set $config "attestation" $files -}}
+{{- $_ := set $config "credential" $files -}}
 {{- end -}}
 {{- end -}}
 {{- toYaml $config -}}
 {{- end -}}
 
 {{/*
-The attestations of a group's replicas, each its own by its ordinal, as the environment the Host
-reads over its file (`PERMGUARD_ATTESTATION_*`, `PERMGUARD_DATA_ATTESTATION_*`): a list of EnvVar,
+The credentials of a group's replicas, each its own by its ordinal, as the environment the Host
+reads over its file (`PERMGUARD_CREDENTIAL_*`, `PERMGUARD_DATA_CREDENTIAL_*`): a list of EnvVar,
 after `POD_INDEX`.
 */}}
-{{- define "permguard.attestationEnv" -}}
-{{- range $a := (include "permguard.attestations" . | fromJson).attestations }}
-{{- $prefix := ternary "PERMGUARD_ATTESTATION" (printf "PERMGUARD_%s_ATTESTATION" (upper $a.space)) (eq $a.space "host") }}
+{{- define "permguard.credentialEnv" -}}
+{{- range $a := (include "permguard.credentials" . | fromJson).credentials }}
+{{- $prefix := ternary "PERMGUARD_CREDENTIAL" (printf "PERMGUARD_%s_CREDENTIAL" (upper $a.space)) (eq $a.space "host") }}
 - name: {{ $prefix }}_CERT
   value: {{ $a.cert | quote }}
 - name: {{ $prefix }}_KEY
@@ -605,10 +731,10 @@ after `POD_INDEX`.
 {{- end }}
 {{- end -}}
 
-{{/* The attestations' Secrets, as a Pod's volumes: list items, or nothing. */}}
-{{- define "permguard.attestationVolumes" -}}
-{{- range $a := (include "permguard.attestations" . | fromJson).attestations }}
-- name: attestation-{{ $a.space }}
+{{/* The credentials' Secrets, as a Pod's volumes: list items, or nothing. */}}
+{{- define "permguard.credentialVolumes" -}}
+{{- range $a := (include "permguard.credentials" . | fromJson).credentials }}
+- name: credential-{{ $a.space }}
   secret:
     secretName: {{ $a.secretName }}
     # Readable by the server's group only (fsGroup): 0440, in decimal.
@@ -616,10 +742,10 @@ after `POD_INDEX`.
 {{- end }}
 {{- end -}}
 
-{{/* The attestations' Secrets, as the server container's mounts: list items, or nothing. */}}
-{{- define "permguard.attestationMounts" -}}
-{{- range $a := (include "permguard.attestations" . | fromJson).attestations }}
-- name: attestation-{{ $a.space }}
+{{/* The credentials' Secrets, as the server container's mounts: list items, or nothing. */}}
+{{- define "permguard.credentialMounts" -}}
+{{- range $a := (include "permguard.credentials" . | fromJson).credentials }}
+- name: credential-{{ $a.space }}
   mountPath: {{ $a.dir }}
   readOnly: true
 {{- end }}

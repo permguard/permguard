@@ -2,8 +2,8 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The attestations a chart end-to-end run gives its workloads (`req1-iam-community.md` Attestation,
-# Run a Plane with its attestation), sourced by `scripts/chart-*-e2e.sh`: one authority, the
+# The credentials a chart end-to-end run gives its workloads (`req1-iam-community.md` Credentials,
+# Run a Plane with its credential), sourced by `scripts/chart-*-e2e.sh`: one authority, the
 # domain's CA of the run, and a certificate per workload whose one URI SAN is its identifier,
 # beside the DNS names it is reached by, each as the `kubernetes.io/tls` Secret the chart mounts
 # (`tls.crt`, `tls.key`, `ca.crt`). Every certificate names its issuer's key and its own (RFC 5280,
@@ -20,7 +20,7 @@ pki_init() {
         cd "$1"
         umask 077
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
-            -subj "/O=permguard-e2e/CN=permguard-e2e attestation CA" \
+            -subj "/O=permguard-e2e/CN=permguard-e2e credential CA" \
             -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
             -addext "keyUsage=critical,keyCertSign,cRLSign" \
             -addext "subjectKeyIdentifier=hash" \

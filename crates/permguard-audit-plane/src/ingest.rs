@@ -33,7 +33,7 @@ use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
 use permguard_host::audit::ship::{Ack, Batch};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::uuid_text;
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 
 use crate::Refusal;
 use crate::plane::AuditPlane;
@@ -113,8 +113,8 @@ pub struct Registration {
     pub host_id: [u8; 16],
     /// The thumbprint of the Host's identity key.
     pub host_key: String,
-    /// The RFC 7638 thumbprint of the attestation key the registration's call proves.
-    pub attestation: String,
+    /// The RFC 7638 thumbprint of the credential key the registration's call proves.
+    pub credential_key: String,
     /// The space's id; `None` for the Host's own registration.
     pub plane_id: Option<[u8; 16]>,
     pub boot_id: [u8; 16],
@@ -169,12 +169,12 @@ impl Stream {
     }
 
     /// Accepts `batch` on this stream, sent on a call of its own: `actor` its token and
-    /// `attestation` the key that call proves, checked as a unary call is, at acceptance and in
+    /// `credential` the key that call proves, checked as a unary call is, at acceptance and in
     /// the commit, then kept and acknowledged. The stream's own token expired closes it for good.
     pub fn accept(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         batch: &Batch,
     ) -> Result<Ack, Refusal> {
         if self.closed() || self.call.expired(self.plane.now()) {
@@ -185,7 +185,7 @@ impl Stream {
             )
             .into());
         }
-        let answer = self.plane.accept(actor, attestation, batch);
+        let answer = self.plane.accept(actor, credential, batch);
         if self.call.expired(self.plane.now()) {
             self.closed.store(true, Ordering::Release);
         }

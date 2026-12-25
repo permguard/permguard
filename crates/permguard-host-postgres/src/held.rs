@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The PostgreSQL backend of [`HeldStore`]: what a Host holds of the Authority Plane, the key
-//! sets, the published authorities and the status list tokens it verified.
+//! sets, the published Identity Sources and the status list tokens it verified.
 //!
 //! A list is kept only when it is newer than the one held, by the statement that keeps it, and
 //! key sets only when they are bound to the Host identity held and do not go back from the ones

@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a consumer handle answers the Host API (WP-5.7a): the runs it holds of each producer,
+//! What a consumer handle answers the Operations API (WP-5.7a): the runs it holds of each producer,
 //! their records, signers and anchors, read without creating anything.
 
 use permguard_core::authz::Resource;

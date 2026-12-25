@@ -113,7 +113,7 @@ impl Sensitivity {
 pub enum Subject<'a> {
     /// A part of the running system: a host, a service, a component.
     System(&'a str),
-    /// A person or an account that acted.
+    /// A person or a workload that acted.
     Principal(&'a str),
     /// A continuity: an identity that persists across exchanges with no person named behind it.
     Continuity(&'a str),
@@ -423,7 +423,7 @@ impl<'a> AuditEvent<'a> {
         Self::new(action, Subject::System(subject))
     }
 
-    /// Builds an event about a person or an account.
+    /// Builds an event about a person or a workload.
     pub fn principal(action: &'a str, subject: &'a str) -> Self {
         Self::new(action, Subject::Principal(subject))
     }

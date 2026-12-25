@@ -5,8 +5,8 @@
 # split-plane profile whose Data Plane's Host is proved by X.509-SVIDs, read from the SPIRE agent's
 # Workload API over `unix://`, its own space as its Data Plane's, one SVID per space. The SPIRE server
 # signs under a fixed root of the lab's authority; the lab's administrator registers it at the
-# Authority Plane as the `spiffe` authority `lab-spire`, whose mapping turns each SPIFFE ID into the
-# space's identifier. Added by `SPIFFE=1 scripts/compose-lab.sh split-plane`, never on its own.
+# Authority Plane as the `spiffe` Identity Source `local-spire`, whose mapping turns each SPIFFE ID
+# into the space's identifier, and the Platform Plane names it among the infrastructure's sources. Added by `SPIFFE=1 scripts/compose-lab.sh split-plane`, never on its own.
 
 x-lab: &lab
   image: ${PERMGUARD_LAB_IMAGE:-permguard/lab:local}
@@ -67,7 +67,7 @@ services:
     command: ["-config", "/etc/spire/agent/agent.conf"]
     # The lab's group reads the join token.
     group_add: ["65532"]
-    # A join token attests once: a restart after its first attestation keeps the agent's own SVID.
+    # A join token attests once: a restart after its first credential keeps the agent's own SVID.
     restart: on-failure
     volumes:
       - ./lab/spire/agent.conf:/etc/spire/agent/agent.conf:ro
@@ -80,6 +80,11 @@ services:
       retries: 90
     depends_on:
       lab-spire-token: { condition: service_completed_successfully }
+
+  # The Platform Plane names the SPIFFE trust domain among the infrastructure's sources, beside the
+  # lab's CA: without it, the Host proved by an SVID refuses to start.
+  platform-plane:
+    environment: { LAB_HOST: platform-plane, LAB_INFRASTRUCTURE: "local:x509 local-spire:spiffe" }
 
   # The Data Plane's Host, its spaces attested by SVIDs. The agent reads its Unix user from the
   # process table it shares; it starts once its SVIDs are registered and mapped, not after the
@@ -97,7 +102,7 @@ services:
       control-plane: { condition: service_healthy }
       spire-agent: { condition: service_healthy }
 
-  # The administrator registers `lab-spire` once the SPIFFE Host's entries are registered.
+  # The administrator registers `local-spire` once the SPIFFE Host's entries are registered.
   lab-catalog:
     environment: { LAB_SPIFFE: "1" }
   lab:

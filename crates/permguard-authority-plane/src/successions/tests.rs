@@ -30,6 +30,7 @@ fn record(audit: &str, history: &[&str]) -> PlatformRecord {
     PlatformRecord::new(
         PlatformRecord::VERSION,
         id("platform-plane"),
+        permguard_core::platform::development_infrastructure(),
         AuthorityPlane {
             identifier: id("authority-plane"),
             url: "https://ap.acme.com:8443".to_owned(),

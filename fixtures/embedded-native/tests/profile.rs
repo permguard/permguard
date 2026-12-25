@@ -29,7 +29,7 @@ const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 
 /// A configuration file and the volume it names: the server's contract, with no listener asked
-/// for, one public grant, the Host's and the Data Plane's attestation, the Platform Plane it reads
+/// for, one public grant, the Host's and the Data Plane's credential, the Platform Plane it reads
 /// and the anchor that attests it, what `data_plane` adds to the Data Plane's section and what
 /// `more` adds beside. The Platform Plane does not answer: the Host works on the record it read
 /// before, kept on the volume, which names the partition's Audit and Inventory Plane in another
@@ -50,10 +50,10 @@ fn fixture(tag: &str, data_plane: &str, more: &str) -> (PathBuf, PathBuf) {
             "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
              authz:\n    public:\n      - operations: [decision.evaluate]\n        selector: \
              \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
-             attestation:\n  cert: {}\n  key: {}\n\
+             credential:\n  cert: {}\n  key: {}\n\
              platform:\n  url: https://localhost:1\n  \
              identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n\
-             dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n{data_plane}{more}",
+             dataPlane:\n  credential:\n    cert: {}\n    key: {}\n{data_plane}{more}",
             volume.to_str().expect("a UTF-8 path"),
             path("host.pem"),
             path("host.key"),
@@ -71,14 +71,14 @@ fn fixture(tag: &str, data_plane: &str, more: &str) -> (PathBuf, PathBuf) {
     permguard_host::platform::testing::record("https://localhost:8443")
         .and_then(|record| permguard_host::platform::testing::keep(&volume, &record))
         .expect("the platform record");
-    // Every space starts with its attestation: the Data Plane's here, the Host's once its
+    // Every space starts with its credential: the Data Plane's here, the Host's once its
     // identity is open.
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &dir.join("data-plane.pem"),
         &dir.join("data-plane.key"),
         DATA_PLANE,
     )
-    .expect("the Data Plane's attestation");
+    .expect("the Data Plane's credential");
     (file, volume)
 }
 
@@ -89,11 +89,11 @@ fn application() -> (Embedded, permguard_embedded::Started) {
     )
     .build()
     .expect("the build's languages are registered once");
-    // The Host's attestation, written once its identity is open, and the client it reads its
+    // The Host's credential, written once its identity is open, and the client it reads its
     // Platform Plane with.
     let embedded = embedded.with_authority_refresh().compose(|composition| {
-        composition.with_host_attestation_provisioner(|config, host_id| {
-            permguard_host::attestation::testing::provision_host(config, host_id)
+        composition.with_host_credential_provisioner(|config, host_id| {
+            permguard_host::credential::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)
         })
     });

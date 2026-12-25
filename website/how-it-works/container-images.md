@@ -27,7 +27,7 @@ description: Pull versioned Permguard images from GHCR or Docker Hub and verify 
 <div class="pgx-image-grid">
   <article><small>ALL-IN-ONE</small><strong>Every plane</strong><code>all-in-one</code><span>All six Planes in one process, for local use or compact deployments.</span></article>
   <article><small>PLATFORM PLANE</small><strong>Name the partition</strong><code>platform-plane</code><span>Where every Host and client learns its Authority, Audit and Inventory Plane.</span></article>
-  <article><small>AUTHORITY PLANE</small><strong>Issue tokens</strong><code>authority-plane</code><span>Rights, trusted authorities and the tokens every Plane verifies.</span></article>
+  <article><small>AUTHORITY PLANE</small><strong>Issue tokens</strong><code>authority-plane</code><span>Identities, Identity Sources and the tokens every Plane verifies.</span></article>
   <article><small>AUDIT PLANE</small><strong>Keep the trails</strong><code>audit-plane</code><span>The audit trails every Host ships, read by tenant.</span></article>
   <article><small>INVENTORY PLANE</small><strong>Show what runs</strong><code>inventory-plane</code><span>What every Host reports it runs, for administrators.</span></article>
   <article><small>CONTROL PLANE</small><strong>Publish policy</strong><code>control-plane</code><span>Authoritative ledgers and policy distribution.</span></article>
@@ -90,7 +90,7 @@ Every runtime has a `config.template.yml` in the repository that documents each 
 - [`crates/permguard-data-plane/config.template.yml`](https://github.com/permguard/permguard/blob/main/crates/permguard-data-plane/config.template.yml)
 - [`docker/release`](https://github.com/permguard/permguard/tree/main/docker/release) for image entrypoints and paths
 
-Each Plane's configuration names the Platform Plane, `platform`, and the authority that attests it, `platform.anchor`; only the Platform Plane's own configuration names the Authority, Audit and Inventory Plane.
+Each Plane's configuration names the Platform Plane, `platform`, and the CA certificate its credential chains to, `platform.anchor`; only the Platform Plane's own configuration names the Authority, Audit and Inventory Plane.
 
 ## Verify before running
 

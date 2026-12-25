@@ -14,16 +14,19 @@
 //! the process's, and follows each plane's link; any other is the walk's first plane. Every link
 //! is followed over HTTP or HTTPS under the same TLS flags as `inspect`, and the operator's token
 //! is never sent: discovery is unauthenticated, and a link may name another host. The operator's
-//! client certificate is presented to the start address's host alone (after the review).
+//! credential is shown to every listener that asks for a client certificate, as every command
+//! shows it (`req1-iam-community.md` Configure a listener, `client_auth: credential`): a
+//! certificate grants nothing without a token, and its key signs that one handshake alone.
 //!
 //! A link that does not answer is a line of the report and makes the exit `69`, unavailable, as an
 //! address that answers nothing does; an interface refused `interface_retired` is shown as
-//! retired, never as a failure. A plane served only over gRPC is followed over gRPC (owner
-//! decision of 2026-11-15): its document read by its plane's `GetServerConfiguration`, each
-//! interface by its own configuration method, under the same TLS flags, the client certificate to
-//! the start address's host alone. A hostile document cannot hold the walk: at most [`MAX_PLANES`]
-//! planes and [`MAX_INTERFACES`] interfaces per plane are followed, the rest counted, and an
-//! address already read in the walk is not read again.
+//! retired, never as a failure. A listener that asks for a client certificate, with no credential
+//! configured, answered: it is shown asking for one, never unreachable, and makes the exit `64`,
+//! the operator's to fix. A plane served only over gRPC is followed over gRPC (owner decision of
+//! 2026-11-15): its document read by its plane's `GetServerConfiguration`, each interface by its
+//! own configuration method, under the same TLS flags. A hostile document cannot hold the walk:
+//! at most [`MAX_PLANES`] planes and [`MAX_INTERFACES`] interfaces per plane are followed, the
+//! rest counted, and an address already read in the walk is not read again.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -72,7 +75,7 @@ pub struct DiscoverReport {
     /// The planes the process document listed beyond [`MAX_PLANES`], not followed.
     #[serde(skip_serializing_if = "is_zero")]
     pub not_followed: usize,
-    /// Whether every link answered.
+    /// Whether every link was read.
     pub complete: bool,
 }
 
@@ -100,9 +103,9 @@ pub struct PlaneView {
     /// The transport its document was read over: `http`, or `grpc` for a plane serving gRPC alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub over: Option<&'static str>,
-    /// Why its document could not be read, when it could not.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unreachable: Option<String>,
+    /// Whether its document was read.
+    #[serde(flatten)]
+    pub reach: Reach,
     pub interfaces: Vec<InterfaceView>,
     /// The interfaces it listed beyond [`MAX_INTERFACES`], not followed.
     #[serde(skip_serializing_if = "is_zero")]
@@ -128,7 +131,20 @@ pub struct InterfaceView {
     /// Whether its address was already read in this walk, and not read again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub repeated: bool,
-    /// Why its document could not be read, when it could not and is not retired.
+    /// Whether its document was read.
+    #[serde(flatten)]
+    pub reach: Reach,
+}
+
+/// Whether a plane's or an interface's document was read, and why not when it was not.
+#[derive(Debug, Default, Serialize)]
+pub struct Reach {
+    /// Whether its listener asks for a client certificate and no credential is configured: it
+    /// answered, and its document was not read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks_client_certificate: bool,
+    /// Why its document could not be read, when it did not answer, or answered nothing the walk
+    /// reads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreachable: Option<String>,
 }
@@ -175,12 +191,6 @@ fn split(url: &str) -> Result<(Endpoint, String), String> {
     Ok((endpoint, path.to_owned()))
 }
 
-/// The authority of an address, `host:port` as written, for telling the start host apart.
-fn authority(url: &str) -> Option<&str> {
-    let rest = url.split_once("://")?.1;
-    Some(rest.split('/').next().unwrap_or(rest))
-}
-
 /// The start address as the walk reads it: an HTTP or HTTPS address, its trailing slash and
 /// well-known path dropped. Anything else is the operator's mistake, a usage error.
 pub fn start_address(url: &str) -> Result<String, String> {
@@ -188,16 +198,6 @@ pub fn start_address(url: &str) -> Result<String, String> {
     let base = trimmed.strip_suffix(WELL_KNOWN).unwrap_or(trimmed);
     split(base)?;
     Ok(base.to_owned())
-}
-
-/// The two clients a walk uses: one presenting the operator's client certificate, for the start
-/// address's host, and one presenting nothing, for every other host a document names; and the TLS
-/// options of each, for a plane followed over gRPC.
-pub struct Clients<'a> {
-    pub home: &'a Client,
-    pub away: &'a Client,
-    pub home_tls: &'a TlsOptions,
-    pub away_tls: &'a TlsOptions,
 }
 
 /// The gRPC URL of an endpoint the process document names, by the scheme its TLS decides.
@@ -211,10 +211,47 @@ fn grpc_url(endpoint: &str) -> String {
     }
 }
 
-/// A walk in progress.
+/// Why a link was not read, in a sentence.
+enum Unread {
+    /// Its listener asks for a client certificate, and no credential is configured.
+    CertificateAsked(String),
+    /// It did not answer, or answered nothing the walk reads.
+    Unreachable(String),
+}
+
+impl Unread {
+    /// The unread link of a transport failure: a listener that asks for a client certificate
+    /// answered, anything else did not.
+    fn of(reason: &str, why: String) -> Self {
+        if reason == permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED {
+            Self::CertificateAsked(why)
+        } else {
+            Self::Unreachable(why)
+        }
+    }
+
+    fn why(self) -> String {
+        match self {
+            Self::CertificateAsked(why) | Self::Unreachable(why) => why,
+        }
+    }
+}
+
+impl Reach {
+    /// Records why a document was not read.
+    fn unread(&mut self, unread: Unread) {
+        match unread {
+            Unread::CertificateAsked(_) => self.asks_client_certificate = true,
+            Unread::Unreachable(why) => self.unreachable = Some(why),
+        }
+    }
+}
+
+/// A walk in progress: one client and its TLS options for every link, the credential on them
+/// shown to a listener that asks for it.
 struct Walk<'a> {
-    clients: Clients<'a>,
-    home: String,
+    client: &'a Client,
+    tls: &'a TlsOptions,
     visited: HashSet<String>,
     trace: &'a Trace,
     /// The first transport failure, kept to report the start address with.
@@ -223,34 +260,33 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     /// What one GET answered: a status and a body, or why there was none.
-    fn get(&mut self, url: &str) -> Result<(u16, String), String> {
-        let (endpoint, path) = split(url)?;
-        let client = if authority(url) == Some(self.home.as_str()) {
-            self.clients.home
-        } else {
-            self.clients.away
-        };
+    fn get(&mut self, url: &str) -> Result<(u16, String), Unread> {
+        let (endpoint, path) = split(url).map_err(Unread::Unreachable)?;
         self.trace.say(format!("GET {url}"));
-        let response = match client.get(&endpoint, &path) {
+        let response = match self.client.get(&endpoint, &path) {
             Ok(response) => response,
             Err(error) => {
                 if self.failed.is_none() {
                     self.failed = Some(error.failure());
                 }
-                return Err(format!("`{url}` did not answer: {error}"));
+                return Err(Unread::of(
+                    error.reason(),
+                    format!("`{url}` did not answer: {error}"),
+                ));
             }
         };
         Ok((response.status, response.body))
     }
 
     /// A document's JSON, from a `200`.
-    fn document(&mut self, url: &str) -> Result<serde_json::Value, String> {
+    fn document(&mut self, url: &str) -> Result<serde_json::Value, Unread> {
         let (status, body) = self.get(url)?;
         if status != 200 {
-            return Err(format!("`{url}` answered {status}"));
+            return Err(Unread::Unreachable(format!("`{url}` answered {status}")));
         }
-        serde_json::from_str(&body)
-            .map_err(|error| format!("`{url}` answered something unreadable: {error}"))
+        serde_json::from_str(&body).map_err(|error| {
+            Unread::Unreachable(format!("`{url}` answered something unreadable: {error}"))
+        })
     }
 
     /// Every interface a plane document lists, each followed to its own document; the surplus
@@ -279,24 +315,19 @@ impl Walk<'_> {
             return;
         }
         let Some(plane) = Plane::of_name(name) else {
-            view.unreachable = Some(format!("`{name}` is not a plane read over gRPC"));
+            view.reach.unreachable = Some(format!("`{name}` is not a plane read over gRPC"));
             return;
-        };
-        let tls = if authority(endpoint) == Some(self.home.as_str()) {
-            self.clients.home_tls
-        } else {
-            self.clients.away_tls
         };
         self.trace.say(format!("gRPC {url} GetServerConfiguration"));
         let read = match documents::client(
             &url,
             plane,
-            tls,
+            self.tls,
             Box::new(permguard_client::narrate::Silent),
         ) {
             Ok(read) => read,
             Err(why) => {
-                view.unreachable = Some(format!("`{url}`: {why}"));
+                view.reach.unreachable = Some(format!("`{url}`: {why}"));
                 return;
             }
         };
@@ -317,9 +348,10 @@ impl Walk<'_> {
                     .map(|(id, link)| self.interface_grpc(read.as_ref(), &url, id, link))
                     .collect();
             }
-            Err(failure) => {
-                view.unreachable = Some(format!("`{url}` did not answer: {}", failure.detail));
-            }
+            Err(failure) => view.reach.unread(Unread::of(
+                &failure.reason,
+                format!("`{url}` did not answer: {}", failure.detail),
+            )),
         }
     }
 
@@ -339,10 +371,11 @@ impl Walk<'_> {
             header: None,
             retired: false,
             repeated: false,
-            unreachable: None,
+            reach: Reach::default(),
         };
         let Some(interface) = Interface::of_id(id) else {
-            view.unreachable = Some(format!("no gRPC method reads the configuration of `{id}`"));
+            view.reach.unreachable =
+                Some(format!("no gRPC method reads the configuration of `{id}`"));
             return view;
         };
         self.trace.say(format!("gRPC {url} {id}"));
@@ -350,7 +383,7 @@ impl Walk<'_> {
             Ok(document) => match serde_json::from_value::<Header>(document) {
                 Ok(header) => view.header = Some(header),
                 Err(error) => {
-                    view.unreachable = Some(format!(
+                    view.reach.unreachable = Some(format!(
                         "`{url}` answered `{id}` with something unreadable: {error}"
                     ));
                 }
@@ -358,9 +391,10 @@ impl Walk<'_> {
             Err(failure) if failure.reason == permguard_core::codes::common::INTERFACE_RETIRED => {
                 view.retired = true;
             }
-            Err(failure) => {
-                view.unreachable = Some(format!("`{url}` `{id}`: {}", failure.detail));
-            }
+            Err(failure) => view.reach.unread(Unread::of(
+                &failure.reason,
+                format!("`{url}` `{id}`: {}", failure.detail),
+            )),
         }
         view
     }
@@ -375,10 +409,10 @@ impl Walk<'_> {
             header: None,
             retired: false,
             repeated: false,
-            unreachable: None,
+            reach: Reach::default(),
         };
         if configuration.is_empty() {
-            view.unreachable = Some("its link names no configuration".to_owned());
+            view.reach.unreachable = Some("its link names no configuration".to_owned());
             return view;
         }
         if !self.visited.insert(configuration.clone()) {
@@ -389,7 +423,7 @@ impl Walk<'_> {
             Ok((200, body)) => match serde_json::from_str::<Header>(&body) {
                 Ok(header) => view.header = Some(header),
                 Err(error) => {
-                    view.unreachable = Some(format!(
+                    view.reach.unreachable = Some(format!(
                         "`{configuration}` answered something unreadable: {error}"
                     ));
                 }
@@ -401,10 +435,10 @@ impl Walk<'_> {
                 if code.as_deref() == Some(permguard_core::codes::common::INTERFACE_RETIRED) {
                     view.retired = true;
                 } else {
-                    view.unreachable = Some(format!("`{configuration}` answered {status}"));
+                    view.reach.unreachable = Some(format!("`{configuration}` answered {status}"));
                 }
             }
-            Err(why) => view.unreachable = Some(why),
+            Err(unread) => view.reach.unread(unread),
         }
         view
     }
@@ -417,27 +451,31 @@ fn text(value: &serde_json::Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Walks the chain from `url`, the address of a process or a plane.
+/// Walks the chain from `url`, the address of a process or a plane, every link through `client`,
+/// a plane served over gRPC alone under `tls`.
 pub fn discover(
-    clients: Clients<'_>,
+    client: &Client,
+    tls: &TlsOptions,
     url: &str,
     trace: &Trace,
 ) -> Result<DiscoverReport, DiscoverError> {
     let base = start_address(url).map_err(DiscoverError::Address)?;
     let mut walk = Walk {
-        clients,
-        home: authority(&base).unwrap_or_default().to_owned(),
+        client,
+        tls,
         visited: HashSet::new(),
         trace,
         failed: None,
     };
     let root_url = format!("{base}{WELL_KNOWN}");
     walk.visited.insert(root_url.clone());
+    // The start address's own failure is the command's, with its code: a listener there that asks
+    // for a client certificate is refused `tls_client_certificate_required`, as every command is.
     let root = walk
         .document(&root_url)
-        .map_err(|why| match walk.failed.take() {
-            Some(failed) => DiscoverError::Unanswered(failed, why),
-            None => DiscoverError::Unreachable(why),
+        .map_err(|unread| match walk.failed.take() {
+            Some(failed) => DiscoverError::Unanswered(failed, unread.why()),
+            None => DiscoverError::Unreachable(unread.why()),
         })?;
     let mut report = DiscoverReport {
         url: url.to_owned(),
@@ -464,7 +502,7 @@ pub fn discover(
                 configuration: text(link, "server_configuration"),
                 grpc_endpoint: text(link, "grpc_endpoint"),
                 over: None,
-                unreachable: None,
+                reach: Reach::default(),
                 interfaces: Vec::new(),
                 not_followed: 0,
             };
@@ -476,7 +514,7 @@ pub fn discover(
                             view.state = text(&plane, "state").or(view.state);
                             (view.interfaces, view.not_followed) = walk.interfaces(&plane);
                         }
-                        Err(why) => view.unreachable = Some(why),
+                        Err(unread) => view.reach.unread(unread),
                     }
                 }
             } else if let Some(endpoint) = view.grpc_endpoint.clone() {
@@ -492,20 +530,42 @@ pub fn discover(
             configuration: Some(root_url),
             grpc_endpoint: None,
             over: Some("http"),
-            unreachable: None,
+            reach: Reach::default(),
             interfaces,
             not_followed,
         });
     }
-    report.complete = report.planes.iter().all(|plane| {
-        plane.unreachable.is_none()
-            && plane
-                .interfaces
-                .iter()
-                .all(|interface| interface.unreachable.is_none())
-    });
+    report.complete = !report.asks_client_certificate() && !report.unreachable();
     Ok(report)
 }
+
+impl DiscoverReport {
+    /// Whether a listener of the walk asks for a client certificate no credential was shown for.
+    pub fn asks_client_certificate(&self) -> bool {
+        self.planes.iter().any(|plane| {
+            plane.reach.asks_client_certificate
+                || plane
+                    .interfaces
+                    .iter()
+                    .any(|interface| interface.reach.asks_client_certificate)
+        })
+    }
+
+    /// Whether a link of the walk did not answer.
+    fn unreachable(&self) -> bool {
+        self.planes.iter().any(|plane| {
+            plane.reach.unreachable.is_some()
+                || plane
+                    .interfaces
+                    .iter()
+                    .any(|interface| interface.reach.unreachable.is_some())
+        })
+    }
+}
+
+/// How the terminal says a listener asks for a client certificate.
+const CERTIFICATE_ASKED: &str = "asks for a client certificate: its document is read with \
+                                 --credential-cert and --credential-key";
 
 impl Report for DiscoverReport {
     fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -537,7 +597,10 @@ impl Report for DiscoverReport {
                 };
                 writeln!(out, "  grpc:     {} ({followed})", printable(endpoint))?;
             }
-            if let Some(why) = &plane.unreachable {
+            if plane.reach.asks_client_certificate {
+                writeln!(out, "  {CERTIFICATE_ASKED}")?;
+            }
+            if let Some(why) = &plane.reach.unreachable {
                 writeln!(out, "  unreachable: {}", printable(why))?;
             }
             for interface in &plane.interfaces {
@@ -585,7 +648,10 @@ impl Report for DiscoverReport {
                         )?;
                     }
                 }
-                if let Some(why) = &interface.unreachable {
+                if interface.reach.asks_client_certificate {
+                    writeln!(out, "    {CERTIFICATE_ASKED}")?;
+                }
+                if let Some(why) = &interface.reach.unreachable {
                     writeln!(out, "    unreachable: {}", printable(why))?;
                 }
             }
@@ -601,14 +667,19 @@ impl Report for DiscoverReport {
             writeln!(out, "not followed: {} more planes", self.not_followed)?;
         }
         writeln!(out)?;
-        writeln!(
-            out,
-            "{}",
-            if self.complete {
-                "every link answered"
-            } else {
-                "some links did not answer"
-            }
-        )
+        if self.complete {
+            return writeln!(out, "every link answered");
+        }
+        if self.asks_client_certificate() {
+            writeln!(
+                out,
+                "some listeners ask for a client certificate: show one with --credential-cert and \
+                 --credential-key"
+            )?;
+        }
+        if self.unreachable() {
+            writeln!(out, "some links did not answer")?;
+        }
+        Ok(())
     }
 }

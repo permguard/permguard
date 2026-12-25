@@ -1,0 +1,107 @@
+{
+  "version": "1.0",
+  "permissions": [
+    {
+      "name": "ledger-reader",
+      "class": "zone",
+      "operations": ["catalog.read"],
+      "description": "Reading zones, ledgers and their policies"
+    },
+    {
+      "name": "ledger-pusher",
+      "class": "zone",
+      "operations": ["catalog.read", "policy.push"],
+      "description": "Pushing policies into ledgers that exist"
+    },
+    {
+      "name": "ledger-manager",
+      "class": "zone",
+      "operations": ["catalog.read", "catalog.write"],
+      "description": "Creating, renaming, archiving, restoring, importing, exporting and deleting ledgers"
+    },
+    {
+      "name": "evidence-reader",
+      "class": "zone",
+      "operations": ["evidence.read"],
+      "description": "Reading decision logs, events and their evidence"
+    },
+    {
+      "name": "evaluator",
+      "class": "zone",
+      "operations": ["decision.evaluate"],
+      "description": "An application asking a Data Plane for decisions"
+    },
+    {
+      "name": "event-producer",
+      "class": "zone",
+      "operations": ["event.submit"],
+      "description": "Submitting events"
+    },
+    {
+      "name": "auditor",
+      "class": "zone",
+      "operations": ["audit.read"],
+      "description": "Reading audit records: one tenant's on plane/audit/tenant/<tenant>/*, every tenant's on plane/audit/*"
+    },
+    {
+      "name": "data-plane-member",
+      "class": "member",
+      "operations": ["members.join", "policy.mirror", "events.import", "zone.secrets", "decisions.ship", "events.ship"],
+      "description": "A Data Plane in its memberships with its Control Plane"
+    },
+    {
+      "name": "audit-member",
+      "class": "member",
+      "operations": ["members.join", "audit.ship"],
+      "description": "A space registering its keys and shipping its trail at the Audit Plane"
+    },
+    {
+      "name": "host-member",
+      "class": "member",
+      "operations": ["hosts.enroll", "members.join", "audit.ship", "inventory.report"],
+      "description": "A Host enrolling, shipping its own trail and reporting at the Audit and Inventory Planes"
+    },
+    {
+      "name": "key-reporter",
+      "class": "member",
+      "operations": ["keys.report"],
+      "description": "A Control, Audit or Inventory Plane learning a revoked Host, or reporting its keys"
+    },
+    {
+      "name": "zone-manager",
+      "class": "platform",
+      "operations": ["zones.write", "tenants.fence", "catalog.read"],
+      "description": "Creating, renaming and deleting zones, and fencing a tenant; an import also needs policy.push"
+    },
+    {
+      "name": "membership-manager",
+      "class": "platform",
+      "operations": ["members.grant", "members.approve", "members.revoke"],
+      "description": "Grants and memberships"
+    },
+    {
+      "name": "authority-admin",
+      "class": "platform",
+      "operations": ["identities.read", "identities.write", "identity-sources.read", "identity-sources.write", "permissions.read", "tokens.read", "tokens.revoke"],
+      "description": "Identity Sources, identities and the permissions attached to them, and tokens"
+    },
+    {
+      "name": "inventory-reader",
+      "class": "platform",
+      "operations": ["inventory.read"],
+      "description": "The infrastructure"
+    },
+    {
+      "name": "operator",
+      "class": "platform",
+      "operations": ["lifecycle.read", "config.read", "keys.read", "keys.admin", "identity.read", "identity.admin", "membership.read", "membership.admin", "streams.read", "audit.read", "backup.read", "backup.manage", "gc.manage"],
+      "description": "A Host's Operations API, and garbage collection on a Plane"
+    },
+    {
+      "name": "platform-admin",
+      "class": "platform",
+      "operations": ["zones.write", "tenants.fence", "catalog.read", "members.grant", "members.approve", "members.revoke", "identities.read", "identities.write", "identity-sources.read", "identity-sources.write", "permissions.read", "tokens.read", "tokens.revoke", "inventory.read", "lifecycle.read", "config.read", "keys.read", "keys.admin", "identity.read", "identity.admin", "membership.read", "membership.admin", "streams.read", "audit.read", "backup.read", "backup.manage", "gc.manage"],
+      "description": "Every operation of zone-manager, membership-manager, authority-admin, inventory-reader and operator"
+    }
+  ]
+}

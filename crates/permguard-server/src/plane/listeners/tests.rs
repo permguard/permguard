@@ -157,7 +157,7 @@ fn the_listeners_publish_their_class_and_authentication_sorted_by_name() {
         (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
         (SETTING_ADMIN_TLS_CERT, "tls/admin.pem"),
         (SETTING_ADMIN_TLS_KEY, "tls/admin.key"),
-        (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
+        (SETTING_ADMIN_TLS_CLIENT_AUTH, "credential"),
         (SETTING_CONTROL_HTTP_ADDR, "0.0.0.0:6443"),
         (SETTING_CONTROL_GRPC_ADDR, "0.0.0.0:6443"),
         (SETTING_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM, "true"),
@@ -165,7 +165,7 @@ fn the_listeners_publish_their_class_and_authentication_sorted_by_name() {
         (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
         (SETTING_DATA_HTTP_TLS_CERT, "tls/server.pem"),
         (SETTING_DATA_HTTP_TLS_KEY, "tls/server.key"),
-        (SETTING_DATA_HTTP_TLS_CLIENT_AUTH, "attestation"),
+        (SETTING_DATA_HTTP_TLS_CLIENT_AUTH, "credential"),
         (SETTING_DATA_HTTP_TLS_MIN_VERSION, "1.2"),
         (SETTING_DATA_GRPC_ADDR, "0.0.0.0:7444"),
         (SETTING_DATA_GRPC_TLS_ENABLED, "false"),
@@ -202,13 +202,13 @@ fn the_listeners_publish_their_class_and_authentication_sorted_by_name() {
             ("control-http-grpc", "plane_public", "upstream_tls", None),
             ("data-grpc", "plane_public", "none", None),
             ("data-http", "plane_public", "mutual_tls", Some("1.2")),
-            ("host-api", "host", "mutual_tls", Some("1.3")),
+            ("operations-api", "operations", "mutual_tls", Some("1.3")),
             ("telemetry", "telemetry", "none", None),
         ]
     );
     assert_eq!(
         crate::host_api::COMPONENT,
-        permguard_core::listener::HOST_LISTENER
+        permguard_core::listener::OPERATIONS_LISTENER
     );
     // Nothing a report carries names where the listener is.
     let json = serde_json::to_string(&reports).expect("serializes");

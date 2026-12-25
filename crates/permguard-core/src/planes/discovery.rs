@@ -281,10 +281,10 @@ pub fn host_http_base(config: &Config) -> Option<String> {
     Some(format!("{scheme}://{addr}"))
 }
 
-/// The base URL of the Host listener (WP-2.5), when `admin.addr` is set: what the deployment
+/// The base URL of the Operations API (WP-2.5), when `admin.addr` is set: what the deployment
 /// advertises (`admin.public_url`) wins, the bound address is the fallback, always `https`
 /// since the listener is refused without TLS.
-pub fn host_api_base(config: &Config) -> Option<String> {
+pub fn operations_api_base(config: &Config) -> Option<String> {
     let bound = config.admin_addr()?;
     Some(
         config

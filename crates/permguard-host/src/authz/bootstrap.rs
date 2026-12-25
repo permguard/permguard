@@ -174,7 +174,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use permguard_core::authz::{ActorContext, Credential, Presented};
+    use permguard_core::authz::{ActorContext, Authentication, Presented};
 
     const BOOTSTRAP: &str =
         "cert:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -201,14 +201,14 @@ mod tests {
                 None => Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                         bearer
                     ),
                 ),
             };
             Ok(Actor::Authenticated(ActorContext::new(
                 principal.expect("a principal"),
-                Credential::Certificate,
+                Authentication::Certificate,
                 None,
             )))
         }

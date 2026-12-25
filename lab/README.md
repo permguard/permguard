@@ -15,10 +15,10 @@ Every split profile starts in the order the platform needs, each step waiting on
 |    1 | `lab-ca`                         | The lab's CA, the domain's CA of the partition: its key in a volume no other service mounts           |
 |    2 | `platform-plane`                 | The Platform Plane, alone on its Host: it names the Authority, Audit and Inventory Plane              |
 |    3 | `authority-plane`                | The Authority Plane, alone on its Host, its first administrator bootstrapped offline before it serves |
-|    4 | `lab-rights`                     | The administrator: the member rows every Host and Plane enrolls under, its own rows, the applications |
+|    4 | `lab-permissions`                | The administrator: the permissions of the Hosts and Planes, its own, the two applications             |
 |    5 | `audit-plane`, `inventory-plane` | The Audit and Inventory Planes, each on its Host                                                      |
 |    6 | `control-plane`                  | The Control Plane's Host, `…/control-plane/main`                                                      |
-|    7 | `lab-catalog`                    | The administrator: the zones, ledgers and policies, each Data Plane's own entry                       |
+|    7 | `lab-catalog`                    | The administrator: the zones, ledgers and policies, each Data Plane's own identity                    |
 |    8 | the Data Planes                  | Each Data Plane's Host, `…/data-plane/<service>`                                                      |
 |    9 | `lab-enroll`                     | The administrator grants each Data Plane at its Control Plane; each joins at start                    |
 
@@ -37,18 +37,20 @@ The all-in-one profile runs every Plane in one Host instead, the Platform Plane 
 Each Host makes its identity with `permguard host identity provision`, then a key for itself and for each Plane it runs, on its own volume.
 It sends each request to `lab-ca`, which signs a certificate whose one URI SAN is the identifier, `…/host/<host_id>` for the Host and the Plane's for each Plane, beside the DNS name its listeners answer to.
 No key leaves the Host that made it.
-A Host names only the Platform Plane, its `url`, `identifier` and `anchor` (the lab's CA): it reads the Authority, Audit and Inventory Plane from its document and proves each by its attestation.
+A Host names only the Platform Plane, its `url`, `identifier` and `anchor` (the lab's CA): it reads the Authority, Audit and Inventory Plane from its document and proves each by its credential.
+The Platform Plane names the lab's CA as the infrastructure's Identity Source, `local`, of kind `x509`.
 
-The Authority Plane gets the lab's CA once, offline, before its first start, with the first administrator:
+The Authority Plane gets the lab's CA once, offline, after a first start that lays its state out and stops: the bootstrap bundle, `pki/bootstrap.yaml`, carries the source `local`, the identities of the Hosts and Planes admitting it, and the first administrator, a person proved by a certificate of `local`.
 
 ```bash
-permguard authority rights bootstrap --volume <its volume> --authority lab-ca.yml \
-  --identifier permguard://permguard.lab/global/local/authority-plane/tenants/administration/identity/administrator
+permguard authority bootstrap --volume <its volume> --server-config <its configuration> --file bootstrap.yaml   # on files
+permguard authority bootstrap --server-config <its configuration> --file bootstrap.yaml                          # on PostgreSQL and S3
 ```
 
-Everything after goes through its API, as that administrator, with its certificate: the member rows of the Rights table, the administrator's own rows toward the Control Plane, the Hosts, the Audit and the Inventory Plane, the zones and ledgers, each Data Plane's exact entry toward its Control Plane, and the grants.
-No access key holds an operation `production` refuses one.
-Two applications decide on the Data Planes: `lab-client`, a service account of `application` with an access key, and `lab-app`, `…/application/lab-app`, with a certificate.
+Everything after goes through its API, as that administrator, with its certificate: the permissions the Hosts, the Planes and the administrator itself hold toward the Control Plane, the Audit and the Inventory Plane, the zones and ledgers, each Data Plane's exact identity toward its Control Plane, and the grants.
+Permguard keeps no secret of any of them: every caller proves itself with a certificate of the lab's CA.
+Two applications decide on the Data Planes: `lab-client`, a workload of `application`, `…/authority-plane/tenants/application/workload/lab-client`, and `lab-app`, `…/application/lab-app`, each with a certificate.
+The Data Planes' listeners are mutual TLS, `client_auth: credential`: each application shows its certificate, and its token is bound to it, so a token file `lab-client` keeps is given with that certificate.
 
 ## Running it
 
@@ -65,7 +67,7 @@ Every Plane is reached by its service name on the lab's network, and the Platfor
 Every profile proves the same end to end (`permguard-lab assert <profile> e2e`), then its own checks:
 
 - `permguard inspect` proves the Platform, Control and Data Planes by their identifiers; every other command proves the Plane it reaches before it sends anything.
-- `permguard authority whoami` names the administrator; `lab-client` and `lab-app` are named by the tokens the Authority Plane issues them, the first a bearer, the second bound to its key.
+- `permguard authority whoami` names the administrator; `lab-client` and `lab-app` are named by the tokens the Authority Plane issues them, each bound to its certificate's key.
 - Each Data Plane holds two grants by its exact identifier and two active memberships.
 - Each Data Plane decides with `lab-client`'s token and with `lab-app`'s, and refuses a call with no credential.
 - The decisions are read back at the Control Plane.
@@ -74,12 +76,12 @@ Every profile proves the same end to end (`permguard-lab assert <profile> e2e`),
 
 The variants, each a Compose file added to `docker-compose.lab.yml`:
 
-| Variable                | File                                                    | What changes                                                                          |
-| ----------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `SPIFFE=1`              | `docker-compose.lab.spiffe.yml`                         | The Data Plane's Host proved by X.509-SVIDs from a SPIRE agent, mapped by `lab-spire` |
-| `BACKEND=postgresql-s3` | `docker-compose.lab.postgresql-s3.yml`, `.replicas.yml` | The Control and Authority Planes on PostgreSQL and S3, two Control Plane instances    |
-| `BACKEND=import`        | `docker-compose.lab.import.yml`                         | The Control Plane on files, then its volume imported into PostgreSQL and S3           |
-| `ROTATION=1`            | `docker-compose.lab.rotation.yml`                       | The all-in-one's keys replaced every two minutes                                      |
+| Variable                | File                                                    | What changes                                                                            |
+| ----------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `SPIFFE=1`              | `docker-compose.lab.spiffe.yml`                         | The Data Plane's Host proved by X.509-SVIDs from a SPIRE agent, mapped by `local-spire` |
+| `BACKEND=postgresql-s3` | `docker-compose.lab.postgresql-s3.yml`, `.replicas.yml` | The Control and Authority Planes on PostgreSQL and S3, two Control Plane instances      |
+| `BACKEND=import`        | `docker-compose.lab.import.yml`                         | The Control Plane on files, then its volume imported into PostgreSQL and S3             |
+| `ROTATION=1`            | `docker-compose.lab.rotation.yml`                       | The all-in-one's keys replaced every two minutes                                        |
 
 `DRILLS=1` runs the resilience drills on PostgreSQL and S3, `SHIP_DRILLS=1` the shipping drills on the multi-data-plane, and `scripts/drill-restore.sh` the restore drill.
 
@@ -87,7 +89,9 @@ The variants, each a Compose file added to `docker-compose.lab.yml`:
 
 With `SPIFFE=1` the split-plane profile adds a SPIRE server, signing under a fixed root the lab's CA makes, and a SPIRE agent with the Unix workload attestor.
 The Data Plane's Host reads two SVIDs from the Workload API, `unix:///run/spire/sockets/agent.sock`: `spiffe://permguard.lab/local/host/<host_id>` for its own space, named once its identity is made, and `spiffe://permguard.lab/local/data-plane/data-plane` for its Data Plane.
-The administrator sets the authority `lab-spire` at the Authority Plane: the root, the rule `spiffe://permguard.lab/{region}/{kind}/{name}` → `permguard://permguard.lab/global/{region}/{kind}/{name}`, and exactly those two identifiers as its prefixes.
+The Identity Source `local-spire`, of kind `spiffe`, holds the root and the rule `spiffe://permguard.lab/{region}/{kind}/{name}` → `permguard://permguard.lab/global/{region}/{kind}/{name}`.
+The Platform Plane names it among the infrastructure's sources beside `local`, through `LAB_INFRASTRUCTURE`, which `docker-compose.lab.spiffe.yml` sets: without it in the Platform Plane's record, a Host proved by an SVID refuses to start.
+The Hosts' identity admits it beside `local`, and the Data Plane has an exact identity of its own admitting it alone, its subject the SPIFFE ID.
 
 ## Observability
 

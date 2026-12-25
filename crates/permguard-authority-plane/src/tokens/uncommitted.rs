@@ -12,7 +12,7 @@ use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
-use super::{IssuedToken, ListView, TokenDraft, TokenError, TokenStore};
+use super::{IssuedToken, ListView, Spending, TokenDraft, TokenError, TokenStore};
 
 /// `store`, its issues and status changes refused before anything is written while
 /// [`Uncommitted::fail`] holds: the transaction that would make them true does not commit.
@@ -55,16 +55,25 @@ impl TokenStore for Uncommitted {
         self.store.issue(draft, now)
     }
 
-    fn set_status(
+    fn spending(
+        &self,
+        source: &str,
+        issuer: &str,
+        jti: &str,
+        now: u64,
+    ) -> Result<Spending, TokenError> {
+        self.store.spending(source, issuer, jti, now)
+    }
+
+    fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         by: &str,
         now: u64,
     ) -> Result<usize, TokenError> {
         self.commits()?;
-        self.store.set_status(applying, matches, value, by, now)
+        self.store.invalidate(applying, matches, by, now)
     }
 
     fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError> {
@@ -85,10 +94,6 @@ impl TokenStore for Uncommitted {
 
     fn live_tokens(&self, now: u64) -> Result<Vec<IssuedToken>, TokenError> {
         self.store.live_tokens(now)
-    }
-
-    fn last_used(&self, access_key: &str) -> Result<Option<u64>, TokenError> {
-        self.store.last_used(access_key)
     }
 
     fn list(&self, list_id: &[u8; 16]) -> Result<Option<ListView>, TokenError> {

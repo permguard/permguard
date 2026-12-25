@@ -521,8 +521,8 @@ fn bundle(api: &HostApi) -> (Vec<u8>, Vec<Vec<u8>>, String) {
 
 /// BUG-0184, BUG-0206, BUG-0335: a store the barrier holds is bound exactly, a grant journal one
 /// frame longer is a difference; an append-only file of a writer outside the barrier may grow; the
-/// clock's high-water mark may be refreshed; the Authority Plane's accounts, tokens and first
-/// administrator's key are inventoried and verified.
+/// clock's high-water mark may be refreshed; the Authority Plane's identities, tokens and published
+/// document are inventoried and verified.
 #[tokio::test]
 async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     let (api, root, _) = backed("backup-held", None);
@@ -546,16 +546,16 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
             b"{\"at\":1}".to_vec(),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
-            segment(b"account-1"),
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-0.pgj",
+            segment(b"identity-1"),
         ),
         (
             "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
             segment(b"token-1"),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key",
-            b"secret".to_vec(),
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/trust/published/journal/seg-0.pgj",
+            segment(b"published-1"),
         ),
     ] {
         let path = root.join(path);
@@ -583,9 +583,9 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
         .expect("the spaces are a root");
     assert_eq!(
         planes.files, 11,
-        "the accounts, the tokens, the key, the lists' signing marks, the layout of the \
-         membership side of a space and the Data Plane space's attest set: its journal, view, \
-         binding, kept binding, public and private key"
+        "the identities, the tokens, the published document, the lists' signing marks, the \
+         layout of the membership side of a space and the Data Plane space's attest set: its \
+         journal, view, binding, kept binding, public and private key"
     );
     let (bundle_manifest, items, pin) = bundle(&api);
     let verify = |at: &std::path::Path| {
@@ -666,7 +666,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     // differences, each named.
     for path in [
         "host/authz/journal/seg-y.pgj",
-        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-1.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-1.pgj",
         "host/state/OTHER",
     ] {
         let added = scratch("backup-held-added");
@@ -703,10 +703,10 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     // The Authority Plane's state, changed, removed or missing (BUG-0335).
     for (what, change) in [
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
                 let path = at.join(
-                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/identities/journal/seg-0.pgj",
                 );
                 let mut bytes = std::fs::read(&path).expect("reads");
                 let last = bytes.len() - 1;
@@ -724,11 +724,11 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
             }),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/trust/published/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
-                std::fs::remove_file(
-                    at.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key"),
-                )
+                std::fs::remove_file(at.join(
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/trust/published/journal/seg-0.pgj",
+                ))
                 .expect("removed");
             }),
         ),

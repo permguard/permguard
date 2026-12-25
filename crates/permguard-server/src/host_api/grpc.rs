@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gRPC binding of the Host API: `permguard.host.v1`, each served rpc one call into the
+//! The gRPC binding of the Operations API: `permguard.host.v1`, each served rpc one call into the
 //! facade, the same facade the REST routes call. An rpc of the contract no package serves yet is
 //! `UNIMPLEMENTED`, the protocol's own word for it, where REST has no route.
 
@@ -206,7 +206,7 @@ fn blank(text: String) -> Option<String> {
 }
 
 /// Key registration at a Control Plane of this Host, on the Peer API alone (`req1-iam-community.md`
-/// Memberships, step 3): the same facade as the REST routes, the attestation key the certificate
+/// Memberships, step 3): the same facade as the REST routes, the credential key the certificate
 /// the connection showed.
 #[tonic::async_trait]
 impl RegistrationService for Served {
@@ -264,7 +264,7 @@ impl RegistrationService for Served {
 
 /// The Audit and Inventory Plane of this Host on the Peer API alone (`req1-iam-community.md` Audit
 /// Plane, `audit.ship`; Inventory Plane, `inventory.report`): the same facade as the REST routes,
-/// the attestation key the certificate the connection showed.
+/// the credential key the certificate the connection showed.
 #[tonic::async_trait]
 impl SharedPlaneService for Served {
     async fn ship(&self, request: Request<v1::ShipRequest>) -> Answer<v1::DeliveryAck> {
@@ -617,25 +617,25 @@ impl IdentityService for Served {
         }))
     }
 
-    async fn list_attestations(
+    async fn list_credentials(
         &self,
-        request: Request<v1::ListAttestationsRequest>,
-    ) -> Answer<v1::ListAttestationsResponse> {
+        request: Request<v1::ListCredentialsRequest>,
+    ) -> Answer<v1::ListCredentialsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let listed = self
             .api
-            .attestations(&actor)
+            .credentials(&actor)
             .map_err(|refusal| self.refuse(refusal))?;
-        Ok(Response::new(v1::ListAttestationsResponse {
-            attestations: listed
-                .attestations
+        Ok(Response::new(v1::ListCredentialsResponse {
+            credentials: listed
+                .credentials
                 .into_iter()
-                .map(|held| v1::SpaceAttestation {
+                .map(|held| v1::SpaceCredential {
                     space: held.space,
                     identifier: held.identifier,
-                    source: held.source,
+                    kind: held.kind,
                     key: held.key,
-                    authority: held.authority,
+                    issuer: held.issuer,
                     expires: held.expires,
                     x5t_s256: held.x5t_s256,
                     spiffe_id: held.spiffe_id,

@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host identity on the Host API (WP-2.2): `GET /host/v1/identity` under `identity.read`,
+//! The Host identity on the Operations API (WP-2.2): `GET /host/v1/identity` under `identity.read`,
 //! and `POST /host/v1/identity/rotate` under `identity.admin` (owner decision of 2026-10-08), a
 //! security mutation of the domain `identity`. The reset arrives with the memberships (WP-11).
 //!
@@ -42,19 +42,19 @@ pub struct IdentityView {
     pub protocol_versions: Vec<String>,
 }
 
-/// One space's attestation, as `GET /host/v1/attestations` lists it.
+/// One space's credential, as `GET /host/v1/credentials` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttestationView {
+pub struct CredentialView {
     /// `host` for the Host's own space, else the space's plane id.
     pub space: String,
     /// The identifier its one URI SAN names.
     pub identifier: String,
     /// `files`, a certificate and its key, or `svid`, from the SPIFFE Workload API.
-    pub source: String,
+    pub kind: String,
     /// Where its key is, for `files`: `file`, or the custody that holds it, `pkcs11` or `kms`.
     pub key: Option<String>,
-    /// The authority that issued its certificate, its issuer's common name.
-    pub authority: Option<String>,
+    /// Its certificate's issuer: the issuer's common name, else its name whole.
+    pub issuer: Option<String>,
     /// When its certificate stops being valid, RFC 3339.
     pub expires: Option<String>,
     /// The SHA-256 of its certificate, base64url: what a token bound to it names, `x5t#S256`.
@@ -63,10 +63,10 @@ pub struct AttestationView {
     pub spiffe_id: Option<String>,
 }
 
-/// `GET /host/v1/attestations`.
+/// `GET /host/v1/credentials`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttestationsView {
-    pub attestations: Vec<AttestationView>,
+pub struct CredentialsView {
+    pub credentials: Vec<CredentialView>,
 }
 
 /// `POST /host/v1/identity/verify`: the Control Plane expected at a Peer API address, proved by
@@ -75,7 +75,7 @@ pub struct AttestationsView {
 #[serde(deny_unknown_fields)]
 pub struct VerifyIdentity {
     pub address: String,
-    /// The Control Plane whose attestation and first-contact proof must answer there.
+    /// The Control Plane whose credential and first-contact proof must answer there.
     pub identifier: String,
 }
 
@@ -115,34 +115,33 @@ pub struct IdentityRotated {
 }
 
 impl HostApi {
-    /// `GET /host/v1/identity`.
-    /// `GET /host/v1/attestations`, under `identity.read` on the Host (`req1-iam-community.md` Run a
-    /// Plane with its attestation): each space's attestation, the Host's first, its identifier,
-    /// its source, files or SVID, and what its certificate says now.
-    pub fn attestations(&self, actor: &Actor) -> Result<AttestationsView, Refusal> {
-        use crate::attestation::{KeyAt, Source};
+    /// `GET /host/v1/credentials`, under `identity.read` on the Host (`req1-iam-community.md` Run a
+    /// Plane with its credential): each space's credential, the Host's first, its identifier,
+    /// files or SVID, and what its certificate says now, its issuer among it.
+    pub fn credentials(&self, actor: &Actor) -> Result<CredentialsView, Refusal> {
+        use crate::credential::{KeyAt, Source};
 
         let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
-        let mut attestations = Vec::with_capacity(self.attestations.len());
-        for held in &self.attestations {
+        let mut credentials = Vec::with_capacity(self.credentials.len());
+        for held in &self.credentials {
             let certificate = held.certificate().map_err(|error| {
                 tracing::warn!(
-                    event.name = "host.attestation_unreadable",
+                    event.name = "host.credential_unreadable",
                     component = super::COMPONENT,
                     identifier = %held.identifier,
                     error = %error,
-                    "an attestation certificate could not be read"
+                    "a credential certificate could not be read"
                 );
                 Refusal::Api(
                     permguard_core::ApiError::new(
                         ErrorClass::Unavailable,
                         codes::common::UNAVAILABLE,
-                        format!("the attestation of `{}` could not be read", held.identifier),
+                        format!("the credential of `{}` could not be read", held.identifier),
                     )
                     .with_internal(error),
                 )
             })?;
-            let (source, key, spiffe_id) = match &held.source {
+            let (kind, key, spiffe_id) = match &held.source {
                 Source::Files { key, .. } => (
                     "files",
                     Some(match key {
@@ -153,14 +152,14 @@ impl HostApi {
                 ),
                 Source::Svid { id, .. } => ("svid", None, Some(id.clone())),
             };
-            attestations.push(AttestationView {
+            credentials.push(CredentialView {
                 space: held
                     .space
                     .map_or_else(|| "host".to_owned(), |plane_id| plane_id.to_string()),
                 identifier: held.identifier.to_string(),
-                source: source.to_owned(),
+                kind: kind.to_owned(),
                 key,
-                authority: certificate.as_ref().map(|read| read.issuer.clone()),
+                issuer: certificate.as_ref().map(|read| read.issuer.clone()),
                 expires: certificate
                     .as_ref()
                     .map(|read| super::rfc3339(read.not_after)),
@@ -168,9 +167,10 @@ impl HostApi {
                 spiffe_id,
             });
         }
-        Ok(AttestationsView { attestations })
+        Ok(CredentialsView { credentials })
     }
 
+    /// `GET /host/v1/identity`.
     pub fn identity(&self, actor: &Actor) -> Result<IdentityView, Refusal> {
         let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
         let identity = self.host_identity()?;
@@ -196,7 +196,7 @@ impl HostApi {
     }
 
     /// `POST /host/v1/identity/verify`: a `prove` session to the Peer API at `address`, whose
-    /// server attestation and first-contact proof must name `identifier`; answers the Host identity
+    /// server credential and first-contact proof must name `identifier`; answers the Host identity
     /// the proof bound to it. Reading a public identity is not proof.
     pub async fn verify_identity(
         &self,
@@ -373,7 +373,8 @@ impl HostApi {
 }
 
 /// The presentation of `identity`, as a peer session carries it: its document, its successions
-/// and its first public key (iteration 06, D9). The Host API's and the key registry's, one encoding.
+/// and its first public key (iteration 06, D9). The Operations API's and the key registry's, one
+/// encoding.
 pub(crate) fn presentation_of(identity: &Identity) -> Result<Vec<u8>, String> {
     let presented = identity.presented().map_err(|error| error.to_string())?;
     crate::session::record::Presentation {

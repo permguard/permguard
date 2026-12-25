@@ -340,7 +340,7 @@ message ImportRequest {
   // The archive's name, or the one ledger's of a one-ledger archive re-homed; empty for none.
   string name = 4;
   bytes archive = 5;
-  // The source Host's keys bundle: its manifest and items, as the Host API answers them.
+  // The source Host's keys bundle: its manifest and items, as the Operations API answers them.
   bytes bundle_manifest = 6;
   repeated bytes bundle_items = 7;
   // The source Host's identity pin.

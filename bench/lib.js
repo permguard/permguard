@@ -19,7 +19,12 @@ import { check } from 'k6';
 import exec from 'k6/execution';
 
 // The endpoint under test. The same script runs against local and remote by changing this alone.
-export const BASE = __ENV.PERMGUARD_URL || 'http://127.0.0.1:6443';
+//
+// Every Plane listener serves TLS, locally under the development volume's own CA, which k6 reads
+// only from the system's trust store: trust the `tls/ca.pem` of the volume the plane runs on for
+// the run, `.volume/control-plane/` for `task bench:server`, `.volume/all-in-one/` for
+// `task run:all`.
+export const BASE = __ENV.PERMGUARD_URL || 'https://localhost:6443';
 
 // One request against the identity endpoint, checked for shape and not just status: a load test
 // that only counts 200s would happily benchmark an error page.
@@ -54,7 +59,7 @@ export function hitHealth() {
 // name a ledger it mirrors. The request is deliberately one a policy has to think about: the
 // subject reaches the resource through the entity store the request carries, so the store is
 // walked rather than skipped.
-export const PDP = __ENV.PERMGUARD_PDP_URL || 'http://127.0.0.1:7443';
+export const PDP = __ENV.PERMGUARD_PDP_URL || 'https://localhost:7443';
 export const ZONE = __ENV.PERMGUARD_ZONE || 'acme';
 export const LEDGER = __ENV.PERMGUARD_LEDGER || 'main-ledger';
 export const PROFILE = __ENV.PERMGUARD_PROFILE || 'default';

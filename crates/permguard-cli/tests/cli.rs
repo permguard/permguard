@@ -2228,8 +2228,7 @@ fn the_host_identity_members_and_authority_command_families_are_complete() {
         &["host", "members", "sessions", "--help"],
         &["host", "members", "verify", "--help"],
         &["host", "grants", "bootstrap", "--help"],
-        &["authority", "service-accounts", "create", "--help"],
-        &["authority", "keys", "create", "--help"],
+        &["authority", "identities", "create", "--help"],
         &["authority", "tokens", "revoke", "--help"],
     ] {
         let output = run(&dir, path);
@@ -2278,11 +2277,28 @@ fn the_offline_host_commands_take_the_global_volume() {
     );
 }
 
-/// TC-1: the token file is the operator's alone, and holds one printable word.
+/// The private key of a token given's `cnf.jkt`, PKCS#8, owner-only, in `dir`.
+fn token_key(dir: &Path) -> PathBuf {
+    let key = dir.join("token.key");
+    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    std::fs::write(&key, pair.serialize_pem()).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    }
+    key
+}
+
+/// TC-1: the token file is the operator's alone, and holds one printable word; a token given is
+/// sent with the key it is bound to, and without one it is refused before anything is read
+/// (`req1-iam-community.md` CLI: `--token-file`, `--token-key-file`).
 #[test]
 fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
     let dir = scratch("token-file");
     let token = dir.join("token");
+    let key = token_key(&dir);
+    let key = key.to_str().expect("utf-8");
     let refused = |contents: &str, mode: u32| {
         std::fs::write(&token, contents).expect("written");
         #[cfg(unix)]
@@ -2298,6 +2314,8 @@ fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
                 "list",
                 "--token-file",
                 &token.display().to_string(),
+                "--token-key-file",
+                key,
                 "--control-endpoint",
                 "https://127.0.0.1:1",
             ],
@@ -2321,6 +2339,22 @@ fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
     let (code, why) = refused("op-token-secret-value\n", 0o600);
     assert_eq!(code, Some(69), "{why}");
     assert!(!why.contains("op-token-secret-value"), "{why}");
+    // Without the key it is bound to, a token given is refused, naming what to give with it; a
+    // key without a token too.
+    for args in [
+        vec!["--token-file", token.to_str().expect("utf-8")],
+        vec!["--token-key-file", key],
+    ] {
+        let mut args = args.clone();
+        args.extend(["zones", "list", "--control-endpoint", "https://127.0.0.1:1"]);
+        let output = run(&dir, &args);
+        assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("--token-key-file"),
+            "{}",
+            stderr(&output)
+        );
+    }
     // A FIFO is not a token file, and opening one would wait for a writer forever: refused
     // before it is opened.
     #[cfg(unix)]
@@ -2337,6 +2371,8 @@ fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
                     "list",
                     "--token-file",
                     &fifo.display().to_string(),
+                    "--token-key-file",
+                    key,
                     "--control-endpoint",
                     "https://127.0.0.1:1",
                 ],
@@ -2359,6 +2395,8 @@ fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
             "list",
             "--token-file",
             &directory.display().to_string(),
+            "--token-key-file",
+            key,
             "--control-endpoint",
             "https://127.0.0.1:1",
         ],
@@ -2376,6 +2414,8 @@ fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
             "list",
             "--token-file",
             token.to_str().expect("utf-8"),
+            "--token-key-file",
+            key,
             "--control-endpoint",
             endpoint,
         ];
@@ -2551,8 +2591,8 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
 #[test]
 fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
-    // The certificate: an attestation, read before its key.
-    let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).attest(
+    // The certificate: a credential, read before its key.
+    let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).issue(
         "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator",
     );
     std::fs::write(dir.join("cert.pem"), pem_of(&certificate)).expect("the certificate");
@@ -2566,11 +2606,11 @@ fn a_key_reference_names_a_variable_or_a_file() {
                 "list",
                 "--control-endpoint",
                 "https://127.0.0.1:1",
-                "--tls-cert-file",
+                "--credential-cert",
                 "cert.pem",
             ])
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
-            .env("PERMGUARD_TLS_KEY_REF", reference)
+            .env("PERMGUARD_CREDENTIAL_KEY_REF", reference)
             // A certificate is the credential its tokens are asked with: the key is read before
             // anything is asked of the Authority Plane.
             .env("PERMGUARD_PLATFORM_ENDPOINT", "https://127.0.0.1:1")
@@ -2588,7 +2628,7 @@ fn a_key_reference_names_a_variable_or_a_file() {
     assert_eq!(code, Some(64), "{why}");
     assert!(why.contains("not set"), "{why}");
     // The flag (or its variable) is the most specific statement: it wins over a reference.
-    let (code, why) = with("file:key.pem", &[("PERMGUARD_TLS_KEY_FILE", "other.pem")]);
+    let (code, why) = with("file:key.pem", &[("PERMGUARD_CREDENTIAL_KEY", "other.pem")]);
     assert_ne!(code, Some(0), "{why}");
     assert!(
         why.contains("other.pem"),
@@ -2597,7 +2637,7 @@ fn a_key_reference_names_a_variable_or_a_file() {
     // Both in the configuration file is a mistake, not a precedence.
     std::fs::write(
         dir.join("cli-config.yml"),
-        "tls:\n  keyFile: a.pem\n  keyRef: file:b.pem\n",
+        "credential:\n  key: a.pem\n  keyRef: file:b.pem\n",
     )
     .expect("written");
     let output = run(
@@ -3468,16 +3508,19 @@ fn config_reports_the_flags_of_its_invocation() {
         get(
             &[],
             &[
-                "--access-key",
-                "K1",
+                "--platform",
+                "permguard://acme.com/global/eu-west-1/platform-plane",
                 "-o",
                 "json",
                 "config",
                 "get",
-                "auth.client.access_key"
+                "auth.client.platform"
             ]
         ),
-        ("K1".to_owned(), "flag".to_owned())
+        (
+            "permguard://acme.com/global/eu-west-1/platform-plane".to_owned(),
+            "flag".to_owned()
+        )
     );
     // A path clap also reads from its variable: the variable's value is the environment's.
     assert_eq!(
@@ -4573,7 +4616,7 @@ fn the_default_configuration_is_in_the_command_lines_own_folder() {
     );
 }
 
-/// BUG-0354: `--pdp` alone with no Host listener configured names the routes `decisions` reads
+/// BUG-0354: `--pdp` alone with no Operations API configured names the routes `decisions` reads
 /// (it refuses --host-endpoint), and with one configured but unusable carries why.
 #[test]
 fn a_producer_named_alone_says_how_its_instances_are_listed() {
@@ -4695,8 +4738,9 @@ fn pem_of(der: &[u8]) -> String {
     )
 }
 
-/// `req1-iam-community.md` CLI: one credential per configuration, an access key, a certificate, an
-/// SVID or a token file; two configured together are refused, `usage`, before anything is sent.
+/// `req1-iam-community.md` CLI: one credential per configuration, a certificate, an SVID, a JWT
+/// or a token given with its key; two configured together are refused, `usage`, before anything
+/// is sent.
 #[test]
 fn two_credentials_configured_together_are_refused() {
     let dir = scratch("two-credentials");
@@ -4711,23 +4755,35 @@ fn two_credentials_configured_together_are_refused() {
         vec![
             "--token-file",
             "token",
-            "--spiffe-socket",
+            "--token-key-file",
+            "token.key",
+            "--credential-spiffe-socket",
             "unix:///run/spire/agent.sock",
         ],
         vec![
             "--token-file",
             "token",
-            "--tls-cert-file",
+            "--token-key-file",
+            "token.key",
+            "--credential-cert",
             "cert.pem",
-            "--tls-key-file",
+            "--credential-key",
             "key.pem",
         ],
         vec![
-            "--spiffe-socket",
-            "unix:///run/spire/agent.sock",
-            "--tls-cert-file",
+            "--credential-jwt-file",
+            "client.jwt",
+            "--credential-cert",
             "cert.pem",
-            "--tls-key-file",
+            "--credential-key",
+            "key.pem",
+        ],
+        vec![
+            "--credential-spiffe-socket",
+            "unix:///run/spire/agent.sock",
+            "--credential-cert",
+            "cert.pem",
+            "--credential-key",
             "key.pem",
         ],
     ] {
@@ -4776,7 +4832,7 @@ fn spiffe_endpoint_socket_alone_never_changes_the_credential() {
         .as_array()
         .expect("settings")
         .iter()
-        .find(|setting| setting["key"] == "auth.client.spiffe.socket")
+        .find(|setting| setting["key"] == "credential.spiffe.socket")
         .expect("the setting")
         .clone();
     assert_eq!(socket["value"], "", "{socket}");
@@ -4938,5 +4994,111 @@ fn status_prints_the_tracked_reference_with_its_tenant() {
             "origin/tenants/{tenant}/profile/native/zones/payroll/ledgers/release"
         )),
         "{printed}"
+    );
+}
+
+/// `req1-iam-community.md` CLI, SEC-058: the client's credential is `credential.*`; a
+/// configuration file that names it under `tls` or `auth.client.spiffe` is refused, naming the
+/// key, and so is a flag outside `--credential-*`.
+#[test]
+fn the_credential_is_named_only_as_the_credential() {
+    let dir = scratch("credential-names");
+    for (file, key) in [
+        ("tls:\n  certFile: a.pem\n", "tls.certFile"),
+        ("tls:\n  keyFile: a.pem\n", "tls.keyFile"),
+        ("tls:\n  keyRef: env:A\n", "tls.keyRef"),
+        (
+            "auth:\n  client:\n    spiffe:\n      socket: unix:///run/agent.sock\n",
+            "auth.client.spiffe",
+        ),
+        ("attestation:\n  cert: a.pem\n", "attestation"),
+    ] {
+        std::fs::write(dir.join("cli-config.yml"), file).expect("written");
+        let output = run(&dir, &["config", "show"]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{file}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("is not valid configuration")
+                && stderr(&output).contains(&format!("no setting is named `{key}`")),
+            "{file}: {}",
+            stderr(&output)
+        );
+    }
+    std::fs::remove_file(dir.join("cli-config.yml")).expect("removed");
+    for flag in [
+        "--tls-cert-file",
+        "--tls-key-file",
+        "--spiffe-socket",
+        "--spiffe-id",
+    ] {
+        let output = run(&dir, &["config", "show", flag, "a"]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{flag}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(&format!("unexpected argument '{flag}'")),
+            "{flag}: {}",
+            stderr(&output)
+        );
+    }
+    // The credential's settings read and write under their names, the chain among them.
+    for (key, value) in [
+        ("credential.cert", "a.pem"),
+        ("credential.key", "a.key"),
+        ("credential.chain", "chain.pem"),
+        ("credential.key_ref", "env:A_KEY"),
+        ("credential.spiffe.socket", "unix:///run/agent.sock"),
+        ("credential.spiffe.id", "spiffe://acme.com/cli"),
+    ] {
+        let output = run(&dir, &["config", "set", key, value]);
+        assert_eq!(output.status.code(), Some(0), "{key}: {}", stderr(&output));
+    }
+    let written = std::fs::read_to_string(dir.join("cli-config.yml")).expect("read");
+    for line in [
+        "credential:",
+        "cert: a.pem",
+        "key: a.key",
+        "chain: chain.pem",
+        "keyRef: env:A_KEY",
+        "spiffe:",
+        "socket: unix:///run/agent.sock",
+        "id: spiffe://acme.com/cli",
+    ] {
+        assert!(written.contains(line), "{line} in {written}");
+    }
+    assert!(!written.contains("tls:"), "{written}");
+}
+
+/// D-038: a chain configured without the certificate it follows is half a credential, refused
+/// before anything is reached.
+#[test]
+fn a_chain_without_its_certificate_is_refused() {
+    let dir = scratch("credential-chain-alone");
+    let output = run(
+        &dir,
+        &[
+            "zones",
+            "list",
+            "--control-endpoint",
+            "https://127.0.0.1:1",
+            "--credential-chain",
+            "chain.pem",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            "the credential's chain is configured without its certificate: credential.cert \
+             (--credential-cert)"
+        ),
+        "{}",
+        stderr(&output)
     );
 }

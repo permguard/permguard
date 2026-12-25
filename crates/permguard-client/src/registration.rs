@@ -6,19 +6,19 @@
 //! is): [`PeerCoordinator`], the Host's [`Coordinator`] there.
 //!
 //! ```text
-//! Host  ── TLS 1.3, its attestation shown ── the server proved `control.identifier`
-//!          under the authorities the Authority Plane publishes, before any byte is sent
+//! Host  ── TLS 1.3, its credential shown ── the server proved `control.identifier`
+//!          under the published Identity Sources, before any byte is sent
 //!       ── POST /host/v1/registrations/challenge, enroll ── the Host's own token
 //! space ── POST /host/v1/registrations/challenge, register ── the space's own token
 //! ```
 //!
 //! | Rule              | Here                                                                   |
 //! | ----------------- | ---------------------------------------------------------------------- |
-//! | who answers       | the server's attestation proves the identifier the space's configuration names, never the name it was dialled by |
-//! | one token a call  | the registrant's own, from its attestation, its `aud` the Control Plane, bound to the certificate the connection shows |
+//! | who answers       | the server's credential proves the identifier the space's configuration names, never the name it was dialled by |
+//! | one token a call  | the registrant's own, from its credential, its `aud` the Control Plane, bound to the certificate the connection shows |
 //! | a refusal         | answered with its code, so the Host tells one to send again from one for good |
 //!
-//! [`SpaceSources`] are the tokens of the Host's own attestation and of each space's, what these
+//! [`SpaceSources`] are the tokens of the Host's own credential and of each space's, what these
 //! calls and the member's membership sessions (`crate::peer`) carry.
 
 use std::collections::HashMap;
@@ -31,35 +31,35 @@ use permguard_core::BoxFuture;
 use permguard_core::codes;
 use permguard_core::identifier::Identifier;
 use permguard_core::tls::ServerTrust;
-use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
+use permguard_host::credential::{KeyAt, Source, SpaceCredentials};
 use permguard_host::membership::registration::host::{Coordinator, Registrant};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
 use permguard_host::spaces::PlaneId;
 use serde::Deserialize;
 
-use crate::credentials::AttestationFiles;
+use crate::credentials::CertificateCredential;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
 use crate::http::Client;
 use crate::tls::{ServerTrusted, TlsOptions};
-use crate::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use crate::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 
 /// How long one call may take.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The token source of a registrant's attestation, the Host's own under `None`: made when first
+/// The token source of a registrant's credential, the Host's own under `None`: made when first
 /// asked, at the Authority Plane its platform record names then.
 pub type Sources = Arc<dyn Fn(Option<PlaneId>) -> Result<Arc<TokenSource>, String> + Send + Sync>;
 
-/// The token sources of the Host's attestations, its own and each space's, each made when first
+/// The token sources of the Host's credentials, its own and each space's, each made when first
 /// asked at the Authority Plane its platform record names then, proved under `platform.anchor`
 /// (D-236), and made again once the record names another address.
 pub struct SpaceSources {
     platform: Arc<HeldPlatform>,
     anchor: Arc<PlatformAnchor>,
-    attestations: Arc<SpaceAttestations>,
+    credentials: Arc<SpaceCredentials>,
     made: Mutex<HashMap<Option<PlaneId>, Made>>,
     metrics: permguard_core::Metrics,
 }
@@ -74,17 +74,17 @@ impl std::fmt::Debug for SpaceSources {
 }
 
 impl SpaceSources {
-    /// The sources of `attestations`, at the Authority Plane `platform` names, its attestation
+    /// The sources of `credentials`, at the Authority Plane `platform` names, its credential
     /// proved under `anchor`.
     pub fn new(
         platform: Arc<HeldPlatform>,
         anchor: Arc<PlatformAnchor>,
-        attestations: Arc<SpaceAttestations>,
+        credentials: Arc<SpaceCredentials>,
     ) -> Self {
         Self {
             platform,
             anchor,
-            attestations,
+            credentials,
             made: Mutex::new(HashMap::new()),
             metrics: permguard_core::Metrics::none(),
         }
@@ -98,7 +98,7 @@ impl SpaceSources {
     }
 
     /// The sources of the Host composed under `context` with `config`: its platform record,
-    /// `platform.anchor` read now, and every space's attestation.
+    /// `platform.anchor` read now, and every space's credential.
     pub fn of(
         config: &permguard_core::Config,
         context: &permguard_core::ServerContext<'_>,
@@ -110,13 +110,13 @@ impl SpaceSources {
             .platform()
             .ok_or("`platform` names no Platform Plane")?;
         let anchor = Arc::new(PlatformAnchor::read(&config.resolve(named.anchor()))?);
-        let attestations = context
-            .extension::<SpaceAttestations>()
-            .ok_or("the Host read no attestation")?;
-        Ok(Self::new(platform, anchor, attestations).metered(context.metrics().clone()))
+        let credentials = context
+            .extension::<SpaceCredentials>()
+            .ok_or("the Host read no credential")?;
+        Ok(Self::new(platform, anchor, credentials).metered(context.metrics().clone()))
     }
 
-    /// The tokens of the attestation of the space `space`, the Host's own under `None`.
+    /// The tokens of the credential of the space `space`, the Host's own under `None`.
     pub fn source(&self, space: Option<PlaneId>) -> Result<Arc<TokenSource>, String> {
         let record = self
             .platform
@@ -129,29 +129,44 @@ impl SpaceSources {
         {
             return Ok(Arc::clone(source));
         }
-        let attestation = self
-            .attestations
+        let credential = self
+            .credentials
             .0
             .iter()
-            .find(|attestation| attestation.space == space)
-            .ok_or("the space has no attestation")?;
-        let files = match &attestation.source {
+            .find(|credential| credential.space == space)
+            .ok_or("the space has no credential")?;
+        let files = match &credential.source {
             Source::Files {
                 certificate,
-                key: KeyAt::File(key),
-            } => AttestationFiles::new(certificate.clone(), key.clone()),
-            Source::Files {
-                certificate,
-                key: KeyAt::Held(key),
-            } => AttestationFiles::held(certificate.clone(), Arc::clone(key)),
+                chain,
+                key,
+            } => {
+                let files = match key {
+                    KeyAt::File(key) => {
+                        CertificateCredential::new(certificate.clone(), key.clone())
+                    }
+                    KeyAt::Held(key) => {
+                        CertificateCredential::held(certificate.clone(), Arc::clone(key))
+                    }
+                };
+                // The intermediates up to the source's CA, sent after the certificate on every
+                // handshake and at `/token` (`req1-iam-community.md` An external PKI, The chain).
+                let files = match chain {
+                    Some(chain) => files.with_chain(chain.clone())?,
+                    None => files,
+                };
+                // Asked as the space's identifier, fixed at start, which its certificate's names
+                // map to when an external PKI issued it (An external PKI).
+                files.naming(credential.identifier.to_string())
+            }
             #[cfg(feature = "grpc")]
-            Source::Svid { socket, id } => AttestationFiles::svid(socket, Some(id))?,
+            Source::Svid { socket, id } => CertificateCredential::svid(socket, Some(id))?,
             // The Workload API answers over gRPC: a build without that transport refuses the
-            // source by name rather than show no attestation.
+            // source by name rather than show no credential.
             #[cfg(not(feature = "grpc"))]
             Source::Svid { .. } => {
                 return Err(
-                    "the space's attestation is an X.509-SVID of the Workload API, which needs permguard-client's `grpc` feature"
+                    "the space's credential is an X.509-SVID of the Workload API, which needs permguard-client's `grpc` feature"
                         .to_owned(),
                 );
             }
@@ -166,7 +181,7 @@ impl SpaceSources {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::of_record(&record),
-                Credentials::Attestation(files),
+                Credential::Certificate(files),
                 None,
                 Renewal::Workload,
                 tls,
@@ -228,7 +243,7 @@ pub(crate) fn unavailable(reason: impl Into<String>) -> Refusal {
 
 impl PeerCoordinator {
     /// The Control Plane `identifier`, its Peer API at `url`, each call made with the token of the
-    /// registrant's attestation from `sources`, on a connection whose server `trust` proves to be
+    /// registrant's credential from `sources`, on a connection whose server `trust` proves to be
     /// `identifier`.
     pub fn new(
         identifier: Identifier,

@@ -16,12 +16,12 @@
 #   COMPOSE_PROFILES=split-plane,observability docker compose -f docker-compose.lab.yml up -d --wait
 #
 # Every split profile starts in the order of `req1-iam-community.md`: the lab's authority, the
-# Platform Plane, the Authority Plane and the rights its administrator gives, the Audit and Inventory
+# Platform Plane, the Authority Plane and the permissions its administrator gives, the Audit and Inventory
 # Planes, the Control Plane's Host, the catalog, then the Data Planes' Hosts. Each Host makes its identity and its keys on its own volume and gets its
 # certificates from the lab's authority: its own, `…/host/<host_id>`, and one per Plane it runs,
 # each naming that Plane's identifier; it names only the Platform Plane, and enrolls with its own
 # token at the Planes the Platform Plane names. The lab's administrator, bootstrapped offline at the
-# Authority Plane, gives the rights, makes the catalog and grants each Data Plane by its exact
+# Authority Plane, gives the permissions, makes the catalog and grants each Data Plane by its exact
 # identifier; each Data Plane joins its Control Plane at start.
 #
 # Every Host is reached by its service name inside the lab's network; nothing depends on a loopback
@@ -90,12 +90,12 @@ services:
       timeout: 2s
       retries: 60
 
-  # The rights every Host enrolls under, given once the Authority Plane serves and before any other
+  # The permissions every Host enrolls under, given once the Authority Plane serves and before any other
   # Host starts.
-  lab-rights:
+  lab-permissions:
     <<: *lab
     profiles: *all
-    command: ["rights"]
+    command: ["permissions"]
     volumes: [*lab-volume, *lab-requests, *lab-scripts]
     depends_on:
       lab-ca: { condition: service_healthy }
@@ -108,7 +108,7 @@ services:
     command: ["catalog", "${COMPOSE_PROFILES:-}"]
     volumes: [*lab-volume, *lab-requests, *lab-scripts, *lab-examples]
     depends_on:
-      lab-rights: { condition: service_completed_successfully }
+      lab-permissions: { condition: service_completed_successfully }
       control-plane: { condition: service_healthy, required: false }
       all-in-one: { condition: service_healthy, required: false }
 
@@ -172,7 +172,7 @@ services:
     depends_on:
       lab-ca: { condition: service_healthy }
       authority-plane: { condition: service_healthy }
-      lab-rights: { condition: service_completed_successfully }
+      lab-permissions: { condition: service_completed_successfully }
 
   inventory-plane:
     <<: *lab
@@ -185,7 +185,7 @@ services:
     depends_on:
       lab-ca: { condition: service_healthy }
       authority-plane: { condition: service_healthy }
-      lab-rights: { condition: service_completed_successfully }
+      lab-permissions: { condition: service_completed_successfully }
 
   # ---------------------------------------------------------------------------------------------
   # The Hosts of the cluster: the Control Plane's, then the Data Planes', which join it at start.

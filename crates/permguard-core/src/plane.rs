@@ -44,8 +44,8 @@ impl<'a> PlaneContext<'a> {
         self.plane
     }
 
-    /// What the Plane answers as, its attestation's identifier; `None` when the composition read
-    /// no attestation for it.
+    /// What the Plane answers as, its credential's identifier; `None` when the composition read
+    /// no credential for it.
     pub fn identifier(&self) -> Option<&crate::identifier::Identifier> {
         self.server.identifier(self.plane)
     }

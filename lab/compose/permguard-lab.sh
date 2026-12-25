@@ -15,9 +15,9 @@
 #   permguard-lab offline <binary> <config> the offline commands on that backend, the Host stopped
 #   permguard-lab spire token|entries      the SPIFFE profile's registrations: the agent's join
 #                                           token, then an entry for each space SPIRE attests
-#   permguard-lab rights                    as the administrator, once the Authority Plane serves:
-#                                           the member rows, the administrator's own, the lab's
-#                                           application and service account
+#   permguard-lab permissions               as the administrator, once the Authority Plane serves:
+#                                           the permissions of the Hosts and Planes, the
+#                                           administrator's own, the lab's two applications
 #   permguard-lab catalog <profile>         as the administrator, once the Control Plane serves:
 #                                           the zones, ledgers and policies a profile serves, each
 #                                           Data Plane's rows
@@ -28,7 +28,7 @@
 #   permguard-lab pg <command>              the CLI as the lab's administrator, by its certificate
 #
 # A lab is an isolated test authority, and only a lab does what this script does. Its authority is
-# the domain's CA (`req1-iam-community.md` Attestation): it signs, for the partition
+# the domain's CA (`req1-iam-community.md` Credentials): it signs, for the partition
 # `permguard://permguard.lab/global/local`, the requests a Host of the lab makes for itself and for
 # each of its Planes, each key made on the Host's own volume and never leaving it, and those the
 # lab's tools make for the people and the application they act as. A deployment's CA checks what
@@ -36,9 +36,10 @@
 #
 # Every Host is reached by its Compose service name: no loopback alias, no host network, no fixed
 # host port. The partition's Platform Plane is the only Plane a Host's configuration names; the
-# Authority, Audit and Inventory Planes come from its document. The operator acts as the lab's
-# administrator, `…/authority-plane/tenants/administration/identity/administrator`, by its
-# certificate: no access key holds an administrative operation, as `production` requires.
+# Authority, Audit and Inventory Planes come from its document, and the infrastructure's Identity
+# Source, the lab's CA, `local`. The operator acts as the lab's administrator,
+# `…/authority-plane/tenants/administration/identity/administrator`, by its certificate: Permguard
+# keeps no secret of any identity, and every caller proves itself with a certificate.
 set -euo pipefail
 
 lab="${LAB_DIR:-/lab}"
@@ -46,7 +47,7 @@ pki="${lab}/pki"
 state="${lab}/state"
 requests="${LAB_REQUESTS:-/lab-requests}"
 volume=/var/lib/permguard/volume
-attestations=/var/lib/permguard/attestation
+credentials=/var/lib/permguard/credentials
 examples="${LAB_EXAMPLES:-/opt/permguard/examples}"
 templates="${LAB_TEMPLATES:-/opt/permguard/lab}"
 
@@ -60,7 +61,7 @@ audit_plane="${partition}/audit-plane"
 inventory_plane="${partition}/inventory-plane"
 control_plane="${partition}/control-plane/main"
 administrator="${partition}/authority-plane/tenants/administration/identity/administrator"
-lab_client="${partition}/authority-plane/tenants/application/service-account/lab-client"
+lab_client="${partition}/authority-plane/tenants/application/workload/lab-client"
 lab_app="${partition}/application/lab-app"
 
 # The CLI keeps its configuration under HOME, which the lab's user does not have.
@@ -102,8 +103,8 @@ sign() { # dir, name
 
 # The lab's authority, a long-running service. Its key stays in its own volume, owner-only, which no
 # other service mounts; its certificate is the anchor every Host and client proves the Platform and
-# Authority Planes under, and the authority the Authority Plane trusts for the partition
-# (`lab-ca.yml`). The SPIFFE profile's SPIRE server signs under a root of its own, made here too.
+# Authority Planes under, and the Identity Source `local` the Authority Plane holds for the partition
+# (`bootstrap.yaml`). The SPIFFE profile's SPIRE server signs under a root of its own, made here too.
 cmd_ca() {
     local dir=/var/lib/permguard name
     mkdir -p "${pki}" "${state}" "${lab}/spire"
@@ -111,7 +112,7 @@ cmd_ca() {
         (
             umask 077
             openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 \
-                -subj "/O=${org}/CN=${org} attestation CA" \
+                -subj "/O=${org}/CN=${org} credential CA" \
                 -addext "subjectAltName=URI:permguard://${org}" \
                 -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
                 -addext "keyUsage=critical,keyCertSign,cRLSign" \
@@ -134,16 +135,28 @@ cmd_ca() {
     install -m 0644 "${dir}/spire-root.crt" "${lab}/spire/root.crt"
     # The SPIRE server reads it by the lab's group, which no other user of the lab holds.
     install -m 0640 "${dir}/spire-root.key" "${lab}/spire/root.key"
-    # The authority the Authority Plane trusts for the whole partition, as `attestations set` and
-    # `authority rights bootstrap --authority` read it.
-    cat >"${pki}/lab-ca.yml" <<EOF
-id: lab-ca
-format: x509
-anchor: { file: ./ca.crt }
-prefixes:
-  - ${partition}/
-EOF
-    chmod 0644 "${pki}/lab-ca.yml"
+    # The bootstrap bundle (`req1-iam-community.md` The contract of an Authority Plane): the lab's
+    # CA as the Identity Source `local` of `administration`, the identities of the Hosts and of each
+    # Plane, admitting it, whose permissions the administrator gives at runtime, and the first
+    # administrator, a person proved by its certificate, given `authority-admin`.
+    {
+        printf 'version: 1\ntenant: administration\nidentity_sources:\n  - name: local\n    kind: x509\n'
+        printf '    anchor:\n      pem: |\n'
+        sed 's/^/        /' "${dir}/ca.crt"
+        printf 'identities:\n'
+        printf '  - { name: hosts, identifier: "%s/host/", sources: [ local ] }\n' "${partition}"
+        printf '  - { name: control-planes, identifier: "%s/control-plane/", sources: [ local ] }\n' "${partition}"
+        printf '  - { name: data-planes, identifier: "%s/data-plane/", sources: [ local ] }\n' "${partition}"
+        for plane in authority-plane audit-plane inventory-plane; do
+            printf '  - { name: %s, identifier: "%s/%s", subject: "%s/%s", sources: [ local ] }\n' \
+                "${plane}" "${partition}" "${plane}" "${partition}" "${plane}"
+        done
+        printf '  - name: administrator\n    identifier: "%s"\n    subject: "%s"\n    sources: [ local ]\n' \
+            "${administrator}" "${administrator}"
+        printf '    permissions:\n      - resource: "%s"\n        assignments: [ "authority-admin@plane/authority" ]\n' \
+            "${authority_plane}"
+    } >"${pki}/bootstrap.yaml"
+    chmod 0644 "${pki}/bootstrap.yaml"
     [ "${LAB_BACKEND:-files}" != postgresql-s3 ] || backend "${dir}"
     touch "${pki}/ready"
     log "the lab's authority signs the requests under ${requests}"
@@ -191,7 +204,7 @@ backend() { # the authority's directory
 # A key and a certificate of the lab's authority for `name` in `dir`: the key made here, mode
 # 0600, never leaving it; the request signed by the lab's authority with the subjectAltName `san`
 # and the extended key usage `eku`. Kept while it is valid for a week more.
-attest_own() { # dir, name, san, eku
+issue_own() { # dir, name, san, eku
     local dir="$1" name="$2" san="$3" eku="$4" id deadline
     if [ -s "${dir}/${name}.crt" ] &&
         openssl x509 -in "${dir}/${name}.crt" -noout -checkend 604800 >/dev/null 2>&1 &&
@@ -225,7 +238,7 @@ attest_own() { # dir, name, san, eku
 # serve
 # ---------------------------------------------------------------------------------------------
 
-# The spaces `host` runs besides its own, one per line: the attestation's file name, the Plane's
+# The spaces `host` runs besides its own, one per line: the credential's file name, the Plane's
 # identifier and the DNS names its listeners answer to.
 spaces_of() { # host
     case "$1" in
@@ -341,10 +354,11 @@ cmd_offline() {
     log "${host}: the decision store's cursor root rotated: $(jq -r '.rotated' <<<"${rotated}")"
 }
 
-# The first administrator, given once, offline, every replica stopped (`req1-iam-community.md`
-# Manage the rights, `bootstrap`): the rights `authority-admin@plane/authority`, and the lab's
-# authority that attests it. The Authority Plane's space exists once it has started: it starts
-# once, with no authority and no right, and stops, as an operator's first start of it does.
+# The bootstrap bundle, applied once, offline, every replica stopped (`req1-iam-community.md`
+# Manage identities and permissions, `bootstrap`): the lab's CA as the source `local`, the
+# identities of the Hosts and Planes, and the first administrator. The Authority Plane's space
+# exists once it has started: it starts once, with no source and no identity, and stops, as an
+# operator's first start of it does.
 bootstrap_administrator() { # binary, config
     local marker=/var/lib/permguard/.lab-bootstrap where=(--server-config "$2") pid deadline
     [ ! -f "${marker}" ] || return 0
@@ -359,11 +373,10 @@ bootstrap_administrator() { # binary, config
     done
     kill -TERM "${pid}"
     wait "${pid}" || true
-    permguard -o json authority rights bootstrap "${where[@]}" --authority "${pki}/lab-ca.yml" \
-        --identifier "${administrator}" >/dev/null ||
-        fail "${LAB_HOST}: the first administrator was not bootstrapped"
+    permguard -o json authority bootstrap "${where[@]}" --file "${pki}/bootstrap.yaml" >/dev/null ||
+        fail "${LAB_HOST}: the bootstrap bundle was not applied"
     touch "${marker}"
-    log "${LAB_HOST}: ${administrator} bootstrapped, attested by lab-ca"
+    log "${LAB_HOST}: the bootstrap bundle applied: ${administrator}, proved by local"
 }
 
 # `serve <binary> <config>`: what a Pod's init containers and its server are, in one container.
@@ -390,14 +403,14 @@ cmd_serve() {
     # so it is there before the configuration is read to make the identity.
     local names="DNS:${host}"
     [ "${host}" != control-plane ] || names="${names},DNS:control-plane-1,DNS:control-plane-2"
-    attest_own "${attestations}" admin "${names}" serverAuth
+    issue_own "${credentials}" admin "${names}" serverAuth
     id="$(host_id "${binary}" "${config}")"
     if [ "${LAB_SPIFFE:-0}" = 1 ]; then
         serve_spiffe "${id}"
     else
-        attest_own "${attestations}" host "URI:${partition}/host/${id}" clientAuth
+        issue_own "${credentials}" host "URI:${partition}/host/${id}" clientAuth
         while read -r name identifier dns; do
-            attest_own "${attestations}" "${name}" "URI:${identifier},${dns}" serverAuth,clientAuth
+            issue_own "${credentials}" "${name}" "URI:${identifier},${dns}" serverAuth,clientAuth
         done < <(spaces_of "${host}")
     fi
     log "${host}: the Host ${partition}/host/${id}, its Planes: $(spaces_of "${host}" | cut -d' ' -f2 | tr '\n' ' ')"
@@ -411,8 +424,26 @@ cmd_serve() {
         export "PERMGUARD_HOST_COORDINATOR_ENDPOINTS=${coordinator} ${LAB_COORDINATOR_ENDPOINTS}"
         log "${host}: reaches ${coordinator} at ${LAB_COORDINATOR_ENDPOINTS}"
     fi
+    # The infrastructure's sources the Platform Plane names, when the profile names more than the
+    # lab's CA (`LAB_INFRASTRUCTURE`, `name:kind` each): its configuration rendered with them.
+    if [ -n "${LAB_INFRASTRUCTURE:-}" ]; then
+        local rendered sources="" source
+        rendered="/var/lib/permguard/$(basename "${config}")"
+        for source in ${LAB_INFRASTRUCTURE}; do
+            # A `\n` awk reads as the line's end.
+            sources="${sources}      - { name: ${source%%:*}, kind: ${source##*:} }\n"
+        done
+        awk -v sources="${sources}" '
+            /^    sources:$/ { print; printf "%s", sources; skip = 1; next }
+            skip && /^      - / { next }
+            { skip = 0; print }
+        ' "${config}" >"${rendered}"
+        config="${rendered}"
+        log "${host}: the infrastructure's sources ${LAB_INFRASTRUCTURE}"
+    fi
     # The server refuses a `PERMGUARD_` name it does not know; the lab's own are not prefixed.
-    unset LAB_HOST LAB_DIR LAB_EXAMPLES LAB_TEMPLATES LAB_COORDINATOR_ENDPOINTS LAB_REQUESTS LAB_SPIFFE
+    unset LAB_HOST LAB_DIR LAB_EXAMPLES LAB_TEMPLATES LAB_COORDINATOR_ENDPOINTS LAB_REQUESTS LAB_SPIFFE \
+        LAB_INFRASTRUCTURE
     exec "${binary}" "${config}"
 }
 
@@ -426,8 +457,8 @@ serve_spiffe() { # host id
     mkdir -p "${requests}/spiffe"
     printf '%s' "${id}" >"${requests}/spiffe/host_id.tmp"
     mv "${requests}/spiffe/host_id.tmp" "${requests}/spiffe/host_id"
-    export "PERMGUARD_ATTESTATION_SPIFFE_ID=spiffe://${org}/local/host/${id}"
-    attest_own "${attestations}" public "URI:$(data_plane_of "${LAB_HOST}"),DNS:${LAB_HOST}" serverAuth
+    export "PERMGUARD_CREDENTIAL_SPIFFE_ID=spiffe://${org}/local/host/${id}"
+    issue_own "${credentials}" public "URI:$(data_plane_of "${LAB_HOST}"),DNS:${LAB_HOST}" serverAuth
     until [ -f "${requests}/spiffe/mapped" ]; do
         [ "${SECONDS}" -lt "${deadline}" ] || fail "${LAB_HOST}: its SVIDs were never registered and mapped"
         sleep 2
@@ -546,13 +577,13 @@ pg_base() {
 # The operator: the lab's administrator, by its certificate, which the lab's authority signed for
 # a key the lab's tools made.
 pg() {
-    pg_base --tls-cert-file "${state}/people/administrator.crt" \
-        --tls-key-file "${state}/people/administrator.key" "$@"
+    pg_base --credential-cert "${state}/people/administrator.crt" \
+        --credential-key "${state}/people/administrator.key" "$@"
 }
 
 # The administrator's certificate, once.
 administrator_certificate() {
-    attest_own "${state}/people" administrator "URI:${administrator}" clientAuth
+    issue_own "${state}/people" administrator "URI:${administrator}" clientAuth
 }
 
 # The Control Plane, as the administrator, at `control-plane` or the instance LAB_CP names.
@@ -619,56 +650,94 @@ wait_control() {
     done
 }
 
-# One right: `rights set` replaces the roles of one destination of the entry, whole.
-right() { # identifier, destination, scope…
-    local identifier="$1" resource="$2" scopes=()
-    shift 2
-    for scope in "$@"; do scopes+=(--scope "${scope}"); done
-    pg authority rights set "${identifier}" --resource "${resource}" "${scopes[@]}" >/dev/null ||
-        fail "the rights of ${identifier} toward ${resource} were not set"
+# The tenant an identity of `identifier` belongs to: the one its identifier names under
+# `…/authority-plane/tenants/<t>/` or `…/application/tenants/<t>/`, else `administration`.
+tenant_of() {
+    case "$1" in
+    */authority-plane/tenants/* | */application/tenants/*)
+        sed -E 's#.*/(authority-plane|application)/tenants/([^/]+).*#\2#' <<<"$1"
+        ;;
+    *) echo administration ;;
+    esac
 }
 
-# The member rows of the specification's Rights table (`req1-iam-community.md` Rights): every Host
-# enrolls at the Audit and Inventory Planes and at the Control Plane; every Plane's space registers
-# at the Audit Plane; the Control Planes, the Audit and the Inventory Plane report keys and read the
-# revocations at the Authority Plane. And the administrator's own rows beyond the Authority Plane.
-member_rows() {
-    right "${partition}/host/" "${control_plane}" "hosts.enroll@plane/control/*"
-    right "${partition}/host/" "${audit_plane}" "host-member@plane/audit/*"
-    right "${partition}/host/" "${inventory_plane}" "host-member@plane/inventory/*"
-    right "${partition}/control-plane/" "${audit_plane}" "audit-member@plane/audit/*"
-    right "${partition}/control-plane/" "${authority_plane}" "key-reporter@plane/authority"
-    right "${partition}/data-plane/" "${audit_plane}" "audit-member@plane/audit/*"
-    right "${authority_plane}" "${audit_plane}" "audit-member@plane/audit/*"
-    right "${inventory_plane}" "${audit_plane}" "audit-member@plane/audit/*"
-    right "${inventory_plane}" "${authority_plane}" "key-reporter@plane/authority"
-    right "${audit_plane}" "${authority_plane}" "key-reporter@plane/authority"
-    log "the member rows: every Host, Control Plane, Data Plane and shared Plane"
-    right "${administrator}" "${control_plane}" "zone-manager@plane/control/*" \
-        "membership-manager,operator@plane/control/tenant/application/*" \
-        "membership-manager,operator@plane/data/tenant/application/*" \
-        "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
-    right "${administrator}" "${partition}/data-plane/" "operator@plane/data/*"
-    right "${administrator}" "${partition}/host/" "operator@host"
-    right "${administrator}" "${audit_plane}" "auditor@plane/audit/*"
-    right "${administrator}" "${inventory_plane}" "inventory-reader@plane/inventory/*"
+# The name of the identity whose identifier is `identifier` itself, made first when the Authority
+# Plane holds none (`req1-iam-community.md` Manage identities and permissions): exact, its subject
+# its identifier, as the lab's CA writes it, or a prefix, `<kind>s`; admitting `source`, the lab's
+# CA when left out.
+identity_of() { # identifier, [source, [subject]]
+    local identifier="$1" source="${2:-administration/local}" subject="${3:-$1}" tenant name last
+    tenant="$(tenant_of "${identifier}")"
+    name="$(pg authority identities list --tenant "${tenant}" --identifier "${identifier}" |
+        jq -r --arg id "${identifier}" '[.[].identities[] | select(.identifier == $id) | .name][0] // empty')"
+    if [ -z "${name}" ]; then
+        last="${identifier%/}"
+        last="${last##*/}"
+        if [ "${identifier%/}" != "${identifier}" ]; then
+            name="${last}s"
+            pg authority identities create "${name}" --tenant "${tenant}" --source "${source}" \
+                --identifier "${identifier}" >/dev/null || fail "the identity ${identifier} was not made"
+        else
+            name="${last}"
+            pg authority identities create "${name}" --tenant "${tenant}" --source "${source}" \
+                --subject "${subject}" >/dev/null || fail "the identity ${identifier} was not made"
+        fi
+    fi
+    printf '%s' "${name}"
+}
+
+# Attaches each `<permission>@<selector>` toward `destination` to the identity of `identifier`,
+# beside what it holds there: one assignment each.
+give() { # identifier, destination, permission…
+    local identifier="$1" resource="$2" name permission permissions=()
+    shift 2
+    name="$(identity_of "${identifier}")"
+    for permission in "$@"; do permissions+=(--permission "${permission}"); done
+    pg authority identities permissions attach "${name}" --tenant "$(tenant_of "${identifier}")" \
+        --resource "${resource}" "${permissions[@]}" >/dev/null ||
+        fail "${identifier} was not given $* toward ${resource}"
+}
+
+# The member permissions of the specification's Identities and permissions: every Host enrolls at
+# the Audit and Inventory Planes and at the Control Plane; every Plane's space registers at the
+# Audit Plane; the Control Planes, the Audit and the Inventory Plane report keys and read the
+# revocations at the Authority Plane. And the administrator's own beyond the Authority Plane. The
+# identities themselves came with the bootstrap bundle.
+member_permissions() {
+    local native="plane/control/tenant/application/profile/native/*"
+    give "${partition}/host/" "${control_plane}" "hosts.enroll@plane/control/*"
+    give "${partition}/host/" "${audit_plane}" "host-member@plane/audit/*"
+    give "${partition}/host/" "${inventory_plane}" "host-member@plane/inventory/*"
+    give "${partition}/control-plane/" "${audit_plane}" "audit-member@plane/audit/*"
+    give "${partition}/control-plane/" "${authority_plane}" "key-reporter@plane/authority"
+    give "${partition}/data-plane/" "${audit_plane}" "audit-member@plane/audit/*"
+    give "${authority_plane}" "${audit_plane}" "audit-member@plane/audit/*"
+    give "${inventory_plane}" "${audit_plane}" "audit-member@plane/audit/*"
+    give "${inventory_plane}" "${authority_plane}" "key-reporter@plane/authority"
+    give "${audit_plane}" "${authority_plane}" "key-reporter@plane/authority"
+    log "the member permissions: every Host, Control Plane, Data Plane and shared Plane"
+    give "${administrator}" "${control_plane}" "zone-manager@plane/control/*" \
+        "membership-manager@plane/control/tenant/application/*" "operator@plane/control/tenant/application/*" \
+        "membership-manager@plane/data/tenant/application/*" "operator@plane/data/tenant/application/*" \
+        "ledger-manager@${native}" "ledger-pusher@${native}" "evidence-reader@${native}"
+    give "${administrator}" "${partition}/data-plane/" "operator@plane/data/*"
+    give "${administrator}" "${partition}/host/" "operator@host"
+    give "${administrator}" "${audit_plane}" "auditor@plane/audit/*"
+    give "${administrator}" "${inventory_plane}" "inventory-reader@plane/inventory/*"
     log "the administrator: zones, ledgers, memberships, the Hosts, the audit and the inventory"
 }
 
-# The lab's two applications (TA-5), each with its own credential: `lab-client`, a service account
-# of the tenant `application` with an access key, whose token is a bearer on TLS listeners; and
-# `lab-app`, an application with a certificate, whose token is bound to its key by DPoP.
+# The lab's two applications (TA-5), each proved by a certificate of the lab's CA, which Permguard
+# never holds the key of: `lab-client`, a workload of the tenant `application`; and `lab-app`, an
+# application of the platform. Their tokens are bound to their certificates.
 applications() {
-    pg authority service-accounts get lab-client --tenant application >/dev/null 2>&1 ||
-        pg authority service-accounts create lab-client --tenant application \
-            --description "the lab's samples and checks" >/dev/null
-    rm -f "${state}/lab-client.key"
-    pg authority keys create lab-client --tenant application --secret-out "${state}/lab-client.key" >/dev/null
-    right "${lab_client}" "${partition}/data-plane/" \
-        "evaluator,event-producer@plane/data/tenant/application/profile/native/*"
-    attest_own "${state}/people" lab-app "URI:${lab_app}" clientAuth
-    right "${lab_app}" "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
-    log "lab-client, by its access key, and lab-app, by its certificate: decisions on every Data Plane"
+    issue_own "${state}/people" lab-client "URI:${lab_client}" clientAuth
+    give "${lab_client}" "${partition}/data-plane/" \
+        "evaluator@plane/data/tenant/application/profile/native/*" \
+        "event-producer@plane/data/tenant/application/profile/native/*"
+    issue_own "${state}/people" lab-app "URI:${lab_app}" clientAuth
+    give "${lab_app}" "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
+    log "lab-client and lab-app, each by its certificate: decisions on every Data Plane"
 }
 
 zone_id() { cp_cli zones list | jq -er --arg name "$1" '.zones[] | select(.name == $name) | .id'; }
@@ -712,9 +781,10 @@ render_temporal() {
     log "the temporal replicas' configuration names ${zone}/${ledger}"
 }
 
-# Each Data Plane's own exact entry (`req1-iam-community.md` Rights, One cluster): toward its one
-# Control Plane `data-plane-member` on its zone's two membership selectors, and toward the Audit
-# Plane `audit-member`, which the longest match keeps.
+# Each Data Plane's own exact identity (`req1-iam-community.md` Identities and permissions, One
+# cluster): toward its one Control Plane `data-plane-member` on its zone's two membership
+# selectors, and toward the Audit Plane `audit-member`, which the longest match keeps. On the
+# SPIFFE path, the Data Plane its SVID proves admits `local-spire`, its subject the SPIFFE ID.
 data_plane_rows() { # profile
     local entry service zone id
     [ "$1" != all-in-one ] || return 0
@@ -722,19 +792,20 @@ data_plane_rows() { # profile
         service="${entry%%:*}"
         zone="$(zone_id "${entry##*:}")"
         id="$(data_plane_of "${service}")"
-        right "${id}" "${control_plane}" \
+        give "${id}" "${control_plane}" \
             "data-plane-member@plane/control/tenant/application/profile/native/zone/${zone}/*" \
             "data-plane-member@plane/data/tenant/application/profile/native/zone/${zone}/*"
-        right "${id}" "${audit_plane}" "audit-member@plane/audit/*"
+        give "${id}" "${audit_plane}" "audit-member@plane/audit/*"
         log "${id}: data-plane-member on zone ${entry##*:} toward ${control_plane}"
     done
 }
 
-# The SPIFFE profile's authority at the Authority Plane: the SPIRE server's fixed root, the rule
-# that maps a SPIFFE ID to its identifier, and exactly the two identifiers it attests, the SPIFFE
-# Host's and its Data Plane's, so lab-ca keeps every other.
-spiffe_authority() {
-    local id deadline=$((SECONDS + 600)) file="${state}/lab-spire.yml"
+# The SPIFFE profile's Identity Source at the Authority Plane, `local-spire`: the SPIRE server's
+# fixed root and the rule that maps a SPIFFE ID to its identifier. The Platform Plane names it
+# beside `local` among the infrastructure's sources; the Hosts' identity admits it, and the Data
+# Plane its SVID proves is an identity of its own admitting it alone, so `local` keeps every other.
+spiffe_source() {
+    local id deadline=$((SECONDS + 600)) file="${state}/local-spire.yml"
     until [ -f "${requests}/spiffe/registered" ]; do
         [ "${SECONDS}" -lt "${deadline}" ] || fail "the SPIFFE Host's SVIDs were never registered"
         sleep 2
@@ -742,41 +813,44 @@ spiffe_authority() {
     id="$(cat "${requests}/spiffe/host_id")"
     cp "${lab}/spire/root.crt" "${state}/spire-root.crt"
     cat >"${file}" <<EOF
-id: lab-spire
-format: spiffe
+name: local-spire
+kind: spiffe
 trust_domain: ${org}
 anchor: { file: ./spire-root.crt }
-prefixes:
-  - ${partition}/host/${id}
-  - $(data_plane_of data-plane)
 map:
   - spiffe: spiffe://${org}/{region}/{kind}/{name}
     permguard: permguard://${org}/global/{region}/{kind}/{name}
 EOF
-    pg authority attestations set --file "${file}" >/dev/null || fail "lab-spire was not set"
+    pg authority identity-sources get local-spire --tenant administration >/dev/null 2>&1 ||
+        pg authority identity-sources create --file "${file}" --tenant administration >/dev/null ||
+        fail "local-spire was not created"
+    pg authority identities update hosts --tenant administration --source local --source local-spire >/dev/null ||
+        fail "the Hosts' identity does not admit local-spire"
+    identity_of "$(data_plane_of data-plane)" administration/local-spire \
+        "spiffe://${org}/local/data-plane/data-plane" >/dev/null
     touch "${requests}/spiffe/mapped"
-    log "lab-spire attests ${partition}/host/${id} and $(data_plane_of data-plane) by their SVIDs"
+    log "local-spire proves ${partition}/host/${id} and $(data_plane_of data-plane) by their SVIDs"
 }
 
-# `rights`, once the Authority Plane serves, before any other Host starts: the administrator's
-# certificate, the member rows every Host and Plane enrolls and registers under, the
-# administrator's own rows, and the lab's applications.
-cmd_rights() {
+# `permissions`, once the Authority Plane serves, before any other Host starts: the
+# administrator's certificate, the member permissions every Host and Plane enrolls and registers
+# under, the administrator's own, and the lab's applications.
+cmd_permissions() {
     mkdir -p "${state}/people"
     administrator_certificate
     wait_authority
-    once member-rows member_rows
+    once member-permissions member_permissions
     once applications applications
 }
 
 # `catalog`, once the Control Plane serves: the zones, the ledgers and their policies, each Data
-# Plane's own entry, and, on the SPIFFE path, the authority that maps its SVIDs.
+# Plane's own identity, and, on the SPIFFE path, the Identity Source that maps its SVIDs.
 cmd_catalog() {
     local profile
     profile="$(profile_of "${1:-}")"
     export LAB_COORDINATOR
     LAB_COORDINATOR="$(coordinator_of "${profile}")"
-    [ "${LAB_SPIFFE:-0}" != 1 ] || once spiffe-authority spiffe_authority
+    [ "${LAB_SPIFFE:-0}" != 1 ] || once spiffe-source spiffe_source
     wait_up "${LAB_COORDINATOR}"
     wait_control
     case "${profile}" in
@@ -887,7 +961,8 @@ cmd_enroll() {
 # ---------------------------------------------------------------------------------------------
 
 # A token of lab-client for the Data Plane of `service`, asked at the Authority Plane the Platform
-# Plane names and kept for half an hour: prints its file. A token names one destination.
+# Plane names with its certificate, bound to it, and kept five minutes: prints its file. A token
+# names one destination, and travels beside the certificate it is bound to.
 token_for() { # service
     local dir="${state}/tokens" file
     file="${dir}/lab-client-$1.jwt"
@@ -898,25 +973,37 @@ token_for() { # service
     mkdir -p "${dir}"
     chmod 0700 "${dir}"
     rm -f "${file}"
-    pg_base --secret-key-file "${state}/lab-client.key" authority token \
-        --resource "$(dp_identifier "$1")" --out "${file}" >/dev/null ||
+    as_lab_client authority token --resource "$(dp_identifier "$1")" --out "${file}" >/dev/null ||
         fail "the Authority Plane issued lab-client no token for $1"
     echo "${file}"
+}
+
+# The CLI as lab-client, by its certificate.
+as_lab_client() {
+    pg_base --credential-cert "${state}/people/lab-client.crt" \
+        --credential-key "${state}/people/lab-client.key" "$@"
 }
 
 # The Data Plane's identifier of a lab service.
 dp_identifier() { data_plane_of "$1"; }
 
 # A decision from the Data Plane of `service` on `zone/ledger` for one of the `basics` example's
-# requests: the CLI's answer, whatever it is. `token` is a token file, `app` for lab-app's
-# certificate, `none` for no credential; lab-client's token when left out.
+# requests: the CLI's answer, whatever it is. `token` is a token file of lab-client's, given with
+# the certificate it is bound to, `app` for lab-app's certificate, `none` for no credential;
+# lab-client's token when left out.
 decide() { # service, zone, ledger, request, [token]
     local service="$1" zone="$2" ledger="$3" request="$4" token="${5:-}" credential=()
     case "${token}" in
-    "") credential=(--token-file "$(token_for "${service}")") ;;
+    "") token="$(token_for "${service}")" ;;
     none) ;;
-    app) credential=(--tls-cert-file "${state}/people/lab-app.crt" --tls-key-file "${state}/people/lab-app.key") ;;
-    *) credential=(--token-file "${token}") ;;
+    app) credential=(--credential-cert "${state}/people/lab-app.crt" --credential-key "${state}/people/lab-app.key") ;;
+    esac
+    case "${token}" in
+    "" | none | app) ;;
+    *)
+        credential=(--token-file "${token}" --credential-cert "${state}/people/lab-client.crt"
+            --credential-key "${state}/people/lab-client.key")
+        ;;
     esac
     pg_base ${credential[@]+"${credential[@]}"} --data-plane "$(dp_identifier "${service}")" \
         --data-endpoint "$(dp_endpoint "${service}")" check --ignore-workspace \
@@ -984,7 +1071,7 @@ wait_shipped() {
 
 # What the Control Plane acknowledged of the runs `service` produced on `resource`, as the producer
 # holds its acknowledgements: a token toward a Control Plane carries no read of a Data Plane's
-# streams there (`req1-iam-community.md` Rights, Effective details).
+# streams there (`req1-iam-community.md` Identities and permissions, Effective details).
 held_from() { # service, resource
     frontier "$1" "$2" | jq '[.producer[].acknowledged] | add // 0'
 }
@@ -1082,25 +1169,25 @@ assert_e2e() {
     step "${profile}: who the operator and the applications are"
     pg authority whoami | jq -e --arg sub "${administrator}" '.subject == $sub' >/dev/null ||
         fail "whoami does not name the administrator"
-    # An application holds no right at the Authority Plane, so `whoami`, which reads its caller's
-    # own entry there, is the administrator's: an application is named by the token it is issued.
+    # An application holds no permission at the Authority Plane: it is named by the token it is
+    # issued, bound to its certificate.
     local claims
     mkdir -p "${state}/tokens"
     chmod 0700 "${state}/tokens"
-    pg_base --secret-key-file "${state}/lab-client.key" authority token \
+    as_lab_client authority token \
         --resource "$(dp_identifier "${services[0]}")" --out "${state}/tokens/whoami-client.jwt" >/dev/null ||
         fail "lab-client gets no token"
     claims="$(payload_of "${state}/tokens/whoami-client.jwt")"
-    jq -e --arg sub "${lab_client}" '.sub == $sub and .permguard_tenant.id == "application" and (.cnf == null)' \
-        >/dev/null <<<"${claims}" || fail "lab-client's token does not name it: ${claims}"
-    pg_base --tls-cert-file "${state}/people/lab-app.crt" --tls-key-file "${state}/people/lab-app.key" \
+    jq -e --arg sub "${lab_client}" '.sub == $sub and .permguard_tenant.id == "application" and .permguard_identity_source.name == "local" and (.cnf | length == 1)' \
+        >/dev/null <<<"${claims}" || fail "lab-client's token does not name it, bound to its certificate: ${claims}"
+    pg_base --credential-cert "${state}/people/lab-app.crt" --credential-key "${state}/people/lab-app.key" \
         authority token --resource "$(dp_identifier "${services[0]}")" --out "${state}/tokens/whoami-app.jwt" >/dev/null ||
         fail "lab-app gets no token"
     claims="$(payload_of "${state}/tokens/whoami-app.jwt")"
-    jq -e --arg sub "${lab_app}" '.sub == $sub and .permguard_attestation.authority == "lab-ca" and (.cnf | length == 1)' \
-        >/dev/null <<<"${claims}" || fail "lab-app's token does not name it, bound to its key: ${claims}"
+    jq -e --arg sub "${lab_app}" '.sub == $sub and .permguard_identity_source.name == "local" and (.cnf | length == 1)' \
+        >/dev/null <<<"${claims}" || fail "lab-app's token does not name it, bound to its certificate: ${claims}"
     rm -f "${state}/tokens/whoami-client.jwt" "${state}/tokens/whoami-app.jwt"
-    log "the administrator by its certificate (whoami); lab-client by its access key, a bearer; lab-app by its certificate, its token bound to its key"
+    log "the administrator by its certificate (whoami); lab-client and lab-app each by its certificate, its token bound to it"
 
     if [ "${profile}" != all-in-one ]; then
         step "${profile}: each Data Plane granted by its exact identifier, joined at start"
@@ -1219,35 +1306,36 @@ assert_all_in_one_rotation() {
     log "every decision shipped while the Data Plane's attest set went from epoch ${first} to ${epoch}"
 }
 
-# The Authority Plane's service accounts, keys and tokens (`req1-iam-community.md` Service accounts):
-# an account of the tenant `application` with an access key decides by its rights alone, is refused
-# once suspended, and its key goes with it; a revoked token is refused; the `tokens` key set
-# rotates and a token signed before still verifies.
+# The Authority Plane's identities and tokens (`req1-iam-community.md` Identities and permissions,
+# A tenant's workloads): a workload of the tenant `application`, proved by a certificate of the
+# lab's CA, decides by its permissions alone, gets no token for a destination it has none toward,
+# and none once suspended; a revoked token is refused; the `tokens` key set rotates and a token
+# signed before still verifies.
 assert_authority() { # the Data Plane's service
-    local service="$1" key="${state}/reader.key" reader answer jti
-    reader="${partition}/authority-plane/tenants/application/service-account/reader"
-    step "authority: a service account of application, its key and its rights"
-    pg authority service-accounts get reader --tenant application >/dev/null 2>&1 ||
-        pg authority service-accounts create reader --tenant application >/dev/null
-    rm -f "${key}"
-    pg authority keys create reader --tenant application --secret-out "${key}" >/dev/null
-    right "${reader}" "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
+    local service="$1" reader answer jti
+    reader="${partition}/authority-plane/tenants/application/workload/reader"
+    step "authority: a workload of application, its certificate and its permissions"
+    issue_own "${state}/people" reader "URI:${reader}" clientAuth
+    give "${reader}" "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
+    as_reader() {
+        pg_base --credential-cert "${state}/people/reader.crt" --credential-key "${state}/people/reader.key" "$@"
+    }
     rm -rf "${HOME}/.permguard/cli/tokens"
-    answer="$(pg_base --secret-key-file "${key}" --data-plane "$(dp_identifier "${service}")" \
+    answer="$(as_reader --data-plane "$(dp_identifier "${service}")" \
         --data-endpoint "$(dp_endpoint "${service}")" check --ignore-workspace \
         -f "${examples}/basics/requests/permit.json" --zone acme --ledger main 2>&1 || true)"
     jq -e '.evaluated == true' >/dev/null 2>&1 <<<"${answer}" || fail "reader does not decide: ${answer}"
-    answer="$(pg_base --secret-key-file "${key}" authority token --resource "${control_plane}" --out "${state}/reader-cp.jwt" 2>&1 || true)"
+    answer="$(as_reader authority token --resource "${control_plane}" --out "${state}/reader-cp.jwt" 2>&1 || true)"
     grep -q 'invalid_target' <<<"${answer}" || fail "reader got a token for a destination it has none for: ${answer}"
-    log "reader decides by its rights, and gets no token for the Control Plane (invalid_target)"
-    pg authority service-accounts suspend reader --tenant application >/dev/null
+    log "reader decides by its permissions, and gets no token for the Control Plane (invalid_target)"
+    pg authority identities suspend reader --tenant application >/dev/null
     rm -rf "${HOME}/.permguard/cli/tokens"
-    answer="$(pg_base --secret-key-file "${key}" authority token --resource "$(dp_identifier "${service}")" \
+    answer="$(as_reader authority token --resource "$(dp_identifier "${service}")" \
         --out "${state}/reader.jwt" 2>&1 || true)"
     grep -Eq 'invalid_client|unauthenticated' <<<"${answer}" || fail "a suspended reader still gets a token: ${answer}"
-    pg authority service-accounts resume reader --tenant application >/dev/null
-    pg authority service-accounts delete reader --tenant application >/dev/null
-    log "suspended, it gets no token; deleted, its key goes with it"
+    pg authority identities resume reader --tenant application >/dev/null
+    pg authority identities delete reader --tenant application >/dev/null
+    log "suspended, it gets no token; deleted, its certificate proves nothing more"
 
     step "authority: a revoked token is refused once the Plane holds the list that says so"
     local revoked="${state}/tokens/revoked.jwt" started=${SECONDS}
@@ -1380,19 +1468,20 @@ assert_freshness() { # service, zone, ledger
 # ---------------------------------------------------------------------------------------------
 
 # The SPIFFE variant (`docker-compose.lab.spiffe.yml`): the Data Plane's Host and its Data Plane are
-# attested by X.509-SVIDs from the Workload API, mapped by lab-spire, and work as any other.
+# proved by X.509-SVIDs from the Workload API, mapped by local-spire, and work as any other.
 assert_spiffe() {
     local shown
     step "spiffe: the Host and its Data Plane proved by their SVIDs"
-    shown="$(on_host data-plane host attestation show)"
-    jq -e '[.attestations[] | select(.source == "svid")] | length == 2' >/dev/null <<<"${shown}" ||
+    shown="$(on_host data-plane host credential show)"
+    jq -e '[.credentials[] | select(.kind == "svid")] | length == 2' >/dev/null <<<"${shown}" ||
         fail "the SPIFFE Host's two spaces are not attested by SVIDs: ${shown}"
-    jq -e --arg dp "$(dp_identifier data-plane)" '[.attestations[] | select(.identifier == $dp and .source == "svid")] | length == 1' \
+    jq -e --arg dp "$(dp_identifier data-plane)" '[.credentials[] | select(.identifier == $dp and .kind == "svid")] | length == 1' \
         >/dev/null <<<"${shown}" || fail "the Data Plane is not $(dp_identifier data-plane) by its SVID: ${shown}"
-    pg authority attestations list | jq -e '[.. | objects | select(.id? == "lab-spire" and .format? == "spiffe")] | length >= 1' \
-        >/dev/null || fail "the Authority Plane holds no lab-spire"
-    printf '%s\n' "${shown}" >"${state}/spiffe-attestations.json"
-    log "the Host and $(dp_identifier data-plane) are their SVIDs' mapped identifiers, attested by lab-spire"
+    pg authority identity-sources list --tenant administration |
+        jq -e '[.[] | select(.name == "local-spire" and .kind == "spiffe")] | length == 1' \
+        >/dev/null || fail "the Authority Plane holds no local-spire"
+    printf '%s\n' "${shown}" >"${state}/spiffe-credentials.json"
+    log "the Host and $(dp_identifier data-plane) are their SVIDs' mapped identifiers, proved by local-spire"
 }
 
 # The import of the Control Plane's volume (iteration 03, WP-28.1), around `BACKEND=import`:
@@ -1548,7 +1637,7 @@ drill_database_down() {
         fi
         log "${instance} refuses a change in $((SECONDS - started)) s: $(tr -d '\n' <<<"${answer}" | cut -c1-200)"
     done
-    if answer="$(pg_base --secret-key-file "${state}/lab-client.key" authority token \
+    if answer="$(as_lab_client authority token \
         --resource "$(dp_identifier data-plane)" --out "${drill_dir}/down.jwt" 2>&1)"; then
         fail "the Authority Plane issued a token with the database stopped"
     fi
@@ -1704,7 +1793,7 @@ drill_concurrent() {
     log "${rounds} rings, each rotated twice at one epoch on two instances: one made, one ring on both"
     : >"${drill_dir}/concurrent"
     for n in $(seq 1 10); do
-        pg_base --secret-key-file "${state}/lab-client.key" authority token --resource "$(dp_identifier data-plane)" \
+        as_lab_client authority token --resource "$(dp_identifier data-plane)" \
             --out "${drill_dir}/concurrent-${n}.jwt" >/dev/null || fail "no token ${n}"
         rm -rf "${HOME}/.permguard/cli/tokens"
         jti_of "${drill_dir}/concurrent-${n}.jwt" >>"${drill_dir}/concurrent"
@@ -1714,7 +1803,7 @@ drill_concurrent() {
     done <"${drill_dir}/concurrent"
     wait
     local invalid
-    invalid="$(pg authority tokens list --tenant application --account lab-client --status invalid | jq -r '.. | .jti? // empty')"
+    invalid="$(pg authority tokens list --tenant application --identity lab-client --status invalid | jq -r '.. | .jti? // empty')"
     while read -r jti; do
         grep -qx made "${drill_dir}/revoke-${jti}" || fail "the revocation of ${jti} was refused: $(cat "${drill_dir}/revoke-${jti}")"
         grep -qx "${jti}" <<<"${invalid}" || fail "the revocation of ${jti}, answered with nine others at once, is lost"
@@ -1723,20 +1812,15 @@ drill_concurrent() {
 }
 
 # A short load: tokens issued and decisions answered by several clients at once, each its own
-# service account of `application`, the errors counted and the time measured.
+# workload of `application` with a certificate, the errors counted and the time measured.
 drill_load() {
-    local workers=6 each=20 started elapsed failed worker key
+    local workers=6 each=20 started elapsed failed worker
     step "drill: load"
     for worker in $(seq 1 "${workers}"); do
-        key="${drill_dir}/load-${worker}.key"
-        pg authority service-accounts get "drill-load-${worker}" --tenant application >/dev/null 2>&1 ||
-            pg authority service-accounts create "drill-load-${worker}" --tenant application >/dev/null ||
-            fail "no account drill-load-${worker}"
-        right "${partition}/authority-plane/tenants/application/service-account/drill-load-${worker}" \
+        issue_own "${drill_dir}" "load-${worker}" \
+            "URI:${partition}/authority-plane/tenants/application/workload/drill-load-${worker}" clientAuth
+        give "${partition}/authority-plane/tenants/application/workload/drill-load-${worker}" \
             "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
-        rm -f "${key}"
-        pg authority keys create "drill-load-${worker}" --tenant application --secret-out "${key}" >/dev/null ||
-            fail "no key for drill-load-${worker}"
     done
     started=${SECONDS}
     for worker in $(seq 1 "${workers}"); do
@@ -1747,7 +1831,8 @@ drill_load() {
                 while :; do
                     rm -f "${drill_dir}/load-${worker}.jwt"
                     answer="$(HOME="${drill_dir}/home-${worker}" pg_base \
-                        --secret-key-file "${drill_dir}/load-${worker}.key" authority token \
+                        --credential-cert "${drill_dir}/load-${worker}.crt" \
+                        --credential-key "${drill_dir}/load-${worker}.key" authority token \
                         --resource "$(dp_identifier data-plane)" --out "${drill_dir}/load-${worker}.jwt" 2>&1)" && break
                     # The bound of concurrent work answers `slow_down`: asked again a second on, as a
                     # client is told to.
@@ -1778,7 +1863,12 @@ drill_load() {
         (
             local i failures=0 answer
             for i in $(seq 1 "${each}"); do
-                answer="$(decide data-plane acme main permit.json "${drill_dir}/load-${worker}.jwt")"
+                answer="$(pg_base --token-file "${drill_dir}/load-${worker}.jwt" \
+                    --credential-cert "${drill_dir}/load-${worker}.crt" \
+                    --credential-key "${drill_dir}/load-${worker}.key" \
+                    --data-plane "$(dp_identifier data-plane)" --data-endpoint "$(dp_endpoint data-plane)" \
+                    check --ignore-workspace -f "${examples}/basics/requests/permit.json" \
+                    --zone acme --ledger main 2>&1 || true)"
                 jq -e '.evaluated == true and .decision == true' >/dev/null 2>&1 <<<"${answer}" || failures=$((failures + 1))
             done
             echo "${failures}" >"${drill_dir}/load-decisions-${worker}"
@@ -1904,9 +1994,9 @@ drill_restore() {
 # multi-data-plane phases
 # ---------------------------------------------------------------------------------------------
 
-# A token names one destination (`req1-iam-community.md` Rights, One destination): each Data Plane
-# decides on a token asked for it, refuses one asked for the other, and refuses the administrator,
-# whose rights give it no decision there.
+# A token names one destination (`req1-iam-community.md` Identities and permissions, One
+# destination): each Data Plane decides on a token asked for it, refuses one asked for the other,
+# and refuses the administrator, whose permissions give it no decision there.
 assert_tokens() {
     local answer jti revoked="${state}/tokens/revoked.jwt" started
     step "tokens: each Data Plane decides on its own token, and refuses the other's"
@@ -1953,7 +2043,8 @@ assert_latency() {
         "${examples}/basics/requests/permit.json")"
     local args=() n count p50 p99
     for n in $(seq 1 400); do
-        args+=(--cacert "${pki}/ca.crt" -o /dev/null -w '%{http_code} %{time_total}\n'
+        args+=(--cacert "${pki}/ca.crt" --cert "${state}/people/lab-client.crt"
+            --key "${state}/people/lab-client.key" -o /dev/null -w '%{http_code} %{time_total}\n'
             -H "@${header}" -H 'content-type: application/json' --data "${request}"
             "$(dp_endpoint data-plane-a)/access/v1/evaluation")
         [ "${n}" -lt 400 ] && args+=(--next)
@@ -2114,13 +2205,15 @@ as_user() { # user, fixture, id
 }
 
 # The document on standard input, to `service`'s temporal interface, with lab-client's token for
-# that Data Plane: a bearer on its TLS listener, read from a file only the lab reads.
+# that Data Plane, beside the certificate it is bound to on its mutual TLS listener, read from a
+# file only the lab reads.
 submit_document() { # service
     local token header
     token="$(token_for "$1")"
     header="${token}.header"
     (umask 077 && printf 'authorization: Bearer %s\n' "$(cat "${token}")" >"${header}")
-    curl -sS --cacert "${pki}/ca.crt" -H "@${header}" -X POST "$(dp_endpoint "$1")/temporal/v1alpha1/events" \
+    curl -sS --cacert "${pki}/ca.crt" --cert "${state}/people/lab-client.crt" \
+        --key "${state}/people/lab-client.key" -H "@${header}" -X POST "$(dp_endpoint "$1")/temporal/v1alpha1/events" \
         -H 'content-type: application/json' --data-binary @-
 }
 
@@ -2230,7 +2323,7 @@ serve) cmd_serve "$@" ;;
 import) cmd_import "$@" ;;
 offline) cmd_offline "$@" ;;
 spire) cmd_spire "$@" ;;
-rights) cmd_rights "$@" ;;
+permissions) cmd_permissions "$@" ;;
 catalog) cmd_catalog "$@" ;;
 enroll) cmd_enroll "$@" ;;
 assert) cmd_assert "$@" ;;

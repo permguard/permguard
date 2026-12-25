@@ -342,16 +342,33 @@ impl HostApi {
             .ok_or_else(|| unavailable("no stream engine is open on this process"))
     }
 
-    /// The resource of a stream read, `streams.read` admitted on it first, then what the
-    /// transport could not read refused.
+    /// The resource of a stream read, admitted on it under `operation`, or else under
+    /// `alternative` when one is named, then what the transport could not read refused. A caller
+    /// holding neither is refused as `operation` denies it.
     fn stream_resource(
         &self,
         actor: &Actor,
+        operation: &str,
+        alternative: Option<&str>,
         query: &StreamQuery,
     ) -> Result<(String, super::Admitted<'_>), Refusal> {
         let resource = Resource::parse(&query.resource)
             .map_err(|error| invalid(format!("`resource`: {error}")))?;
-        let admitted = self.admit_on(actor, operations::STREAMS_READ, &resource)?;
+        let granted = match self.authorization.authorize(actor, operation, &resource) {
+            Ok(()) => operation,
+            Err(denied) => match alternative {
+                Some(alternative)
+                    if self
+                        .authorization
+                        .authorize(actor, alternative, &resource)
+                        .is_ok() =>
+                {
+                    alternative
+                }
+                _ => return Err(denied.into()),
+            },
+        };
+        let admitted = self.admitted(actor, granted, &resource)?;
         if let Some(malformed) = &query.malformed {
             return Err(invalid(malformed.clone()));
         }
@@ -399,7 +416,8 @@ impl HostApi {
         })
     }
 
-    /// `GET /host/v1/streams/{plane}/{type}/frontier`.
+    /// `GET /host/v1/streams/{plane}/{type}/frontier`: under `streams.read` or `frontier.read`,
+    /// which reads where each run stands and no record (D-646).
     pub fn stream_frontier(
         &self,
         actor: &Actor,
@@ -407,7 +425,12 @@ impl HostApi {
         stream_type: &str,
         query: &StreamQuery,
     ) -> Result<Frontier, Refusal> {
-        let (resource, _admitted) = self.stream_resource(actor, query)?;
+        let (resource, _admitted) = self.stream_resource(
+            actor,
+            operations::STREAMS_READ,
+            Some(operations::FRONTIER_READ),
+            query,
+        )?;
         let read = self.stream_reads()?.frontier(plane, stream_type, &resource);
         self.answered(plane, stream_type, &resource, read)
     }
@@ -421,7 +444,8 @@ impl HostApi {
         stream_type: &str,
         query: &StreamQuery,
     ) -> Result<RecordPage, Refusal> {
-        let (resource, _admitted) = self.stream_resource(actor, query)?;
+        let (resource, _admitted) =
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         let run = match (&query.producer, &query.run) {
             (Some(producer), Some(run)) => Some((hex16("producer", producer)?, hex16("run", run)?)),
             (None, None) => None,
@@ -458,7 +482,8 @@ impl HostApi {
         stream_type: &str,
         query: &StreamQuery,
     ) -> Result<SignerList, Refusal> {
-        let (resource, _admitted) = self.stream_resource(actor, query)?;
+        let (resource, _admitted) =
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(SignerList {
             runs: {
                 let read = self.stream_reads()?.signers(plane, stream_type, &resource);
@@ -475,7 +500,8 @@ impl HostApi {
         stream_type: &str,
         query: &StreamQuery,
     ) -> Result<SubscriptionList, Refusal> {
-        let (resource, _admitted) = self.stream_resource(actor, query)?;
+        let (resource, _admitted) =
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(SubscriptionList {
             subscriptions: {
                 let read = self
@@ -494,7 +520,8 @@ impl HostApi {
         stream_type: &str,
         query: &StreamQuery,
     ) -> Result<GapList, Refusal> {
-        let (resource, _admitted) = self.stream_resource(actor, query)?;
+        let (resource, _admitted) =
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(GapList {
             gaps: {
                 let read = self.stream_reads()?.gaps(plane, stream_type, &resource);
@@ -511,7 +538,8 @@ impl HostApi {
         stream_type: &str,
         query: &StreamQuery,
     ) -> Result<AnchorList, Refusal> {
-        let (resource, _admitted) = self.stream_resource(actor, query)?;
+        let (resource, _admitted) =
+            self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         Ok(AnchorList {
             anchors: {
                 let read = self.stream_reads()?.anchors(plane, stream_type, &resource);
@@ -752,6 +780,67 @@ mod tests {
             ),
             codes::common::INVALID_ARGUMENT
         );
+    }
+
+    /// D-646: `frontier.read` reads where each run of a stream stands and nothing else: the
+    /// frontier is answered, every read of records, signers, subscriptions, gaps or anchors, and
+    /// the list, are refused `403` as to a caller without a grant.
+    #[tokio::test]
+    async fn frontier_read_answers_the_frontier_and_no_record() {
+        const DRAIN: &str = "spiffe://acme/operators/drain";
+        let ledger = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
+        crate::api::testing::grant_to(
+            DRAIN,
+            &[operations::FRONTIER_READ],
+            &permguard_core::authz::Selector::under(
+                Resource::parse("plane/data").expect("a resource"),
+            )
+            .to_string(),
+        );
+        let api = facade("streams-frontier-only").with_streams(Arc::new(Asked::default()));
+        let drain = actor(DRAIN);
+        let frontier = api
+            .stream_frontier(&drain, "data", "decisions", &query(ledger))
+            .expect("its frontier");
+        assert_eq!(frontier.resource, ledger);
+        let denied = |refusal: Refusal| {
+            assert!(
+                matches!(&refusal, Refusal::Denied(denial) if denial.http_status() == 403),
+                "{refusal:?}"
+            );
+        };
+        denied(
+            api.stream_records(&drain, "data", "decisions", &query(ledger))
+                .expect_err("no record"),
+        );
+        denied(
+            api.stream_signers(&drain, "data", "decisions", &query(ledger))
+                .expect_err("no signer"),
+        );
+        denied(
+            api.stream_subscriptions(&drain, "data", "decisions", &query(ledger))
+                .expect_err("no subscription"),
+        );
+        denied(
+            api.stream_gaps(&drain, "data", "decisions", &query(ledger))
+                .expect_err("no gap"),
+        );
+        denied(
+            api.stream_anchors(&drain, "data", "decisions", &query(ledger))
+                .expect_err("no anchor"),
+        );
+        denied(api.streams_list(&drain).expect_err("no list"));
+
+        // A caller holding neither is refused the frontier as `streams.read` refuses its records.
+        let stranger = actor("spiffe://acme/operators/stranger");
+        let refused = api
+            .stream_frontier(&stranger, "data", "decisions", &query(ledger))
+            .expect_err("neither grant");
+        let records = api
+            .stream_records(&stranger, "data", "decisions", &query(ledger))
+            .expect_err("no grant");
+        assert_eq!(format!("{refused:?}"), format!("{records:?}"));
+        denied(refused);
     }
 
     /// WP-5.7a: a records read names a consumer run by both its producer and run, in hex, or

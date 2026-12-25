@@ -162,7 +162,7 @@ fn the_identity_is_provisioned_sealed_and_online_operations_refuse_the_volume() 
         let refused = run(&dir, KEK, &args);
         assert!(!refused.status.success());
         assert!(
-            stderr(&refused).contains("Host listener"),
+            stderr(&refused).contains("Operations API"),
             "{}",
             stderr(&refused)
         );
@@ -352,8 +352,8 @@ fn checkpoint_files(volume: &std::path::Path) -> usize {
     walk(&volume.join("host/audit/trails"), false)
 }
 
-/// Under `operations.dual_control` the offline reset's receipt requires an approval the Host API
-/// records (WP-3.9): without it the run is refused and the receipt stays unspent.
+/// Under `operations.dual_control` the offline reset's receipt requires an approval the Operations
+/// API records (WP-3.9): without it the run is refused and the receipt stays unspent.
 #[test]
 fn under_dual_control_the_offline_reset_is_refused_until_approved() {
     const KEK: &str = "0123456789abcdef0123456789abcdef";

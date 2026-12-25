@@ -164,7 +164,7 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
     );
     for table in [
         "permguard_leases",
-        "permguard_authority_accounts",
+        "permguard_authority_identities",
         "permguard_zones",
         "permguard_inventory_hosts",
     ] {

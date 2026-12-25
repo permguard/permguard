@@ -32,18 +32,18 @@
 //! ├── tls/ca.{pem,key}                      a local authority: the Authority Plane's `local` one
 //! ├── tls/ca.crl                            its revocation list, revoking nothing yet
 //! ├── tls/server.{pem,key}                  for localhost, signed by it
-//! ├── tls/<space>.{pem,key}                 the attestation of the Host and of each Plane it runs, when
+//! ├── tls/<space>.{pem,key}                 the credential of the Host and of each Plane it runs, when
 //! │                                         none is configured: its one URI SAN its development
-//! │                                         identifier (`permguard_host::attestation`)
+//! │                                         identifier (`permguard_host::credential`)
 //! ├── tls/administrator.{pem,key}           beside the Authority Plane's, the person who administers
 //! │                                         it: an identity of `administration`
 //! └── tls/developer.{pem,key}               and the person who develops on it: an identity of
-//!                                           `application` (`attestation::DEVELOPMENT_PEOPLE`)
+//!                                           `application` (`credential::DEVELOPMENT_PEOPLE`)
 //! ```
 //!
 //! The local authority attests the two people (`req1-iam-community.md` What goes away): the
 //! Authority Plane registers it as `local` at its first start, with this CRL, and gives the
-//! administrator the rights `authority rights bootstrap` gives and the developer every zone role of
+//! administrator what `authority bootstrap` gives one and the developer every zone permission of
 //! `application`. A person exchanges the certificate for a token at `/token`; no certificate is
 //! anybody's principal anywhere else.
 //!
@@ -64,7 +64,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tracing::{info, warn};
 
 use permguard_core::{Config, SecretProvider};
-use permguard_host::attestation;
+use permguard_host::credential;
 
 /// The `component` every record of provisioning carries.
 const COMPONENT: &str = "provision";
@@ -162,23 +162,23 @@ pub fn prepare(config: &Config) -> Result<()> {
     }
 
     prepare_secrets(config, &volume)?;
-    // Beside certificates the volume holds and provisioning did not make, no attestation is
-    // made: the start then names the attestation each Plane lacks.
-    let attestations = if signs_its_own(&volume) {
-        attestations_wanted(config)?
+    // Beside certificates the volume holds and provisioning did not make, no credential is
+    // made: the start then names the credential each Plane lacks.
+    let credentials = if signs_its_own(&volume) {
+        credentials_wanted(config)?
     } else {
         Vec::new()
     };
-    prepare_certificates(config, &volume, !attestations.is_empty())?;
-    for space in &attestations {
+    prepare_certificates(config, &volume, !credentials.is_empty())?;
+    for space in &credentials {
         let identifier = space
             .development_identifier
             .context("a Plane's development identifier")?;
-        prepare_attestation(&volume, space, identifier)?;
+        prepare_credential(&volume, space, identifier)?;
     }
     // Beside the development Authority Plane, the two people its local authority attests.
-    if attestations.contains(&attestation::AUTHORITY_PLANE) {
-        for person in attestation::DEVELOPMENT_PEOPLE {
+    if credentials.contains(&credential::AUTHORITY_PLANE) {
+        for person in credential::DEVELOPMENT_PEOPLE {
             attest(
                 &volume,
                 person.development,
@@ -197,9 +197,9 @@ pub fn prepare(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// The Planes that run in this process with no attestation of their own configured: provisioning
+/// The Planes that run in this process with no credential of their own configured: provisioning
 /// makes each one, so it knows its identifier.
-fn attestations_wanted(config: &Config) -> Result<Vec<attestation::Space>> {
+fn credentials_wanted(config: &Config) -> Result<Vec<credential::Space>> {
     let hosted = |plane: &str| {
         config
             .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
@@ -214,11 +214,11 @@ fn attestations_wanted(config: &Config) -> Result<Vec<attestation::Space>> {
         "data",
         "inventory",
     ] {
-        let Some(space) = attestation::Space::of_plane(plane) else {
+        let Some(space) = credential::Space::of_plane(plane) else {
             continue;
         };
         if hosted(plane)
-            && permguard_core::attestation::Attestation::stated(space.keys, |key| {
+            && permguard_core::credential::Credential::stated(space.keys, |key| {
                 config.setting(key)
             })?
             .is_none()
@@ -229,13 +229,13 @@ fn attestations_wanted(config: &Config) -> Result<Vec<attestation::Space>> {
     Ok(wanted)
 }
 
-/// Writes the Host's own attestation, signed by the local authority, when `autogenerate` allows it
+/// Writes the Host's own credential, signed by the local authority, when `autogenerate` allows it
 /// and none is configured: its one URI SAN `…/host/<host_id>`, the Host's identifier in
 /// development. Called once the Host's identity is open, since its name is its `host_id`. Nothing
 /// is made beside certificates the volume holds and provisioning did not make: it never signs
 /// with an authority whose key it does not hold.
-pub fn prepare_host_attestation(config: &Config, host_id: &str) -> Result<()> {
-    if !config.autogenerate() || config.attestation().is_some() {
+pub fn prepare_host_credential(config: &Config, host_id: &str) -> Result<()> {
+    if !config.autogenerate() || config.credential().is_some() {
         return Ok(());
     }
     let volume = Volume::of(config);
@@ -244,8 +244,8 @@ pub fn prepare_host_attestation(config: &Config, host_id: &str) -> Result<()> {
     }
     create_directory(&volume.tls())?;
     prepare_certificates(config, &volume, true)?;
-    let identifier = format!("{}/host/{host_id}", attestation::DEVELOPMENT_PREFIX);
-    prepare_attestation(&volume, &attestation::HOST, &identifier)
+    let identifier = format!("{}/host/{host_id}", credential::DEVELOPMENT_PREFIX);
+    prepare_credential(&volume, &credential::HOST, &identifier)
 }
 
 /// Writes the secrets the configuration names and the store does not have.
@@ -320,14 +320,14 @@ fn generate_secret(path: &Path, reference: &str) -> Result<()> {
 ///
 /// Either every piece is generated together or none is: a server certificate signed by an authority
 /// that has since been regenerated verifies against nothing, and half a set is worse than none.
-fn prepare_certificates(config: &Config, volume: &Volume, attestation: bool) -> Result<()> {
+fn prepare_certificates(config: &Config, volume: &Volume, credential: bool) -> Result<()> {
     let wanted = [
         config.public_tls(),
         config.admin_tls(),
         config.telemetry_tls(),
     ];
 
-    if wanted.iter().all(Option::is_none) && !attestation {
+    if wanted.iter().all(Option::is_none) && !credential {
         return Ok(());
     }
 
@@ -397,14 +397,10 @@ fn signs_its_own(volume: &Volume) -> bool {
             .any(|file| tls.join(file).exists())
 }
 
-/// Writes `space`'s attestation for `identifier`, for client and server use: a space serves with
+/// Writes `space`'s credential for `identifier`, for client and server use: a space serves with
 /// it as well as it calls with it, under its DNS name beside its URI SAN, which a caller of the
 /// Peer API picks it by (`req1-iam-community.md` Who the server is, APIs).
-fn prepare_attestation(
-    volume: &Volume,
-    space: &attestation::Space,
-    identifier: &str,
-) -> Result<()> {
+fn prepare_credential(volume: &Volume, space: &credential::Space, identifier: &str) -> Result<()> {
     attest(
         volume,
         space.development,
@@ -418,7 +414,7 @@ fn prepare_attestation(
     )
 }
 
-/// The DNS name of a space's attestation in development: `localhost`, but the Audit and the
+/// The DNS name of a space's credential in development: `localhost`, but the Audit and the
 /// Inventory Plane's, which the Peer API serves beside the Control Plane's on one listener and
 /// each space that serves there has its own name (APIs), `audit-plane.localhost` and
 /// `inventory-plane.localhost`, loopback names (RFC 6761).
@@ -431,7 +427,7 @@ fn development_name(kind: permguard_core::identifier::Kind) -> &'static str {
     }
 }
 
-/// Writes an attestation of `identifier`, its one URI SAN, beside the DNS names `names`, signed by
+/// Writes a credential of `identifier`, its one URI SAN, beside the DNS names `names`, signed by
 /// the local authority, to `files` below the volume, for the extended key `usages`, unless both
 /// files are there.
 fn attest(
@@ -442,7 +438,7 @@ fn attest(
     usages: &[rcgen::ExtendedKeyUsagePurpose],
     names: &[&str],
 ) -> Result<()> {
-    let (certificate_path, key_path) = attestation::development_files(volume.root(), files);
+    let (certificate_path, key_path) = credential::development_files(volume.root(), files);
     if certificate_path.exists() && key_path.exists() {
         return Ok(());
     }
@@ -455,7 +451,7 @@ fn attest(
     let authority_params = authority_params()?;
     let issuer = rcgen::Issuer::from_params(&authority_params, &authority_key);
     let mut params =
-        rcgen::CertificateParams::new(Vec::new()).context("describing the attestation")?;
+        rcgen::CertificateParams::new(Vec::new()).context("describing the credential")?;
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, common_name);
@@ -471,18 +467,18 @@ fn attest(
     names_its_issuer(&mut params);
     // P-256 is named, not left to rcgen's default, which became P-384 in rcgen 0.14.12.
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
-        .context("generating the attestation key")?;
+        .context("generating the credential key")?;
     let certificate = params
         .signed_by(&key, &issuer)
-        .context("signing the attestation")?;
+        .context("signing the credential")?;
     write_public(&certificate_path, certificate.pem().as_bytes())?;
     write_private(&key_path, key.serialize_pem().as_bytes())?;
     info!(
-        event.name = "provision.attestation",
+        event.name = "provision.credential",
         component = COMPONENT,
         path = %certificate_path.display(),
         identifier,
-        "generated an attestation, signed by the local authority"
+        "generated a credential, signed by the local authority"
     );
     Ok(())
 }

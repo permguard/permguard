@@ -21,7 +21,7 @@ const TOKEN: &str = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl";
 const PRINCIPAL: &str =
     "https://ap.acme.com:8443 permguard://acme.com/global/eu-west-1/application/orders";
 
-/// A P-256 key, as a workload's attestation key is in the specification's examples.
+/// A P-256 key, as a workload's credential key is in the specification's examples.
 struct Key(EcdsaKeyPair);
 
 impl Key {

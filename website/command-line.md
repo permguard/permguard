@@ -19,7 +19,7 @@ Each command reaches exactly one target, and a flag that names another target is
 
 ## Where each command goes
 
-<div class="pgx-cli-map" role="img" aria-label="The permguard CLI reaches six targets: the local workspace; the Control Plane, port 6443, for zones, ledgers, tenant fences, publishing and evidence reads; the Data Plane, port 7443, for decisions; the partition's shared Planes, the Platform Plane on 11443 that names the Authority Plane on 8443, the Audit Plane on 9443 and the Inventory Plane on 10443; a Host's Operations API for host, gc, evidence anchors and reclaim; and, offline, a stopped Server's volume for restore, migrate and recovery.">
+<div class="pgx-cli-map" role="img" aria-label="The permguard CLI reaches six targets: the local workspace; the Control Plane, port 6443, for zones, ledgers, tenant fences, publishing and evidence reads; the Data Plane, port 7443, for decisions; the partition's shared Planes, the Platform Plane on 11443 that names the Authority Plane on 8443, the Audit Plane on 9443 and the Inventory Plane on 10443; a Host's Operations API for host, gc, evidence anchors and reclaim; and, offline, a stopped Server's volume for restore, migrate and the first administrator.">
   <div class="pgx-cli-map__cli"><small>PERMGUARD CLI</small><strong>permguard</strong><span>one command · one target · no fallback</span></div>
   <div class="pgx-cli-map__bus" aria-hidden="true"></div>
   <div class="pgx-cli-map__targets">
@@ -42,9 +42,9 @@ Every token is asked of the Authority Plane the Platform Plane names, for the id
   <article class="pgx-card pgx-card--accent"><span>Workspace</span><h3>Author and publish</h3><p>Write policy as files, prove it offline, then publish it as a signed commit.</p><p class="pgx-cli-family"><code>init</code><code>validate</code><code>test</code><code>plan</code><code>apply</code><code>pull</code></p></article>
   <article class="pgx-card"><span>Catalog</span><h3>Zones and ledgers</h3><p>Create, rename, archive, export and import the containers policy lives in.</p><p class="pgx-cli-family"><code>zones</code><code>ledgers</code></p></article>
   <article class="pgx-card"><span>Evidence</span><h3>Decide and prove</h3><p>Ask for a decision, then read, follow, export and verify what was recorded.</p><p class="pgx-cli-family"><code>check</code><code>decisions</code><code>events</code><code>evidence</code></p></article>
-  <article class="pgx-card"><span>Authority</span><h3>Who may call</h3><p>The rights table, the built-in roles, the authorities that attest identifiers, service accounts, access keys and tokens.</p><p class="pgx-cli-family"><code>authority</code></p></article>
+  <article class="pgx-card"><span>Authority</span><h3>Who may call</h3><p>The Identity Sources that prove callers, the identities and the permissions attached to them, the permission catalogue, the first administrator and the tokens.</p><p class="pgx-cli-family"><code>authority</code></p></article>
   <article class="pgx-card"><span>Operations</span><h3>Run the Servers</h3><p>Find and inspect the Planes; read the Platform, Audit and Inventory Planes; manage a Host's grants, members, keys, audit, streams and backups; fence a tenant.</p><p class="pgx-cli-family"><code>discover</code><code>inspect</code><code>platform</code><code>audit</code><code>inventory</code><code>host</code><code>tenants</code><code>gc</code></p></article>
-  <article class="pgx-card"><span>Offline</span><h3>Repair a volume</h3><p>Restore, reconcile, migrate or verify a stopped Server's volume, and give the first administrator its rights.</p><p class="pgx-cli-family"><code>restore</code><code>migrate</code><code>backup</code></p></article>
+  <article class="pgx-card"><span>Offline</span><h3>Repair a volume</h3><p>Restore, reconcile, migrate or verify a stopped Server's volume, and give the Authority Plane its first administrator.</p><p class="pgx-cli-family"><code>restore</code><code>migrate</code><code>backup</code></p></article>
 </div>
 
 ## Install it
@@ -64,7 +64,7 @@ permguard completion zsh > "${fpath[1]}/_permguard"
   <a href="./command-line/workspaces"><strong>Workspaces &amp; Policies</strong><span>init → test → plan → apply</span></a>
   <a href="./command-line/zones-and-ledgers"><strong>Zones &amp; Ledgers</strong><span>create · archive · export · import</span></a>
   <a href="./command-line/decisions"><strong>Decisions &amp; Evidence</strong><span>check · read · export · verify</span></a>
-  <a href="./command-line/authority"><strong>Authority</strong><span>rights · roles · authorities · tokens</span></a>
+  <a href="./command-line/authority"><strong>Authority</strong><span>identity sources · identities · permissions · tokens</span></a>
   <a href="./command-line/operations"><strong>Server Operations</strong><span>platform · host · tenants · restore</span></a>
 </div>
 

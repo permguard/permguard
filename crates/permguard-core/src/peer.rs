@@ -31,7 +31,7 @@ pub struct PeerIdentity {
     /// rule may pin, surviving a renewal that keeps the key.
     spki_sha256: Option<String>,
     /// The chain the peer presented, its certificate first, as DER: what the Authority Plane's
-    /// token endpoint verifies an attestation from (RFC 8705). The handshake proved its first
+    /// token endpoint verifies a credential from (RFC 8705). The handshake proved its first
     /// certificate's key; whether it chains to a trusted authority is the endpoint's to decide.
     chain: Vec<Vec<u8>>,
 }

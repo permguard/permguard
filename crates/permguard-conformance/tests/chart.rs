@@ -12,6 +12,12 @@
 //! | refusals         | duplicate names, overlapping or wide selectors, ephemeral evidence, unsafe deletion, autoscaling |
 //! | assurance        | the profile rendered per group; what `regulated` and `production` refuse                         |
 //! | compatibility    | the legacy single group becomes `groups[0]`, and never beside `groups`                          |
+//! | bootstrap        | the bundle's identities bound to the infrastructure's sources, the trust root's by `anchor`      |
+//! | bundles judged   | every rendered bundle, each CI shape's too, judged as `authority bootstrap` judges it            |
+//! | Authority Plane  | `authorityPlane.enabled: false`: none runs, the one `platformPlane.authority` names is used      |
+//! | rollout          | a Deployment over a claim, the all-in-one's too, is recreated; one without surges               |
+//! | service links    | no pod, the drain Job's included, takes Service links under a release named `permguard`         |
+//! | development      | the signing ring, the mirror and the decision log composed as the Docker all-in-one; none above |
 //!
 //! `helm` must be on the `PATH`: the CI jobs that run the workspace's tests install it.
 
@@ -33,17 +39,22 @@ platform:
 controlPlane:
   identifier: permguard://acme.com/global/eu-west-1/control-plane/main
   tls: { secretName: control-plane-tls }
-  attestations:
+  credentials:
     host: { secretName: control-plane-host, key: \"pkcs11:control-plane-host\" }
     control: { secretName: control-plane, key: \"pkcs11:control-plane\" }
     authority: { secretName: authority-plane, key: \"pkcs11:authority-plane\" }
 dataPlane:
   tls: { secretName: data-plane-tls }
-  attestations:
+  credentials:
     host: { secretName: data-plane-hosts, key: \"pkcs11:data-plane-host\" }
     data: { secretName: data-plane, key: \"pkcs11:data-plane\" }
+platformPlane:
+  infrastructure:
+    sources:
+      - { name: acme-ca, kind: x509 }
+      - { name: acme-spire, kind: spiffe }
 allInOne:
-  attestations:
+  credentials:
     host: { secretName: all-in-one-host, key: \"pkcs11:host\" }
     platform: { secretName: platform-plane, key: \"pkcs11:platform\" }
     authority: { secretName: authority-plane, key: \"pkcs11:authority\" }
@@ -91,20 +102,27 @@ fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
     let file = directory.join("values.yaml");
     std::fs::write(&base, BASE).expect("the base values are written");
     std::fs::write(&file, values).expect("the values are written");
+    let mut args = vec!["--namespace".to_owned(), "pg".to_owned()];
+    for path in [base, production_controls(), file] {
+        args.extend(["-f".to_owned(), path.display().to_string()]);
+    }
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    let rendered = template(&args);
+    let _ = std::fs::remove_dir_all(&directory);
+    rendered
+}
+
+/// `helm template permguard <chart> <args>`: the rendered documents, the bootstrap bundle among
+/// them read and judged as `authority bootstrap` reads and judges it ([`judged`]), or helm's
+/// error.
+fn template(args: &[String]) -> Result<Rendered, String> {
     let output = Command::new("helm")
         .arg("template")
         .arg("permguard")
         .arg(chart())
-        .args(["--namespace", "pg", "-f"])
-        .arg(&base)
-        .arg("-f")
-        .arg(production_controls())
-        .arg("-f")
-        .arg(&file)
-        .args(extra)
+        .args(args)
         .output()
         .expect("helm runs: install it and put it on the PATH");
-    let _ = std::fs::remove_dir_all(&directory);
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
@@ -113,7 +131,215 @@ fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
         .map(|document| Value::deserialize(document).expect("each document is YAML"))
         .filter(|document| !document.is_null())
         .collect();
-    Ok(Rendered(documents))
+    let rendered = Rendered(documents);
+    if rendered.has("ConfigMap", "permguard-bootstrap") {
+        let bundle = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+            .as_str()
+            .expect("the bundle");
+        if let Err(refused) = judged(bundle, &infrastructure(&values_of(args))) {
+            panic!(
+                "`authority bootstrap` refuses the bundle `helm template {}` renders: \
+                 {refused}\n{bundle}",
+                args.join(" ")
+            );
+        }
+    }
+    Ok(rendered)
+}
+
+/// The values a render with `args` reads: the chart's defaults, then each values file and each
+/// `--set` in order, maps merged and anything else replaced, as Helm merges them; a `--set` value
+/// is a boolean or text.
+fn values_of(args: &[String]) -> Value {
+    fn merge(into: &mut Value, from: Value) {
+        match (into, from) {
+            (Value::Object(into), Value::Object(from)) => {
+                for (key, value) in from {
+                    merge(into.entry(key).or_insert(Value::Null), value);
+                }
+            }
+            (into, from) => *into = from,
+        }
+    }
+    let file = |path: &Path| -> Value {
+        let text = std::fs::read_to_string(path).expect("a values file reads");
+        // An empty file states nothing, as Helm reads it.
+        match serde_norway::from_str(&text).expect("a values file is YAML") {
+            Value::Null => json!({}),
+            values => values,
+        }
+    };
+    let mut values = file(&chart().join("values.yaml"));
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-f" | "--values" => merge(
+                &mut values,
+                file(Path::new(args.next().expect("a values file"))),
+            ),
+            "--set" => {
+                let pairs = args.next().expect("what --set sets");
+                let mut depth = 0;
+                let mut start = 0;
+                let mut each = Vec::new();
+                for (at, character) in pairs.char_indices() {
+                    match character {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        ',' if depth == 0 => {
+                            each.push(&pairs[start..at]);
+                            start = at + 1;
+                        }
+                        _ => {}
+                    }
+                }
+                each.push(&pairs[start..]);
+                for pair in each {
+                    let (path, value) = pair.split_once('=').expect("key=value");
+                    let value = match value {
+                        "true" => Value::Bool(true),
+                        "false" => Value::Bool(false),
+                        text => Value::String(text.to_owned()),
+                    };
+                    let set = path
+                        .rsplit('.')
+                        .fold(value, |value, key| json!({ key: value }));
+                    merge(&mut values, set);
+                }
+            }
+            _ => {}
+        }
+    }
+    values
+}
+
+/// The infrastructure's sources `values` names, `(name, kind)`, as the chart's
+/// `permguard.infrastructureSources` reads them: `platformPlane.infrastructure.sources`, or, under
+/// `autogenerate` with none named, the development CA's, `local`.
+fn infrastructure(values: &Value) -> Vec<(String, String)> {
+    let named: Vec<(String, String)> = values["platformPlane"]["infrastructure"]["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|source| {
+            let text = |key: &str| {
+                source[key]
+                    .as_str()
+                    .expect("a source's name and kind")
+                    .to_owned()
+            };
+            (text("name"), text("kind"))
+        })
+        .collect();
+    if named.is_empty() && values["autogenerate"] == true {
+        return vec![("local".to_owned(), "x509".to_owned())];
+    }
+    named
+}
+
+/// Judges a rendered bootstrap bundle as `authority bootstrap` does (`req1-iam-community.md`
+/// Manage identities and permissions, `bootstrap`, One check): read as its `Bundle`, each identity
+/// written as the Authority Plane writes it, every assignment read against the catalog, and the
+/// identities after the change judged by the one check, offline, on the Authority Plane the
+/// bundle's Control Planes report their keys to, holding the bundle's Identity Sources and the
+/// infrastructure's, each `active`. A source's material is the deployment's, never the chart's:
+/// what reads it, the subject an exact identity's source maps and the settings a kind checks, is
+/// left to the Authority Plane; so is the administrator, which a release may name later.
+fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String> {
+    use permguard_authority_plane::bootstrap::Bundle;
+    use permguard_authority_plane::identities::check::{Giver, Rules, check};
+    use permguard_authority_plane::identities::{Assignment, Identity, IdentityState};
+    use permguard_authority_plane::identity_sources::{IdentitySource, SourceRef, SourceState};
+    use permguard_authority_plane::key::Key;
+    use permguard_core::identifier::{Identifier, Tenant};
+
+    let bundle: Bundle = serde_norway::from_str(text).map_err(|error| error.to_string())?;
+    if bundle.version != 1 || bundle.tenant != "administration" {
+        return Err("a bundle is version 1 of the tenant `administration`".to_owned());
+    }
+    let permissions = &permguard_authority_contract::permissions::catalog().permissions;
+    let source = |name: &str, kind: &str, settings| IdentitySource {
+        tenant: Tenant::Administration,
+        name: name.trim().to_owned(),
+        kind: kind.to_owned(),
+        state: SourceState::Active,
+        settings,
+        material: None,
+    };
+    let mut sources: Vec<IdentitySource> = bundle
+        .identity_sources
+        .iter()
+        .map(|body| source(&body.name, &body.kind, body.settings.clone()))
+        .collect();
+    for (name, kind) in infrastructure {
+        if !sources.iter().any(|held| held.name == *name) {
+            sources.push(source(name, kind, Default::default()));
+        }
+    }
+    let key = |text: &str| Key::parse(text).map_err(|error| format!("{text}: {error}"));
+    let mut identities = Vec::new();
+    for document in &bundle.identities {
+        let mut assignments = Vec::new();
+        for destination in &document.permissions {
+            for written in &destination.assignments {
+                let read = permguard_core::authz::Assignment::parse(written.trim(), permissions)
+                    .map_err(|error| format!("{}: {error}", document.name))?;
+                assignments.push(Assignment {
+                    id: format!(
+                        "0198f2aa-0000-7000-8000-{:012x}",
+                        identities.len() * 1000 + assignments.len()
+                    ),
+                    resource: key(&destination.resource)?,
+                    permission: read.permission().to_owned(),
+                    selector: read.selector().to_string(),
+                });
+            }
+        }
+        identities.push(Identity {
+            tenant: Tenant::Administration,
+            name: document.name.trim().to_owned(),
+            identifier: key(&document.identifier)?,
+            subject: document.subject.clone(),
+            sources: document
+                .sources
+                .iter()
+                .map(|name| SourceRef {
+                    tenant: Tenant::Administration,
+                    name: name.trim().to_owned(),
+                })
+                .collect(),
+            state: document.state.unwrap_or(IdentityState::Active),
+            description: document.description.clone().unwrap_or_default(),
+            assignments,
+            created_at: 1,
+            updated_at: 1,
+        });
+    }
+    let own = bundle
+        .identities
+        .iter()
+        .flat_map(|identity| &identity.permissions)
+        .find(|destination| {
+            destination
+                .assignments
+                .iter()
+                .any(|written| written.starts_with("key-reporter@"))
+        })
+        .map(|destination| Identifier::parse(&destination.resource))
+        .ok_or("the bundle gives no Plane `key-reporter` toward its Authority Plane")?
+        .map_err(|error| error.to_string())?;
+    let rules = Rules {
+        own: &own,
+        directory: &permguard_core::extension::FixedTenants,
+        policy: &permguard_core::extension::TenantBound,
+        platform: None,
+        profile: permguard_core::assurance::AssuranceProfile::Development,
+        sources: &sources,
+        permissions,
+    };
+    check(&rules, &Giver::Offline, &[], &identities, false)
+        .map(|_| ())
+        .map_err(|refused| format!("{refused:?}"))
 }
 
 fn render(values: &str) -> Rendered {
@@ -141,6 +367,18 @@ fn refused(values: &str, why: &str) {
     match render_with(values, &[]) {
         Ok(_) => panic!("the chart rendered values it must refuse ({why}):\n{values}"),
         Err(error) => assert!(error.contains(why), "refused, but not for `{why}`: {error}"),
+    }
+}
+
+/// Asserts the render fails because the schema refuses the value at `key`, which Helm 3 and Helm 4
+/// both name.
+fn refused_by_schema(values: &str, key: &str) {
+    match render_with(values, &[]) {
+        Ok(_) => panic!("the chart rendered a value its schema refuses ({key}):\n{values}"),
+        Err(error) => assert!(
+            error.contains("don't meet the specifications of the schema") && error.contains(key),
+            "refused, but not by the schema at `{key}`: {error}"
+        ),
     }
 }
 
@@ -181,6 +419,26 @@ impl Rendered {
             .iter()
             .map(|doc| format!("{} {}", doc["kind"], doc["metadata"]["name"]))
             .collect()
+    }
+
+    /// The bootstrap bundle the release renders, `<release>-bootstrap`, which `authority
+    /// bootstrap` reads: every render judged it already ([`template`]).
+    fn bundle(&self) -> Value {
+        let text = self.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+            .as_str()
+            .expect("the bundle");
+        serde_norway::from_str(text).expect("the bundle is YAML")
+    }
+
+    /// The bundle's identity named `name`.
+    fn identity(&self, name: &str) -> Value {
+        self.bundle()["identities"]
+            .as_array()
+            .expect("the identities")
+            .iter()
+            .find(|identity| identity["name"] == name)
+            .unwrap_or_else(|| panic!("no identity {name}"))
+            .clone()
     }
 
     /// The Plane configuration a ConfigMap carries, as data.
@@ -532,8 +790,8 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
-      extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
+      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
     - name: serving
       selector: plane/data/tenant/application/profile/native/zone/serving/*
 ",
@@ -721,6 +979,177 @@ fn a_deployment_over_one_claim_is_recreated_and_one_without_rolls() {
     assert_eq!(strategy["rollingUpdate"]["maxUnavailable"], 0);
 }
 
+/// The Platform, Audit and Inventory Plane, each in its own workload.
+const SHARED_PLANES: &str = "\
+platform: { url: \"\" }
+platformPlane:
+  enabled: true
+  credentials: { host: { secretName: pp-host, key: \"pkcs11:pp-host\" }, platform: { secretName: pp, key: \"pkcs11:pp\" } }
+auditPlane:
+  enabled: true
+  tls: { secretName: audit-tls }
+  credentials: { host: { secretName: au-host, key: \"pkcs11:au-host\" }, audit: { secretName: au, key: \"pkcs11:au\" } }
+inventoryPlane:
+  enabled: true
+  tls: { secretName: inventory-tls }
+  credentials: { host: { secretName: in-host, key: \"pkcs11:in-host\" }, inventory: { secretName: in, key: \"pkcs11:in\" } }
+";
+
+/// Every workload the chart renders over a volume, each Plane's, the all-in-one's and the groups':
+/// on one claim and with persistence off, and with a claim per replica.
+fn workloads() -> [String; 4] {
+    [
+        format!("persistence: {{ enabled: true }}\n{SHARED_PLANES}"),
+        format!(
+            "persistence: {{ enabled: false }}\ncontrolPlane: {{ assurance: {{ profile: development }} }}\n{SHARED_PLANES}"
+        ),
+        ALL_IN_ONE
+            .replace("PERSISTS", "true")
+            .replace("PROFILE", "production"),
+        ALL_IN_ONE
+            .replace("PERSISTS", "false")
+            .replace("PROFILE", "development"),
+    ]
+}
+
+/// The all-in-one alone, `PERSISTS` and `PROFILE` to fill.
+const ALL_IN_ONE: &str = "\
+persistence: { enabled: PERSISTS }
+allInOne: { enabled: true, tls: { secretName: all-in-one-tls }, assurance: { profile: PROFILE } }
+controlPlane: { enabled: false }
+dataPlane: { enabled: false }
+platform: { url: \"\" }
+";
+
+/// Every Deployment that mounts a claim is replaced, never surged, the all-in-one's included: the
+/// volume's LOCK admits one writer, and a surge pod would wait on it for ever while the pod it
+/// replaces holds it (found running the all-in-one with persistence). One without a claim surges;
+/// a StatefulSet keeps its own rolling update, one claim per replica.
+#[test]
+fn every_deployment_over_a_claim_is_recreated() {
+    let mut recreated = Vec::new();
+    let mut stateful = 0;
+    for values in workloads() {
+        let rendered = render(&values);
+        for workload in rendered.all("Deployment") {
+            let name = workload["metadata"]["name"].as_str().unwrap();
+            let claims = workload["spec"]["template"]["spec"]["volumes"]
+                .as_array()
+                .is_some_and(|volumes| {
+                    volumes
+                        .iter()
+                        .any(|volume| volume.get("persistentVolumeClaim").is_some())
+                });
+            let strategy = &workload["spec"]["strategy"];
+            if claims {
+                assert_eq!(strategy, &json!({ "type": "Recreate" }), "{name}");
+                recreated.push(name.to_owned());
+            } else {
+                assert_eq!(
+                    strategy,
+                    &json!({ "type": "RollingUpdate", "rollingUpdate": { "maxUnavailable": 0, "maxSurge": 1 } }),
+                    "{name}"
+                );
+            }
+        }
+        for workload in rendered.all("StatefulSet") {
+            assert!(workload["spec"].get("strategy").is_none());
+            assert_eq!(workload["spec"]["updateStrategy"]["type"], "RollingUpdate");
+            stateful += 1;
+        }
+    }
+    assert!(stateful > 0, "a group with a claim per replica");
+    for name in [
+        "permguard-control-plane",
+        "permguard-platform-plane",
+        "permguard-all-in-one",
+    ] {
+        assert!(
+            recreated.iter().any(|seen| seen == name),
+            "{name} over its claim: {recreated:?}"
+        );
+    }
+}
+
+/// The pod specs a document holds, the drain Job's template of a ConfigMap's `job.json` included:
+/// every object that lists `containers`.
+fn pod_specs(document: &Value, found: &mut Vec<Value>) {
+    match document {
+        Value::Object(map) => {
+            if map.get("containers").is_some_and(Value::is_array) {
+                found.push(document.clone());
+            }
+            for (key, value) in map {
+                match value.as_str() {
+                    Some(text) if key.ends_with(".json") => {
+                        let embedded: Value = serde_json::from_str(text).expect("the JSON parses");
+                        pod_specs(&embedded, found);
+                    }
+                    _ => pod_specs(value, found),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| pod_specs(item, found)),
+        _ => {}
+    }
+}
+
+/// No pod the chart renders takes Service links. Under a release named `permguard` every Service
+/// is `permguard-<component>`, and Kubernetes would hand each pod `PERMGUARD_<COMPONENT>_PORT` and
+/// the like, which the server refuses at start as unknown settings (SEC-058): the release of
+/// [`template`] is that one. Each Plane, the all-in-one, a stateful and a stateless group, the drain
+/// controller and the drain Job it creates.
+#[test]
+fn no_pod_takes_service_links_under_a_release_named_permguard() {
+    let renders = [
+        render_with(
+            &verified(SHARED_PLANES),
+            &[
+                "--set",
+                &format!(
+                    "platformPlane.digest={DIGEST},auditPlane.digest={DIGEST},inventoryPlane.digest={DIGEST}"
+                ),
+            ],
+        )
+        .unwrap_or_else(|error| panic!("the chart renders: {error}")),
+        render(&workloads()[2]),
+    ];
+    let mut seen = Vec::new();
+    for rendered in &renders {
+        // Every Service is the release's, so every link variable would be a `PERMGUARD_*` one.
+        for service in rendered.all("Service") {
+            let name = service["metadata"]["name"].as_str().unwrap();
+            assert!(name.starts_with("permguard-"), "{name}");
+        }
+        for document in &rendered.0 {
+            let mut pods = Vec::new();
+            pod_specs(document, &mut pods);
+            for pod in pods {
+                let name = format!(
+                    "{} {}",
+                    document["kind"].as_str().unwrap(),
+                    document["metadata"]["name"].as_str().unwrap()
+                );
+                assert_eq!(pod["enableServiceLinks"], false, "{name}");
+                seen.push(name);
+            }
+        }
+    }
+    for name in [
+        "Deployment permguard-control-plane",
+        "Deployment permguard-platform-plane",
+        "Deployment permguard-audit-plane",
+        "Deployment permguard-inventory-plane",
+        "StatefulSet permguard-data-plane-billing",
+        "Deployment permguard-data-plane-edge",
+        "CronJob permguard-data-plane-billing-reclaim",
+        "ConfigMap permguard-data-plane-billing-drain-job",
+        "Deployment permguard-all-in-one",
+    ] {
+        assert!(seen.iter().any(|pod| pod == name), "{name}: {seen:#?}");
+    }
+}
+
 #[test]
 fn a_stateless_group_is_a_deployment_only_without_evidence_or_history() {
     let rendered = render(
@@ -732,8 +1161,8 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
-      extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
+      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
 ",
     );
     let workload = rendered.get("Deployment", "permguard-data-plane-edge");
@@ -763,8 +1192,8 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: required }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
-      extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
+      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
 ",
         "without persistent storage",
     );
@@ -778,7 +1207,7 @@ dataPlane:
       evidence: { mode: disabled }
       persistence: { enabled: false }
       extraConfig:
-        attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } }
+        credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } }
         dataPlane: { events: { enabled: \"true\" } }
         experimental: { dogwood: { enabled: \"true\" } }
 ",
@@ -912,8 +1341,8 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
-      extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
+      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
       autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 9 }
     - name: back
       selector: plane/data/tenant/application/profile/native/zone/back/*
@@ -1340,7 +1769,7 @@ dataPlane:
         ),
         "host.identity",
     );
-    // Iteration 06, D11: the attestation rings take the Host's custody, so a Host custody of
+    // Iteration 06, D11: the credential rings take the Host's custody, so a Host custody of
     // `file` is refused even when the identity and operations rings are in a token.
     refused(
         &group(
@@ -1682,7 +2111,7 @@ dataPlane:
       assurance: {{ profile: development }}
       evidence: {{ mode: disabled }}
       persistence: {{ enabled: false }}
-      extraConfig: {{ attestation: {{ spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\" }} }} }}
+      extraConfig: {{ credential: {{ spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\" }} }} }}
 {extra}"
     )
 }
@@ -1726,7 +2155,7 @@ fn starts_verified(what: &str, pod: &Value) {
     assert_eq!(
         verify["args"],
         json!([
-            "attestation",
+            "credential",
             "verify",
             format!("oci://{image}"),
             "--repo",
@@ -1929,8 +2358,8 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
-      extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
+      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
       autoscaling: { minReplicas: 2, maxReplicas: 10 }
 ",
     );
@@ -1948,8 +2377,8 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
-      extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
+      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
       autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 10 }
 ",
     );
@@ -2169,9 +2598,9 @@ dataPlane:
     assert!(people[0].get("from").is_none() && people[1].get("from").is_none());
 }
 
-/// The values the drain controller needs (TD-2): the Host listeners, the controller's key file and
-/// the authority it verifies the coordinator's Host listener against; the Authority Plane is the one
-/// the Platform Plane names (`platform`, in the base values).
+/// The values the drain controller needs (TD-2): the Operations APIs, the controller's key file
+/// and the authority it verifies the coordinator's Operations API against; the Authority Plane is
+/// the one the Platform Plane names (`platform`, in the base values).
 const CONTROLLER: &str = "\
 controlPlane:
   hostListener: { enabled: true, tls: { secretName: control-plane-host } }
@@ -2295,8 +2724,8 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
-      # A new Host at every start: attested by its SVID, never by a certificate issued before.
-      extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
+      # A new Host at every start: proved by its SVID, never by a certificate issued before.
+      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }
 ",
     ));
     // A stateless group keeps no claim: no Job, no CronJob.
@@ -2345,7 +2774,7 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     );
     let env = pod["containers"][0]["env"].as_array().unwrap();
     assert!(env.contains(&json!({ "name": "PERMGUARD_SHUTDOWN_RECOVER_DRAIN", "value": "true" })));
-    // The same group configuration, Host listener included.
+    // The same group configuration, Operations API included.
     let volumes: Vec<&Value> = pod["volumes"].as_array().unwrap().iter().collect();
     assert!(
         volumes
@@ -2389,9 +2818,9 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
             "permguard://acme.com/global/eu-west-1/control-plane/main",
             "run"
         ]));
-    // An automated operator on the coordinator (D-962): a service account proved by its
-    // certificate, never an access key, its tokens from the Authority Plane the Platform Plane
-    // names, proved under the platform's anchor.
+    // An automated operator on the coordinator (D-962): a workload of `administration` proved by
+    // its certificate, its tokens from the Authority Plane the Platform Plane names, proved under
+    // the platform's anchor.
     assert_eq!(
         after("--platform-endpoint"),
         "https://platform.example:11443"
@@ -2403,11 +2832,11 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     assert_eq!(after("--platform-anchor"), "/etc/permguard-platform/ca.crt");
     assert!(!args.contains(&"--authority-endpoint"));
     assert_eq!(
-        after("--tls-cert-file"),
+        after("--credential-cert"),
         "/etc/permguard-reclaim-credential/tls.crt"
     );
     assert_eq!(
-        after("--tls-key-file"),
+        after("--credential-key"),
         "/etc/permguard-reclaim-credential/tls.key"
     );
     assert_eq!(after("--tls-ca-file"), "/etc/permguard-reclaim-tls/ca.crt");
@@ -2460,75 +2889,81 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     assert!(rendered.all("ClusterRole").is_empty());
 }
 
-/// D-962, D-WP79-5, D-1067: the drain controller, an automated operator of `administration` proved
-/// by its certificate, gets its rights row stated toward the Control Plane each group that keeps a
-/// volume follows, exactly what `permguard reclaim` asks: the memberships it reads, and the Data
-/// Plane streams whose frontier it reads, and no `members.revoke`, since no step of it revokes; it is
-/// named by its service account's identifier, `reclaim` unless stated.
+/// D-962, D-WP79-5, D-1067, D16: the drain controller, an automated operator of `administration`
+/// proved by its certificate, is an identity of the bootstrap bundle with its assignments toward
+/// the Control Plane each group that keeps a volume follows, exactly what `permguard reclaim` asks:
+/// the memberships it reads, and the Data Plane streams whose frontier it reads, and no
+/// `members.revoke`, since no step of it revokes; it is named by its identifier, `reclaim` unless
+/// stated, and proved by the infrastructure's `x509` source, its subject its identifier.
 #[test]
-fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
+fn the_drain_controllers_assignments_are_in_the_bundle_toward_each_groups_control_plane() {
     let groups = "  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n";
-    let script = |values: &str| {
-        render(values).get("ConfigMap", "permguard-member-rights")["data"]["rights.sh"]
-            .as_str()
-            .expect("the script")
-            .to_owned()
-    };
     let base = "permguard://acme.com/global/eu-west-1";
-    let row = |reclaim: &str| {
-        format!(
-            "permguard \"$@\" authority rights set {reclaim} --resource {base}/control-plane/main --scope 'membership.read@plane/control/tenant/application/profile/native/zone/z1/*' --scope 'membership.read,streams.read@plane/data/tenant/application/profile/native/zone/z1/*'"
-        )
+    let expected = |name: &str, identifier: &str| {
+        json!({
+            "name": name,
+            "identifier": identifier,
+            "subject": identifier,
+            "sources": ["acme-ca"],
+            "permissions": [{
+                "resource": format!("{base}/control-plane/main"),
+                "assignments": [
+                    "membership.read@plane/control/tenant/application/profile/native/zone/z1/*",
+                    "membership.read@plane/data/tenant/application/profile/native/zone/z1/*",
+                    "frontier.read@plane/data/tenant/application/profile/native/zone/z1/*"
+                ]
+            }]
+        })
     };
-    let stated = script(&with_controller(groups));
-    let default = format!("{base}/authority-plane/tenants/administration/service-account/reclaim");
-    assert!(
-        stated.lines().any(|line| line.trim() == row(&default)),
-        "{stated}"
+    let default = format!("{base}/authority-plane/tenants/administration/workload/reclaim");
+    assert_eq!(
+        render(&with_controller(groups)).identity("reclaim"),
+        expected("reclaim", &default)
     );
-    let named = format!("{base}/authority-plane/tenants/administration/service-account/drain");
-    let stated = script(&with_controller(groups).replace(
+    let named = format!("{base}/authority-plane/tenants/administration/workload/drain");
+    let rendered = render(&with_controller(groups).replace(
         "drainController: { enabled: true,",
         &format!("drainController: {{ enabled: true, identifier: {named},"),
     ));
+    assert_eq!(rendered.identity("drain"), expected("drain", &named));
+    // Without the controller, no such identity.
+    let bundle = render(&format!("dataPlane:\n{groups}")).bundle();
     assert!(
-        stated.lines().any(|line| line.trim() == row(&named)),
-        "{stated}"
+        !bundle.to_string().contains("workload/reclaim"),
+        "{bundle:#}"
     );
-    // Without the controller, no such row.
-    assert!(!script(&format!("dataPlane:\n{groups}")).contains("service-account/reclaim"));
-    // A person, or a service account of a tenant, is no automated operator of the platform.
+    // A person, or a workload of a tenant, is no automated operator of the platform.
     refused(
         &with_controller(groups).replace(
             "drainController: { enabled: true,",
             &format!(
-                "drainController: {{ enabled: true, identifier: {base}/authority-plane/tenants/application/service-account/drain,"
+                "drainController: {{ enabled: true, identifier: {base}/authority-plane/tenants/application/workload/drain,"
             ),
         ),
-        "a service account of administration",
+        "a workload of administration",
     );
 }
 
 /// D-961: the Platform Plane's listener signs with a key the Host's custody holds, so the chart runs
-/// it from `production` with its attestation's key in custody, and keeps refusing a key from its
+/// it from `production` with its credential's key in custody, and keeps refusing a key from its
 /// Secret there.
 #[test]
 fn d_961_a_platform_plane_runs_from_production_with_its_key_in_custody() {
-    let values = "platform: { url: \"\" }\nplatformPlane:\n  enabled: true\n  attestations: { host: { secretName: pp-host, key: \"pkcs11:pp-host\" }, platform: { secretName: pp, key: \"kms:pp\" } }\n  audit: { peer: \"https://a:5445\", url: \"https://a:9443\" }\n  inventory: { peer: \"https://i:5445\", url: \"https://i:10443\" }\n";
+    let values = "platform: { url: \"\" }\nplatformPlane:\n  enabled: true\n  credentials: { host: { secretName: pp-host, key: \"pkcs11:pp-host\" }, platform: { secretName: pp, key: \"kms:pp\" } }\n  audit: { peer: \"https://a:5445\", url: \"https://a:9443\" }\n  inventory: { peer: \"https://i:5445\", url: \"https://i:10443\" }\n";
     let rendered = render(values);
     let config = rendered.config("permguard-platform-plane");
     assert_eq!(config["assurance"]["profile"], "production");
     assert_eq!(
-        config["platformPlane"]["attestation"],
+        config["platformPlane"]["credential"],
         json!({
-            "cert": "/etc/permguard-attestation/platform/tls.crt",
+            "cert": "/etc/permguard-credentials/platform/tls.crt",
             "key": "kms:pp",
-            "chain": "/etc/permguard-attestation/platform/ca.crt"
+            "chain": "/etc/permguard-credentials/platform/ca.crt"
         })
     );
     refused(
         &values.replace("key: \"kms:pp\"", "key: \"\""),
-        "platformPlane.attestations.platform takes its key from its Secret",
+        "platformPlane.credentials.platform takes its key from its Secret",
     );
 }
 
@@ -2588,7 +3023,7 @@ fn the_host_listener_serves_tls_from_its_secret_and_admits_tokens() {
             json!({
                 "cert": "/etc/permguard-host-tls/tls.crt",
                 "key": "/etc/permguard-host-tls/tls.key",
-                "client_auth": "attestation"
+                "client_auth": "credential"
             })
         );
         assert!(admin.get("allow").is_none());
@@ -2635,7 +3070,7 @@ controlPlane:
   hostListener: { enabled: true, tls: { secretName: h } }
   extraConfig: { admin: { addr: 0.0.0.0:1 } }
 ",
-        "two sources of the Host listener",
+        "two sources of the Operations API",
     );
     refused(
         "controlPlane:\n  extraConfig: { telemetry: { addr: 0.0.0.0:1 } }\n",
@@ -2831,7 +3266,7 @@ fn a_production_host_missing_a_control_is_refused() {
     render(
         "\
 controlPlane: { assurance: { profile: development } }
-dataPlane: { groupDefaults: { assurance: { profile: development } }, groups: [ { name: dev, selector: plane/data/*, evidence: { mode: disabled }, persistence: { enabled: false }, extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } } } ] }
+dataPlane: { groupDefaults: { assurance: { profile: development } }, groups: [ { name: dev, selector: plane/data/*, evidence: { mode: disabled }, persistence: { enabled: false }, extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } } } ] }
 hostControls: { storage: {}, backup: {}, objectives: {} }
 ",
     );
@@ -2861,14 +3296,14 @@ fn a_group_renders_no_join_from_an_invitation() {
     );
 }
 
-/// `req1-iam-community.md` Run a Plane with its attestation: a group names the Control Plane it
+/// `req1-iam-community.md` Run a Plane with its credential: a group names the Control Plane it
 /// follows by its Peer API and its identifier, this release's unless it states another, and joins
 /// there at start with no invitation and no pin; each replica of a group that keeps a volume is a
-/// Host of its own, attested by its own certificate, taken by its ordinal, and a custody key names
+/// Host of its own, proved by its own certificate, taken by its ordinal, and a custody key names
 /// each replica's by `{ordinal}`; a group follows none when the release runs no Control Plane.
 #[test]
-fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_attestation() {
-    let values = "dataPlane:\n  attestations:\n    host: { secretName: billing-hosts, key: \"pkcs11:billing-host-{ordinal}\" }\n    data: { secretName: billing, key: \"kms:billing-{ordinal}\" }\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/billing/*\n      replicas: 2\n";
+fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential() {
+    let values = "dataPlane:\n  credentials:\n    host: { secretName: billing-hosts, key: \"pkcs11:billing-host-{ordinal}\" }\n    data: { secretName: billing, key: \"kms:billing-{ordinal}\" }\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/billing/*\n      replicas: 2\n";
     let rendered = render(values);
     let config = rendered.config("permguard-data-plane-billing");
     assert_eq!(
@@ -2879,8 +3314,8 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_attestation(
         })
     );
     assert!(
-        config.get("attestation").is_none() && config["dataPlane"].get("attestation").is_none(),
-        "one file for every replica names no replica's attestation: {config:#}"
+        config.get("credential").is_none() && config["dataPlane"].get("credential").is_none(),
+        "one file for every replica names no replica's credential: {config:#}"
     );
     let pod =
         &rendered.get("StatefulSet", "permguard-data-plane-billing")["spec"]["template"]["spec"];
@@ -2900,32 +3335,32 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_attestation(
     );
     for (prefix, space, key) in [
         (
-            "PERMGUARD_ATTESTATION",
+            "PERMGUARD_CREDENTIAL",
             "host",
             "pkcs11:billing-host-$(POD_INDEX)",
         ),
         (
-            "PERMGUARD_DATA_ATTESTATION",
+            "PERMGUARD_DATA_CREDENTIAL",
             "data",
             "kms:billing-$(POD_INDEX)",
         ),
     ] {
         assert_eq!(
             env(&format!("{prefix}_CERT"))["value"],
-            format!("/etc/permguard-attestation/{space}/$(POD_INDEX).crt")
+            format!("/etc/permguard-credentials/{space}/$(POD_INDEX).crt")
         );
         assert_eq!(env(&format!("{prefix}_KEY"))["value"], key);
         assert_eq!(
             env(&format!("{prefix}_CHAIN"))["value"],
-            format!("/etc/permguard-attestation/{space}/ca.crt")
+            format!("/etc/permguard-credentials/{space}/ca.crt")
         );
     }
     let volumes = pod["volumes"].as_array().expect("volumes");
     for (space, secret) in [("host", "billing-hosts"), ("data", "billing")] {
         let volume = volumes
             .iter()
-            .find(|volume| volume["name"] == format!("attestation-{space}"))
-            .unwrap_or_else(|| panic!("no attestation-{space}"));
+            .find(|volume| volume["name"] == format!("credential-{space}"))
+            .unwrap_or_else(|| panic!("no credential-{space}"));
         assert_eq!(volume["secret"]["secretName"], secret);
         assert_eq!(volume["secret"]["defaultMode"], 0o440);
         assert!(
@@ -2933,8 +3368,8 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_attestation(
                 .as_array()
                 .expect("mounts")
                 .iter()
-                .any(|mount| mount["name"] == format!("attestation-{space}")
-                    && mount["mountPath"] == format!("/etc/permguard-attestation/{space}")
+                .any(|mount| mount["name"] == format!("credential-{space}")
+                    && mount["mountPath"] == format!("/etc/permguard-credentials/{space}")
                     && mount["readOnly"] == true)
         );
     }
@@ -2972,66 +3407,66 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_attestation(
     );
 }
 
-/// `req1-iam-community.md` Run a Plane with its attestation, The key is the identity: every Host's
-/// and every Plane's attestation is stated, but under `autogenerate`; a key from a Secret, a file
+/// `req1-iam-community.md` Run a Plane with its credential, The key is the identity: every Host's
+/// and every Plane's credential is stated, but under `autogenerate`; a key from a Secret, a file
 /// the Pod's group reads, only under `development`; `{ordinal}` only where replicas have one; and a
 /// group without a volume, a new Host at every start, takes no certificate issued before it.
 #[test]
-fn every_attestation_is_stated_and_from_production_its_key_is_in_custody() {
+fn every_credential_is_stated_and_from_production_its_key_is_in_custody() {
     refused(
-        "controlPlane: { attestations: { authority: { secretName: \"\" } } }\n",
-        "controlPlane.attestations.authority states no attestation",
+        "controlPlane: { credentials: { authority: { secretName: \"\" } } }\n",
+        "controlPlane.credentials.authority states no credential",
     );
     refused(
-        "dataPlane: { attestations: { data: { key: \"\" } } }\n",
-        "dataPlane.groups[default].attestations.data takes its key from its Secret",
+        "dataPlane: { credentials: { data: { key: \"\" } } }\n",
+        "dataPlane.groups[default].credentials.data takes its key from its Secret",
     );
     refused(
-        "controlPlane: { attestations: { host: { key: \"pkcs11:host-{ordinal}\" } } }\n",
-        "controlPlane.attestations.host.key names {ordinal}",
+        "controlPlane: { credentials: { host: { key: \"pkcs11:host-{ordinal}\" } } }\n",
+        "controlPlane.credentials.host.key names {ordinal}",
     );
     refused(
-        "dataPlane:\n  groups:\n    - name: edge\n      selector: plane/data/*\n      assurance: { profile: development }\n      evidence: { mode: disabled }\n      persistence: { enabled: false }\n      attestations: { host: { secretName: edge-hosts, key: \"\" } }\n",
+        "dataPlane:\n  groups:\n    - name: edge\n      selector: plane/data/*\n      assurance: { profile: development }\n      evidence: { mode: disabled }\n      persistence: { enabled: false }\n      credentials: { host: { secretName: edge-hosts, key: \"\" } }\n",
         "a group without a volume makes a new Host",
     );
     refused(
-        "controlPlane:\n  extraConfig: { authorityPlane: { attestation: { cert: a.pem, key: \"pkcs11:a\" } } }\n",
-        "controlPlane.attestations.authority names a Secret and controlPlane.extraConfig states the same attestation",
+        "controlPlane:\n  extraConfig: { authorityPlane: { credential: { cert: a.pem, key: \"pkcs11:a\" } } }\n",
+        "controlPlane.credentials.authority names a Secret and controlPlane.extraConfig states the same credential",
     );
-    // An attestation stated in extraConfig, an SVID on a workload that runs neither the Platform
+    // A credential stated in extraConfig, an SVID on a workload that runs neither the Platform
     // nor the Authority Plane, replaces the Secret; under `development` the key may come from the
     // Secret; under `autogenerate` the Host writes what is left out.
     let svid = render(
-        "controlPlane:\n  authority: { enabled: false }\n  attestations: { host: { secretName: \"\" } }\n  extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n",
+        "authorityPlane: { enabled: false }\nplatformPlane:\n  authority: { url: \"https://ap.example:8443\" }\n  infrastructure:\n    sources:\n      - { name: acme-ca, kind: x509 }\n      - { name: acme-spire, kind: spiffe }\ncontrolPlane:\n  credentials: { host: { secretName: \"\" } }\n  extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n",
     );
     assert!(
-        svid.config("permguard-control-plane")["attestation"]
+        svid.config("permguard-control-plane")["credential"]
             .get("spiffe")
             .is_some()
     );
     let development = render(
-        "developmentMode: true\ncontrolPlane:\n  assurance: { profile: development }\n  attestations: { control: { key: \"\" }, authority: { key: \"\" } }\ndataPlane: { groupDefaults: { assurance: { profile: development } } }\n",
+        "developmentMode: true\ncontrolPlane:\n  assurance: { profile: development }\n  credentials: { control: { key: \"\" }, authority: { key: \"\" } }\ndataPlane: { groupDefaults: { assurance: { profile: development } } }\n",
     );
     let config = development.config("permguard-control-plane");
     assert_eq!(
-        config["controlPlane"]["attestation"]["key"],
-        "/etc/permguard-attestation/control/tls.key"
+        config["controlPlane"]["credential"]["key"],
+        "/etc/permguard-credentials/control/tls.key"
     );
-    // Who the server is: the Authority Plane's listener serves its own attestation.
+    // Who the server is: the Authority Plane's listener serves its own credential.
     assert_eq!(
         config["authorityPlane"]["public"]["http"]["tls"],
         json!({
-            "cert": "/etc/permguard-attestation/authority/tls.crt",
-            "key": "/etc/permguard-attestation/authority/tls.key"
+            "cert": "/etc/permguard-credentials/authority/tls.crt",
+            "key": "/etc/permguard-credentials/authority/tls.key"
         })
     );
     let generated = render(
-        "autogenerate: true\ncontrolPlane:\n  attestations: { host: { secretName: \"\" }, control: { secretName: \"\" }, authority: { secretName: \"\" } }\n",
+        "autogenerate: true\ncontrolPlane:\n  credentials: { host: { secretName: \"\" }, control: { secretName: \"\" }, authority: { secretName: \"\" } }\n",
     );
     assert!(
         generated
             .config("permguard-control-plane")
-            .get("attestation")
+            .get("credential")
             .is_none()
     );
 }
@@ -3044,31 +3479,31 @@ fn sec_050_no_svid_on_a_workload_of_the_trust_root() {
     const SVID: &str = "{ spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } }";
     refused(
         &format!(
-            "controlPlane:\n  attestations: {{ host: {{ secretName: \"\" }} }}\n  extraConfig: {{ attestation: {SVID} }}\n"
+            "controlPlane:\n  credentials: {{ host: {{ secretName: \"\" }} }}\n  extraConfig: {{ credential: {SVID} }}\n"
         ),
         "controlPlane.extraConfig states an SVID for the Host, and controlPlane runs the Authority Plane",
     );
     refused(
         &format!(
-            "controlPlane:\n  attestations: {{ control: {{ secretName: \"\" }} }}\n  extraConfig: {{ controlPlane: {{ attestation: {SVID} }} }}\n"
+            "controlPlane:\n  credentials: {{ control: {{ secretName: \"\" }} }}\n  extraConfig: {{ controlPlane: {{ credential: {SVID} }} }}\n"
         ),
         "controlPlane.extraConfig states an SVID for the control Plane, and controlPlane runs the Authority Plane",
     );
     refused(
         &format!(
-            "platform: {{ url: \"\" }}\nplatformPlane:\n  enabled: true\n  attestations: {{ host: {{ secretName: \"\" }}, platform: {{ secretName: pp, key: \"kms:pp\" }} }}\n  extraConfig: {{ attestation: {SVID} }}\n  audit: {{ peer: \"https://a:5445\", url: \"https://a:9443\" }}\n  inventory: {{ peer: \"https://i:5445\", url: \"https://i:10443\" }}\n"
+            "platform: {{ url: \"\" }}\nplatformPlane:\n  enabled: true\n  credentials: {{ host: {{ secretName: \"\" }}, platform: {{ secretName: pp, key: \"kms:pp\" }} }}\n  extraConfig: {{ credential: {SVID} }}\n  audit: {{ peer: \"https://a:5445\", url: \"https://a:9443\" }}\n  inventory: {{ peer: \"https://i:5445\", url: \"https://i:10443\" }}\n"
         ),
         "platformPlane.extraConfig states an SVID for the Host, and platformPlane runs the Platform Plane",
     );
     refused(
         &format!(
-            "controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nplatform: {{ url: \"\" }}\nallInOne:\n  enabled: true\n  tls: {{ secretName: t }}\n  attestations: {{ data: {{ secretName: \"\" }} }}\n  extraConfig: {{ dataPlane: {{ attestation: {SVID} }} }}\n"
+            "controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nplatform: {{ url: \"\" }}\nallInOne:\n  enabled: true\n  tls: {{ secretName: t }}\n  credentials: {{ data: {{ secretName: \"\" }} }}\n  extraConfig: {{ dataPlane: {{ credential: {SVID} }} }}\n"
         ),
         "allInOne.extraConfig states an SVID for the data Plane, and allInOne runs the Authority Plane",
     );
-    // Without an attestation, a workload of the trust root is not told to state an SVID.
+    // Without a credential, a workload of the trust root is not told to state an SVID.
     let refusal = render_with(
-        "controlPlane: { attestations: { authority: { secretName: \"\" } } }\n",
+        "controlPlane: { credentials: { authority: { secretName: \"\" } } }\n",
         &[],
     )
     .err()
@@ -3081,27 +3516,27 @@ fn sec_050_no_svid_on_a_workload_of_the_trust_root() {
 }
 
 /// `req1-iam-community.md` Platform Plane, Audit Plane, Inventory Plane: the partition's shared
-/// Planes run as workloads of their own, each with its Host's attestation and its own; the Platform
+/// Planes run as workloads of their own, each with its Host's credential and its own; the Platform
 /// Plane names the Authority, Audit and Inventory Plane, by `<org>/<partition>/<region>` of
 /// `platform.identifier` and this release's Services, and is the `platform` every Host reads;
 /// the Audit and Inventory Planes serve their Peer API beside their reads; the Control Plane serves
 /// its Peer API for the groups that follow it.
 #[test]
-fn the_shared_planes_run_with_their_attestations_and_the_platform_plane_names_them() {
+fn the_shared_planes_run_with_their_credentials_and_the_platform_plane_names_them() {
     let rendered = render(
         "\
 platform: { url: \"\" }
 platformPlane:
   enabled: true
-  attestations: { host: { secretName: pp-host, key: \"pkcs11:pp-host\" }, platform: { secretName: pp, key: \"pkcs11:pp\" } }
+  credentials: { host: { secretName: pp-host, key: \"pkcs11:pp-host\" }, platform: { secretName: pp, key: \"pkcs11:pp\" } }
 auditPlane:
   enabled: true
   tls: { secretName: audit-tls }
-  attestations: { host: { secretName: au-host, key: \"pkcs11:au-host\" }, audit: { secretName: au, key: \"pkcs11:au\" } }
+  credentials: { host: { secretName: au-host, key: \"pkcs11:au-host\" }, audit: { secretName: au, key: \"pkcs11:au\" } }
 inventoryPlane:
   enabled: true
   tls: { secretName: inventory-tls }
-  attestations: { host: { secretName: in-host, key: \"pkcs11:in-host\" }, inventory: { secretName: in, key: \"pkcs11:in\" } }
+  credentials: { host: { secretName: in-host, key: \"pkcs11:in-host\" }, inventory: { secretName: in, key: \"pkcs11:in\" } }
 ",
     );
     let platform = rendered.config("permguard-platform-plane");
@@ -3127,8 +3562,8 @@ inventoryPlane:
         assert_eq!(config["runtime"]["planes"], json!([kind]));
         assert_eq!(config["peer"]["addr"], "0.0.0.0:5445");
         assert_eq!(
-            config[format!("{kind}Plane")]["attestation"]["cert"],
-            format!("/etc/permguard-attestation/{kind}/tls.crt")
+            config[format!("{kind}Plane")]["credential"]["cert"],
+            format!("/etc/permguard-credentials/{kind}/tls.crt")
         );
         let service = rendered.get("Service", &format!("permguard-{kind}-plane"));
         let ports: Vec<i64> = service["spec"]["ports"]
@@ -3146,8 +3581,8 @@ inventoryPlane:
         json!({ "addr": "0.0.0.0:11443", "public_url": "https://permguard-platform-plane:11443" })
     );
     assert_eq!(
-        platform["platformPlane"]["attestation"]["key"], "pkcs11:pp",
-        "its listener serves its attestation"
+        platform["platformPlane"]["credential"]["key"], "pkcs11:pp",
+        "its listener serves its credential"
     );
     for config in [
         "permguard-control-plane",
@@ -3176,7 +3611,7 @@ inventoryPlane:
 
     // What the Platform Plane names is of its own org and partition and of its kind; one Platform,
     // Audit and Inventory Plane per partition, so never beside the all-in-one.
-    let platform_values = "platform: { url: \"\" }\nplatformPlane:\n  enabled: true\n  attestations: { host: { secretName: h, key: \"pkcs11:h\" }, platform: { secretName: p, key: \"pkcs11:p\" } }\n";
+    let platform_values = "platform: { url: \"\" }\nplatformPlane:\n  enabled: true\n  credentials: { host: { secretName: h, key: \"pkcs11:h\" }, platform: { secretName: p, key: \"pkcs11:p\" } }\n";
     refused(
         platform_values,
         "platformPlane.audit.peer is \"\": this release runs no audit Plane to name",
@@ -3264,68 +3699,565 @@ fn the_all_in_one_runs_every_plane_and_names_its_shared_planes() {
     );
     assert_eq!(
         config["authorityPlane"]["public"]["http"]["tls"]["cert"], "tls/authority-plane.pem",
-        "the Authority Plane's listener serves its development attestation"
+        "the Authority Plane's listener serves its development credential"
     );
 }
 
-/// D-659, `req1-iam-community.md` Rights: no configuration holds a right, so the member rows a
-/// cluster needs are stated, as `rights set` commands for the partition: the rows the development
-/// Authority Plane seeds, each Host toward this release's Control Plane, and each group's exact
-/// entry toward the one Control Plane it follows, its Audit Plane's beside it.
+/// The all-in-one under `developmentMode` with `autogenerate`, with no anchor: its own Platform
+/// Plane, every Plane in it, nothing stated of what it composes.
+const DEVELOPMENT_ALL_IN_ONE: &str = "developmentMode: true\nautogenerate: true\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, assurance: { profile: development } }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\n";
+
+/// What `crates/permguard-all-in-one/config.docker-tls.yml` composes: the signing ring, the Data
+/// Plane's mirror and its decision log, as the chart renders each.
+fn docker_ring() -> Value {
+    json!({ "enabled": "true", "publish_ahead": "5m", "rotate_every": "1h", "retain": "1d" })
+}
+
+fn docker_mirrors() -> Value {
+    json!({ "enabled": "true", "interval": "15s", "timeout": "1m", "parallelism": "4" })
+}
+
+/// What a decision log needs beside it: its subjects' pseudonyms, under a key of the `directory`
+/// secret store, which the first start writes under `autogenerate`.
+fn docker_pseudonyms() -> (Value, Value) {
+    (
+        json!({ "provider": "directory" }),
+        json!({ "pseudonym": { "enabled": "true", "key_ref": "audit-pseudonym", "key_version": "v1" } }),
+    )
+}
+
+fn docker_decision_log() -> Value {
+    json!({
+        "enabled": "true",
+        "mode": "required",
+        "spool": { "bytes": "64M", "age": "24h" },
+        "sample": { "permits": "1.0" },
+        "include": { "subject_properties": [], "resource_properties": [], "context": [] }
+    })
+}
+
+/// The development all-in-one publishes, mirrors and records decisions with no other value, as the
+/// Docker all-in-one does: its Control Plane's signing ring (without it no git-like store is
+/// served, and `remote add` is `route_unknown`), its Data Plane's in-process mirror of that Control
+/// Plane (without it `ledger_not_served`), and, on a volume that persists, its decision log at both
+/// ends with the pseudonyms it names its subjects by (without it `decisions list` is
+/// `route_unknown`; without them the Host refuses to start). On an ephemeral volume the log is left
+/// out, as `checks.yaml` refuses any decision log there, and each is turned off by an `extraConfig`
+/// of `"false"`.
 #[test]
-fn the_member_rows_are_stated_for_the_cluster() {
+fn under_development_the_all_in_one_composes_the_ring_the_mirror_and_the_decision_log() {
+    let persisted = render(&format!(
+        "{DEVELOPMENT_ALL_IN_ONE}persistence: {{ enabled: true }}\n"
+    ))
+    .config("permguard-all-in-one");
+    assert_eq!(persisted["operations"]["keys"], docker_ring());
+    assert_eq!(persisted["dataPlane"]["mirrors"], docker_mirrors());
+    assert_eq!(
+        persisted["dataPlane"]["decisions"]["log"],
+        docker_decision_log()
+    );
+    assert_eq!(
+        persisted["controlPlane"]["decisions"],
+        json!({ "enabled": "true" })
+    );
+    let (secrets, audit) = docker_pseudonyms();
+    assert_eq!(persisted["operations"]["secrets"], secrets);
+    assert_eq!(persisted["operations"]["audit"], audit);
+
+    let ephemeral = render(&format!(
+        "{DEVELOPMENT_ALL_IN_ONE}persistence: {{ enabled: false }}\n"
+    ))
+    .config("permguard-all-in-one");
+    assert_eq!(ephemeral["operations"]["keys"], docker_ring());
+    assert_eq!(ephemeral["dataPlane"]["mirrors"], docker_mirrors());
+    assert_eq!(
+        ephemeral["dataPlane"]["decisions"],
+        Value::Null,
+        "no decision log on an emptyDir"
+    );
+    assert_eq!(ephemeral["controlPlane"]["decisions"], Value::Null);
+    assert_eq!(ephemeral["operations"]["audit"], Value::Null);
+
+    let turned_off = render(
+        "developmentMode: true\nautogenerate: true\npersistence: { enabled: true }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\nallInOne:\n  enabled: true\n  assurance: { profile: development }\n  extraConfig:\n    operations: { keys: { enabled: \"false\" } }\n    controlPlane: { decisions: { enabled: \"false\" } }\n    dataPlane: { mirrors: { enabled: \"false\" }, decisions: { log: { enabled: \"false\" } } }\n",
+    )
+    .config("permguard-all-in-one");
+    for path in [
+        "/operations/keys/enabled",
+        "/controlPlane/decisions/enabled",
+        "/dataPlane/mirrors/enabled",
+        "/dataPlane/decisions/log/enabled",
+    ] {
+        assert_eq!(turned_off.pointer(path), Some(&json!("false")), "{path}");
+    }
+}
+
+/// The checks judge what the development rendering composes as what a values file states: the
+/// all-in-one's decision log on a persisted volume opens its runs under `host.operations` while a
+/// decision waits, so a remote KMS for that ring is refused (TS-4), as the server refuses it at
+/// start.
+#[test]
+fn the_checks_judge_the_decision_log_the_development_all_in_one_composes() {
+    let kms = "developmentMode: true\nautogenerate: true\npersistence: { enabled: true }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\nallInOne:\n  enabled: true\n  assurance:\n    profile: development\n    custody: { operations: kms, kms: { address: \"https://vault:8200\", tokenRef: vault-token } }\n";
+    refused(
+        kms,
+        "`host.operations` signs the run a decision record opens, while the decision waits",
+    );
+    render(&kms.replace(
+        "persistence: { enabled: true }",
+        "persistence: { enabled: false }",
+    ));
+}
+
+/// The split rendering under `developmentMode` with `autogenerate` has the same gap and the same
+/// fix: the Control Plane composes its signing ring and keeps what its groups ship, and every Data
+/// Plane group mirrors its memberships' `policy.mirror` tasks; a group's decision log stays its
+/// `evidence.mode`'s, and one that records gets the pseudonyms a Host refuses a log without.
+#[test]
+fn under_development_the_control_plane_and_every_group_compose_the_ring_the_store_and_the_mirror() {
+    let rendered = render(
+        "developmentMode: true\nautogenerate: true\ncontrolPlane:\n  assurance: { profile: development }\ndataPlane:\n  groupDefaults: { assurance: { profile: development } }\n  groups:\n    - { name: eu, selector: plane/data/tenant/application/profile/native/zone/eu/* }\n    - { name: us, selector: plane/data/tenant/application/profile/native/zone/us/*, evidence: { mode: disabled }, persistence: { enabled: false } }\n",
+    );
+    let control = rendered.config("permguard-control-plane");
+    assert_eq!(control["operations"]["keys"], docker_ring());
+    assert_eq!(
+        control["controlPlane"]["decisions"],
+        json!({ "enabled": "true" })
+    );
+    assert_eq!(control["dataPlane"], Value::Null);
+    let (secrets, audit) = docker_pseudonyms();
+    for (group, log, pseudonyms) in [("eu", "true", true), ("us", "false", false)] {
+        let config = rendered.config(&format!("permguard-data-plane-{group}"));
+        assert_eq!(config["dataPlane"]["mirrors"], docker_mirrors(), "{group}");
+        assert_eq!(config["dataPlane"]["decisions"]["log"]["enabled"], log);
+        assert_eq!(config["operations"]["keys"]["enabled"], Value::Null);
+        let (secrets, audit) = if pseudonyms {
+            (secrets.clone(), audit.clone())
+        } else {
+            (Value::Null, Value::Null)
+        };
+        assert_eq!(config["operations"]["secrets"], secrets, "{group}");
+        assert_eq!(config["operations"]["audit"], audit, "{group}");
+    }
+}
+
+/// Outside development nothing is composed: a deployment above it states its signing-key
+/// lifecycle, its custody and its decision log itself, and the chart's render of a production
+/// all-in-one, Control Plane or group carries none of the three, persistence on.
+#[test]
+fn outside_development_no_unit_composes_a_ring_a_mirror_or_a_decision_log() {
+    let split = render("persistence: { enabled: true }\n");
+    let all_in_one = render(
+        "persistence: { enabled: true }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, tls: { secretName: all-in-one-tls } }\n",
+    );
+    let control = split.config("permguard-control-plane");
+    let group = split.config("permguard-data-plane-default");
+    let all_in_one = all_in_one.config("permguard-all-in-one");
+    for config in [&control, &all_in_one] {
+        assert_eq!(config["operations"]["keys"]["enabled"], Value::Null);
+        assert_eq!(config["controlPlane"]["decisions"], Value::Null);
+    }
+    for config in [&group, &all_in_one] {
+        assert_eq!(config["dataPlane"]["mirrors"], Value::Null);
+    }
+    assert_eq!(all_in_one["dataPlane"]["decisions"], Value::Null);
+    // A group's decision log is its evidence mode's, `required` by default, at every profile.
+    assert_eq!(group["dataPlane"]["decisions"]["log"]["mode"], "required");
+}
+
+/// A Platform Plane run by the release, naming the Audit and Inventory Plane where they answer.
+const PLATFORM_PLANE: &str = "platformPlane:
+  enabled: true
+  credentials: { host: { secretName: pp-host, key: \"pkcs11:h\" }, platform: { secretName: pp, key: \"pkcs11:p\" } }
+  audit: { peer: \"https://audit.example:5445\", url: \"https://audit.example:9443\" }
+  inventory: { peer: \"https://inventory.example:5445\", url: \"https://inventory.example:10443\" }
+";
+
+/// D16, `req1-iam-community.md` The contract of an Authority Plane: no configuration holds an
+/// identity, so the identities and permissions a cluster needs itself are one bootstrap bundle, in
+/// the format `identity-sources apply` and `identities apply` read: the prefix identities of the
+/// Hosts and of each Plane kind admitting the infrastructure's sources, and an exact identity for
+/// each Plane and each group, proved by the first `x509` source, its subject its identifier, each
+/// holding what the prefixes give it, since the longest match applies alone. A source stated by
+/// name and kind alone is not carried, and no administrator is named until stated.
+#[test]
+fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastructures_sources() {
     let rendered = render(
         "dataPlane:\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n",
     );
-    let script = rendered.get("ConfigMap", "permguard-member-rights")["data"]["rights.sh"]
-        .as_str()
-        .expect("the script")
-        .to_owned();
+    let bundle = rendered.bundle();
     let base = "permguard://acme.com/global/eu-west-1";
-    let rows = [
-        format!("{base}/host/ --resource {base}/audit-plane --scope 'host-member@plane/audit/*'"),
-        format!(
-            "{base}/host/ --resource {base}/inventory-plane --scope 'host-member@plane/inventory/*'"
+    let toward = |plane: &str, assignments: &[&str]| json!({ "resource": format!("{base}/{plane}"), "assignments": assignments });
+    let audit_member = toward("audit-plane", &["audit-member@plane/audit/*"]);
+    let key_reporter = toward("authority-plane", &["key-reporter@plane/authority"]);
+    let prefix = |name: &str, path: &str, permissions: Vec<Value>| {
+        json!({
+            "name": name,
+            "identifier": format!("{base}/{path}"),
+            "sources": ["acme-ca", "acme-spire"],
+            "permissions": permissions
+        })
+    };
+    let exact = |name: &str, path: &str, permissions: Vec<Value>| {
+        json!({
+            "name": name,
+            "identifier": format!("{base}/{path}"),
+            "subject": format!("{base}/{path}"),
+            "sources": ["acme-ca"],
+            "permissions": permissions
+        })
+    };
+    assert_eq!(
+        bundle,
+        json!({
+            "version": 1,
+            "tenant": "administration",
+            "identities": [
+                prefix("hosts", "host/", vec![
+                    toward("audit-plane", &["host-member@plane/audit/*"]),
+                    toward("inventory-plane", &["host-member@plane/inventory/*"]),
+                    toward("control-plane/main", &["hosts.enroll@plane/control/*"]),
+                ]),
+                prefix("control-planes", "control-plane/", vec![audit_member.clone(), key_reporter.clone()]),
+                prefix("data-planes", "data-plane/", vec![audit_member.clone()]),
+                exact("authority-plane", "authority-plane", vec![audit_member.clone()]),
+                exact("inventory-plane", "inventory-plane", vec![audit_member.clone(), key_reporter.clone()]),
+                exact("audit-plane", "audit-plane", vec![key_reporter.clone()]),
+                exact("billing", "data-plane/billing", vec![
+                    toward("control-plane/main", &[
+                        "data-plane-member@plane/control/tenant/application/profile/native/zone/z1/*",
+                        "data-plane-member@plane/data/tenant/application/profile/native/zone/z1/*",
+                    ]),
+                    audit_member,
+                ]),
+            ]
+        })
+    );
+    let script = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+        .as_str()
+        .expect("the bundle")
+        .to_owned();
+    assert!(
+        script.contains(
+            "permguard authority bootstrap --volume <volume> --server-config <configuration> --file bootstrap.yaml"
         ),
-        format!(
-            "{base}/host/ --resource {base}/control-plane/main --scope 'hosts.enroll@plane/control/*'"
+        "{script}"
+    );
+    assert!(!rendered.has("ConfigMap", "permguard-member-rights"));
+
+    // A source stated whole is carried whole; the first administrator, with the source that
+    // proves them, given `authority-admin` toward the Authority Plane.
+    let rendered = render(
+        "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-ca, kind: x509, anchor: { pem: \"acme\" }, crl: [{ url: \"https://pki.acme.com/acme-ca.crl\" }] }\nauthorityPlane:\n  administrator: { name: mario, source: people-ca }\n  identitySources:\n    - { name: people-ca, kind: x509, anchor: { pem: \"people\" } }\n",
+    );
+    let bundle = rendered.bundle();
+    assert_eq!(
+        bundle["identity_sources"],
+        json!([
+            { "name": "acme-ca", "kind": "x509", "anchor": { "pem": "acme" }, "crl": [{ "url": "https://pki.acme.com/acme-ca.crl" }] },
+            { "name": "people-ca", "kind": "x509", "anchor": { "pem": "people" } }
+        ])
+    );
+    let mario = format!("{base}/authority-plane/tenants/administration/identity/mario");
+    assert_eq!(
+        rendered.identity("mario"),
+        json!({
+            "name": "mario",
+            "identifier": mario,
+            "subject": mario,
+            "sources": ["people-ca"],
+            "permissions": [toward("authority-plane", &["authority-admin@plane/authority"])]
+        })
+    );
+    // The Platform Plane publishes the sources by name and kind only.
+    let rendered = render(&format!(
+        "{PLATFORM_PLANE}  infrastructure:\n    sources:\n      - {{ name: acme-ca, kind: x509, anchor: {{ pem: \"acme\" }} }}\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com }}\n"
+    ));
+    assert_eq!(
+        rendered.config("permguard-platform-plane")["platformPlane"]["infrastructure"],
+        json!({ "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] })
+    );
+    refused(
+        "authorityPlane:\n  administrator: { name: mario }\n",
+        "authorityPlane.administrator names no source",
+    );
+}
+
+/// Every shape the CI's chart job renders (`.github/workflows/ci.yml`, `helm chart`), with the same
+/// values files and `--set`s: it renders, and its bootstrap bundle is one `authority bootstrap`
+/// reads and accepts ([`template`]); with the drain controller on, a persisted group's reads
+/// toward its Control Plane among them.
+#[test]
+fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
+    let file = |path: &str| chart().join(path).display().to_string();
+    let ids = vec!["--values".to_owned(), file("ci/identities.yaml")];
+    let mut tls = vec!["--values".to_owned(), file("ci/production-controls.yaml")];
+    tls.extend(ids.clone());
+    tls.extend([
+        "--set".to_owned(),
+        "controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls".to_owned(),
+    ]);
+    let with = |shape: &[String], extra: &[&str]| -> Vec<String> {
+        shape
+            .iter()
+            .cloned()
+            .chain(extra.iter().map(|arg| (*arg).to_owned()))
+            .collect()
+    };
+    let production = [
+        "--values",
+        &file("values-production.yaml"),
+        "--values",
+        &file("ci/image-verification.yaml"),
+        "--values",
+        &file("ci/production-controls.yaml"),
+    ]
+    .map(str::to_owned);
+    let shapes = [
+        tls.clone(),
+        with(&production, &["--values", &file("ci/identities.yaml")]),
+        with(
+            &tls,
+            &[
+                "--set",
+                "allInOne.enabled=true,controlPlane.enabled=false,dataPlane.enabled=false",
+            ],
         ),
-        format!(
-            "{base}/control-plane/ --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
+        with(&tls, &["--set", "persistence.enabled=true"]),
+        with(&tls, &["--set", "dataPlane.replicaCount=1"]),
+        with(&tls, &["--set", "metrics.serviceMonitor.enabled=true"]),
+        with(&tls, &["--set", "image.registry=ghcr.io"]),
+        with(
+            &ids,
+            &[
+                "--set",
+                "developmentMode=true,autogenerate=true,controlPlane.assurance.profile=development,dataPlane.groupDefaults.assurance.profile=development",
+            ],
         ),
-        format!(
-            "{base}/control-plane/ --resource {base}/authority-plane --scope 'key-reporter@plane/authority'"
-        ),
-        format!(
-            "{base}/data-plane/ --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-        format!(
-            "{base}/authority-plane --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-        format!(
-            "{base}/inventory-plane --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
-        ),
-        format!(
-            "{base}/inventory-plane --resource {base}/authority-plane --scope 'key-reporter@plane/authority'"
-        ),
-        format!(
-            "{base}/audit-plane --resource {base}/authority-plane --scope 'key-reporter@plane/authority'"
-        ),
-        format!(
-            "{base}/data-plane/billing --resource {base}/control-plane/main --scope 'data-plane-member@plane/control/tenant/application/profile/native/zone/z1/*' --scope 'data-plane-member@plane/data/tenant/application/profile/native/zone/z1/*'"
-        ),
-        format!(
-            "{base}/data-plane/billing --resource {base}/audit-plane --scope 'audit-member@plane/audit/*'"
+        with(
+            &tls,
+            &[
+                "--set",
+                "controlPlane.hostListener.enabled=true,controlPlane.hostListener.tls.secretName=control-plane-host,dataPlane.hostListener.enabled=true,dataPlane.hostListener.tls.secretName=data-plane-host,dataPlane.drainController.enabled=true,dataPlane.drainController.credential.secretName=reclaim-key,dataPlane.drainController.tls.secretName=reclaim-ca",
+            ],
         ),
     ];
-    let commands: Vec<&str> = script
-        .lines()
-        .filter_map(|line| line.strip_prefix("permguard \"$@\" authority rights set "))
-        .collect();
-    assert_eq!(
-        commands,
-        rows.iter().map(String::as_str).collect::<Vec<_>>()
+    for shape in &shapes {
+        let rendered = template(shape)
+            .unwrap_or_else(|error| panic!("`{}` renders: {error}", shape.join(" ")));
+        assert!(
+            rendered.has("ConfigMap", "permguard-bootstrap"),
+            "`{}` renders the bootstrap bundle",
+            shape.join(" ")
+        );
+    }
+    let drained = template(&shapes[8]).expect("rendered").identity("reclaim");
+    assert!(
+        drained["permissions"][0]["assignments"]
+            .as_array()
+            .expect("the drain controller's reads")
+            .iter()
+            .any(|written| written
+                .as_str()
+                .is_some_and(|written| written.starts_with("frontier.read@plane/data/"))),
+        "{drained:#}"
     );
+}
+
+/// D29, SEC-050, SEC-054 (`req1-iam-community.md` The infrastructure's sources, The trust root): in
+/// a partition whose infrastructure is a trust domain alone, the bundle carries the source
+/// `anchor`, made from the CA of `platform.anchor`, admitted only by the trust root's exact
+/// identities, `…/platform-plane`, `…/authority-plane` and `…/host/<host_id>` of each Host that
+/// runs them, each holding what the prefixes give it; a Plane proved by an SVID admits the
+/// `spiffe` source by the SPIFFE ID `svids` gives it; an exact identity no source can prove is
+/// refused at render.
+#[test]
+fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
+    let base = "permguard://acme.com/global/eu-west-1";
+    let host = "0198f2aa-0000-7000-8000-000000000001";
+    let spiffe_only = format!(
+        "dataPlane: {{ enabled: false }}\nplatformPlane:\n  infrastructure:\n    sources:\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com, bundle: {{ url: \"https://spire.acme.com:8443\" }} }}\n    anchor: {{ pem: \"root\", hosts: [{host}] }}\n    svids:\n      \"{base}/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n      \"{base}/inventory-plane\": spiffe://acme.com/eu-west-1/inventory-plane\n"
+    );
+    let rendered = render(&spiffe_only);
+    let bundle = rendered.bundle();
+    assert_eq!(
+        bundle["identity_sources"],
+        json!([
+            { "name": "acme-spire", "kind": "spiffe", "trust_domain": "acme.com", "bundle": { "url": "https://spire.acme.com:8443" } },
+            { "name": "anchor", "kind": "x509", "anchor": { "pem": "root" } }
+        ])
+    );
+    assert_eq!(rendered.identity("hosts")["sources"], json!(["acme-spire"]));
+    for (name, path) in [
+        ("platform-plane", "platform-plane".to_owned()),
+        ("authority-plane", "authority-plane".to_owned()),
+        (&format!("host-{host}"), format!("host/{host}")),
+    ] {
+        let identity = rendered.identity(name);
+        assert_eq!(identity["sources"], json!(["anchor"]), "{identity:#}");
+        assert_eq!(
+            identity["subject"],
+            format!("{base}/{path}"),
+            "{identity:#}"
+        );
+    }
+    assert!(
+        rendered
+            .identity("platform-plane")
+            .get("permissions")
+            .is_none()
+    );
+    assert_eq!(
+        rendered.identity(&format!("host-{host}"))["permissions"],
+        rendered.identity("hosts")["permissions"],
+        "the longest match applies alone: the exact Host holds what the prefix gives"
+    );
+    let audit = rendered.identity("audit-plane");
+    assert_eq!(audit["sources"], json!(["acme-spire"]));
+    assert_eq!(audit["subject"], "spiffe://acme.com/eu-west-1/audit-plane");
+
+    // No SPIFFE ID for a Plane, and no `x509` source to prove it by its certificate.
+    refused(
+        &spiffe_only.replace(
+            &format!("      \"{base}/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n"),
+            "",
+        ),
+        &format!("the bootstrap bundle proves {base}/audit-plane by an x509 source"),
+    );
+    refused_by_schema(
+        &spiffe_only.replace("hosts: [", "hosts: [not-a-uuid, "),
+        "hosts",
+    );
+}
+
+/// D17 (`req1-iam-community.md` An Authority Plane of another product): `authorityPlane.enabled:
+/// false` points the partition at the Authority Plane `platformPlane.authority` names, Permguard's
+/// of another release or another product's: no workload of the release runs one, listens on its
+/// port or names it, the Platform Plane publishes the one named, where every Host takes its
+/// tokens, and the bootstrap bundle is rendered for it to import; its `url` is required.
+#[test]
+fn d17_a_release_pointed_at_an_external_authority_plane_runs_none() {
+    let external = format!(
+        "authorityPlane: {{ enabled: false }}\n{PLATFORM_PLANE}  authority: {{ identifier: \"permguard://acme.com/global/eu-west-1/authority-plane\", url: \"https://ap.other.example:8443\" }}\n"
+    );
+    let external = external.as_str();
+    let rendered = render(external);
+    let control = rendered.config("permguard-control-plane");
+    assert_eq!(control["runtime"]["planes"], json!(["control"]));
+    assert!(control.get("authorityPlane").is_none(), "{control:#}");
+    let ports = |kind: &str, name: &str, at: &str| -> Vec<String> {
+        let document = rendered.get(kind, name);
+        let ports = match kind {
+            "Deployment" => &document["spec"]["template"]["spec"]["containers"][0]["ports"],
+            _ => &document["spec"]["ports"],
+        };
+        ports
+            .as_array()
+            .expect(at)
+            .iter()
+            .map(|port| port["name"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert!(
+        !ports("Deployment", "permguard-control-plane", "ports").contains(&"authority".to_owned())
+    );
+    assert!(
+        !ports("Service", "permguard-control-plane", "ports").contains(&"authority".to_owned())
+    );
+    let policy = serde_json::to_string(rendered.get("NetworkPolicy", "permguard-control-plane"))
+        .expect("JSON");
+    assert!(!policy.contains("8443"), "{policy}");
+    assert_eq!(
+        rendered.config("permguard-platform-plane")["platformPlane"]["authority"],
+        json!({ "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.other.example:8443" })
+    );
+    let bundle = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+        .as_str()
+        .expect("the bundle")
+        .to_owned();
+    assert!(
+        bundle.contains("This release runs no Authority Plane"),
+        "{bundle}"
+    );
+    assert_eq!(
+        rendered.identity("hosts")["sources"],
+        json!(["acme-ca", "acme-spire"])
+    );
+
+    // The all-in-one, every Plane but the Authority Plane in one process.
+    let all_in_one = render(&format!(
+        "{external}controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nallInOne: {{ enabled: true, tls: {{ secretName: all-in-one-tls }} }}\n"
+    ).replace("platformPlane:\n  enabled: true\n", "platformPlane:\n  enabled: false\n"));
+    let config = all_in_one.config("permguard-all-in-one");
+    assert_eq!(
+        config["runtime"]["planes"],
+        json!(["platform", "audit", "control", "data", "inventory"])
+    );
+    assert!(config.get("authorityPlane").is_none(), "{config:#}");
+    assert!(config["credential"].is_object());
+    assert_eq!(
+        config["platformPlane"]["authority"]["url"],
+        "https://ap.other.example:8443"
+    );
+
+    refused(
+        &external.replace(", url: \"https://ap.other.example:8443\"", ""),
+        "platformPlane.authority.url is \"\": this release runs no authority Plane to name",
+    );
+}
+
+/// D29, SEC-054 (`req1-iam-community.md` The infrastructure's sources): the sources are refused at
+/// render as the Platform Plane refuses them at start, required but under `autogenerate`, where
+/// they are the development CA's; and a workload of the release that is not the trust root is
+/// refused a credential of a kind no source has, as its Host refuses to start on it: an SVID where
+/// every source is `x509`, a certificate where every source is `spiffe`.
+#[test]
+fn d29_the_infrastructures_sources_are_checked_at_render() {
+    refused(
+        "platformPlane:\n  infrastructure:\n    sources: []\n",
+        "platformPlane.infrastructure.sources is required",
+    );
+    for (sources, key) in [
+        ("- { kind: x509 }", "name"),
+        ("- { name: corp-idp, kind: oidc }", "kind"),
+    ] {
+        refused_by_schema(
+            &format!("platformPlane:\n  infrastructure:\n    sources:\n      {sources}\n"),
+            key,
+        );
+    }
+    for (sources, why) in [
+        (
+            "- { name: acme-ca, kind: x509 }\n      - { name: acme-ca, kind: spiffe }",
+            "platformPlane.infrastructure.sources[1].name names \"acme-ca\" again",
+        ),
+        ("- { name: anchor, kind: x509 }", "the trust root's source"),
+    ] {
+        refused(
+            &format!("platformPlane:\n  infrastructure:\n    sources:\n      {sources}\n"),
+            why,
+        );
+    }
+    let developing = render(
+        "developmentMode: true\nautogenerate: true\nplatformPlane:\n  infrastructure:\n    sources: []\ncontrolPlane:\n  assurance: { profile: development }\ndataPlane: { groupDefaults: { assurance: { profile: development } } }\n",
+    );
+    assert_eq!(developing.identity("hosts")["sources"], json!(["local"]));
+
+    let ca_only =
+        "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-ca, kind: x509 }\n";
+    let svid_group = "dataPlane:\n  groups:\n    - name: billing\n      selector: plane/data/*\n      credentials: { host: { secretName: \"\" } }\n      extraConfig: { credential: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n";
+    refused(
+        &format!("{ca_only}{svid_group}"),
+        "dataPlane.groups[billing].credentials.host is an SVID, of kind spiffe, and platformPlane.infrastructure.sources names no source of that kind",
+    );
+    render(svid_group);
+    let spiffe_only = "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-spire, kind: spiffe }\n    anchor: { pem: \"root\" }\n    svids:\n      \"permguard://acme.com/global/eu-west-1/audit-plane\": spiffe://acme.com/eu-west-1/audit-plane\n      \"permguard://acme.com/global/eu-west-1/inventory-plane\": spiffe://acme.com/eu-west-1/inventory-plane\n      \"permguard://acme.com/global/eu-west-1/data-plane/default\": spiffe://acme.com/eu-west-1/data-plane/default\n";
+    refused(
+        spiffe_only,
+        "dataPlane.groups[default].credentials.host is a certificate, of kind x509, and platformPlane.infrastructure.sources names no source of that kind",
+    );
+    // The trust root proves itself by a certificate whatever the sources name (SEC-050).
+    render(&format!("{spiffe_only}dataPlane: {{ enabled: false }}\n"));
 }
 
 /// TD-5: a mirror mirrors the Control Plane's ledgers, so its task is on that tree; one stated on
@@ -3401,6 +4333,17 @@ fn a_control_plane_on_postgresql_s3_keeps_no_volume() {
     assert!(
         rendered.config("permguard-data-plane-default")["storage"]["backend"].is_null(),
         "the Data Plane keeps its volume"
+    );
+    // The Authority Plane beside it shares the store too: its bootstrap names no volume.
+    let script = rendered.get("ConfigMap", "permguard-bootstrap")["data"]["bootstrap.yaml"]
+        .as_str()
+        .expect("the bundle")
+        .to_owned();
+    assert!(
+        script.contains(
+            "#   permguard authority bootstrap --server-config <configuration> --file bootstrap.yaml"
+        ),
+        "{script}"
     );
 }
 
@@ -3653,6 +4596,123 @@ fn an_upstream_termination_names_its_trusted_proxies() {
     assert!(control.get("public").is_none(), "{control}");
 }
 
+/// `req1-iam-community.md` What a Plane checks (`public_url`: `https://` and the listener's
+/// address), D-731: behind a terminator the client still dials TLS, so a listener that serves in
+/// the clear behind it publishes `https`, split or all-in-one, and both name the same scheme for
+/// the same `tls` values.
+#[test]
+fn a_listener_terminated_upstream_is_published_over_https() {
+    let terminated =
+        "tls: { secretName: \"\", terminatedUpstream: true, trustedProxies: [10.0.0.0/8] }";
+    let split = render(&format!(
+        "controlPlane:\n  {terminated}\ndataPlane:\n  {terminated}\n"
+    ));
+    for (config, section, url) in [
+        (
+            "permguard-control-plane",
+            "controlPlane",
+            "https://permguard-control-plane:6443",
+        ),
+        (
+            "permguard-data-plane-default",
+            "dataPlane",
+            "https://permguard-data-plane-default:7443",
+        ),
+    ] {
+        let public = &split.config(config)[section]["public"]["http"];
+        assert_eq!(
+            public["tls"],
+            json!({ "terminated_upstream": true }),
+            "{config}"
+        );
+        assert_eq!(public["public_url"], url, "{config}");
+    }
+
+    let all_in_one = render(&format!(
+        "controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nallInOne:\n  enabled: true\n  {terminated}\n"
+    ));
+    let config = all_in_one.config("permguard-all-in-one");
+    for (section, url) in [
+        ("controlPlane", "https://permguard-all-in-one:6443"),
+        ("dataPlane", "https://permguard-all-in-one:7443"),
+        ("auditPlane", "https://permguard-audit-plane:9443"),
+        ("inventoryPlane", "https://permguard-inventory-plane:10443"),
+    ] {
+        let public = &config[section]["public"]["http"];
+        assert_eq!(
+            public["tls"],
+            json!({ "terminated_upstream": true }),
+            "{section}"
+        );
+        assert_eq!(public["public_url"], url, "{section}");
+    }
+}
+
+/// `req1-iam-community.md` Transport, D-WP16.clear-1: every Plane listener serves TLS, under
+/// `developmentMode` too. With `autogenerate` and no Secret, each serves the development credential
+/// the Host writes, `tls/<kind>.pem`, and publishes `https`; with neither, nor a terminator in front
+/// of it, the render is refused, naming what to state.
+#[test]
+fn under_development_mode_every_plane_listener_still_serves_tls() {
+    let development = "\
+developmentMode: true
+controlPlane:
+  tls: { secretName: \"\" }
+  assurance: { profile: development }
+dataPlane:
+  tls: { secretName: \"\" }
+  groupDefaults: { assurance: { profile: development } }
+";
+    refused(
+        development,
+        "controlPlane would serve its public listener in the clear: every Plane listener serves TLS, under developmentMode too",
+    );
+    // The Control Plane's Secret from the base values: the Data Plane alone is left in the clear.
+    refused(
+        "developmentMode: true\ncontrolPlane: { assurance: { profile: development } }\ndataPlane:\n  tls: { secretName: \"\" }\n  groupDefaults: { assurance: { profile: development } }\n",
+        "dataPlane would serve its public listener in the clear",
+    );
+
+    let rendered = render(&format!("autogenerate: true\n{development}"));
+    for (config, section, kind) in [
+        ("permguard-control-plane", "controlPlane", "control-plane"),
+        ("permguard-data-plane-default", "dataPlane", "data-plane"),
+    ] {
+        let public = &rendered.config(config)[section]["public"];
+        for protocol in ["http", "grpc"] {
+            assert_eq!(
+                public[protocol]["tls"],
+                json!({ "cert": format!("tls/{kind}.pem"), "key": format!("tls/{kind}.key") }),
+                "{config} {protocol}: {public}"
+            );
+        }
+        let url = public["http"]["public_url"].as_str().expect("a public URL");
+        assert!(url.starts_with("https://"), "{config}: {url}");
+    }
+
+    let all_in_one = render(
+        "developmentMode: true\nautogenerate: true\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, assurance: { profile: development } }\nplatform: { url: \"\", anchor: { secretName: \"\" } }\n",
+    );
+    let config = all_in_one.config("permguard-all-in-one");
+    for (section, kind) in [
+        ("controlPlane", "control-plane"),
+        ("dataPlane", "data-plane"),
+        ("auditPlane", "audit-plane"),
+        ("inventoryPlane", "inventory-plane"),
+    ] {
+        let public = &config[section]["public"];
+        for protocol in ["http", "grpc"] {
+            assert_eq!(
+                public[protocol]["tls"]["cert"],
+                format!("tls/{kind}.pem"),
+                "{section} {protocol}: {public}"
+            );
+        }
+        let url = public["http"]["public_url"].as_str().expect("a public URL");
+        assert!(url.starts_with("https://"), "{section}: {url}");
+    }
+}
+
 /// CL Configuration, chart (`req1-iam-community.md`: "one `platform` value for every workload, no
 /// Authority, Audit or Inventory address of its own"; D-365, D-660): every Host the chart renders
 /// names the Platform Plane, its identifier and the anchor mounted from its Secret, and none writes
@@ -3714,7 +4774,7 @@ fn every_workload_starts_with_the_platform_record_and_names_no_authority() {
 }
 
 /// CL Configuration, chart and observability (metrics and degraded states): the alert rules read
-/// what the Hosts and Planes record of attestation expiry, token renewal, revocation staleness on
+/// what the Hosts and Planes record of credential expiry, token renewal, revocation staleness on
 /// a Plane and at a coordinator, the Platform Plane unreachable or changed, DPoP cache pressure,
 /// clone refusals, the Audit and Inventory Planes' silent Hosts and the quarantine.
 #[test]
@@ -3723,7 +4783,7 @@ fn the_alerts_read_every_degraded_state_of_the_iteration() {
     let rule = rendered.get("PrometheusRule", "permguard");
     let text = serde_json::to_string(rule).expect("JSON");
     for metric in [
-        "permguard_attestation_expiry_timestamp_seconds",
+        "permguard_credential_expiry_timestamp_seconds",
         "permguard_token_renewals_total",
         "permguard_revocation_degraded",
         "permguard_revocations_degraded",
@@ -3738,4 +4798,68 @@ fn the_alerts_read_every_degraded_state_of_the_iteration() {
     ] {
         assert!(text.contains(metric), "no alert reads {metric}: {text}");
     }
+}
+
+/// `req1-iam-community.md` What a Plane checks: a DPoP proof's `htu` is compared with the
+/// listener's `public_url`, `https://` and its address when none is named. Every Plane listener the
+/// chart renders binds `0.0.0.0`, which nothing dials, so each names its Service on its own port,
+/// over the scheme it serves; gRPC on the HTTP listener's port is that listener.
+#[test]
+fn every_plane_listener_names_where_it_is_reached() {
+    let all_in_one = "\
+allInOne: { enabled: true, tls: { secretName: aio-tls } }
+controlPlane: { enabled: false }
+dataPlane: { enabled: false }
+";
+    let mut examined = 0;
+    for values in [TWO_GROUPS, all_in_one] {
+        let rendered = render(values);
+        for document in &rendered.0 {
+            let Some(text) = document["data"]["config.yml"].as_str() else {
+                continue;
+            };
+            let config: Value = serde_norway::from_str(text).expect("config.yml is YAML");
+            for section in [
+                "platformPlane",
+                "authorityPlane",
+                "auditPlane",
+                "inventoryPlane",
+                "controlPlane",
+                "dataPlane",
+            ] {
+                let public = &config[section]["public"];
+                let http = &public["http"];
+                let grpc = &public["grpc"];
+                for listener in [http, grpc] {
+                    let Some(addr) = listener["addr"].as_str() else {
+                        continue;
+                    };
+                    if std::ptr::eq(listener, grpc) && grpc["addr"] == http["addr"] {
+                        continue;
+                    }
+                    let port = addr.rsplit_once(':').map(|(_, port)| port);
+                    let url = listener["public_url"].as_str().unwrap_or_else(|| {
+                        panic!("{section} at {addr} names no `public_url`: {text}")
+                    });
+                    let scheme = if section == "controlPlane" || section == "dataPlane" {
+                        if listener["tls"].is_null() {
+                            "http"
+                        } else {
+                            "https"
+                        }
+                    } else {
+                        "https"
+                    };
+                    assert!(url.starts_with(&format!("{scheme}://")), "{section}: {url}");
+                    assert_eq!(
+                        url.rsplit_once(':').map(|(_, port)| port),
+                        port,
+                        "{section}"
+                    );
+                    examined += 1;
+                }
+            }
+        }
+    }
+    assert!(examined >= 8, "the rendered listeners: {examined}");
 }

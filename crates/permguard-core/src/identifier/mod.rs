@@ -405,7 +405,7 @@ impl Reason {
             Self::Tenant => {
                 "a tenant is `administration`, `application` or a UUID in lower case with hyphens"
             }
-            Self::Principal => "a principal is `identity` or `service-account`",
+            Self::Principal => "a principal is `identity` or `workload`",
             Self::HostName => "a Host's name is its host_id, a UUID in lower case with hyphens",
             Self::NameRequired => {
                 "a Control Plane, a Data Plane, a Host or an application always has a name"

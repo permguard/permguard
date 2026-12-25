@@ -13,9 +13,12 @@
 //! [`Volume::claim`] is the first thing a process that writes the volume does, before it opens any
 //! store: it takes `LOCK`, creates the volume when it is empty, checks what is there and reads the
 //! claim. The [`Volume`] it answers holds the lock until it is dropped, so a second process on the
-//! same mounted filesystem fails on `LOCK` instead of writing beside the first. The lock is an
-//! advisory lock, and excludes only where the filesystem honours it: on a volume the prerequisite
-//! probe ([`super::probe`]) qualified. `LOCK` is opened once and never again while it is held,
+//! same mounted filesystem fails on `LOCK` instead of writing beside the first. Dropping it unlocks
+//! `LOCK` before closing it: a child another thread of the process is starting holds a copy of the
+//! descriptor until it executes its program, and closing ours alone would leave the lock held
+//! through that copy, refusing the next claim. The lock is an advisory lock, and excludes only
+//! where the filesystem honours it: on a volume the prerequisite probe ([`super::probe`])
+//! qualified. `LOCK` is opened once and never again while it is held,
 //! since a filesystem that emulates the lock with POSIX record locks releases it when the process
 //! closes any descriptor of the file.
 //!
@@ -65,8 +68,14 @@ pub struct Volume {
     host: Dir,
     id: [u8; 16],
     generation: u64,
-    // Held, never read: dropping it releases the lock.
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Volume {
+    fn drop(&mut self) {
+        // Closing the descriptor then releases nothing more; a failure leaves the close to do it.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Volume {
@@ -136,7 +145,7 @@ impl Volume {
             host,
             id,
             generation,
-            _lock: lock,
+            lock,
         })
     }
 
@@ -442,6 +451,19 @@ mod tests {
         assert!(matches!(refused, StorageError::Held(_)), "{refused}");
         drop(held);
         Volume::claim(&root, AssuranceProfile::Development).expect("free once released");
+    }
+
+    /// A child another thread is starting holds a copy of `LOCK`'s descriptor until it executes
+    /// its program; the copy stands for it here. Released, the volume is free at once all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_released_volume_is_free_while_a_copy_of_its_lock_descriptor_is_open() {
+        let root = scratch("copied");
+        let held = Volume::claim(&root, AssuranceProfile::Development).expect("claims");
+        let copy = held.lock.try_clone().expect("a copy of the descriptor");
+        drop(held);
+        Volume::claim(&root, AssuranceProfile::Development).expect("free once released");
+        drop(copy);
     }
 
     #[test]

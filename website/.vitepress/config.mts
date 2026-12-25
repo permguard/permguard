@@ -44,7 +44,10 @@ const section = (title: string, base: string, pages: [string, string][]) => [
 // listed here.
 const platformSidebar = section('Platform Plane', '/platform-plane', [])
 
-const authoritySidebar = section('Authority Plane', '/authority-plane', [['Refusals & SIEM', 'refusals']])
+const authoritySidebar = section('Authority Plane', '/authority-plane', [
+  ['Refusals & SIEM', 'refusals'],
+  ['Another product', 'another-product']
+])
 
 const auditSidebar = section('Audit Plane', '/audit-plane', [])
 
@@ -124,7 +127,7 @@ export default defineConfig({
         activeMatch: '^/(platform|authority|audit|inventory|control|data)-plane',
         items: [
           planeItem('Platform Plane', '/platform-plane', 'Where every Host and client starts'),
-          planeItem('Authority Plane', '/authority-plane', 'Credentials, rights, tokens'),
+          planeItem('Authority Plane', '/authority-plane', 'Identities, sources, permissions, tokens'),
           planeItem('Audit Plane', '/audit-plane', 'Audit trails of every Host'),
           planeItem('Inventory Plane', '/inventory-plane', 'What every Host runs'),
           planeItem('Control Plane', '/control-plane', 'Policies, decision logs, events'),

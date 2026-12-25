@@ -12,8 +12,12 @@ use axum::routing::get;
 use axum::{Json, Router};
 use tonic::service::RoutesBuilder;
 
+use permguard_authority_contract::discovery::{Discovery, IdentitySourceKind};
+use permguard_authority_contract::paths;
 use permguard_authority_plane::authority::Authority;
+use permguard_authority_plane::discovery;
 use permguard_authority_plane::plane::{self as domain, Composition};
+use permguard_authority_plane::ports::Backends;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_host::composition::Declaration;
 use permguard_server::PlaneModule;
@@ -24,36 +28,14 @@ pub(crate) struct PlaneInfo {
     pub(crate) version: String,
     pub(crate) commit: String,
     pub(crate) health: permguard_core::PlaneHealth,
-    /// The discovery document, without its first two members.
-    rest: String,
+    issuer: String,
+    /// Every Identity Source kind served, Community's and those the composition adds.
+    kinds: Vec<IdentitySourceKind>,
 }
 
 impl PlaneInfo {
-    fn of(context: &PlaneContext<'_>, issuer: &str) -> Self {
+    fn of(context: &PlaneContext<'_>, issuer: &str, kinds: Vec<IdentitySourceKind>) -> Self {
         let disclose = context.config().disclose_build();
-        let rest = serde_json::json!({
-            "edition": permguard_authority_plane::authority::EDITION,
-            "issuer": issuer,
-            "jwks_uri": format!("{issuer}/authority/v1/keys"),
-            "token_endpoint": format!("{issuer}/authority/v1/token"),
-            "status_lists_endpoint": format!("{issuer}/authority/v1/status-lists"),
-            "service_accounts_endpoint": format!("{issuer}/authority/v1/service-accounts"),
-            "attestations_endpoint": format!("{issuer}/authority/v1/attestations"),
-            "authorization_server_metadata": format!("{issuer}/.well-known/oauth-authorization-server"),
-            "capabilities": [
-                "service_accounts",
-                "access_keys",
-                "tokens",
-                "status_lists",
-                "attestations",
-                "tls_client_auth",
-                "dpop",
-                "authorization_details",
-                "revocations",
-            ],
-            "transports": {"http": true, "grpc": true},
-        })
-        .to_string();
         Self {
             product: context.identity().product_name().to_owned(),
             version: if disclose {
@@ -67,17 +49,18 @@ impl PlaneInfo {
                 String::new()
             },
             health: context.health(),
-            rest: rest.trim_start_matches('{').to_owned(),
+            issuer: issuer.to_owned(),
+            kinds,
         }
     }
 
-    /// The discovery document: who the plane is and its phase, then what it serves.
-    pub(crate) fn document(&self) -> String {
-        format!(
-            "{{\"plane\":\"authority-plane\",\"state\":\"{}\",{}",
-            self.health.phase().as_str(),
-            self.rest
-        )
+    /// The discovery document: who the plane is and its phase, then what it serves, every kind
+    /// of Identity Source among it.
+    pub(crate) fn document(&self) -> Discovery {
+        Discovery {
+            identity_source_kinds: self.kinds.clone(),
+            ..discovery::document(&self.issuer, self.health.phase().as_str())
+        }
     }
 }
 
@@ -88,9 +71,21 @@ pub struct AuthorityPlaneModule {
     served: OnceLock<Option<(Arc<Authority>, Arc<PlaneInfo>)>>,
 }
 
-/// The module every binary that runs the Authority Plane registers.
+/// The module every binary that runs the Authority Plane registers: Permguard's, over its local
+/// store.
 pub fn module() -> Box<dyn PlaneModule> {
     Box::new(AuthorityPlaneModule::default())
+}
+
+/// The same Authority Plane, its `/token`, its checks and its contract, over the backends a build
+/// gives (`req1-iam-community.md` An Authority Plane of another product): the three ports' and
+/// the Identity Source kinds it serves beside Community's, each declared in discovery with the
+/// schema of its settings. A kind served twice, Community's included, refuses the start.
+pub fn module_with(backends: Backends) -> Box<dyn PlaneModule> {
+    Box::new(AuthorityPlaneModule {
+        composition: Arc::new(Composition::with(backends)),
+        served: OnceLock::new(),
+    })
 }
 
 impl AuthorityPlaneModule {
@@ -98,7 +93,11 @@ impl AuthorityPlaneModule {
         self.served
             .get_or_init(|| {
                 let authority = self.composition.authority(context)?;
-                let plane = Arc::new(PlaneInfo::of(context, authority.issuer()));
+                let plane = Arc::new(PlaneInfo::of(
+                    context,
+                    authority.issuer(),
+                    discovery::served_kinds(self.composition.kinds()),
+                ));
                 Some((authority, plane))
             })
             .clone()
@@ -126,11 +125,7 @@ async fn health(State(plane): State<Arc<PlaneInfo>>) -> Response {
 }
 
 async fn configuration(State(plane): State<Arc<PlaneInfo>>) -> Response {
-    (
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
-        plane.document(),
-    )
-        .into_response()
+    Json(plane.document()).into_response()
 }
 
 impl PlaneModule for AuthorityPlaneModule {
@@ -162,28 +157,28 @@ impl PlaneModule for AuthorityPlaneModule {
     }
 
     /// The token endpoint on both transports: the caller authenticates in the request itself, or
-    /// with the attestation its connection presents, so the listener, which refuses anonymous
+    /// with the credential its connection presents, so the listener, which refuses anonymous
     /// callers elsewhere, still lets it ask.
     fn client_authentication_paths(&self) -> Vec<String> {
         vec![
-            crate::http::TOKEN_PATH.to_owned(),
+            paths::TOKEN.to_owned(),
             crate::grpc::ISSUE_TOKEN_PATH.to_owned(),
         ]
     }
 
-    /// The key sets, the published authorities and the status lists a Host verifying tokens in
+    /// The key sets, the published Identity Sources and the status lists a Host verifying tokens in
     /// another process fetches with no credential (BUG-0487), and the plane's own documents over
     /// gRPC, as the discovery
     /// documents and probes are over HTTP: the listener asks for a certificate without requiring
     /// one, and refuses a caller with neither a certificate nor a token everywhere else.
     fn open_paths(&self) -> Vec<String> {
         vec![
-            crate::http::KEYS_PATH.to_owned(),
-            crate::http::AUTHORITIES_PATH.to_owned(),
-            crate::http::STATUS_LISTS_PATH.to_owned(),
-            format!("{}/", crate::http::STATUS_LISTS_PATH),
+            paths::KEYS.to_owned(),
+            paths::IDENTITY_SOURCES.to_owned(),
+            paths::STATUS_LISTS.to_owned(),
+            format!("{}/", paths::STATUS_LISTS),
             crate::grpc::GET_KEYS_PATH.to_owned(),
-            crate::grpc::GET_AUTHORITIES_PATH.to_owned(),
+            crate::grpc::GET_PUBLISHED_PATH.to_owned(),
             crate::grpc::LIST_STATUS_LISTS_PATH.to_owned(),
             crate::grpc::GET_STATUS_LIST_PATH.to_owned(),
             // The plane's own documents, its information, health and discovery document, every
@@ -194,9 +189,9 @@ impl PlaneModule for AuthorityPlaneModule {
         ]
     }
 
-    /// The token endpoint asks for a client certificate signed by any `x509` authority the
-    /// Authority Plane holds, followed on each change (`req1-iam-community.md` The listener
-    /// follows): `/token` then verifies it against the one authority of its prefix.
+    /// The token endpoint asks for a client certificate signed under any `x509` or `spiffe`
+    /// Identity Source the Authority Plane holds, followed on each change (`req1-iam-community.md`
+    /// The listener follows): `/token` then verifies it against the sources its identity admits.
     fn client_trust(
         &self,
         context: &PlaneContext<'_>,
@@ -231,6 +226,7 @@ impl PlaneModule for AuthorityPlaneModule {
             .merge(crate::http::routes(crate::http::Served {
                 authority,
                 disclosure: context.config().error_detail(),
+                composition: Arc::clone(&self.composition),
             }))
     }
 
@@ -242,6 +238,7 @@ impl PlaneModule for AuthorityPlaneModule {
             authority,
             disclosure: context.config().error_detail(),
             plane,
+            composition: Arc::clone(&self.composition),
         };
         let mut grpc = RoutesBuilder::default();
         // The gRPC Health Checking Protocol, beside the plane's own services.
@@ -253,17 +250,17 @@ impl PlaneModule for AuthorityPlaneModule {
             served.clone(),
         ));
         grpc.add_service(
-            crate::v1::service_account_service_server::ServiceAccountServiceServer::new(
+            crate::v1::identity_source_service_server::IdentitySourceServiceServer::new(
                 served.clone(),
             ),
         );
         grpc.add_service(
-            crate::v1::attestation_service_server::AttestationServiceServer::new(served.clone()),
+            crate::v1::identity_service_server::IdentityServiceServer::new(served.clone()),
         );
-        grpc.add_service(crate::v1::rights_service_server::RightsServiceServer::new(
-            served.clone(),
-        ));
-        grpc.add_service(crate::v1::roles_service_server::RolesServiceServer::new(
+        grpc.add_service(
+            crate::v1::permission_service_server::PermissionServiceServer::new(served.clone()),
+        );
+        grpc.add_service(crate::v1::plan_service_server::PlanServiceServer::new(
             served.clone(),
         ));
         grpc.add_service(

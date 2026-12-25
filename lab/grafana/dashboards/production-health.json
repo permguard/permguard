@@ -88,7 +88,7 @@
               }
             ]
           },
-          "unit": "short"
+          "unit": "s"
         },
         "overrides": []
       },
@@ -120,12 +120,14 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(permguard_decisions_unshipped_records)",
+          "expr": "max(permguard_stream_shipping_stalled_seconds)",
+          "legendFormat": "longest stall",
           "refId": "A"
         }
       ],
-      "title": "Unshipped Decisions",
-      "type": "stat"
+      "title": "Shipping Stalled",
+      "type": "stat",
+      "description": "Seconds the longest stream behind its required subscriptions has gone with no acknowledgement from its Control Plane. Climbing is a shipper that is not shipping, visible long before the spool fills; past five minutes the Host is `degraded: shipping`."
     },
     {
       "datasource": {
@@ -243,12 +245,14 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_dropped_total[1h])) + sum(increase(permguard_decisions_shipped_total{outcome=\"rejected\"}[1h])) + sum(increase(permguard_stream_ship_dropped_total[1h]))",
+          "expr": "sum(increase(permguard_stream_ship_dropped_total[1h]))",
+          "legendFormat": "dropped batches",
           "refId": "A"
         }
       ],
-      "title": "Decision Log Incidents",
-      "type": "stat"
+      "title": "Evidence Runs Dropped",
+      "type": "stat",
+      "description": "Batches a Control Plane refused `ledger_not_held`, for a zone or ledger it does not hold: the producer drops their runs and never sends them again. Expected while a tenant is deleted; anything else is a producer to look at. Every other refusal keeps its stream behind, and shows as a stall."
     },
     {
       "datasource": {
@@ -312,7 +316,7 @@
             "lineWidth": 1,
             "showPoints": "never"
           },
-          "unit": "short"
+          "unit": "bytes"
         },
         "overrides": []
       },
@@ -340,22 +344,14 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum by (component) (permguard_decisions_unshipped_records)",
-          "legendFormat": "{{component}} records",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "permguard-prometheus"
-          },
-          "expr": "sum by (component) (permguard_decisions_spool_bytes)",
+          "expr": "max by (component) (permguard_decisions_spool_bytes)",
           "legendFormat": "{{component}} bytes",
-          "refId": "B"
+          "refId": "A"
         }
       ],
       "title": "Decision Log Pressure",
-      "type": "timeseries"
+      "type": "timeseries",
+      "description": "A Control Plane that is unreachable costs spool, not availability: the decision path never waits on the network. This is that cost, being spent: the fullest stream's unacknowledged bytes, by Host, against `dataPlane.decisions.log.spool.bytes`."
     },
     {
       "datasource": {
@@ -447,8 +443,8 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "increase(permguard_decisions_dropped_total[1h])",
-          "legendFormat": "dropped",
+          "expr": "increase(permguard_stream_ship_dropped_total[1h])",
+          "legendFormat": "dropped (ledger_not_held)",
           "refId": "A"
         },
         {
@@ -456,22 +452,14 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "increase(permguard_decisions_shipped_total{outcome=\"rejected\"}[1h])",
-          "legendFormat": "rejected",
+          "expr": "sum by (outcome) (increase(permguard_stream_ship_rounds_total{outcome=~\"partial|deferred\"}[1h]))",
+          "legendFormat": "{{outcome}} rounds",
           "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "permguard-prometheus"
-          },
-          "expr": "increase(permguard_stream_ship_dropped_total[1h])",
-          "legendFormat": "dropped (ledger_not_held)",
-          "refId": "C"
         }
       ],
-      "title": "Decision Log Incident Signals",
-      "type": "timeseries"
+      "title": "Evidence Shipping Signals",
+      "type": "timeseries",
+      "description": "Runs dropped after a `ledger_not_held` refusal, and the rounds that ended with a stream still behind."
     }
   ],
   "refresh": "30s",

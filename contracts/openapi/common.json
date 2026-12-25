@@ -167,7 +167,7 @@
               "pending",
               "bounded"
             ],
-            "description": "What is proved of the change's reach, never inferred from time passed: `complete` once every enforcement point it reaches has acknowledged it, or at commit for what takes effect where it is committed; `pending` until then; `bounded` for what no Plane acknowledges, rights, authorities and service accounts, with `bounded_at`.",
+            "description": "What is proved of the change's reach, never inferred from time passed: `complete` once every enforcement point it reaches has acknowledged it, or at commit for what takes effect where it is committed; `pending` until then; `bounded` for what no Plane acknowledges, identities, their permissions and Identity Sources, with `bounded_at`.",
             "x-grpc-field": "propagation"
           },
           "bounded_at": {
@@ -275,7 +275,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "`Authorization: Bearer <JWT>`: on an mTLS listener, a token bound by `cnf.x5t#S256` to the certificate the connection shows (RFC 8705); on a TLS listener, only an access key's token with no `cnf`. Over gRPC the same, as the `authorization` metadata.",
+        "description": "`Authorization: Bearer <JWT>`: on an mTLS listener, a token bound by `cnf.x5t#S256` to the certificate the connection shows (RFC 8705); never a token without `cnf`, which no Authority Plane issues. Over gRPC the same, as the `authorization` metadata.",
         "x-grpc-note": "gRPC carries the scheme as the `authorization` metadata."
       }
     },

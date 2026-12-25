@@ -221,7 +221,7 @@ pub(crate) async fn import_with<'z>(
         )
         .into());
     }
-    // Named, as every catalog change names it, and bounded as the Host API bounds it: a retry
+    // Named, as every catalog change names it, and bounded as the Operations API bounds it: a retry
     // repeats it, and both modes answer a retry by it (BUG-0187).
     if request.idempotency.key()?.is_none() {
         return Err(invalid(
@@ -790,7 +790,7 @@ mod tests {
     use std::sync::Arc;
 
     use permguard_core::Disclosure;
-    use permguard_core::authz::{ActorContext, Credential, Principal};
+    use permguard_core::authz::{ActorContext, Authentication, Principal};
     use permguard_core::catalog::Catalog as _;
     use permguard_core::domains::protected;
     use permguard_objects::cose::Sign1;
@@ -816,10 +816,10 @@ mod tests {
         Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/operator",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/operator",
             )
             .expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ))
     }

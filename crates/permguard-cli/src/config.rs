@@ -335,16 +335,16 @@ fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
         }
     }
     // The Workload API and the SVID, as the SPIFFE standards write them.
-    if setting.key == "auth.client.spiffe.socket" {
-        permguard_core::attestation::check_workload_socket(value).map_err(|detail| {
+    if setting.key == "credential.spiffe.socket" {
+        permguard_core::credential::check_workload_socket(value).map_err(|detail| {
             Error::InvalidValue {
                 key: setting.key.to_owned(),
                 detail,
             }
         })?;
     }
-    if setting.key == "auth.client.spiffe.id" {
-        permguard_core::attestation::check_spiffe_id(value).map_err(|detail| {
+    if setting.key == "credential.spiffe.id" {
+        permguard_core::credential::check_spiffe_id(value).map_err(|detail| {
             Error::InvalidValue {
                 key: setting.key.to_owned(),
                 detail,
@@ -352,7 +352,7 @@ fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
         })?;
     }
     // A key reference is one of two shapes; anything else is refused when it is written (TC-1).
-    if setting.key == "tls.key_ref"
+    if setting.key == "credential.key_ref"
         && !matches!(
             value.split_once(':'),
             Some(("env" | "file", rest)) if !rest.is_empty()

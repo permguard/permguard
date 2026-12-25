@@ -83,14 +83,6 @@ spec:
             runbook_url: "https://docs.permguard.com/data-plane"
     - name: permguard.decision-log
       rules:
-        - alert: PermguardDecisionLogBacklogGrowing
-          expr: sum by (component) (permguard_decisions_unshipped_records) > {{ int $rules.decisionLog.backlogRecords }}
-          for: {{ $rules.decisionLog.backlogFor }}
-          labels:
-            severity: warning
-          annotations:
-            summary: "{{`{{ $labels.component }}`}} decision log backlog is not draining"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
         - alert: PermguardEvidenceShippingStalled
           expr: max by (component) (permguard_stream_shipping_stalled_seconds) > {{ int $rules.shipping.stalledSeconds }}
           for: {{ $rules.shipping.stalledFor }}
@@ -106,27 +98,6 @@ spec:
             severity: warning
           annotations:
             summary: "{{`{{ $labels.component }}`}} evidence reaches its Control Plane late"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
-        - alert: PermguardDecisionLogDroppedRecords
-          expr: increase(permguard_decisions_dropped_total[5m]) > 0
-          labels:
-            severity: critical
-          annotations:
-            summary: "Decision records were dropped"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
-        - alert: PermguardDecisionLogDiscontinuity
-          expr: increase(permguard_decisions_discontinuities_total[5m]) > 0
-          labels:
-            severity: critical
-          annotations:
-            summary: "A decision stream recorded a discontinuity"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
-        - alert: PermguardDecisionLogBatchRejected
-          expr: increase(permguard_decisions_shipped_total{outcome="rejected"}[5m]) > 0
-          labels:
-            severity: critical
-          annotations:
-            summary: "The control plane rejected a decision-log batch"
             runbook_url: "https://docs.permguard.com/how-it-works/evidence"
     - name: permguard.tls
       rules:
@@ -163,12 +134,12 @@ spec:
             runbook_url: "https://docs.permguard.com/authority-plane"
     - name: permguard.iam
       rules:
-        - alert: PermguardAttestationExpiringSoon
-          expr: (permguard_attestation_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.attestation.expiryDays }}
+        - alert: PermguardCredentialExpiringSoon
+          expr: (permguard_credential_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.credential.expiryDays }}
           labels:
             severity: warning
           annotations:
-            summary: "{{`{{ $labels.component }}`}}: the attestation of its {{`{{ $labels.space }}`}} space expires soon; past it no new token is asked with it"
+            summary: "{{`{{ $labels.component }}`}}: the credential of its {{`{{ $labels.space }}`}} space expires soon; past it no new token is asked with it"
             runbook_url: "https://docs.permguard.com/authority-plane"
         - alert: PermguardTokenRenewalFailing
           expr: increase(permguard_token_renewals_total{outcome="failed"}[15m]) > 3

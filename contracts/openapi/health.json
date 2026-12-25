@@ -278,7 +278,7 @@
         "summary": "The Server Host operations ring public keys as a JWKS",
         "responses": {
           "200": {
-            "description": "The key set, when no Host listener a verifier can reach is configured; an empty set when nothing is published.",
+            "description": "The key set, when no Operations API (`admin`) a verifier can reach is configured; an empty set when nothing is published.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -296,7 +296,7 @@
             }
           },
           "308": {
-            "description": "A Host listener over plain TLS is configured: the ring is served there. `308` keeps the method, so a verifier follows as the same `GET`.",
+            "description": "An Operations API (`admin`) over plain TLS is configured: the ring is served there. `308` keeps the method, so a verifier follows as the same `GET`.",
             "headers": {
               "Location": {
                 "schema": {
@@ -331,8 +331,8 @@
           }
         },
         "x-grpc-rpc": null,
-        "x-grpc-note": "The telemetry listener has no gRPC. The ring's Host API counterpart is `permguard.host.v1.KeyService/GetKeyRing`, served by the Host listener and described in `host.json`; this endpoint redirects to its REST path once a Host listener is configured.",
-        "description": "The legacy route of the operations ring. Without a Host listener (`admin.addr`), or with one that demands a client certificate, it publishes the ring; with a Host listener over plain TLS it answers `308 Permanent Redirect` to that listener's `/host/v1/keys/host.operations`, the place the process registry's `jwks_uri` then names, and publishes nothing itself (WP-2.5).",
+        "x-grpc-note": "The telemetry listener has no gRPC. The ring's Operations API counterpart is `permguard.host.v1.KeyService/GetKeyRing`, served by the Operations API (`admin`) and described in `host.json`; this endpoint redirects to its REST path once an Operations API (`admin`) is configured.",
+        "description": "The legacy route of the operations ring. Without an Operations API (`admin.addr`), or with one that demands a client certificate, it publishes the ring; with an Operations API (`admin`) over plain TLS it answers `308 Permanent Redirect` to that listener's `/host/v1/keys/host.operations`, the place the process registry's `jwks_uri` then names, and publishes nothing itself (WP-2.5).",
         "x-permguard-endpoint": {
           "plane": "every surface",
           "category": "public keys",

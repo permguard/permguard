@@ -11,8 +11,10 @@ use std::fmt;
 use permguard_host::operations::journal::OperationId;
 use permguard_objects::cbor::{self, Value};
 
-/// The most bytes one journaled record takes.
-pub const MAX_RECORD_BYTES: usize = 256 * 1024;
+/// The most bytes one journaled record takes: what one frame of a Host's journal carries, so the
+/// file backend refuses no change the PostgreSQL backend keeps. An Identity Source at its bounds,
+/// 16 CRLs of 256 KiB each written as PEM, takes about 6 MiB of it.
+pub const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Why a record did not read or write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +176,15 @@ impl Labelled {
         label: i64,
     ) -> Result<Option<OperationId>, RecordError> {
         Ok(self.optional_id(label)?.map(OperationId::from_bytes))
+    }
+
+    /// The value at `label`, read by `read`; `None` when the label is absent.
+    pub fn optional<T>(
+        &mut self,
+        label: i64,
+        read: impl FnOnce(Value) -> Result<T, RecordError>,
+    ) -> Result<Option<T>, RecordError> {
+        self.pairs.remove(&label).map(read).transpose()
     }
 
     /// An array at `label`, each item read by `item`; empty when the label is absent.

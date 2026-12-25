@@ -15,7 +15,7 @@ publish = false
 
 [dependencies]
 permguard-core.workspace = true
-# The Inventory Plane's space, its attestation, the token check, the platform record and the
+# The Inventory Plane's space, its credential, the token check, the platform record and the
 # `inventory.report` codec the Host sends with.
 permguard-host.workspace = true
 # The second backend of the store: its PostgreSQL implementation is beside the file one.

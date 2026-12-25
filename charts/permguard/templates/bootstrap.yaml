@@ -1,0 +1,135 @@
+{{/*
+Copyright (c) 2022 Nitro Agility S.r.l.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- /*
+The bootstrap bundle of this release (`req1-iam-community.md` The contract of an Authority Plane;
+The infrastructure's sources, Bootstrap), in the format `identity-sources apply` and
+`identities apply` read, for the partition of `platform.identifier`: the identities and
+permissions its Hosts and Planes need, bound to the infrastructure's sources. No configuration
+holds an identity, so the chart gives none: Permguard's Authority Plane applies the bundle, by
+`permguard authority bootstrap` at first setup and by the two `apply`s when the release changes;
+an Authority Plane of another product imports it.
+
+| Identity                          | Sources                         | Permissions toward                                             |
+| --------------------------------- | ------------------------------- | -------------------------------------------------------------- |
+| `hosts`, `…/host/`                | the infrastructure's            | the Audit and Inventory Plane, and this release's Control Plane to enroll |
+| `control-planes`, `…/control-plane/` | the infrastructure's         | the Audit Plane, and the Authority Plane to report keys         |
+| `data-planes`, `…/data-plane/`    | the infrastructure's            | the Audit Plane                                                |
+| each exact Plane and data plane group | one ([`permguard.exactProof`]) | what the prefixes give it, the longest match applying alone |
+| the drain controller              | one                             | each group's Control Plane: the reads `permguard reclaim` asks |
+| the trust root, with `infrastructure.anchor` | `anchor`             | `…/platform-plane`, `…/authority-plane`, `…/host/<host_id>` |
+| the first administrator           | `authorityPlane.administrator`  | `authority-admin` toward the Authority Plane                   |
+*/ -}}
+{{- $base := include "permguard.partitionBase" . }}
+{{- $names := include "permguard.platformNames" . | fromJson }}
+{{- $authority := $names.authority.identifier }}
+{{- $audit := $names.audit.identifier }}
+{{- $inventory := $names.inventory.identifier }}
+{{- $infrastructure := (include "permguard.infrastructureSources" . | fromJson).sources }}
+{{- $anchor := dig "infrastructure" "anchor" dict .Values.platformPlane | default dict }}
+{{- $sources := list }}
+{{- $all := list }}
+{{- range $infrastructure }}
+{{- $all = append $all .name }}
+{{- /* A source stated beyond its name and kind is carried whole; otherwise it is registered at the Authority Plane on its own. */ -}}
+{{- if gt (len (keys .)) 2 }}
+{{- $sources = append $sources . }}
+{{- end }}
+{{- end }}
+{{- $member := dict "audit" (dict "resource" $audit "assignments" (list "audit-member@plane/audit/*")) "keys" (dict "resource" $authority "assignments" (list "key-reporter@plane/authority")) }}
+{{- $hostPermissions := list (dict "resource" $audit "assignments" (list "host-member@plane/audit/*")) (dict "resource" $inventory "assignments" (list "host-member@plane/inventory/*")) }}
+{{- if and .Values.controlPlane.enabled .Values.controlPlane.identifier }}
+{{- $hostPermissions = append $hostPermissions (dict "resource" .Values.controlPlane.identifier "assignments" (list "hosts.enroll@plane/control/*")) }}
+{{- end }}
+{{- $identities := list
+      (dict "name" "hosts" "identifier" (printf "%s/host/" $base) "sources" $all "permissions" $hostPermissions)
+      (dict "name" "control-planes" "identifier" (printf "%s/control-plane/" $base) "sources" $all "permissions" (list $member.audit $member.keys))
+      (dict "name" "data-planes" "identifier" (printf "%s/data-plane/" $base) "sources" $all "permissions" (list $member.audit)) }}
+{{- /* Exact identities, each proved by one source: `(name, identifier, permissions)`. */ -}}
+{{- $exact := list
+      (list "inventory-plane" $inventory (list $member.audit $member.keys))
+      (list "audit-plane" $audit (list $member.keys)) }}
+{{- if $anchor.pem }}
+{{- /* The trust root, its CA none of the infrastructure's sources: proved by `anchor` alone. */ -}}
+{{- $sources = append $sources (dict "name" "anchor" "kind" "x509" "anchor" (dict "pem" $anchor.pem)) }}
+{{- $trustRoot := list (list "platform-plane" (toString .Values.platform.identifier) list) (list "authority-plane" $authority (list $member.audit)) }}
+{{- range $id := $anchor.hosts | default list }}
+{{- $trustRoot = append $trustRoot (list (printf "host-%s" $id) (printf "%s/host/%s" $base $id) $hostPermissions) }}
+{{- end }}
+{{- range $trustRoot }}
+{{- $identity := dict "name" (index . 0) "identifier" (index . 1) "subject" (index . 1) "sources" (list "anchor") }}
+{{- with index . 2 }}{{ $_ := set $identity "permissions" . }}{{ end }}
+{{- $identities = append $identities $identity }}
+{{- end }}
+{{- else }}
+{{- $exact = prepend $exact (list "authority-plane" $authority (list $member.audit)) }}
+{{- end }}
+{{- if .Values.dataPlane.enabled }}
+{{- range $g := (include "permguard.dataPlaneGroups" . | fromJson).groups }}
+{{- if $g.control.identifier }}
+{{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
+{{- $assignments := list (printf "data-plane-member@%s" $memberships.control.selector) }}
+{{- with $memberships.data }}{{ $assignments = append $assignments (printf "data-plane-member@%s" .selector) }}{{ end }}
+{{- $exact = append $exact (list (regexFind "[^/]+$" $g.identifier) $g.identifier (list (dict "resource" $g.control.identifier "assignments" $assignments) $member.audit)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and .Values.dataPlane.enabled .Values.dataPlane.drainController.enabled }}
+{{- $reclaim := include "permguard.drainControllerIdentifier" . }}
+{{- $reads := list }}
+{{- range $g := (include "permguard.dataPlaneGroups" . | fromJson).groups }}
+{{- if and $g.persistence.enabled $g.control.identifier }}
+{{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
+{{- $reads = append $reads (dict "resource" $g.control.identifier "assignments" (list (printf "membership.read@%s" $memberships.control.selector) (printf "membership.read@%s" $g.selector) (printf "frontier.read@%s" $g.selector))) }}
+{{- end }}
+{{- end }}
+{{- $exact = append $exact (list (regexFind "[^/]+$" $reclaim) $reclaim $reads) }}
+{{- end }}
+{{- range $exact }}
+{{- $proof := include "permguard.exactProof" (dict "root" $ "identifier" (index . 1)) | fromJson }}
+{{- if not $proof.source }}
+{{- fail (printf "the bootstrap bundle proves %s by an %s source, and platformPlane.infrastructure.sources names none: name one, or, for an SVID, its SPIFFE ID in platformPlane.infrastructure.svids and a spiffe source." (index . 1) $proof.kind) }}
+{{- end }}
+{{- $identity := dict "name" (index . 0) "identifier" (index . 1) "subject" $proof.subject "sources" (list $proof.source) }}
+{{- with index . 2 }}{{ $_ := set $identity "permissions" . }}{{ end }}
+{{- $identities = append $identities $identity }}
+{{- end }}
+{{- with .Values.authorityPlane.identitySources }}
+{{- $sources = concat $sources . }}
+{{- end }}
+{{- $administrator := .Values.authorityPlane.administrator }}
+{{- if $administrator.name }}
+{{- $identifier := printf "%s/tenants/administration/identity/%s" $authority $administrator.name }}
+{{- $identities = append $identities (dict "name" $administrator.name "identifier" $identifier "subject" ($administrator.subject | default $identifier) "sources" (list $administrator.source) "permissions" (list (dict "resource" $authority "assignments" (list "authority-admin@plane/authority")))) }}
+{{- end }}
+{{- $named := list }}
+{{- range $identities }}
+{{- if has .name $named }}
+{{- fail (printf "the bootstrap bundle names the identity %q twice: give the data plane group or the drain controller whose identifier ends in it another name." .name) }}
+{{- end }}
+{{- $named = append $named .name }}
+{{- end }}
+{{- $bundle := dict "version" 1 "tenant" "administration" "identities" $identities }}
+{{- with $sources }}{{ $_ := set $bundle "identity_sources" . }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "permguard.fullname" . }}-bootstrap
+  labels:
+    {{- include "permguard.labels" . | nindent 4 }}
+data:
+  bootstrap.yaml: |
+    # The bootstrap bundle of this release, for the Authority Plane the Platform Plane
+    # {{ .Values.platform.identifier }} names.
+    {{- if include "permguard.runsAuthority" . }}
+    # Applied once, offline, every replica of the Authority Plane stopped, from a pod that mounts
+    # what its server mounts:
+    #   permguard authority bootstrap {{ if not (include "permguard.authorityShared" .) }}--volume <volume> {{ end }}--server-config <configuration> --file bootstrap.yaml
+    # and when the release changes, as an administrator:
+    #   permguard authority identity-sources apply --file bootstrap.yaml --tenant administration
+    #   permguard authority identities apply --file bootstrap.yaml --tenant administration
+    {{- else }}
+    # This release runs no Authority Plane: the one the Platform Plane names imports it.
+    {{- end }}
+    {{- toYaml $bundle | nindent 4 }}

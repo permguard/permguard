@@ -822,27 +822,27 @@ fn notp_facade(
     let domain = crate::store::RefDomain {
         ledgers: std::sync::Arc::clone(&ledgers),
     };
-    // The attestation that proves this Control Plane's identifier at a workspace's first
+    // The credential that proves this Control Plane's identifier at a workspace's first
     // contact, as the Host read it at start, its key a file or held by the Host's custody; without
     // one, a remote is refused by every client that checks the proof.
-    let attesting = context
+    let credential = context
         .identifier()
-        .zip(context.extension::<permguard_host::attestation::SpaceAttestations>())
+        .zip(context.extension::<permguard_host::credential::SpaceCredentials>())
         .and_then(|(identifier, held)| {
-            held.of(identifier).and_then(|attestation| {
-                permguard_host::first_contact::Attesting::of(
-                    attestation,
+            held.of(identifier).and_then(|credential| {
+                permguard_host::first_contact::SigningCredential::of(
+                    credential,
                     context
                         .extension::<permguard_host::first_contact::SvidKeysOf>()
                         .as_deref(),
                 )
             })
         });
-    if attesting.is_none() {
+    if credential.is_none() {
         tracing::warn!(
-            event.name = "notp.unattested",
+            event.name = "notp.without_credential",
             component = COMPONENT,
-            "the Control Plane has no attestation it can sign with: it proves no identifier at \
+            "the Control Plane has no credential it can sign with: it proves no identifier at \
              first contact"
         );
     }
@@ -901,7 +901,7 @@ fn notp_facade(
             crate::handles::authorization(context),
         )
         .with_presentation(crate::handles::ring_presentation(context))
-        .with_attesting(attesting),
+        .with_credential(credential),
     )
 }
 

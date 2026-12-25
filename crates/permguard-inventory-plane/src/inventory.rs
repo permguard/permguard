@@ -344,7 +344,7 @@ impl Inventory {
             .enroll(
                 Caller {
                     principal: context.authorization_principal(),
-                    attestation: None,
+                    credential: None,
                     stands: Some(&stands),
                 },
                 enrollment,
@@ -353,7 +353,7 @@ impl Inventory {
             .map_err(Refusal::of_registration)
     }
 
-    /// Its identifier, its attestation's.
+    /// Its identifier, its credential's.
     pub fn own(&self) -> &Identifier {
         &self.own
     }

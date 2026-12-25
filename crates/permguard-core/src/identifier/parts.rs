@@ -237,18 +237,19 @@ impl fmt::Display for TenantType {
     }
 }
 
-/// A principal of the Authority Plane: a person, or a client with an access key.
+/// A principal of the Authority Plane, always of one tenant: a person, or a workload, the tenant's
+/// automation that no person runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Principal {
     Identity,
-    ServiceAccount,
+    Workload,
 }
 
 impl Principal {
     pub(crate) fn parse(text: &str) -> Option<Self> {
         match text {
             "identity" => Some(Self::Identity),
-            "service-account" => Some(Self::ServiceAccount),
+            "workload" => Some(Self::Workload),
             _ => None,
         }
     }
@@ -256,7 +257,7 @@ impl Principal {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Identity => "identity",
-            Self::ServiceAccount => "service-account",
+            Self::Workload => "workload",
         }
     }
 }

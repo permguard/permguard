@@ -40,7 +40,7 @@ A ledger belongs to exactly one zone, and a zone to exactly one [tenant](./gloss
     <text class="pgx-zl__m" x="558" y="70">another boundary</text>
     <rect class="pgx-zl__ledger" x="558" y="92" width="178" height="76" rx="12"/>
     <text class="pgx-zl__s" x="574" y="124">invoices</text>
-    <text class="pgx-zl__m" x="574" y="148">outside acme's rights</text>
+    <text class="pgx-zl__m" x="574" y="148">outside acme's reach</text>
     <path class="pgx-zl__flow" d="M188 158 H204 V130 H232"/>
     <path class="pgx-zl__head" d="M232 124 L240 130 L232 136 Z"/>
   </svg>
@@ -64,7 +64,7 @@ A ledger belongs to exactly one zone, and a zone to exactly one [tenant](./gloss
     <text class="pgx-zl__k" x="32" y="432">ZONE · BILLING</text>
     <rect class="pgx-zl__ledger" x="32" y="460" width="296" height="76" rx="12"/>
     <text class="pgx-zl__s" x="48" y="492">invoices</text>
-    <text class="pgx-zl__m" x="48" y="516">outside acme's rights</text>
+    <text class="pgx-zl__m" x="48" y="516">outside acme's reach</text>
   </svg>
 </figure>
 
@@ -94,7 +94,7 @@ Every selector and every reference writes it, and one without it, or with anothe
 | Selector  | `plane/control/tenant/application/profile/native/zone/<zone id>/*`                                                              |
 | Reference | `permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/acme/ledgers/main-ledger` |
 
-A selector is what a right reaches, a reference is how a workspace names a ledger: the Control Plane's identifier, then the tenant, the profile, the zone and the ledger.
+A selector is what a permission reaches, a reference is how a workspace names a ledger: the Control Plane's identifier, then the tenant, the profile, the zone and the ledger.
 
 ### Fences
 
@@ -127,13 +127,12 @@ Your application names the zone and the ledger in every check:
 
 <!--@include: ../snippets/sdk-check.md-->
 
-Give a person the right to push into that zone only, at the Authority Plane:
+Attach to a person's identity the permission to push into that zone only, at the Authority Plane:
 
 ```sh
-permguard authority rights set \
-  permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia \
+permguard authority identities permissions attach lucia --tenant application \
   --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
-  --scope "ledger-pusher@plane/control/tenant/application/profile/native/zone/<zone id>/*"
+  --permission "ledger-pusher@plane/control/tenant/application/profile/native/zone/<zone id>/*"
 ```
 
 Fence the tenant when it must stop:
@@ -148,7 +147,7 @@ permguard tenants fence status application
 <div class="pgx-principles">
   <article><span>Developers</span><h3>One address for your rules.</h3><p>A zone and a ledger name exactly the policies your application is checked against.</p></article>
   <article><span>Platform &amp; IT</span><h3>One zone per blast radius.</h3><p>Put together what one team governs, and split what must never share a token.</p></article>
-  <article><span>Security &amp; CISO</span><h3>Access stops at the boundary.</h3><p>A right on one zone never reaches another zone, and a tenant never reaches another tenant.</p></article>
+  <article><span>Security &amp; CISO</span><h3>Access stops at the boundary.</h3><p>A permission on one zone never reaches another zone, and a tenant never reaches another tenant.</p></article>
 </div>
 
 ## Go deeper
@@ -156,7 +155,7 @@ permguard tenants fence status application
 <div class="pgx-link-grid">
   <a href="./policy-storage"><strong>Git-like Versioning</strong><span>the history inside a ledger</span></a>
   <a href="./policy-languages"><strong>Policy as Code</strong><span>partitions and profiles</span></a>
-  <a href="../authority-plane"><strong>Authority Plane</strong><span>rights, scoped to a zone</span></a>
+  <a href="../authority-plane"><strong>Authority Plane</strong><span>permissions, scoped to a zone</span></a>
   <a href="./glossary"><strong>Glossary</strong><span>every term, in one line</span></a>
 </div>
 

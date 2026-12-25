@@ -103,8 +103,8 @@ With it, a Host keeps working while the Platform Plane is unreachable.
 
 ### Authority Plane {#authority-plane}
 
-Turns a credential, a certificate, an SVID or an access key, into a short token for one Plane, signed with its own keys.
-It keeps the rights and the trusted authorities.
+Turns a credential, a certificate, an SVID or a JWT of an issuer, into a short token for one Plane, signed with its own keys.
+It keeps the Identity Sources, the identities and the permissions attached to them.
 Port `8443`.
 See [Authority Plane](../authority-plane).
 
@@ -147,34 +147,38 @@ The listener `peer`, port `5445`.
 
 ## Who calls Permguard
 
-### Attestation {#attestation}
+### Credential {#credential}
 
-What proves who a workload or a person is: a certificate whose URI is its identifier, or a SPIFFE SVID, signed by an authority the Authority Plane trusts.
+What proves who a Host, a Plane, a workload or a person is: a certificate with its key and chain, a SPIFFE SVID, or a JWT of an issuer, which an Identity Source of the Authority Plane verifies.
 It says who, never what it may do.
+Permguard keeps no secret of any identity: every credential is its source's.
 
-### Authority {#authority}
+### Identity Source {#identity-source}
 
-A certificate authority or a SPIFFE trust domain the Authority Plane trusts, each for a prefix of identifiers.
-Authorities change at runtime, with `permguard authority attestations`.
+What vouches for a caller: a certificate authority (`x509`), a SPIFFE trust domain (`spiffe`) or an issuer of JWTs (`oidc`), of one tenant, with the rules that map what it proves to a Permguard ID.
+Identity Sources change at runtime, with `permguard authority identity-sources`.
 
-### Service account {#service-account}
+### Identity {#identity}
 
-A client of one tenant that signs in with an access key: the CLI, an SDK or Permguard Admin when it holds no certificate.
+Who a caller is at the Authority Plane: a Permguard ID, or a prefix of them ending with `/`, the Identity Sources it admits and the permissions attached to it.
+The identity with the longest matching identifier applies, alone.
+Identities change at runtime, with `permguard authority identities`, never in a file.
 
-### Rights {#rights}
+### Workload {#workload}
 
-The Authority Plane's table of what each identifier may do, and toward which Planes: roles on selectors.
-It changes at runtime, with `permguard authority rights`, never in a file.
+A tenant's automation run by no person, such as a pipeline: `…/authority-plane/tenants/<tenant>/workload/<name>`, beside the tenant's people, `…/identity/<name>`.
+Its token carries its tenant.
 
-### Role {#role}
+### Permission {#permission}
 
-A named set of operations, as `ledger-pusher`: `catalog.read` and `policy.push`.
-Roles stay at the Authority Plane: a token carries the operations, never a role.
-See [Authority Plane](../authority-plane).
+A named set of operations of Permguard's read-only catalogue, as `ledger-pusher`: `catalog.read` and `policy.push`.
+An identity holds a permission on a selector, for one destination: an assignment.
+Permissions stay at the Authority Plane: a token carries the operations, never a permission.
+See [Authority Plane](../authority-plane#permissions).
 
 ### Selector {#selector}
 
-What a right reaches: a Plane, a tenant, the resource profile, then a zone, as `plane/control/tenant/application/profile/native/zone/<zone id>/*`.
+What a permission reaches: a Plane, a tenant, the resource profile, then a zone, as `plane/control/tenant/application/profile/native/zone/<zone id>/*`.
 
 ### Destination {#destination}
 

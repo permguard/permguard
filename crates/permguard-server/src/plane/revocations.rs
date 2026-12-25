@@ -24,6 +24,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use permguard_authority_contract::paths::{REVOCATIONS, REVOKED_KEYS};
+use permguard_authority_contract::revocations::{HOST, KEY, RevocationList};
 use permguard_core::authz::Principal;
 use permguard_core::identifier::Identifier;
 use permguard_core::{BoxFuture, codes};
@@ -45,12 +47,8 @@ pub const DEGRADED: permguard_core::Metric = permguard_core::Metric::gauge(
 /// The capability a coordinating Plane reports degraded meanwhile.
 pub const CAPABILITY: &str = "revocations";
 
-/// The revocations' path at the Authority Plane.
-const REVOCATIONS: &str = "/authority/v1/revocations";
 /// The most revocations one page asks for.
 const PAGE: usize = 1000;
-/// Where a revoked Host's keys are reported.
-const REPORT: &str = "/authority/v1/revocations/keys";
 
 /// The Authority Plane, as a coordinator reports a revoked Host's keys to it, with its own token
 /// (`key-reporter@plane/authority`): `POST /authority/v1/revocations/keys`, until acknowledged.
@@ -73,7 +71,7 @@ impl KeyReports for Reporting<'_> {
             let answer = self
                 .0
                 .client
-                .request_keyed(&self.0.endpoint, "POST", REPORT, Some(&body), &key)
+                .request_keyed(&self.0.endpoint, "POST", REVOKED_KEYS, Some(&body), &key)
                 .map_err(|error| unavailable(error.to_string()))?;
             if answer.status == 200 {
                 Ok(())
@@ -119,33 +117,29 @@ pub fn read(authority: &Authority) -> Result<Revoked, String> {
 /// Adds the revocations of one page, `body`, to `revoked`, and answers the next page's token,
 /// `None` on the last page. An item that does not read fails the page, and with it the whole read.
 fn absorb(body: &str, revoked: &mut Revoked) -> Result<Option<String>, String> {
-    let page: serde_json::Value = serde_json::from_str(body)
+    let page: RevocationList = serde_json::from_str(body)
         .map_err(|error| format!("the revocations do not read: {error}"))?;
-    for revocation in page["revocations"].as_array().into_iter().flatten() {
-        match revocation["revoked"].as_str() {
-            Some("host") => {
-                let identifier = revocation["identifier"]
-                    .as_str()
+    for revocation in page.revocations {
+        match revocation.revoked.as_str() {
+            HOST => {
+                let identifier = revocation
+                    .identifier
                     .ok_or("a Host revoked names no identifier")?;
                 revoked
                     .hosts
-                    .push(Identifier::parse(identifier).map_err(|error| {
+                    .push(Identifier::parse(&identifier).map_err(|error| {
                         format!("a Host revoked, `{identifier}`, does not read: {error}")
                     })?);
             }
-            Some("key") => revoked.keys.push(
-                revocation["thumbprint"]
-                    .as_str()
-                    .ok_or("a key revoked names no thumbprint")?
-                    .to_owned(),
+            KEY => revoked.keys.push(
+                revocation
+                    .thumbprint
+                    .ok_or("a key revoked names no thumbprint")?,
             ),
             other => return Err(format!("a revocation of no kind read here: {other:?}")),
         }
     }
-    Ok(page["next_page_token"]
-        .as_str()
-        .filter(|next| !next.is_empty())
-        .map(str::to_owned))
+    Ok(Some(page.next_page_token).filter(|next| !next.is_empty()))
 }
 
 /// What a coordinating Plane does with the revocations it read.
@@ -426,7 +420,9 @@ mod tests {
         assert_eq!(gauge(), Some(1.0), "nothing read since its start");
 
         let authority = authority_answering(vec![page(
-            &format!(r#"{{"revoked":"host","identifier":"{HOST}"}}"#),
+            &format!(
+                r#"{{"revoked":"host","identifier":"{HOST}","revoked_at":"2026-12-23T10:00:00Z"}}"#
+            ),
             "",
         )]);
         read(&authority).expect("the revocations read whole");
@@ -480,7 +476,7 @@ mod tests {
     }
 
     fn page(items: &str, next: &str) -> String {
-        format!(r#"{{"revocations":[{items}],"next_page_token":"{next}"}}"#)
+        format!(r#"{{"revision":1,"revocations":[{items}],"next_page_token":"{next}"}}"#)
     }
 
     /// Every page is read, the Hosts and the keys of each taken.
@@ -488,10 +484,15 @@ mod tests {
     fn the_revocations_are_read_page_by_page_hosts_and_keys() {
         let authority = authority_answering(vec![
             page(
-                &format!(r#"{{"revoked":"host","identifier":"{HOST}"}}"#),
+                &format!(
+                    r#"{{"revoked":"host","identifier":"{HOST}","revoked_at":"2026-12-23T10:00:00Z"}}"#
+                ),
                 "2",
             ),
-            page(r#"{"revoked":"key","thumbprint":"pjWakjxuKS"}"#, ""),
+            page(
+                r#"{"revoked":"key","thumbprint":"pjWakjxuKS","revoked_at":"2026-12-23T10:00:00Z"}"#,
+                "",
+            ),
         ]);
         let revoked = read(&authority).expect("read whole");
         assert_eq!(
@@ -509,15 +510,18 @@ mod tests {
     #[test]
     fn an_item_that_does_not_read_fails_the_whole_read() {
         let good = page(
-            &format!(r#"{{"revoked":"host","identifier":"{HOST}"}}"#),
+            &format!(
+                r#"{{"revoked":"host","identifier":"{HOST}","revoked_at":"2026-12-23T10:00:00Z"}}"#
+            ),
             "2",
         );
         for bad in [
-            r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/host/not-a-uuid!"}"#,
-            r#"{"revoked":"host"}"#,
-            r#"{"revoked":"key"}"#,
-            r#"{"revoked":"certificate","thumbprint":"x"}"#,
-            r#"{"identifier":"x"}"#,
+            r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/host/not-a-uuid!","revoked_at":"2026-12-23T10:00:00Z"}"#,
+            r#"{"revoked":"host","revoked_at":"2026-12-23T10:00:00Z"}"#,
+            r#"{"revoked":"key","revoked_at":"2026-12-23T10:00:00Z"}"#,
+            r#"{"revoked":"certificate","thumbprint":"x","revoked_at":"2026-12-23T10:00:00Z"}"#,
+            r#"{"identifier":"x","revoked_at":"2026-12-23T10:00:00Z"}"#,
+            r#"{"revoked":"key","thumbprint":"x"}"#,
         ] {
             let authority = authority_answering(vec![good.clone(), page(bad, "")]);
             let error = read(&authority).expect_err(bad);

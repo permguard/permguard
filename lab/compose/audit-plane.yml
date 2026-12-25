@@ -20,8 +20,8 @@ runtime: { planes: [audit] }
 host: { addr: 0.0.0.0:5443 }
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
-# The Peer API, where Hosts reach this Plane: each connection shows its attestation, picked by the
+  tls: { cert: /var/lib/permguard/credentials/admin.crt, key: /var/lib/permguard/credentials/admin.key, client_auth: credential }
+# The Peer API, where Hosts reach this Plane: each connection shows its credential, picked by the
 # DNS name the caller asks.
 peer: { addr: 0.0.0.0:5445, public_url: "https://audit-plane:5445" }
 
@@ -29,24 +29,24 @@ platform:
   url: "https://platform-plane:11443"
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
-attestation:
-  cert: /var/lib/permguard/attestation/host.crt
-  key: /var/lib/permguard/attestation/host.key
+credential:
+  cert: /var/lib/permguard/credentials/host.crt
+  key: /var/lib/permguard/credentials/host.key
   chain: /lab/pki/ca.crt
 
 auditPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/audit-plane.crt
-    key: /var/lib/permguard/attestation/audit-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/audit-plane.crt
+    key: /var/lib/permguard/credentials/audit-plane.key
     chain: /lab/pki/ca.crt
   public:
     http:
       addr: 0.0.0.0:9443
       public_url: "https://audit-plane:9443"
-      tls: { cert: /var/lib/permguard/attestation/audit-plane.crt, key: /var/lib/permguard/attestation/audit-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/audit-plane.crt, key: /var/lib/permguard/credentials/audit-plane.key }
     grpc:
       addr: 0.0.0.0:9443
-      tls: { cert: /var/lib/permguard/attestation/audit-plane.crt, key: /var/lib/permguard/attestation/audit-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/audit-plane.crt, key: /var/lib/permguard/credentials/audit-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }

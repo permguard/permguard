@@ -39,7 +39,7 @@ When nothing permits, the answer is deny, and every answer leaves evidence you c
 ```text
 one of each per partition: every Host and client starts at the Platform Plane
   Platform Plane     11443   names the three below, read only, without a token
-  Authority Plane     8443   a certificate, an SVID or an access key in, a token for one destination out
+  Authority Plane     8443   a certificate, an SVID or a JWT of an issuer in, a token for one destination out
   Audit Plane         9443   every Host ships its trails here, read by tenant
   Inventory Plane    10443   every Host reports what it runs, read by administrators
 
@@ -56,19 +56,19 @@ A **Permguard Server** is one process with exactly one **Host** and the **Planes
 The Host owns trust and operations: identity, authorization, keys and secrets, audit, membership, streams, storage and lifecycle.
 A Plane owns one business domain, and asks the Host to sign, audit, stream and store for it, in its own space, instead of building its own key manager, audit trail or persistence path.
 
-| Role            |    Port | What it does                                                                                              |
+| Kind            |    Port | What it does                                                                                              |
 | --------------- | ------: | --------------------------------------------------------------------------------------------------------- |
 | Server Host     |  `5443` | discovery, health, readiness, version and metrics                                                         |
 | Operations API  |  `5444` | `admin`: operators, on a private network; keys, memberships and grants, audit, backups, holds             |
 | Peer API        |  `5445` | `peer`: other Hosts; enrollment, key registration, joins, task sessions, `audit.ship`, `inventory.report` |
 | Platform Plane  | `11443` | names the partition's Authority, Audit and Inventory Plane, read only                                     |
-| Authority Plane |  `8443` | rights, roles, authorities, service accounts, and the tokens every Plane verifies                         |
+| Authority Plane |  `8443` | Identity Sources, identities, permissions, and the tokens every Plane verifies                            |
 | Audit Plane     |  `9443` | the trails of every Host and space of the partition, kept, verified and read by tenant                    |
 | Inventory Plane | `10443` | what every Host runs, by region, cluster, Host and space; advisory only                                   |
 | Control Plane   |  `6443` | zones, ledgers, signed heads, NOTP, tenant fences, decision and event stores                              |
 | Data Plane      |  `7443` | mirror, verify, compile, evaluate, record decisions                                                       |
 
-The role owns the port.
+The kind owns the port.
 HTTP and gRPC share it, the Platform Plane serving HTTP alone, and TLS changes the scheme, never the number.
 Run every Plane in one process, or split them so that each Host serves the Planes you choose and owns its own volume.
 A Host whose spaces open every connection themselves, as a Data Plane's do, needs no Peer API.
@@ -93,21 +93,20 @@ The all-in-one mirrors its own Control Plane in-process, and ships its Data Plan
 
 ### Who may call it: the Authority Plane
 
-Every caller is named by an identifier, `permguard://<org>/<partition>/<region>/<kind>/<name>`: a Plane, a Host, an application, or a principal of a tenant, a person (`…/authority-plane/tenants/<tenant>/identity/<name>`) or a service account (`…/authority-plane/tenants/<tenant>/service-account/<name>`).
-It proves who it is at `POST /authority/v1/token` with a certificate whose URI SAN is its identifier, an X.509-SVID mapped to one, or, for a service account, an access key.
-The authorities that attest, CAs and SPIFFE trust domains, each limited to identifier prefixes, are registered at runtime with `permguard authority attestations`.
+Every caller is named by an identifier, `permguard://<org>/<partition>/<region>/<kind>/<name>`: a Plane, a Host, an application, or a principal of a tenant, a person (`…/authority-plane/tenants/<tenant>/identity/<name>`) or a workload (`…/authority-plane/tenants/<tenant>/workload/<name>`).
+It proves who it is at `POST /authority/v1/token` with what its own source issued it: a certificate, an X.509-SVID, or a JWT of an issuer presented as a client assertion with a DPoP proof.
+The Identity Sources that vouch for callers, CAs (`x509`), SPIFFE trust domains (`spiffe`) and issuers of JWTs (`oidc`), each of one tenant with the rules that map what it proves to a Permguard ID, are managed at runtime with `permguard authority identity-sources`.
 
-What a caller may do comes from one table, kept by the Authority Plane and changed at runtime with `permguard authority rights`: entries by identifier or prefix, the longest match alone, each giving built-in roles on selectors for each destination it may ask a token for.
-A token is for one destination, `aud`, and carries that destination's operations only; a workload's is bound to its key, by its certificate on a mutual TLS listener or by a DPoP proof on a TLS one.
-An access key yields a bearer token, accepted on TLS listeners only.
-The built-in service account `admin` gets one at the first start, written once to the Authority Plane's space, `spaces/<plane_id>/data/admin.key`, readable by its owner alone; from `production` no access key holds an administrative operation, `admin`'s included.
+Who a caller is, and what it may do, is its identity, kept by the Authority Plane and managed at runtime with `permguard authority identities`: a Permguard ID or a prefix of them, the Identity Sources it admits, and the permissions of Permguard's read-only catalogue attached to it, each on a selector, for each destination it may ask a token for; the longest match applies alone.
+A token is for one destination, `aud`, and carries that destination's operations only; every token is bound to its caller's key, by its certificate on a mutual TLS listener or by a DPoP proof on a TLS one.
+Permguard keeps no secret of any identity, and no first start makes one: in `production` a token obtained with a JWT holds no administrative operation, which only a certificate or an SVID reaches.
 Every Plane checks the token itself, offline, against the keys and the status lists the Authority Plane publishes, so a revoked token reaches every Plane at its next refresh of those lists.
 
 Two tenants exist from the first start: `administration`, whoever runs the platform, and `application`, whose principals work only inside its zones.
 Every zone belongs to one tenant, `application` unless created under another, and a selector names a Plane, a tenant, then on the Control and Data Planes the resource profile `native` and a zone: `plane/control/tenant/application/profile/native/zone/<zone id>/*`.
-The development Authority Plane registers the volume's CA, `tls/ca.pem`, as the authority `local`, and gives the two people it attests their rights: `…/tenants/administration/identity/administrator` what `authority rights bootstrap` gives, `authority-admin@plane/authority`, and `…/tenants/application/identity/developer` every zone role of `application`.
-It also writes the rows every Host and Plane of the development partition needs at the Authority, Audit and Inventory Planes, so a development start takes no step of its own.
-A production Authority Plane starts with none of this: its first administrator comes from `permguard authority rights bootstrap`, offline, with a certificate.
+The development Authority Plane registers the volume's CA, `tls/ca.pem`, as the `x509` Identity Source `local`, the infrastructure's source under `autogenerate`, and makes two people's identities that admit it: `…/tenants/administration/identity/administrator`, given what `authority bootstrap` gives, `authority-admin@plane/authority`, and `…/tenants/application/identity/developer`, given every zone permission of `application`.
+It also makes the identities every Host and Plane of the development partition needs at the Authority, Audit and Inventory Planes, with their permissions, so a development start takes no step of its own.
+A production Authority Plane starts with none of this: its first administrator comes from `permguard authority bootstrap --file <bundle>`, offline, a person proved by a certificate.
 
 ## Where decisions run
 
@@ -193,7 +192,7 @@ dataPlane:
 Setting one and not the other refuses to start, by name.
 `v1alpha1` is honest: the wire and replication shapes may still change, and the switch is what makes accepting that a decision rather than a default that moved.
 
-Working configurations ship as `config.local-experimental-tls.yml` beside the all-in-one, every Plane over TLS with its attestation, and as `config.local-experimental.yml` beside the Control Plane and Data Plane crates.
+Working configurations ship as `config.local-experimental-tls.yml` beside the all-in-one, every Plane over TLS with its credential, and as `config.local-experimental.yml` beside the Control Plane and Data Plane crates.
 [`examples/dogwood-session-access`](examples/dogwood-session-access) is a whole ledger: schemas, policies, and a test that asserts the verdicts its README claims.
 The contract is documented under [Temporal Authorization](https://docs.permguard.com/how-it-works/temporal-authorization).
 
@@ -246,7 +245,7 @@ Releases up to `0.1.6` were attested by `release-pipeline.yml`; name that file a
 `provenance-files.txt` and `provenance-images.txt` in the release list the builder and source of every artifact.
 `reproducibility.txt` holds the verdict of an independent rebuild of the Linux and Windows binaries; a release claims to be reproducible only when it ends with `reproducible: yes`.
 `evidence-manifest.json` pins every file of the release by its SHA-256 to the tagged commit and says whether the exit gate's evidence is complete: the benchmark, the serving gate, both drills, the release fuzz budget, the traceability report, the reproducibility verdict, the provenance and the SBOMs.
-It is attested by `release-pipeline.yml`; `scripts/verify-evidence.sh <directory> permguard/permguard v<version>` checks that attestation for that tag and for the commit the manifest names, hashes every file again and fails on anything missing, changed, unnamed or incomplete.
+It is attested by `release-pipeline.yml`; `scripts/verify-evidence.sh <directory> permguard/permguard v<version>` checks that build attestation for that tag and for the commit the manifest names, hashes every file again and fails on anything missing, changed, unnamed or incomplete.
 For container images, see [ops/container-verification.md](ops/container-verification.md).
 
 </details>
@@ -324,6 +323,7 @@ curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:11443/.well
 It is the one place that names the partition's Authority, Audit and Inventory Plane, from its own configuration; no Host and no client names them anywhere else.
 It is served without a token and proves who it is by its certificate, whose URI SAN is its identifier: every Host checks it under `platform.anchor`, and the CLI under `auth.client.platform_anchor`, before it trusts a word.
 `peer` is where Hosts ship and report, `url` where readers read; `permguard platform show` prints the same.
+A name under `localhost`, `audit-plane.localhost` here, is the local host on every system (RFC 6761): Permguard dials it on `127.0.0.1`, then `::1`, without asking the system's resolver, and still checks the server's certificate against the name.
 
 ### The Control Plane: where policy is published
 
@@ -579,14 +579,14 @@ Start every Plane in one process, over TLS, each listener serving the certificat
 task run-as-tls:all     # Platform :11443, Authority :8443, Audit :9443, Inventory :10443, Control :6443, Data :7443, Host :5443 and :5444
 ```
 
-Its first start writes a development volume under `.volume/all-in-one-tls/`: a local CA, `tls/ca.pem`, which the Authority Plane registers as the authority `local`, and the certificates of the two people it attests, an administrator and a developer.
+Its first start writes a development volume under `.volume/all-in-one-tls/`: a local CA, `tls/ca.pem`, which the Authority Plane registers as the Identity Source `local`, and the certificates of the two people it proves, an administrator and a developer.
 In another terminal, from the checkout, tell the CLI where the partition starts and which Planes it talks to, once:
 
 ```sh
 v=$PWD/.volume/all-in-one-tls
 id=permguard://localhost/global/local
 permguard config set auth.client.platform $id/platform-plane      # reached at https://localhost:11443
-permguard config set auth.client.platform_anchor $v/tls/ca.pem    # what attests the Platform and Authority Planes
+permguard config set auth.client.platform_anchor $v/tls/ca.pem    # the CA the Platform and Authority Planes chain to
 permguard config set tls.ca_file $v/tls/ca.pem                    # what signed every Plane's certificate
 permguard config set control-plane.identifier $id/control-plane/local
 permguard config set data-plane.identifier $id/data-plane/local
@@ -596,21 +596,21 @@ The CLI names every Plane by its identifier, never by its address: it asks each 
 An address comes from a `permguard config resolve` entry, `--control-endpoint` or `--data-endpoint`, or by default from the identifier itself, `https://<org>:<the kind's port>`, here `https://localhost:6443`.
 The Authority, Audit and Inventory Planes are the ones the Platform Plane names, proved under `auth.client.platform_anchor`.
 
-The administrator creates a zone, once it has given itself the right to:
+The administrator creates a zone, once it has attached the permission to its own identity:
 
 ```sh
-permguard config set tls.cert_file $v/tls/administrator.pem
-permguard config set tls.key_file $v/tls/administrator.key
-permguard authority rights set $id/authority-plane/tenants/administration/identity/administrator \
-  --resource $id/control-plane/local --scope "zone-manager@plane/control/*"
+permguard config set credential.cert $v/tls/administrator.pem
+permguard config set credential.key $v/tls/administrator.key
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource $id/control-plane/local --permission "zone-manager@plane/control/*"
 permguard zones create acme              # a zone of the tenant `application`
 ```
 
-The developer, whose rights already give every zone role of `application`, does the rest:
+The developer, whose identity already holds every zone permission of `application`, does the rest:
 
 ```sh
-permguard config set tls.cert_file $v/tls/developer.pem
-permguard config set tls.key_file $v/tls/developer.key
+permguard config set credential.cert $v/tls/developer.pem
+permguard config set credential.key $v/tls/developer.key
 permguard ledgers create main-ledger --zone acme
 
 permguard -w examples/basics init basics --language cedar,rego   # the example ships the sources; this tracks them
@@ -751,8 +751,8 @@ Use `task`:
 
 ```sh
 task build                         # build the workspace
-task run:all                       # every Plane in one process; the Control and Data Planes in the clear
-task run-as-tls:all                # every Plane in one process, each over TLS with its attestation
+task run:all                       # every Plane in one process, each over TLS with its credential
+task run-as-tls:all                # the same, the Host's discovery, health and metrics listener over TLS too
 task run-as-mtls:all               # the same, the Control and Data Planes under mutual TLS
 task run:experimental              # every Plane in one process over TLS, the temporal interface on
 task run:platform                  # one Plane alone; also run:authority, run:audit, run:control, run:data, run:inventory
@@ -780,11 +780,16 @@ cargo run -p permguard-control-plane-server --bin permguard-control-plane -- cra
 cargo run -p permguard-data-plane-server --bin permguard-data-plane -- crates/permguard-data-plane/config.local.yml
 ```
 
-`task run:all` serves the Control and Data Planes in the clear, where the CLI sends no credential: what it may do there is only what `host.authz.public` grants, which creates no zone, so the [Five minutes](#five-minutes) run `task run-as-tls:all`.
+Each Plane's own `config.local.yml` runs it alone, and run together they are six Hosts on one machine, which cannot all listen on `5443`.
+Each moves the Host's ports by ten for each row of the [ports table](#one-server-independent-planes): Platform `5443`, Authority `5453`, Audit `5463`, Inventory `5473`, Control `5483` and Data `5493`, with an Operations or Peer API it binds on the next two, `5484` and `5485` for the Control Plane.
+Every variant of a Plane's file, `-tls`, `-mtls` or `-experimental`, keeps that Plane's port, and the all-in-one, the Docker templates and every `config.template.yml` keep `5443`.
+
+`task run:all` serves every Plane over TLS with the development credential its first start writes under `.volume/all-in-one/`, and the Host's discovery, health and metrics listener, `:5443`, in the clear on the loopback; `task run-as-tls:all`, which the [Five minutes](#five-minutes) run, serves that one over TLS too, on a volume of its own, `.volume/all-in-one-tls/`.
 Every Host reads its partition at start from the Platform Plane its `platform` section names, `url`, `identifier` and `anchor`, never the Authority, Audit or Inventory Plane from its own file; the all-in-one runs its own Platform Plane first.
 The all-in-one mirrors its own Control Plane in-process and serves at once, and ships its decisions and events to that Control Plane the same way, so `permguard decisions list` and `permguard events list` read them within seconds.
+It is a member of that Control Plane through its Operations API, `admin`, or its Peer API, `peer`: every shipped all-in-one file binds one, and one that binds neither ships nothing.
 A Data Plane run on its own follows the Control Plane its `dataPlane.control` names, by the `url` of that Control Plane's Peer API and its `identifier`, which whoever answers must prove.
-It mirrors nothing until a grant admits it there: `permguard host members grants create --space <Control Plane identifier>` gives one to an identifier prefix, the rights give the Data Plane's own entry `data-plane-member` toward that Control Plane and the prefix `…/host/` `hosts.enroll@plane/control/*` toward it, and its Host joins by itself at start.
+It mirrors nothing until a grant admits it there: `permguard host members grants create --space <Control Plane identifier>` gives one to an identifier prefix, the Data Plane's own identity holds `data-plane-member` toward that Control Plane and the identity of the prefix `…/host/` `hosts.enroll@plane/control/*` toward it, and its Host joins by itself at start.
 The autogenerated certificates name only `localhost` and `127.0.0.1`: Hosts on other machines present certificates issued for the names they are reached by, each with its identifier as its URI SAN.
 
 Server commands accept a config file and optional overrides:
@@ -792,15 +797,15 @@ Server commands accept a config file and optional overrides:
 ```sh
 cargo run -p permguard-control-plane-server --bin permguard-control-plane -- \
   crates/permguard-control-plane/config.local.yml \
-  --telemetry-addr 127.0.0.1:5443 \
-  --admin-addr 127.0.0.1:5444 \
+  --telemetry-addr 127.0.0.1:5483 \
+  --admin-addr 127.0.0.1:5484 \
   --log-level debug \
   --log-format terminal
 ```
 
 A server reads its settings from the configuration file, then from `PERMGUARD_*` environment variables, then from these flags.
 Each plane listens at the address of its own section (`platformPlane.public`, `authorityPlane.public`, `auditPlane.public`, `inventoryPlane.public`, `controlPlane.public`, `dataPlane.public`), the Operations API at `admin` and the Peer API at `peer`; `--public-http-addr` and `--public-grpc-addr` set the process's own public listener, which only a composition serving a plane there uses, and the first-party servers refuse them by name rather than accept an address nothing listens on.
-A Host runs several Control Planes when `controlPlane` is a list of such mappings, one entry per Plane, each with its own `attestation` and `public` listeners: each answers as its own identifier and keeps its own zones, ledgers and audit trails in its own space, `spaces/<plane_id>/`.
+A Host runs several Control Planes when `controlPlane` is a list of such mappings, one entry per Plane, each with its own `credential` and `public` listeners: each answers as its own identifier and keeps its own zones, ledgers and audit trails in its own space, `spaces/<plane_id>/`.
 An environment variable named like a setting the server does not have stops the start by name, so a misspelt setting is never ignored.
 The variables Permguard's own clients read, the CLI's, the SDKs' and the bench's, are passed over, so one shell or CI environment can serve a server and the clients that talk to it.
 
@@ -808,19 +813,24 @@ Each server crate ships `config.local.yml` and `config.template.yml`, every sett
 
 | Configuration                       | For                                                                       |
 | ----------------------------------- | ------------------------------------------------------------------------- |
-| `config.local.yml`                  | a laptop, the Control and Data Planes in the clear                        |
-| `config.local-tls.yml`              | a laptop, with TLS                                                        |
+| `config.local.yml`                  | a laptop, every Plane over TLS, the Host listener clear on loopback       |
+| `config.local-tls.yml`              | a laptop, every listener over TLS, the Host listener included             |
 | `config.local-mtls.yml`             | a laptop, the Control and Data Planes under mutual TLS                    |
 | `config.local-experimental-tls.yml` | a laptop, the all-in-one over TLS with the temporal interface on          |
 | `config.local-experimental.yml`     | a laptop, a Control or Data Plane alone with the temporal interface on    |
-| `config.lab.yml`                    | the observability lab                                                     |
-| `config.docker*.yml`                | the container images, plain, TLS and mutual TLS                           |
+| `config.docker-*.yml`               | the container images, TLS and mutual TLS                                  |
 | `config.template.yml`               | every setting, documented                                                 |
 
 The Helm chart, `charts/permguard/`, deploys the Platform, Audit and Inventory Planes, the Control Plane, the Data Plane groups or the all-in-one, each enabled on its own.
-One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's attestations are Secrets, or SVIDs from the SPIFFE Workload API.
+One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's credentials are Secrets, or SVIDs from the SPIFFE Workload API.
 A workload that runs the Platform Plane or the Authority Plane takes Secrets alone: the SVIDs of every other Host are mapped by what it publishes, so it starts from `platform.anchor` and never waits on itself.
-No value holds a right: the chart renders the member rows its Hosts and Planes need as `rights.sh`, in the ConfigMap `<fullname>-member-rights`, the `permguard authority rights set` commands an administrator runs once; `task check:chart` checks it.
+`platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
+No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
+`authorityPlane.enabled: false` runs no Authority Plane: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
+Under `developmentMode` with `autogenerate`, the chart composes what `config.docker-tls.yml` composes, so a fresh install publishes, mirrors and records decisions with no other value.
+That is the Control Plane's signing ring, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
+Each is turned off by an `extraConfig` of `"false"`, and nothing of it is composed outside development, where a deployment states its own keys, secrets and decision log.
+The all-in-one names each Plane at the port it listens on inside the Pod, and a token's DPoP proof names the URL the caller dials: forward each port to itself, or set `allInOne.ports`.
 
 </details>
 
@@ -850,7 +860,7 @@ Readiness is held while a measured lag or headroom is past four fifths of its ob
 <details>
 <summary><b>CLI workflow</b></summary>
 
-Name the partition and the Planes once, with the credential to act with: a certificate (`tls.cert_file`, `tls.key_file`), an SVID (`auth.client.spiffe.socket`), or a service account's access key (`auth.client.access_key`, `auth.client.secret_file`), never two at once.
+Name the partition and the Planes once, with the credential to act with: a certificate (`credential.cert`, `credential.key`, `credential.chain`), an SVID (`credential.spiffe.socket`), or a JWT of an `oidc` source in a file (`credential.jwt.file`), never two at once.
 
 ```sh
 permguard config set auth.client.platform permguard://localhost/global/local/platform-plane
@@ -863,19 +873,18 @@ permguard config resolve list
 permguard config show
 ```
 
-Rights, authorities and service accounts, at the Authority Plane the Platform Plane names:
+Identity Sources, identities and permissions, at the Authority Plane the Platform Plane names:
 
 ```sh
 permguard authority whoami --resource <identifier>
-permguard authority rights list
-permguard authority rights set <identifier-or-prefix> --resource <destination> --scope "<roles>@<selector>"
-permguard authority rights explain <identifier> --resource <destination>
-permguard authority rights bootstrap --volume <dir> --identifier <identifier> --authority <authority.yml>   # offline
-permguard authority roles list
-permguard authority attestations list
-permguard authority attestations set --file <authority.yml>
-permguard authority service-accounts create <name> --tenant application
-permguard authority keys create <name> --tenant application --secret-out <file>
+permguard authority bootstrap --volume <dir> --server-config <file> --file <bundle>   # offline, every replica stopped
+permguard authority identity-sources list
+permguard authority identity-sources create --file <source.yml> --tenant <tenant>
+permguard authority identities list --tenant <tenant>
+permguard authority identities create <name> --tenant <tenant> --source <source> --subject <subject>
+permguard authority identities permissions attach <name> --tenant <tenant> --resource <destination> --permission "<permission>@<selector>"
+permguard authority identities explain <name> --tenant <tenant> --resource <destination>
+permguard authority permissions list
 ```
 
 Create and manage remote state:
@@ -954,7 +963,7 @@ permguard host members grants --help   # who may join a Control Plane's space: a
 permguard host members --help    # the memberships of the space --space names
 permguard host streams --help    # the streams the Host produces and consumes
 permguard host status --help     # the phase of the Host, every Plane and every service
-permguard host attestation --help      # each space's attestation: identifier, source, authority, expiry
+permguard host credential --help      # each space's credential: identifier, credential, source, expiry
 permguard host authority trust --help  # the Authority Plane's Host identity this Host trusts
 permguard host spaces remove --help    # a space removed offline, every instance stopped, confirmed by its identifier
 permguard host identity --help   # the Host identity; provisioning and emergency reset are offline
@@ -968,7 +977,7 @@ permguard host backup --help     # application-consistent backups: prepare, fina
 permguard tenants fence --help   # fence a tenant on a Control Plane: open, suspended, deleting
 permguard gc tenant --help       # a deleted tenant's data on a Control Plane, leaving its tombstone
 permguard gc objects --help      # the Control Plane's object sweep on demand: plan, then run
-permguard evidence --help        # a ledger's retained evidence anchors, through the Host listener
+permguard evidence --help        # a ledger's retained evidence anchors, through the Operations API (`admin`)
 permguard backup verify --help   # a snapshot checked offline against its signed manifest
 permguard restore plan --help    # restore a stopped Host's volume from a snapshot: plan, then run
 permguard restore reconcile --help     # replay the security mutations past a dr snapshot from the Audit Plane
@@ -976,8 +985,8 @@ permguard migrate import --help  # a stopped volume moved into PostgreSQL and S3
 permguard database --help        # the backend's tables against this build's versions: status, plan, migrate
 ```
 
-A tenant is deleted in steps, never by one call: fenced `deleting` on each Control Plane that holds its zones, its rights removed, its ledgers and zones deleted, each Data Plane replica cleaning up and acknowledging (`tenants fence status`), its grants revoked, then `gc tenant` on the Authority Plane's space and on each Control Plane's, which leaves a tombstone; its audit trails stay.
-A restored Authority or Control Plane serves only once `restore reconcile` has replayed, from the space's trails at the Audit Plane, every security mutation past the snapshot: rights, authorities, accounts, grants, zones, fences.
+A tenant is deleted in steps, never by one call: fenced `deleting` on each Control Plane that holds its zones, its identities' permissions detached and its Identity Sources retired, its ledgers and zones deleted, each Data Plane replica cleaning up and acknowledging (`tenants fence status`), its grants revoked, then `gc tenant` on the Authority Plane's space and on each Control Plane's, which leaves a tombstone; its audit trails stay.
+A restored Authority or Control Plane serves only once `restore reconcile` has replayed, from the space's trails at the Audit Plane, every security mutation past the snapshot: identities, Identity Sources, grants, zones, fences.
 
 </details>
 
@@ -1060,7 +1069,8 @@ The Host never depends on a concrete plane.
 | Crate                              | Layer       | Purpose                                                                                                     |
 | ---------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
 | `permguard-core`                   | contracts   | Stable traits, identifiers, errors, canonical codecs and crypto primitives.                                 |
-| `permguard-host`                   | Host        | Identity, spaces, authorization, keys and secrets, audit, membership, storage, lifecycle and the Host API.  |
+| `permguard-authority-contract`     | contracts   | The Authority Plane's runtime contract: claims, discovery, metadata, published sources, permissions.        |
+| `permguard-host`                   | Host        | Identity, spaces, authorization, keys and secrets, audit, membership, storage, lifecycle, Operations API.   |
 | `permguard-canonical`              | codecs      | Canonical forms with no I/O: strict JCS, the Merkle root, RFC 3339 instants.                                |
 | `permguard-stream`                 | codecs      | The Host stream engine: signed batches, acknowledgements, cursors, retention and recovery.                  |
 | `permguard-objects`                | codecs      | Canonical policy objects, digests, manifests and signed head statements.                                    |
@@ -1078,7 +1088,7 @@ The Host never depends on a concrete plane.
 | `permguard-languages`              | languages   | The language catalogue a build carries, one feature each, with its gates, descriptors and worker.           |
 | `permguard-platform-plane`         | planes      | Platform Plane domain: the document naming the partition's Authority, Audit and Inventory Plane.            |
 | `permguard-platform-plane-server`  | planes      | Platform Plane served: its two read-only routes, its module and the `permguard-platform-plane` binary.      |
-| `permguard-authority-plane`        | planes      | Authority Plane domain: authorities, rights, roles, service accounts, tokens and status lists.              |
+| `permguard-authority-plane`        | planes      | Authority Plane domain: Identity Sources, identities, permissions, tokens and status lists.                 |
 | `permguard-authority-plane-server` | planes      | Authority Plane served: its HTTP and gRPC routes, its module and the `permguard-authority-plane` binary.    |
 | `permguard-audit-plane`            | planes      | Audit Plane domain: every Host's trails, kept, verified, read by tenant, and each Host's liveness.          |
 | `permguard-audit-plane-server`     | planes      | Audit Plane served: its HTTP and gRPC reads, its module and the `permguard-audit-plane` binary.             |
@@ -1159,7 +1169,10 @@ task check:core-deps
 task check:seams
 task check:systems
 task check:headers
+task check:vocabulary
 task check:boundaries
+task check:metrics
+task check:literals
 ```
 
 Equivalent Make targets are available: `make check`, `make test`, `make lint`, `make coverage`.
@@ -1176,23 +1189,30 @@ Its crash harness kills a child appending to the storage library's journal, or p
 `task check:boundaries` fails when a decoder is exported, renamed or removed without the registry changing with it, so a change to a decoder updates both in the same commit.
 The fuzz targets run for a short budget on every pull request and a long one nightly; `task fuzz SECONDS=60` runs them locally with a nightly toolchain, `cargo install cargo-fuzz` and `jq`.
 
+`crates/permguard-conformance/vocabulary.json` lists the names the CHANGELOG records as replaced, and the lines where a word keeps another meaning, each with its reason.
+`task check:vocabulary` fails on a tracked file that names one outside the CHANGELOG, and on an allowed entry that allows nothing any more.
+
+`task check:metrics` reads every crate's syntax tree for the metrics it declares and the code that records each one, and fails on a metric declared that nothing records, and on a metric the Helm chart's alerts, the lab's Prometheus rules or its Grafana dashboards read that the server never records.
+`task check:literals` reads every Rust string literal of the workspace as the compiler does and fails on one that holds a run of eight spaces or more between two words of prose, what a lost line continuation leaves; a row of columns and a label aligned with its value are no prose.
+
 </details>
 
 See the organization-wide [contribution rules](https://github.com/permguard/.github/blob/main/CONTRIBUTING.md) and this repository's [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documentation
 
-| Area                | Guide                                                                                          |
-| ------------------- | ---------------------------------------------------------------------------------------------- |
-| Architecture        | [Server, Host and Planes](https://docs.permguard.com/how-it-works/architecture)                |
-| Getting started     | [Getting Started](https://docs.permguard.com/how-it-works/getting-started)                     |
-| Policy              | [Policy Lifecycle](https://docs.permguard.com/how-it-works/policy-lifecycle)                   |
-| Decisions           | [Decision Lifecycle](https://docs.permguard.com/how-it-works/decision-lifecycle)               |
-| Evidence            | [Evidence](https://docs.permguard.com/how-it-works/evidence)                                   |
-| Your own data plane | [Bring Your Own Data Plane](https://docs.permguard.com/how-it-works/bring-your-own-data-plane) |
-| Who may call        | [Authority Plane](https://docs.permguard.com/how-it-works/authority-plane)                     |
-| Tokens              | [Access Tokens](https://docs.permguard.com/how-it-works/access-tokens)                         |
-| Operations          | [Verify released container images](ops/container-verification.md)                              |
+| Area                | Guide                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| Architecture        | [Server, Host and Planes](https://docs.permguard.com/how-it-works/architecture)                     |
+| Getting started     | [Getting Started](https://docs.permguard.com/how-it-works/getting-started)                          |
+| Policy              | [Policy Lifecycle](https://docs.permguard.com/how-it-works/policy-lifecycle)                        |
+| Decisions           | [Decision Lifecycle](https://docs.permguard.com/how-it-works/decision-lifecycle)                    |
+| Evidence            | [Evidence](https://docs.permguard.com/how-it-works/evidence)                                        |
+| Your own data plane | [Bring Your Own Data Plane](https://docs.permguard.com/how-it-works/bring-your-own-data-plane)      |
+| Who may call        | [Authority Plane](https://docs.permguard.com/how-it-works/authority-plane)                          |
+| Tokens              | [Access Tokens](https://docs.permguard.com/how-it-works/access-tokens)                              |
+| Your own authority  | [An Authority Plane of another product](https://docs.permguard.com/authority-plane/another-product) |
+| Operations          | [Verify released container images](ops/container-verification.md)                                   |
 
 ## Part of a bigger picture
 

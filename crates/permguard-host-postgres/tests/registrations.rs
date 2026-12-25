@@ -321,7 +321,7 @@ fn token(
             }],
             tenant: None,
             audience: audience.to_owned(),
-            confirmation: Confirmation::Bearer,
+            confirmation: Confirmation::Key("jkt".to_owned()),
             expires_at: NOW + 600,
             degraded: false,
             jti: "j".to_owned(),
@@ -482,7 +482,7 @@ impl Coordinator for Link<'_> {
                 .enroll(
                     Caller {
                         principal: &principal(&self.host.to_string()),
-                        attestation: None,
+                        credential: None,
                         stands: None,
                     },
                     enrollment,
@@ -502,7 +502,7 @@ impl Coordinator for Link<'_> {
                 .register(
                     Caller {
                         principal: &principal(&self.space.identifier.to_string()),
-                        attestation: Some(&self.space.key),
+                        credential: Some(&self.space.key),
                         stands: None,
                     },
                     registration,
@@ -557,7 +557,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
         );
         holding.expect("a shared Host's job gives its lease generation")
     };
-    let register_space = async |host: &TestHost, generation: u64, attesting| {
+    let register_space = async |host: &TestHost, generation: u64, credential| {
         let data = RingKey(
             Arc::clone(&host.data),
             permguard_host::composition::DATA_ATTEST.as_str(),
@@ -569,7 +569,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
                 &Space {
                     registrant: Registrant::Space(space.plane_id),
                     identifier: space.identifier.clone(),
-                    attestation: attesting,
+                    credential,
                     keys: vec![&data],
                     earlier: Vec::new(),
                 },
@@ -580,7 +580,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
 
     let first_instance = PostgresJobs::new(Database::clone(&database), "instance-a");
     let first_lease = under_lease(&first_instance);
-    let first = register_space(&host, first_lease, &space.attesting)
+    let first = register_space(&host, first_lease, &space.credential)
         .await
         .expect("registered")
         .expect("a registration");
@@ -605,7 +605,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
         lease > first_lease,
         "a new holding rises: {lease} after {first_lease}"
     );
-    let again = register_space(&host, lease, &space.attesting)
+    let again = register_space(&host, lease, &space.credential)
         .await
         .expect("the restart registers again")
         .expect("a registration");
@@ -633,11 +633,11 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
     assert_eq!(previous(), Some(first), "the chain continued");
 
     // A rotation under the same holding, a renewed certificate, is the next in the chain.
-    let (renewed, key) = host.attest("data-plane", DATA_PLANE);
+    let (renewed, key) = host.issue("data-plane", DATA_PLANE);
     let renewed_space = TestSpace {
         identifier: space.identifier.clone(),
         plane_id: space.plane_id,
-        attesting: permguard_host::first_contact::Attesting::at(
+        credential: permguard_host::first_contact::SigningCredential::at(
             host.root.join("data-plane.pem"),
             host.root.join("data-plane.key"),
         ),
@@ -657,7 +657,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
             &Space {
                 registrant: Registrant::Space(space.plane_id),
                 identifier: space.identifier.clone(),
-                attestation: &renewed,
+                credential: &renewed,
                 keys: vec![&data],
                 earlier: Vec::new(),
             },

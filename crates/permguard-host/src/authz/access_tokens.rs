@@ -16,8 +16,8 @@
 //! | 5   | `nbf` and `iat` not in the future, `exp` not passed, within 60 s of skew                 |
 //! | 6   | `status` present; the held list current; the index in range and `VALID`; the list's age  |
 //! |     | within `revocation.max_staleness`, else the Plane degraded                               |
-//! | 7   | `cnf` proved as the listener proves keys (Accept or refuse): `x5t#S256` by the           |
-//! |     | certificate on mTLS, `jkt` by a DPoP proof on TLS ([`super::dpop`])                      |
+//! | 7   | `cnf` present and proved as the listener proves keys (Accept or refuse): `x5t#S256` by   |
+//! |     | the certificate on mTLS, `jkt` by a DPoP proof on TLS ([`super::dpop`]); none, refused   |
 //!
 //! What the token allows, one element's operation and selector against the route's resource, the
 //! resource inside the token's tenant, is the authorization's: the verified token becomes an actor
@@ -27,9 +27,10 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::claims::{CRIT, CritError, SCOPE_TYPE, TENANT, check_crit};
 use permguard_core::authz::{
-    AuthorizationDetail, CRIT, Confirmation, CritError, ListenerProfile, MAX_TOKEN_SCOPES,
-    Principal, SCOPE_TYPE, TENANT, TenantClaim, TokenGrant, TokenScheme, check_crit,
+    AuthorizationDetail, Confirmation, ListenerProfile, MAX_TOKEN_SCOPES, Principal, TenantClaim,
+    TokenGrant, TokenScheme,
 };
 use permguard_core::identifier::Identifier;
 
@@ -54,8 +55,8 @@ pub struct Anchor {
     pub authority: permguard_core::identifier::Identifier,
     /// The held `authority.tokens` set: the current keys, and those retiring while they overlap.
     pub keys: Vec<PinnedKey>,
-    /// The `regulated` profile: only tokens bound to a key are admitted (iteration 06, D17), and a
-    /// Plane whose status lists are older than `max_staleness` refuses decisions too.
+    /// The `regulated` profile: a Plane whose status lists are older than `max_staleness` refuses
+    /// decisions too.
     pub regulated: bool,
     /// `revocation.max_staleness`, in seconds: past it a held list's age runs the Plane degraded.
     pub max_staleness: u64,
@@ -119,7 +120,7 @@ impl StatusLists for HeldLists {
 /// judged by when the plan runs (BUG-0099).
 pub trait TokenStanding: Send + Sync {
     /// Whether the token at `index` of the list `uri` is still `VALID` at `now`: `Some(false)`
-    /// once revoked or suspended, `None` while the list is not held or has expired, which a
+    /// once revoked, `None` while the list is not held or has expired, which a
     /// caller must read as not standing.
     fn standing(&self, uri: &str, index: u64, now: u64) -> Option<bool>;
 
@@ -180,7 +181,7 @@ fn refused_proof(refusal: dpop::Refusal) -> Refused {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
     pub subject: Principal,
-    /// `client_id`, the workload or the access key it was obtained with.
+    /// `client_id`, the identifier of the workload it was obtained by.
     pub client_id: String,
     pub grant: TokenGrant,
 }
@@ -368,10 +369,11 @@ pub fn tenant_of(
     }
 }
 
-/// The confirmation `cnf` holds: none, or exactly one member, `x5t#S256` or `jkt`, a string.
+/// The confirmation `cnf` holds: exactly one member, `x5t#S256` or `jkt`, a string. A token
+/// without `cnf` is never issued, and refused (Accept or refuse).
 fn confirmation_of(claims: &serde_json::Value) -> Result<Confirmation, &'static str> {
     let Some(cnf) = claims.get("cnf") else {
-        return Ok(Confirmation::Bearer);
+        return Err("no cnf: a token is bound to a key");
     };
     let members = cnf
         .as_object()
@@ -386,45 +388,27 @@ fn confirmation_of(claims: &serde_json::Value) -> Result<Confirmation, &'static 
 }
 
 /// Whether the listener `on` proves the key `confirmation` names (`req1-iam-community.md` Accept or
-/// refuse): the listener decides, never the token, and a token has one profile. A token without
-/// `cnf` only for a service account, as `Bearer` on TLS with no proof, and never under
-/// `regulated`; `x5t#S256` only on mTLS, as `Bearer`, with that certificate; `jkt` only on TLS, as
-/// `DPoP`, with a proof of that key for this request ([`dpop::Replica::check`]), its `jti` spent
-/// against `principal`'s share at `now`.
+/// refuse): the listener decides, never the token, and a token has one profile: `x5t#S256` only on
+/// mTLS, as `Bearer`, with that certificate; `jkt` only on TLS, as `DPoP`, with a proof of that key
+/// for this request ([`dpop::Replica::check`]), its `jti` spent against `principal`'s share at
+/// `now`.
 fn proved(
     confirmation: &Confirmation,
-    subject: &Identifier,
     on: &Listener<'_>,
-    regulated: bool,
     token: &str,
     principal: &str,
     now: u64,
 ) -> Result<(), Refused> {
     let refuse = |reason| Err(refused(7, reason));
-    // A DPoP proof, or the `DPoP` scheme, goes with a `jkt` token alone: a bearer and a
-    // certificate-bound token are never sent as `DPoP`.
+    // A DPoP proof, or the `DPoP` scheme, goes with a `jkt` token alone: a certificate-bound
+    // token is never sent as `DPoP`.
     if !matches!(confirmation, Confirmation::Key(_))
         && (on.scheme == TokenScheme::Dpop || on.proof.is_some())
     {
         return refuse("a token not bound by DPoP, sent as DPoP");
     }
     match (confirmation, on.profile) {
-        (Confirmation::Bearer, _) if regulated => {
-            refuse("not bound to a key, which `regulated` requires")
-        }
-        (Confirmation::Bearer, ListenerProfile::Tls)
-            if subject.principal()
-                == Some(permguard_core::identifier::Principal::ServiceAccount) =>
-        {
-            Ok(())
-        }
-        (Confirmation::Bearer, ListenerProfile::Tls) => {
-            refuse("not bound to a key, and its sub is not a service account")
-        }
-        (Confirmation::Bearer, ListenerProfile::Attestation) => {
-            refuse("not bound to a key, on a listener that proves keys by certificate")
-        }
-        (Confirmation::Certificate(bound), ListenerProfile::Attestation) => match on.certificate {
+        (Confirmation::Certificate(bound), ListenerProfile::Credential) => match on.certificate {
             Some(presented) if presented == bound => Ok(()),
             Some(_) => refuse("bound to another certificate"),
             None => refuse("bound to a certificate the connection does not present"),
@@ -432,7 +416,7 @@ fn proved(
         (Confirmation::Certificate(_), ListenerProfile::Tls) => {
             refuse("bound to a certificate, on a listener that proves keys by DPoP")
         }
-        (Confirmation::Key(_), ListenerProfile::Attestation) => {
+        (Confirmation::Key(_), ListenerProfile::Credential) => {
             refuse("bound to a key by DPoP, on a listener that proves keys by certificate")
         }
         (Confirmation::Key(_), ListenerProfile::Tls) if on.scheme != TokenScheme::Dpop => {
@@ -546,8 +530,9 @@ pub fn verify(
         .and_then(|sub| Identifier::parse(&sub).ok())
         .ok_or_else(|| refused(4, "no identifier as its subject"))?;
     critical(&claims).map_err(|error| refused(4, error.sentence()))?;
-    let details = details_of(claims.get(permguard_core::authz::AUTHORIZATION_DETAILS))
-        .map_err(|why| refused(4, why))?;
+    let details =
+        details_of(claims.get(permguard_authority_contract::claims::AUTHORIZATION_DETAILS))
+            .map_err(|why| refused(4, why))?;
     let tenant = tenant_of(&claims, &subject).map_err(|why| refused(4, why))?;
     // 5. Time, each claim an integer when present.
     let number = |name: &str| -> Result<Option<u64>, Refused> {
@@ -591,8 +576,9 @@ pub fn verify(
         .ok()
         .and_then(|index| list.list.get(index).ok())
         .ok_or_else(|| refused(6, "the index is out of the list's range"))?;
+    // `VALID` alone stands: a value the Authority Plane never writes is refused with `INVALID`.
     if entry != VALID {
-        return Err(refused(6, "revoked or suspended"));
+        return Err(refused(6, "revoked"));
     }
     // Past `revocation.max_staleness` the Plane runs degraded: `decision.evaluate` alone, and
     // nothing under `regulated` (When the Authority Plane is unreachable).
@@ -605,15 +591,7 @@ pub fn verify(
     // once everything else of its token verified.
     let confirmation = confirmation_of(&claims).map_err(|why| refused(7, why))?;
     let principal = format!("{} {subject}", anchor.authority);
-    proved(
-        &confirmation,
-        &subject,
-        on,
-        anchor.regulated,
-        token,
-        &principal,
-        now,
-    )?;
+    proved(&confirmation, on, token, &principal, now)?;
     Ok(Verified {
         subject: Principal::identified(anchor.authority.to_string(), subject),
         client_id: text(&claims, "client_id").unwrap_or_default(),
@@ -826,7 +804,7 @@ mod tests {
     const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
     const URI: &str = "https://authority.example:8443/authority/v1/status-lists/0198f2aa-0000-7000-8000-000000000003";
     const NOW: u64 = 1_800_000_000;
-    const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
     const AUD: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
     const ZONE: &str = "plane/data/tenant/application/profile/native/zone/billing/*";
 
@@ -866,7 +844,7 @@ mod tests {
     /// An mTLS listener of `audiences`, the connection showing `certificate`.
     fn mtls<'a>(audiences: &'a [Identifier], certificate: Option<&'a str>) -> Listener<'a> {
         Listener {
-            profile: ListenerProfile::Attestation,
+            profile: ListenerProfile::Credential,
             certificate,
             audiences,
             scheme: TokenScheme::Bearer,
@@ -883,8 +861,8 @@ mod tests {
         )
     }
 
-    /// The issuer's list holding entry 1 revoked and entry 2 suspended, `exp` as given, signed
-    /// ten seconds before `NOW`.
+    /// The issuer's list holding entry 1 revoked and entry 2 at a value no Authority Plane writes,
+    /// `exp` as given, signed ten seconds before `NOW`.
     fn list_of(exp: u64) -> HeldList {
         list_signed(NOW - 10, exp)
     }
@@ -892,7 +870,7 @@ mod tests {
     fn list_signed(iat: u64, exp: u64) -> HeldList {
         let mut list = StatusList::new(2, permguard_objects::status_list::ENTRIES).expect("a list");
         list.set(1, 1).expect("revoked");
-        list.set(2, 2).expect("suspended");
+        list.set(2, 2).expect("never written");
         HeldList {
             issuer: ISSUER.to_owned(),
             uri: URI.to_owned(),
@@ -918,14 +896,16 @@ mod tests {
         format!("{header}.{payload}.{signature}")
     }
 
-    /// The claims of a service account of the tenant `application`, a bearer, for `AUD`, holding
-    /// `decision.evaluate` on the zone `billing`, with `changes` applied: a `null` removes a claim.
+    /// The claims of a workload of the tenant `application`, bound to the certificate of
+    /// [`shown`], for `AUD`, holding `decision.evaluate` on the zone `billing`, with `changes`
+    /// applied: a `null` removes a claim.
     fn claims(changes: serde_json::Value) -> serde_json::Value {
         let mut claims = json!({
-            "iss": ISSUER, "sub": SUB, "client_id": "pgak_AAAAAAAAAAAAAAAAAAAA",
+            "iss": ISSUER, "sub": SUB, "client_id": SUB,
+            "cnf": {"x5t#S256": shown().1},
             "aud": AUD, "scope": "decision.evaluate",
             "authorization_details": [{
-                "type": permguard_core::authz::SCOPE_TYPE,
+                "type": permguard_authority_contract::claims::SCOPE_TYPE,
                 "selector": ZONE,
                 "actions": ["decision.evaluate"],
             }],
@@ -947,16 +927,23 @@ mod tests {
         json!({"alg": "EdDSA", "kid": "authority.tokens:k1", "typ": "at+jwt"})
     }
 
-    /// `changes` signed, verified on a TLS listener of `AUD`.
+    /// The certificate the tokens of [`claims`] are bound to, and its `x5t#S256`.
+    fn shown() -> (permguard_core::PeerIdentity, String) {
+        peer(0xab)
+    }
+
+    /// `changes` signed, verified on an mTLS listener of `AUD`, the connection showing the
+    /// certificate of [`shown`].
     fn verified(changes: serde_json::Value) -> Result<Verified, Refused> {
         let pair = pair();
         let audiences = audiences();
+        let thumbprint = shown().1;
         verify(
             &sign(&pair, header(), claims(changes)),
             &anchor(&pair),
             &lists(NOW + 60),
             NOW,
-            &tls(&audiences),
+            &mtls(&audiences, Some(&thumbprint)),
         )
     }
 
@@ -981,7 +968,7 @@ mod tests {
         verified(json!({ "aud": [AUD] })).expect("an audience given as an array of one");
         let verified = verified(json!({})).expect("verified");
         assert_eq!(verified.subject.to_string(), SUB);
-        assert_eq!(verified.client_id, "pgak_AAAAAAAAAAAAAAAAAAAA");
+        assert_eq!(verified.client_id, SUB);
         let billing = ledger(Tenant::Application, "billing");
         assert!(
             verified
@@ -1003,7 +990,10 @@ mod tests {
         // Stored beside the Authority Plane's identifier, never its issuer URL.
         assert_eq!(verified.subject.issuer(), Some(AUTHORITY_PLANE));
         assert_eq!(verified.grant.audience, AUD);
-        assert_eq!(verified.grant.confirmation, Confirmation::Bearer);
+        assert_eq!(
+            verified.grant.confirmation,
+            Confirmation::Certificate(shown().1)
+        );
     }
 
     /// One audience a Plane: a token for another Plane, or for none this listener answers as, is
@@ -1022,13 +1012,20 @@ mod tests {
         }
         let pair = pair();
         let token = sign(&pair, header(), claims(json!({})));
-        let refused = verify(&token, &anchor(&pair), &lists(NOW + 60), NOW, &tls(&[]))
-            .expect_err("a listener that answers as nothing");
+        let thumbprint = shown().1;
+        let refused = verify(
+            &token,
+            &anchor(&pair),
+            &lists(NOW + 60),
+            NOW,
+            &mtls(&[], Some(&thumbprint)),
+        )
+        .expect_err("a listener that answers as nothing");
         assert_eq!(refused.step, 4);
     }
 
     /// SEC-004: no path turns a key-bound token into a bearer. The listener decides which proof
-    /// a `cnf` needs, every row of Accept or refuse: without `cnf` only a service account on TLS;
+    /// a `cnf` needs, every row of Accept or refuse: without `cnf` never, whoever its `sub` is;
     /// `x5t#S256` only on mTLS with that certificate; `jkt` never without its DPoP proof (proved
     /// in `sec_017_a_jkt_token_is_accepted_only_on_tls_with_its_proof`); both, or anything else,
     /// never.
@@ -1050,12 +1047,9 @@ mod tests {
                 on,
             )
         };
-        // No `cnf`, a service account: TLS only.
-        check(json!({}), &tls(&audiences)).expect("a service account's bearer on TLS");
-        let refused = check(json!({}), &mtls(&audiences, Some(&thumbprint))).expect_err("on mTLS");
-        assert_eq!(refused.step, 7);
-        // No `cnf`, any other `sub`: refused everywhere.
+        // No `cnf`: refused everywhere, a tenant's workload, a person and an application alike.
         for (sub, tenant) in [
+            (SUB, json!({"id": "application", "type": "application"})),
             (
                 "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
                 json!({"id": "application", "type": "application"}),
@@ -1066,9 +1060,16 @@ mod tests {
             ),
         ] {
             for on in [tls(&audiences), mtls(&audiences, Some(&thumbprint))] {
-                let refused = check(json!({"sub": sub, "permguard_tenant": tenant}), &on)
-                    .expect_err("unbound, not a service account");
-                assert_eq!(refused.step, 7, "{sub}");
+                let refused = check(
+                    json!({"sub": sub, "permguard_tenant": tenant, "cnf": null}),
+                    &on,
+                )
+                .expect_err("unbound");
+                assert_eq!(
+                    (refused.step, refused.reason),
+                    (7, "no cnf: a token is bound to a key"),
+                    "{sub}"
+                );
             }
         }
         // `x5t#S256`: on mTLS, with that certificate only.
@@ -1103,13 +1104,13 @@ mod tests {
                 assert_eq!(refused.step, 7, "{confirmation}");
             }
         }
-        // Under `regulated` a token without `cnf` is refused, a service account's too.
+        // Under `regulated` too, a token without `cnf` is refused and a bound one admitted.
         let regulated = Anchor {
             regulated: true,
             ..anchor(&pair)
         };
         let refused = verify(
-            &sign(&pair, header(), claims(json!({}))),
+            &sign(&pair, header(), claims(json!({"cnf": null}))),
             &regulated,
             &held,
             NOW,
@@ -1134,11 +1135,12 @@ mod tests {
     fn sec_008_a_revoked_token_survives_at_most_max_staleness_or_its_life_for_decisions() {
         let pair = pair();
         let audiences = audiences();
+        let thumbprint = shown().1;
         let token = sign(
             &pair,
             header(),
             claims(json!({"authorization_details": [{
-                "type": permguard_core::authz::SCOPE_TYPE,
+                "type": permguard_authority_contract::claims::SCOPE_TYPE,
                 "selector": ZONE,
                 "actions": ["decision.evaluate", "event.submit"],
             }]})),
@@ -1155,7 +1157,7 @@ mod tests {
             &anchor(&pair),
             &held(NOW - 300),
             NOW,
-            &tls(&audiences),
+            &mtls(&audiences, Some(&thumbprint)),
         )
         .expect("fresh");
         assert!(!fresh.grant.degraded);
@@ -1166,7 +1168,7 @@ mod tests {
             &anchor(&pair),
             &held(NOW - 301),
             NOW,
-            &tls(&audiences),
+            &mtls(&audiences, Some(&thumbprint)),
         )
         .expect("degraded, not refused");
         assert!(stale.grant.degraded);
@@ -1219,7 +1221,7 @@ mod tests {
         let pending = authenticator
             .authenticate(
                 &Presented::new(Some(&shown), Some(&bound))
-                    .on(ListenerProfile::Attestation, &audiences),
+                    .on(ListenerProfile::Credential, &audiences),
             )
             .expect_err("stale under regulated");
         assert!(pending.is_pending(), "{pending}");
@@ -1236,7 +1238,7 @@ mod tests {
                 &anchor(&pair),
                 &held(NOW - 300),
                 NOW,
-                &tls(&audiences)
+                &mtls(&audiences, Some(&thumbprint))
             )
             .expect_err("revoked")
             .step,
@@ -1245,7 +1247,7 @@ mod tests {
     }
 
     /// SEC-025: a Plane decides from one element's operation and selector only. The same elements
-    /// give a person, a service account, an application and a member the same answer; `scope` is
+    /// give a person, a workload, an application and a member the same answer; `scope` is
     /// never read; elements are never joined.
     #[test]
     fn sec_025_the_same_elements_give_every_caller_the_same_answer() {
@@ -1254,7 +1256,7 @@ mod tests {
         let (shown, thumbprint) = peer(0xab);
         let application = json!({"id": "application", "type": "application"});
         let callers = [
-            (SUB, application.clone(), json!(null)),
+            (SUB, application.clone(), json!({"x5t#S256": thumbprint})),
             (
                 "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
                 application.clone(),
@@ -1296,11 +1298,7 @@ mod tests {
         ];
         let mut answers = Vec::new();
         for (sub, tenant, cnf) in callers {
-            let on = if cnf.is_null() {
-                tls(&audiences)
-            } else {
-                mtls(&audiences, Some(&thumbprint))
-            };
+            let on = mtls(&audiences, Some(&thumbprint));
             let verified = verify(
                 &sign(
                     &pair,
@@ -1333,8 +1331,8 @@ mod tests {
         );
         // An operation in one element and a selector in another are never joined.
         let split = verified(json!({"authorization_details": [
-            {"type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["event.submit"]},
-            {"type": permguard_core::authz::SCOPE_TYPE,
+            {"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["event.submit"]},
+            {"type": permguard_authority_contract::claims::SCOPE_TYPE,
              "selector": "plane/data/tenant/application/profile/native/zone/payroll/*",
              "actions": ["decision.evaluate"]},
         ]}))
@@ -1345,8 +1343,9 @@ mod tests {
         ));
     }
 
-    /// SEC-026: a token of a principal or of a tenant's application carries the tenant its `sub`
-    /// names, any other workload's none; any other token is refused. Then containment: type
+    /// SEC-026, SEC-066: a token of a principal, a tenant's workload among them, or of a tenant's
+    /// application carries the tenant its `sub` names, any other workload's none; any other token
+    /// is refused. Then containment: type
     /// `administration` reaches everything, any other only resources of its own tenant, never the
     /// Host or a Plane, refused `tenant_forbidden`; a list only its own tenant.
     #[test]
@@ -1354,7 +1353,7 @@ mod tests {
         let lucia = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
         let invoices =
             "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices";
-        let mario = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin";
+        let mario = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
         let orders = "permguard://acme.com/global/eu-west-1/application/orders";
         let host =
             "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
@@ -1381,10 +1380,10 @@ mod tests {
         verified(json!({"permguard_tenant": {"id": "application", "type": "application", "plan": "gold"}}))
             .expect("an unknown member");
         let everywhere = json!({"authorization_details": [{
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": "plane/data/*",
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "plane/data/*",
             "actions": ["decision.evaluate"],
         }, {
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": "host",
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "host",
             "actions": ["keys.read"],
         }]});
         let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
@@ -1496,7 +1495,6 @@ mod tests {
                 json!(["scope"]),
                 CritError::Unknown(String::new()).sentence(),
             ),
-            (json!(["cnf"]), CritError::NotHeld(String::new()).sentence()),
             (json!([]), CritError::Empty.sentence()),
             (json!("aud"), CritError::Form.sentence()),
             (json!(["aud", 7]), CritError::Form.sentence()),
@@ -1506,9 +1504,16 @@ mod tests {
                 .expect_err("refused");
             assert_eq!((refused.step, refused.reason), (4, reason), "{crit}");
         }
+        // A claim the token does not hold, here its `cnf`: refused at step 4, before its key.
+        let refused =
+            verified(json!({"permguard_crit": ["cnf"], "cnf": null})).expect_err("refused");
+        assert_eq!(
+            (refused.step, refused.reason),
+            (4, CritError::NotHeld(String::new()).sentence())
+        );
         // A scope element with a field it does not define refuses the token.
         let refused = verified(json!({"authorization_details": [{
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE,
             "actions": ["decision.evaluate"], "limit": 10,
         }]}))
         .expect_err("a field the scope type does not define");
@@ -1516,7 +1521,7 @@ mod tests {
         // An element of another type grants nothing, and refuses nothing.
         let other = verified(json!({"authorization_details": [
             {"type": "payment_initiation", "actions": ["initiate"], "locations": ["x"]},
-            {"type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["decision.evaluate"]},
+            {"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE, "actions": ["decision.evaluate"]},
         ]}))
         .expect("another type is left out");
         assert_eq!(other.grant.details.len(), 1);
@@ -1572,7 +1577,7 @@ mod tests {
     #[test]
     fn arch_008_a_plane_authorizes_from_authorization_details_alone() {
         let refused = verified(json!({"authorization_details": [{
-            "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE,
+            "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": ZONE,
             "actions": ["decision.evaluate"], "roles": ["evaluator"],
         }]}))
         .expect_err("a role in an element");
@@ -1582,7 +1587,7 @@ mod tests {
             json!({"authorization_details": null,
                    "permguard_scopes": [{"operations": ["decision.evaluate"], "selector": ZONE}]}),
             json!({"authorization_details": []}),
-            json!({"authorization_details": {"type": permguard_core::authz::SCOPE_TYPE}}),
+            json!({"authorization_details": {"type": permguard_authority_contract::claims::SCOPE_TYPE}}),
         ] {
             assert_eq!(
                 verified(changes.clone()).expect_err("no elements").step,
@@ -1608,7 +1613,7 @@ mod tests {
     fn sec_048_an_element_covers_the_native_resource_segment_by_segment() {
         let element = |selector: &str| {
             json!({"authorization_details": [{
-                "type": permguard_core::authz::SCOPE_TYPE, "selector": selector,
+                "type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": selector,
                 "actions": ["decision.evaluate"],
             }]})
         };
@@ -1689,9 +1694,9 @@ mod tests {
             json!({"authorization_details": null}),
             json!({"authorization_details": []}),
             json!({"permguard_scopes": [{"operations": ["x"], "selector": "host"}], "authorization_details": null}),
-            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "plane/data/*", "actions": []}]}),
-            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "nowhere/*", "actions": ["x"]}]}),
-            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "host", "actions": ["x"], "y": 1}]}),
+            json!({"authorization_details": [{"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "plane/data/*", "actions": []}]}),
+            json!({"authorization_details": [{"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "nowhere/*", "actions": ["x"]}]}),
+            json!({"authorization_details": [{"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "host", "actions": ["x"], "y": 1}]}),
             json!({"authorization_details": [{"selector": "host", "actions": ["x"]}]}),
             json!({"authorization_details": ["host"]}),
         ] {
@@ -1705,7 +1710,7 @@ mod tests {
         // and refused by the reading of step 4 on its own.
         let many: Vec<serde_json::Value> = (0..=MAX_TOKEN_SCOPES)
             .map(|_| {
-                json!({"type": permguard_core::authz::SCOPE_TYPE, "selector": "host", "actions": ["x"]})
+                json!({"type": permguard_authority_contract::claims::SCOPE_TYPE, "selector": "host", "actions": ["x"]})
             })
             .collect();
         assert_eq!(
@@ -1744,7 +1749,7 @@ mod tests {
             ),
             (
                 json!({"status": {"status_list": {"idx": 2, "uri": URI}}}),
-                "suspended",
+                "a value never written",
             ),
             (
                 json!({"status": {"status_list": {"idx": 0, "uri": "https://x/other"}}}),
@@ -1831,9 +1836,11 @@ mod tests {
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
         };
         let token = sign(&pair, header(), claims(json!({})));
+        let (peer, _) = shown();
         let ask = |token: Option<&str>| {
-            authenticator
-                .authenticate(&Presented::new(None, token).on(ListenerProfile::Tls, &audiences))
+            authenticator.authenticate(
+                &Presented::new(Some(&peer), token).on(ListenerProfile::Credential, &audiences),
+            )
         };
         let actor = ask(Some(&token)).expect("verified");
         assert_eq!(actor.principal().expect("a principal").to_string(), SUB);
@@ -1882,7 +1889,10 @@ mod tests {
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
         };
         let refused = empty
-            .authenticate(&Presented::new(None, Some(&token)).on(ListenerProfile::Tls, &audiences))
+            .authenticate(
+                &Presented::new(Some(&peer), Some(&token))
+                    .on(ListenerProfile::Credential, &audiences),
+            )
             .expect_err("no key set");
         assert!(refused.is_pending(), "{refused}");
         assert_eq!(refused.http_status(), 503);
@@ -1905,7 +1915,10 @@ mod tests {
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
         };
         let refused = stale
-            .authenticate(&Presented::new(None, Some(&token)).on(ListenerProfile::Tls, &audiences))
+            .authenticate(
+                &Presented::new(Some(&peer), Some(&token))
+                    .on(ListenerProfile::Credential, &audiences),
+            )
             .expect_err("stale");
         assert!(refused.is_pending(), "{refused}");
 
@@ -1954,7 +1967,9 @@ mod tests {
             json!({"alg": "EdDSA", "kid": "authority.tokens:k2", "typ": "at+jwt"}),
             claims(json!({})),
         );
-        let presented = Presented::new(None, Some(&rotated)).on(ListenerProfile::Tls, &audiences);
+        let (peer, _) = shown();
+        let presented =
+            Presented::new(Some(&peer), Some(&rotated)).on(ListenerProfile::Credential, &audiences);
         let pending = authenticator
             .authenticate(&presented)
             .expect_err("not held yet");
@@ -1982,7 +1997,7 @@ mod tests {
         assert_eq!(said.kid, "authority.tokens:k1");
         assert_eq!(said.iss, ISSUER);
         assert_eq!(said.jti, "j");
-        assert_eq!(said.client_id, "pgak_AAAAAAAAAAAAAAAAAAAA");
+        assert_eq!(said.client_id, SUB);
         assert_eq!(said.exp, Some(NOW + 3_600));
         assert_eq!(said.sub.chars().count(), LOGGED_CLAIM);
         let nothing = said_of("opaque");
@@ -2152,9 +2167,9 @@ mod tests {
             (
                 TokenScheme::Dpop,
                 Some(fresh()),
-                ListenerProfile::Attestation,
+                ListenerProfile::Credential,
             ),
-            (TokenScheme::Bearer, None, ListenerProfile::Attestation),
+            (TokenScheme::Bearer, None, ListenerProfile::Credential),
         ] {
             let refused =
                 present(scheme, proof.as_deref(), profile).expect_err("not this token's profile");
@@ -2170,9 +2185,9 @@ mod tests {
             )
             .expect_err("no public URL");
         assert_eq!(refused.code(), codes::iam::INVALID_DPOP_PROOF);
-        // A service account's bearer: TLS with no proof, never as `DPoP`; a certificate-bound
-        // token never as `DPoP` either.
-        let bearer = sign(&pair, header(), claims(json!({})));
+        // A token without `cnf` nowhere, with no proof or as `DPoP`; a certificate-bound token
+        // never as `DPoP` either.
+        let bearer = sign(&pair, header(), claims(json!({"cnf": null})));
         let (shown, thumbprint) = peer(0xab);
         let bound = sign(
             &pair,
@@ -2181,12 +2196,13 @@ mod tests {
                 json!({"sub": workload, "permguard_tenant": null, "cnf": {"x5t#S256": thumbprint}}),
             ),
         );
-        authenticator
+        let refused = authenticator
             .authenticate(&Presented::new(None, Some(&bearer)).on(ListenerProfile::Tls, &audiences))
-            .expect("a service account's bearer on TLS");
+            .expect_err("no cnf on TLS");
+        assert_eq!(refused.code(), codes::common::UNAUTHENTICATED);
         for (token, peer, profile) in [
             (&bearer, None, ListenerProfile::Tls),
-            (&bound, Some(&shown), ListenerProfile::Attestation),
+            (&bound, Some(&shown), ListenerProfile::Credential),
         ] {
             let proof = dpop_proof(&key, token, Some(&nonce), "sent-as-dpop", json!({}));
             let refused = authenticator

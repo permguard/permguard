@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-// The Host API, `permguard.host.v1`: the five services of the Host API contract, one RPC per
-// operation it names, and `RegistrationService` and `SharedPlaneService`, which the Peer API
-// alone serves.
+// The Operations API, `permguard.host.v1`: the five services of the Operations API contract, one
+// RPC per operation it names, and `RegistrationService` and `SharedPlaneService`, which the Peer
+// API alone serves.
 //
 // The contract names its operations and their REST paths, not their message fields, so a message
 // gets its fields when the package that serves its operation defines the shape from the
@@ -45,8 +45,8 @@ service IdentityService {
   rpc RunAuthorityTrust(RunAuthorityTrustRequest) returns (RunAuthorityTrustResponse);
   // `GET /host/v1/ring-bindings`.
   rpc ListRingBindings(ListRingBindingsRequest) returns (ListRingBindingsResponse);
-  // `GET /host/v1/attestations`.
-  rpc ListAttestations(ListAttestationsRequest) returns (ListAttestationsResponse);
+  // `GET /host/v1/credentials`.
+  rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
 }
 
 // REST group: memberships and tasks.
@@ -91,11 +91,11 @@ service MembershipService {
 }
 
 // The grants of a coordinating space (`req1-iam-community.md`, Grants and delegation, target):
-// a grant admits, on an identifier prefix and inside a selector, the instances whose Authority
-// Plane rights let them join this space, each with its own token and no invitation. A grant with
-// no parent is made inside the selector of the caller's own `members.grant`; every grant under
-// another keeps within it on every dimension: operations, task types, selector, prefix, expiry,
-// approval, assurance, limits and depth. What a grant allows is the intersection of its whole
+// a grant admits, on an identifier prefix and inside a selector, the instances whose permissions
+// at the Authority Plane let them join this space, each with its own token and no invitation. A
+// grant with no parent is made inside the selector of the caller's own `members.grant`; every
+// grant under another keeps within it on every dimension: operations, task types, selector,
+// prefix, expiry, approval, assurance, limits and depth. What a grant allows is the intersection of its whole
 // lineage, read again at every join, lease renewal and session.
 //
 // Called on the Operations API with a token toward the coordinator's space (`--space`), whose
@@ -127,7 +127,7 @@ service GrantService {
 // Memberships, step 3; Key registration; Audit Plane, 2. keys), served on the Peer API alone,
 // `peer.addr`: the Host enrolls with its own token, then each of its spaces registers its keys
 // there with its own, every call under a token whose `aud` is that Plane, on a connection showing
-// the caller's attestation. The refusals are those of every coordinator of Key registration:
+// the caller's credential. The refusals are those of every coordinator of Key registration:
 // `forbidden`, `registration_stale`, `registration_clone`, `invalid_argument`, `unavailable`.
 service RegistrationService {
   // `POST /host/v1/registrations/challenge`, under `hosts.enroll` or `members.join`.
@@ -141,7 +141,7 @@ service RegistrationService {
 // The Audit and Inventory Plane of this Host as every Host ships and reports to them
 // (`req1-iam-community.md` Audit Plane, `audit.ship`; Inventory Plane, `inventory.report`), served
 // on the Peer API alone, `peer.addr`: each call under the token of its own caller, whose `aud` is
-// that Plane, on a connection showing its attestation, the bytes of the contract's CBOR.
+// that Plane, on a connection showing its credential, the bytes of the contract's CBOR.
 service SharedPlaneService {
   // `POST /host/v1/audit-ship`, under `audit.ship`, with the token of the space or of the Host.
   rpc Ship(ShipRequest) returns (DeliveryAck);
@@ -311,7 +311,7 @@ message VerifyIdentityRequest {
   reserved "host_id", "fingerprint";
   // The Peer API's address, `https://<host>:<port>`.
   string address = 1;
-  // The Control Plane whose attestation and first-contact proof must answer there.
+  // The Control Plane whose credential and first-contact proof must answer there.
   string identifier = 4;
 }
 message VerifyIdentityResponse {
@@ -444,25 +444,25 @@ message RingBinding {
   // COSE_Sign1 `permguard.host.ring-binding.v1`.
   bytes binding = 3;
 }
-// `GET /host/v1/attestations` (`permguard host attestation show`), under `identity.read`.
-message ListAttestationsRequest {}
-message ListAttestationsResponse {
-  // Each space's attestation, the Host's first.
-  repeated SpaceAttestation attestations = 1;
+// `GET /host/v1/credentials` (`permguard host credential show`), under `identity.read`.
+message ListCredentialsRequest {}
+message ListCredentialsResponse {
+  // Each space's credential, the Host's first.
+  repeated SpaceCredential credentials = 1;
 }
 
-// One space's attestation.
-message SpaceAttestation {
+// One space's credential.
+message SpaceCredential {
   // `host`, or the space's plane id.
   string space = 1;
   // The identifier its one URI SAN names.
   string identifier = 2;
   // `files` or `svid`.
-  string source = 3;
+  string kind = 3;
   // For `files`: `file`, `pkcs11` or `kms`, where its key is.
   optional string key = 4;
-  // Its certificate's issuer, by common name.
-  optional string authority = 5;
+  // Its certificate's issuer: the issuer's common name, else its name whole.
+  optional string issuer = 5;
   // When its certificate stops being valid, RFC 3339.
   optional string expires = 6;
   // The SHA-256 of its certificate, base64url: `cnf.x5t#S256`.
@@ -1128,7 +1128,7 @@ message RunKeyRevokeResponse {
   string kid = 2;
 }
 message GetKeyBundleRequest {
-  // The resource the bundle covers, in the Host API's grammar: `host`, `plane/<p>`, ...
+  // The resource the bundle covers, in the Operations API's grammar: `host`, `plane/<p>`, ...
   string resource = 1;
   // The manifest a first page answered, base64url, which fixes the frontier; empty on the first
   // page (WP-3.4).
@@ -1160,7 +1160,7 @@ message GetKeyBundleResponse {
 message ListAuditRecordsRequest {
   // `security`, `operations` or `access`.
   string class = 1;
-  // The trail's resource, in the Host API's grammar.
+  // The trail's resource, in the Operations API's grammar.
   string resource = 2;
   // The earliest record time, seconds since the epoch, inclusive.
   optional uint64 from = 3;
@@ -1307,8 +1307,8 @@ message StreamResource {
   string resource = 1;
   string state = 2;
 }
-// The query of a stream read (WP-5.7a), under `streams.read` on `resource`, which is authorized
-// before anything else is read.
+// The query of a stream's frontier (WP-5.7a), under `streams.read` or `frontier.read` on
+// `resource`, which is authorized before anything else is read.
 message GetStreamFrontierRequest {
   string plane = 1;
   string stream_type = 2;
@@ -1476,7 +1476,7 @@ message HostStorage {
 
 // One listener of the process (WP-2.11): never its address, certificate or peers. `class` is
 // `host`, `plane_public` or `telemetry`; `authentication` is `none`, `tls`, `mutual_tls`
-// (`client_auth: attestation`), `mutual_tls_optional` (the Authority Plane's own listener, which
+// (`client_auth: credential`), `mutual_tls_optional` (the Authority Plane's own listener, which
 // asks for a certificate without requiring one) or `upstream_tls`; `tls_min_version` is `1.2` or
 // `1.3`, absent when the process serves no TLS on it. A listener names no list of the
 // certificates it answers: what a caller may do is in its token.
@@ -1715,7 +1715,7 @@ message OperationPlanApproval {
   // COSE_Sign1 `permguard.operation.approval.v1`.
   bytes approval = 3;
   // Whether the approval no longer stands: older than `operations.dual_control.approval_ttl`, or
-  // the approver's access token revoked, suspended or of a status list not held now (BUG-0099).
+  // the approver's access token revoked or of a status list not held now (BUG-0099).
   bool lapsed = 4;
 }
 // `POST /host/v1/plans/{id}/approve` (WP-3.9), under the plan's operation grant.

@@ -4,8 +4,9 @@
 //! A recovery drain run of the composed binary (TD-2): with `shutdown.recover_drain` the server
 //! stops as soon as it has started, drains, and prints one JSON line holding its signed drain
 //! receipt and verification bundle; the receipt verifies under the identity pin the volume's `INIT`
-//! names, and names that volume and its claim. The Host listener is configured: without it a Host
-//! composes no Host API, holds no membership and issues no receipt, so no claim of it is reclaimed.
+//! names, and names that volume and its claim. The Operations API is configured: without it a Host
+//! composes no Operations API, holds no membership and issues no receipt, so no claim of it is
+//! reclaimed.
 
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::unwrap_used)]

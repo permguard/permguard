@@ -16,8 +16,8 @@
 //! from `from` starts at that day's file; it walks on to the frontier, since a record whose
 //! clock stepped back sits in a day file after its `at`.
 //!
-//! Authorization is the caller's: the Host API admits `audit.read` on the resource before any of
-//! this runs.
+//! Authorization is the caller's: the Operations API admits `audit.read` on the resource before any
+//! of this runs.
 
 use std::time::{Duration, Instant};
 

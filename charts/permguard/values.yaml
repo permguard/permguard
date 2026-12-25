@@ -69,33 +69,34 @@ cli:
 # partition uses, never from this file. Required: a Host without it does not start.
 #   url: where the Platform Plane answers, `https://…:11443`; empty, this release's own Platform
 #     Plane (`platformPlane`, or the all-in-one's), at its Service.
-#   identifier: what it proves by its attestation, `permguard://<org>/<partition>/<region>/platform-plane`.
+#   identifier: what it proves by its credential, `permguard://<org>/<partition>/<region>/platform-plane`.
 #     Its org, partition and region also name the partition's other shared Planes where this
 #     release runs them (`…/authority-plane`, `…/audit-plane`, `…/inventory-plane`), and the
-#     member rows of `<release>-member-rights`.
+#     identities of the bootstrap bundle, `<release>-bootstrap`.
 #   anchor.secretName: a Secret whose `anchor.key` (`ca.crt` unless stated) is the CA the Platform
-#     Plane's attestation and the Authority Plane's chain to, mounted read-only at
+#     Plane's credential and the Authority Plane's chain to, mounted read-only at
 #     /etc/permguard-platform.
 #
-# Every Host, and every Plane it runs, proves who it is by its own attestation (`req1-iam-community.md`
-# Run a Plane with its attestation): a certificate whose one URI SAN is its identifier, signed by an
-# authority the Authority Plane trusts. Each workload states them under `attestations`, one Secret
-# each, `kubernetes.io/tls` as cert-manager writes it: `tls.crt` and `ca.crt`, the chain sent with
-# it, mounted read-only and re-read when it changes, and the private key, `tls.key` beside them under
-# `development` only: a Secret's file is readable by the Pod's group, and from `production` a key
-# others can read is refused (`req1-iam-community.md` The key is the identity). From there `key`
-# names it in the Host's custody, `pkcs11:<label>` or `kms:<name>`, never a file.
+# Every Host, and every Plane it runs, proves who it is by its own credential (`req1-iam-community.md`
+# Run a Plane with its credential): a certificate whose one URI SAN is its identifier, issued by the
+# CA of one of the Authority Plane's Identity Sources. Each workload states them under
+# `credentials`, one Secret each, `kubernetes.io/tls` as cert-manager writes it: `tls.crt` and
+# `ca.crt`, the chain sent with it, mounted read-only and re-read when it changes, and the private
+# key, `tls.key` beside them under `development` only: a Secret's file is readable by the Pod's
+# group, and from `production` a key others can read is refused (`req1-iam-community.md` The key is
+# the identity). From there `key` names it in the Host's custody, `pkcs11:<label>` or `kms:<name>`,
+# never a file.
 #   host: the Host's own, URI SAN `…/host/<host_id>`, issued once its identity is made (the
 #     `identity` container prints it from `production`; `host identity show` below it).
 #   control, authority, data, platform, audit, inventory: each Plane the workload runs, URI SAN its
 #     identifier, with `serverAuth` and `clientAuth`, and beside it the DNS name of the Service a
-#     caller reaches it by: the Peer API (`5445`) picks the attestation it shows by that name.
+#     caller reaches it by: the Peer API (`5445`) picks the credential it shows by that name.
 # A data plane group that keeps a volume runs each replica as a Host of its own: its Secrets hold
 # one certificate per replica, by ordinal, `<ordinal>.crt` (and `<ordinal>.key` under
 # `development`), beside `ca.crt`, and a custody `key` names each replica's with `{ordinal}`, as
-# `pkcs11:billing-host-{ordinal}`. Under `autogenerate` an attestation left out is written by the Host, signed by its
+# `pkcs11:billing-host-{ordinal}`. Under `autogenerate` a credential left out is written by the Host, signed by its
 # volume's local authority, for development only. One stated in `extraConfig` (an SVID from the
-# SPIFFE Workload API, `attestation.spiffe` or `<plane>.attestation.spiffe`, its socket mounted
+# SPIFFE Workload API, `credential.spiffe` or `<plane>.credential.spiffe`, its socket mounted
 # through `extraVolumes`) replaces the Secret, on a workload that runs neither the Platform Plane
 # nor the Authority Plane: those prove every space by a certificate under `platform.anchor`, and an
 # SVID there is refused (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root).
@@ -112,11 +113,12 @@ controlPlane:
   # The image's digest, `sha256:<hex>`: what `imageVerification` verifies and the Pod runs.
   digest: ""
   # The Control Plane's identifier, `permguard://<org>/<partition>/<region>/control-plane/<name>`,
-  # the URI SAN of its attestation: what the data plane groups of this release follow
+  # the URI SAN of its credential: what the data plane groups of this release follow
   # (`dataPlane.control.identifier`) and the destination of their member rows.
   identifier: ""
-  # Its Host's, its own and the Authority Plane's, when `authority.enabled` (see `platform` above).
-  attestations:
+  # Its Host's, its own and the Authority Plane's, when `authorityPlane.enabled` (see `platform`
+  # above).
+  credentials:
     host: { secretName: "", key: "" }
     control: { secretName: "", key: "" }
     authority: { secretName: "", key: "" }
@@ -181,17 +183,12 @@ controlPlane:
     authority: 8443
     # The Host's Peer API (`req1-iam-community.md` APIs): where the data planes that follow this
     # Control Plane join it, register their keys and run their task sessions, each connection
-    # showing the Control Plane's attestation.
+    # showing the Control Plane's credential.
     peer: 5445
-  # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts
-  # and the token endpoint, whose keys and status lists every data plane fetches. Its first start
-  # makes `admin`, its access key and secret key in `spaces/<plane_id>/data/admin.key` on the
-  # volume.
-  authority:
-    enabled: true
-  # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
-  # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
-  # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
+  # How the public listener is secured (WP-2.11). Every Plane listener serves TLS, or the deployment
+  # says an ingress or a mesh sidecar terminates TLS in front of it; under `developmentMode` with
+  # `autogenerate`, a listener that states neither serves the development credential the Host
+  # writes. `templates/checks.yaml` refuses a values file that leaves it in the clear, or says both.
   #   secretName: a `kubernetes.io/tls` Secret, mounted at /etc/permguard-tls: HTTP and gRPC serve
   #     TLS with its `tls.crt` and `tls.key`, and the published URLs say `https`. A data plane the
   #     chart points at this control plane verifies it with its own Secret's `ca.crt`.
@@ -206,10 +203,12 @@ controlPlane:
     secretName: ""
     terminatedUpstream: false
     trustedProxies: []
-  # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # The Operations API (`admin`, WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # Its values key is `hostListener`, a name the chart keeps: the listener it configures is the
+  # Operations API, never the `host` listener.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
-  # listener presents. Every caller proves its certificate's key (`client_auth: attestation`), with
+  # listener presents. Every caller proves its certificate's key (`client_auth: credential`), with
   # no authority named: operators and the drain controller act by the Authority Plane's tokens, peer
   # Hosts by their membership's session.
   hostListener:
@@ -266,7 +265,9 @@ controlPlane:
   extraVolumeMounts: []
 
   # Extra configuration merged into the generated ConfigMap, so a value that has no field in this
-  # file can still be set without forking the chart. This is where a control plane in a cluster says
+  # file can still be set without forking the chart. Under `developmentMode` with `autogenerate` the
+  # chart states the signing ring and the decision store below (see `developmentMode`); above it,
+  # state them here. This is where a control plane in a cluster says
   # it serves the decisions its data planes ship it, kept by its Host in the Control Plane's space
   # on the volume, so put that volume on a PersistentVolume: it holds an audit trail, not a cache:
   #
@@ -305,11 +306,11 @@ dataPlane:
   #       selector: plane/data/tenant/application/profile/native/zone/billing/*  # the membership selector its replicas enroll under
   #       replicas: 3
   #       # The group's Data Plane, every replica the same identifier, the URI SAN of its
-  #       # attestation; `<org>/<partition>/<region>` of `platform.identifier` and the group's
+  #       # credential; `<org>/<partition>/<region>` of `platform.identifier` and the group's
   #       # name, `…/data-plane/billing`, unless stated.
   #       identifier: permguard://acme.com/global/eu-west-1/data-plane/billing
   #       # Its Host's and its Data Plane's, one per replica by ordinal (see `platform` above).
-  #       attestations:
+  #       credentials:
   #         host: { secretName: billing-hosts }
   #         data: { secretName: billing-data-plane }
   #     - name: people
@@ -338,17 +339,17 @@ dataPlane:
   # `podDisruptionBudget` and `service` — still describe that one group; beside a non-empty `groups` they would be
   # a second source of truth, and `templates/checks.yaml` refuses them.
   groups: []
-  # The Control Plane every group follows (`req1-iam-community.md` Run a Plane with its attestation):
+  # The Control Plane every group follows (`req1-iam-community.md` Run a Plane with its credential):
   # `url` its Peer API, where each replica joins and registers its keys at start with its Data
-  # Plane's token, and `identifier` who must answer there, proved by its attestation. Empty, this
+  # Plane's token, and `identifier` who must answer there, proved by its credential. Empty, this
   # release's Control Plane: its Service's Peer API and `controlPlane.identifier`. A group states its
   # own `control` to follow another. None, with no Control Plane here: the group follows none.
   control:
     url: ""
     identifier: ""
-  # Every group's attestations unless it states its own (see `platform` above): its Host's and its
+  # Every group's credentials unless it states its own (see `platform` above): its Host's and its
   # Data Plane's, one per replica by ordinal in a group that keeps a volume.
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     data: { secretName: "", key: "" }
   groupDefaults:
@@ -439,9 +440,10 @@ dataPlane:
     grpc: 7443
     # Pods have independent network namespaces, so every Server Host uses the canonical port.
     telemetry: 5443
-  # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
-  # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
-  # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
+  # How the public listener is secured (WP-2.11). Every Plane listener serves TLS, or the deployment
+  # says an ingress or a mesh sidecar terminates TLS in front of it; under `developmentMode` with
+  # `autogenerate`, a listener that states neither serves the development credential the Host
+  # writes. `templates/checks.yaml` refuses a values file that leaves it in the clear, or says both.
   #   secretName: a `kubernetes.io/tls` Secret, mounted at /etc/permguard-tls: HTTP and gRPC serve
   #     TLS with its `tls.crt` and `tls.key`, and the published URLs say `https`. A data plane the
   #     chart points at this control plane verifies it with its own Secret's `ca.crt`.
@@ -456,11 +458,13 @@ dataPlane:
     secretName: ""
     terminatedUpstream: false
     trustedProxies: []
-  # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # The Operations API (`admin`, WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # Its values key is `hostListener`, a name the chart keeps: the listener it configures is the
+  # Operations API, never the `host` listener.
   # Off by default, and shared by every group; a Host without it holds no membership, ships no
   # evidence and issues no drain receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose
   # `tls.crt` and `tls.key` the listener presents. Every caller proves its certificate's key
-  # (`client_auth: attestation`), with no authority named: operators and the drain controller act
+  # (`client_auth: credential`), with no authority named: operators and the drain controller act
   # by the Authority Plane's tokens, peer Hosts by their membership's session.
   hostListener:
     enabled: false
@@ -472,22 +476,22 @@ dataPlane:
   # gets a fenced drain Job on its own claim; the claim is deleted only when that Job prints a drain
   # receipt that verifies under the member's pin the coordinator holds and the coordinator's
   # frontier acknowledges every stream it names. A Job that fails or reaches `jobDeadlineSeconds`
-  # (a forced timeout) never authorizes it. Needs the data plane's Host listener, the coordinator's
-  # (`coordinator`, or this release's control plane Host listener when empty), and:
+  # (a forced timeout) never authorizes it. Needs the data plane's Operations API, the coordinator's
+  # (`coordinator`, or this release's control plane Operations API when empty), and:
   #   credential.secretName: a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` are the
-  #     certificate of an automated operator, a service account
-  #     (`…/authority-plane/tenants/administration/service-account/<name>`) attested by an authority
-  #     the Authority Plane trusts, never an access key (D-962); its own rights entry names what
-  #     `permguard reclaim` asks and nothing more (D-1067): `membership.read` on the groups it
-  #     drains, and `streams.read` on their Data Plane selector, whose frontier it reads; no
-  #     `members.revoke`, since revoking stays an operator's act; mounted read-only, root's and
-  #     readable by the pod's group alone. Its
-  #     tokens, bound to that certificate and asked for the Control Plane each group follows, are
-  #     obtained at the Authority Plane the Platform Plane names (`platform`).
-  #   identifier: that service account's identifier, the one URI SAN of its certificate; empty,
-  #     `…/authority-plane/tenants/administration/service-account/reclaim` of the partition.
-  #     `<release>-member-rights` states its rights entry toward each group's Control Plane.
-  #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener; the
+  #     certificate of an automated operator, a workload of `administration`
+  #     (`…/authority-plane/tenants/administration/workload/<name>`) proved by an `x509` Identity
+  #     Source; its assignments name what `permguard reclaim` asks and nothing more (D-1067):
+  #     `membership.read` on the groups it drains, and `membership.read` and `frontier.read` on
+  #     their Data Plane selector, whose frontier it reads and no record; no `members.revoke`, since revoking
+  #     stays an operator's act; mounted read-only, root's and readable by the pod's group alone.
+  #     Its tokens, bound to that certificate and asked for the Control Plane each group follows,
+  #     are obtained at the Authority Plane the Platform Plane names (`platform`).
+  #   identifier: that workload's identifier, the one URI SAN of its certificate; empty,
+  #     `…/authority-plane/tenants/administration/workload/reclaim` of the partition. The
+  #     bootstrap bundle, `<release>-bootstrap`, carries its identity and its assignments toward
+  #     each group's Control Plane.
+  #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Operations API; the
   #     Platform and Authority Planes are proved under `platform.anchor`.
   # A record no required subscription acknowledges keeps the claim: decisions recorded before the
   # replica enrolled, and events of a group whose memberships have no `events.ship` task, whose
@@ -526,7 +530,8 @@ dataPlane:
   # Extra configuration merged into the generated ConfigMap. A data plane in a cluster mirrors the
   # `policy.mirror` tasks of its replicas' memberships (WP-7.7): no URL, TLS root or key here, the
   # signed manifest binds them. `tasks` narrows them by membership and task ids with zone and ledger
-  # patterns; absent, every task is followed whole.
+  # patterns; absent, every task is followed whole. Under `developmentMode` with `autogenerate` the
+  # chart turns mirroring on (see `developmentMode`); above it, state it here.
   #
   # extraConfig:
   #   dataPlane:
@@ -577,8 +582,8 @@ allInOne:
   # and Inventory Plane, and a Control Plane with its Data Plane. Its Platform Plane names the
   # Authority, Audit and Inventory Plane it runs, by `<org>/<partition>/<region>` of
   # `platform.identifier` and at this release's Services, and `platform.url` is its own when empty.
-  # Each space's attestation, and the Host's (see `platform` above):
-  attestations:
+  # Each space's credential, and the Host's (see `platform` above):
+  credentials:
     host: { secretName: "", key: "" }
     platform: { secretName: "", key: "" }
     authority: { secretName: "", key: "" }
@@ -594,6 +599,11 @@ allInOne:
   # The Host identity's witness, as for the control plane: `controlPlane.identity`.
   identity:
     witness: ""
+  # Each Plane listens on its port inside the Pod, and the chart names it there: its `public_url`,
+  # and the Authority, Audit and Inventory Plane's URLs the Platform Plane publishes. A token's DPoP
+  # proof names the URL the caller dials, so a port-forward keeps each port to itself
+  # (`6443:6443`); to reach a Plane on another port, set its port here and forward that one to
+  # itself. A forward to another host port is refused `invalid_dpop_proof`.
   ports:
     controlHttp: 6443
     dataHttp: 7443
@@ -606,9 +616,10 @@ allInOne:
     # The Host's Peer API: Hosts of other releases ship to its Audit Plane, report to its Inventory
     # Plane and join its Control Plane there.
     peer: 5445
-  # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
-  # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
-  # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
+  # How the public listener is secured (WP-2.11). Every Plane listener serves TLS, or the deployment
+  # says an ingress or a mesh sidecar terminates TLS in front of it; under `developmentMode` with
+  # `autogenerate`, a listener that states neither serves the development credential the Host
+  # writes. `templates/checks.yaml` refuses a values file that leaves it in the clear, or says both.
   #   secretName: a `kubernetes.io/tls` Secret, mounted at /etc/permguard-tls: both Planes, HTTP and gRPC, serve
   #     TLS with its `tls.crt` and `tls.key`.
   #   terminatedUpstream: true renders `tls.terminated_upstream`: the listener serves in the clear
@@ -622,10 +633,12 @@ allInOne:
     secretName: ""
     terminatedUpstream: false
     trustedProxies: []
-  # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # The Operations API (`admin`, WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
+  # Its values key is `hostListener`, a name the chart keeps: the listener it configures is the
+  # Operations API, never the `host` listener.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
-  # listener presents. Every caller proves its certificate's key (`client_auth: attestation`), with
+  # listener presents. Every caller proves its certificate's key (`client_auth: credential`), with
   # no authority named: operators and the drain controller act by the Authority Plane's tokens, peer
   # Hosts by their membership's session.
   hostListener:
@@ -648,6 +661,8 @@ allInOne:
       memory: 384Mi
   # Extra configuration merged into the generated ConfigMap. An all-in-one mirrors its own control
   # plane in-process, and the tasks of any membership it holds (WP-7.7); `local` narrows the first.
+  # Under `developmentMode` with `autogenerate` the chart turns the mirror on, with the signing ring
+  # and the decision log (see `developmentMode`); above it, state them here.
   #
   # extraConfig:
   #   dataPlane:
@@ -662,12 +677,35 @@ allInOne:
 # Audit Plane, Inventory Plane): one of each per partition, used by every cluster and Host of it,
 # whatever release runs them. Run them in one release of the partition, and point every other
 # release's `platform` at its Platform Plane. Each runs on the standard Host, with its Host's
-# attestation and its own (see `platform` above), its identity made offline from `production`, its
+# credential and its own (see `platform` above), its identity made offline from `production`, its
 # telemetry on `5443`.
+
+# The partition's Authority Plane (`req1-iam-community.md` Authority Plane; An Authority Plane of
+# another product): Permguard's, run by this release beside the control plane or in the
+# all-in-one, or another product's, which no Host of this release runs.
+#   enabled: whether this release runs Permguard's Authority Plane. `false` points the partition
+#     at the one `platformPlane.authority` names, its `url` stated: every Host takes its tokens
+#     there, and the bootstrap bundle, `<release>-bootstrap`, is what it imports.
+#   administrator: the bootstrap bundle's first administrator, a person of `administration`,
+#     `…/authority-plane/tenants/administration/identity/<name>`, given `authority-admin` toward
+#     the Authority Plane: `name`; `subject`, what their certificate names, their identifier when
+#     empty; `source`, the `x509` source that maps it, one of `platformPlane.infrastructure.sources`
+#     or of `identitySources`. Empty, the bundle names none: `permguard authority bootstrap`
+#     refuses it, `identities apply` takes it.
+#   identitySources: Identity Sources of `administration` the bundle carries beside the
+#     infrastructure's, each in the form `identity-sources apply` reads: the administrator's, when
+#     no infrastructure source proves people.
+authorityPlane:
+  enabled: true
+  administrator:
+    name: ""
+    subject: ""
+    source: ""
+  identitySources: []
 
 # The Platform Plane: it names, from its configuration, the partition's Authority, Audit and
 # Inventory Plane and publishes them read only, `GET /.well-known/permguard-platform` and
-# `GET /platform/v1`, without a token, on one listener that serves its attestation. It needs no
+# `GET /platform/v1`, without a token, on one listener that serves its credential. It needs no
 # other Plane to start and keeps no state of its own beyond its Host's. A change of what it names
 # is a deployment: an upgrade restarts it with the new configuration.
 platformPlane:
@@ -682,7 +720,7 @@ platformPlane:
     custody: {}
   identity:
     witness: ""
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     platform: { secretName: "", key: "" }
   ports:
@@ -690,6 +728,29 @@ platformPlane:
     telemetry: 5443
   # Where callers reach it, `public_url`; empty, its Service.
   publicUrl: ""
+  # The Identity Sources of `administration` that prove the partition's Hosts and Planes
+  # (`req1-iam-community.md` The infrastructure's sources), stated alike in every release of the
+  # partition, the all-in-one's included. The Platform Plane publishes each by `name` and `kind`,
+  # `x509` (a private CA or an external PKI) or `spiffe` (a trust domain), and every Host whose
+  # credential, its own or a space's, is of a kind none of them has refuses to start. The bootstrap
+  # bundle's infrastructure identities admit them, and the bundle carries a source whole when it
+  # states more than its name and kind, in the form `identity-sources apply` reads (`anchor`,
+  # `crl`, `map`; `trust_domain` and `bundle` for `spiffe`); one given by name and kind alone is
+  # registered at the Authority Plane on its own. Required, but under `autogenerate`, where it is
+  # the development CA's, `{ name: local, kind: x509 }`.
+  #   anchor: the trust root's, when the CA of `platform.anchor` is none of `sources`, as in a
+  #     partition whose other Hosts prove themselves by SVIDs: `pem`, that CA's certificate, the
+  #     bundle's source `anchor`, and `hosts`, the `host_id` of each Host that runs the Platform
+  #     Plane or the Authority Plane, each given an exact identity that admits it.
+  #   svids: the SPIFFE ID of each Plane the bundle names exactly that proves itself by an SVID,
+  #     by its identifier: its identity admits the first `spiffe` source; every other admits the
+  #     first `x509` source, its subject its identifier, as the chart's credentials name it.
+  infrastructure:
+    sources: []
+    anchor:
+      pem: ""
+      hosts: []
+    svids: {}
   # What it names. Each identifier empty is `<org>/<partition>/<region>` of `platform.identifier`
   # and the kind, `…/authority-plane`, `…/audit-plane`, `…/inventory-plane`; each address empty is
   # this release's Service of that Plane (the control plane's or the all-in-one's Authority Plane,
@@ -745,7 +806,7 @@ auditPlane:
     custody: {}
   identity:
     witness: ""
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     audit: { secretName: "", key: "" }
   # `files` (its volume, `persistence`) or `postgresql-s3`, as for the control plane.
@@ -804,7 +865,7 @@ inventoryPlane:
     custody: {}
   identity:
     witness: ""
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     inventory: { secretName: "", key: "" }
   storage:
@@ -926,9 +987,6 @@ metrics:
     mirror:
       staleSeconds: 900
       staleFor: 5m
-    decisionLog:
-      backlogRecords: 1000
-      backlogFor: 10m
     # A decision or event stream behind its required subscriptions with no acknowledgement for
     # this long; 300 is the bound the Host's own `degraded: shipping` takes when
     # `objectives.evidence_shipping_lag` is not declared.
@@ -942,9 +1000,9 @@ metrics:
       freshnessFor: 10m
     tls:
       certificateExpiryDays: 30
-    # An attestation within this many days of its end: the Host warns with a third of its
+    # A credential within this many days of its end: the Host warns with a third of its
     # validity left, so a renewal that keeps to that schedule never meets this.
-    attestation:
+    credential:
       expiryDays: 10
     # How long the Platform Plane may not answer before it is worth a page: the Hosts keep
     # working on the record they hold meanwhile.
@@ -967,6 +1025,29 @@ logging:
 # `autogenerate` on means a plane will mint its own certificate authority and signing keys when it
 # finds none. That is exactly right on a laptop and exactly wrong in a cluster, where the material
 # should come from something that manages it.
+#
+# Both on, the chart composes what the Docker all-in-one composes
+# (`crates/permguard-all-in-one/config.docker-tls.yml`), so a fresh install publishes, mirrors and
+# records decisions with no other value:
+#
+# - the Control Plane's and the all-in-one's signing ring, `operations.keys` (`publish_ahead: 5m`,
+#   `rotate_every: 1h`, `retain: 1d`): without it a Control Plane serves no git-like store, and a
+#   workspace can neither `remote add` it nor publish a ledger;
+# - the Data Plane's mirror, `dataPlane.mirrors` (`interval: 15s`): the all-in-one's of its own
+#   Control Plane, in-process, and each group's of its memberships' `policy.mirror` tasks; without
+#   it a Data Plane serves no ledger;
+# - the decision log: the Control Plane keeps what its groups ship (`controlPlane.decisions`), and
+#   the all-in-one records its own decisions and keeps them, `dataPlane.decisions.log` with
+#   `mode: required`, when its volume persists (`persistence.enabled`), as `checks.yaml` asks of
+#   every decision log; with it, and on every group that records decisions, the pseudonyms its
+#   records name subjects by, `operations.audit.pseudonym` under the key `audit-pseudonym` of the
+#   `directory` secret store, which the first start writes.
+#
+# Each is a unit's `extraConfig` away from another value: `"false"` turns it off. Neither off, none
+# of it is composed: a deployment above `development` keeps its signing keys in a custody it states
+# (`assurance.custody`), with a lifecycle it owns, resolves its secrets from a store it mounts, and
+# records decisions where its own retention and storage are qualified; a default here would decide
+# those for it. State them in `extraConfig`.
 developmentMode: false
 autogenerate: false
 
@@ -1001,7 +1082,7 @@ networkPolicy:
     from: []
   telemetry:
     from: []
-  # The Host listener's peers: operators and the drain controller.
+  # The Operations API's peers, under the key `host`: operators and the drain controller.
   host:
     from: []
   # The Peer API's: the Hosts of the partition, which join the Control Plane, ship to the Audit

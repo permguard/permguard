@@ -16,7 +16,7 @@ use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
 
 /// One Host: a volume, an identity, its rings bound by the identity, its membership store, and
-/// the attestations its spaces hold on the volume: its Data Plane's, a client's, and its Control
+/// the credentials its spaces hold on the volume: its Data Plane's, a client's, and its Control
 /// Plane's, a server's, both signed by its own test CA, `ca`.
 pub(crate) struct Host {
     root: std::path::PathBuf,
@@ -58,13 +58,12 @@ fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     .expect("a space")
 }
 
-/// Writes the attestations of the Host `host_id` at `root`, its Control Plane `control`'s among
+/// Writes the credentials of the Host `host_id` at `root`, its Control Plane `control`'s among
 /// them, under a new test CA: answers the CA's DER.
 fn attest(root: &std::path::Path, host_id: &[u8; 16], control: &crate::spaces::Space) -> Vec<u8> {
     let ca = crate::x509::testing::Ca::new("acme-ca", None);
-    let (data, data_key) = ca.attest(&data_space_of(host_id).identifier().to_string());
-    let (control, control_key) =
-        ca.attest_server(&control.identifier().to_string(), &["localhost"]);
+    let (data, data_key) = ca.issue(&data_space_of(host_id).identifier().to_string());
+    let (control, control_key) = ca.issue_server(&control.identifier().to_string(), &["localhost"]);
     for (name, der, key) in [("data", data, data_key), ("control", control, control_key)] {
         std::fs::write(
             root.join(format!("{name}.pem")),
@@ -163,21 +162,24 @@ impl Host {
         }
     }
 
-    /// The attestation of this Host's space `name`, `data` or `control`, as its files hold it, and
+    /// The credential of this Host's space `name`, `data` or `control`, as its files hold it, and
     /// the key it proves.
-    pub(crate) fn attestation(
+    pub(crate) fn credential(
         &self,
         name: &str,
     ) -> (
-        crate::first_contact::Attesting,
-        crate::membership::registration::keys::AttestationKey,
+        crate::first_contact::SigningCredential,
+        crate::membership::registration::keys::CredentialKey,
     ) {
         let certificate = self.root.join(format!("{name}.pem"));
-        let pem = std::fs::read_to_string(&certificate).expect("the attestation reads");
+        let pem = std::fs::read_to_string(&certificate).expect("the credential reads");
         let der = crate::x509::pem_certificates(&pem).expect("PEM").remove(0);
         (
-            crate::first_contact::Attesting::at(certificate, self.root.join(format!("{name}.key"))),
-            crate::membership::registration::keys::AttestationKey::of_certificate(&der)
+            crate::first_contact::SigningCredential::at(
+                certificate,
+                self.root.join(format!("{name}.key")),
+            ),
+            crate::membership::registration::keys::CredentialKey::of_certificate(&der)
                 .expect("its key"),
         )
     }
@@ -283,7 +285,7 @@ impl Host {
         .collect();
         let store = Store::open(&volume, crate::membership::sides::testing::SPACE)
             .expect("the store opens");
-        // The copy holds the volume's attestations, its CA the original's.
+        // The copy holds the volume's credentials, its CA the original's.
         Self {
             root,
             _volume: volume,
@@ -1659,7 +1661,7 @@ pub(crate) mod protocol {
         pub(crate) tasks: Arc<crate::membership::task::Tasks>,
         pub(crate) trail: Arc<Recording>,
         /// What a coordinator's Peer API routes a session to: its Control Plane space, its
-        /// registrations, its side of the memberships and its attestation; none on a member's.
+        /// registrations, its side of the memberships and its credential; none on a member's.
         pub(crate) coordinating: Option<CoordinatingSpace>,
     }
 
@@ -1848,7 +1850,7 @@ pub(crate) mod protocol {
                     plane_id: host.control_space().plane_id(),
                     registrations: slot,
                     service,
-                    attesting: host.attestation("control").0,
+                    credential: host.credential("control").0,
                 }
             });
             let context = Context {
@@ -1891,7 +1893,7 @@ pub(crate) mod protocol {
     /// Enrolls `m`'s Host at `c` and registers its Data Plane space there, as a member does before
     /// any session: once per boot. A copy of a volume beside its original is refused its own
     /// registration while the original's session runs; it keeps the registration its volume's
-    /// attestation names, and its lease meets the clone alarm.
+    /// credential names, and its lease meets the clone alarm.
     pub(crate) fn registered(m: &Side, c: &Side) {
         let registrations = c.registrations();
         let now = permguard_core::time::unix_now();
@@ -1915,7 +1917,7 @@ pub(crate) mod protocol {
         {
             crate::session::testing::enroll(&registrations, &m.host.identity, now);
         }
-        let (attesting, key) = m.host.attestation("data");
+        let (credential, key) = m.host.credential("data");
         let data = crate::membership::registration::host::RingKey(
             m.host
                 .rings
@@ -1929,7 +1931,7 @@ pub(crate) mod protocol {
             &registrations,
             &m.host.identity,
             &m.host.data_space(),
-            &attesting,
+            &credential,
             &key,
             &[&data],
             crate::membership::registration::record::Generation::Claim(
@@ -2029,7 +2031,7 @@ pub(crate) mod protocol {
                 &target.identifier,
                 now + TOKEN_LIFETIME,
             );
-            let (_, key) = self.member.host.attestation("data");
+            let (_, key) = self.member.host.credential("data");
             let keys = Arc::new(crate::keys::registry::Registry::new(
                 Some(Arc::clone(&self.coordinator.host.identity)),
                 self.coordinator.host.rings.clone(),

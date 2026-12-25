@@ -2,16 +2,16 @@
   "note": "Every use of a durability primitive outside crates/permguard-host/src/storage/ (WP-1.11): exact file, enclosing item, primitive and why the library cannot be used there. crates/permguard-conformance/tests/durability.rs keeps this list equal to the code: a use not listed fails, and so does an entry nothing needs. One entry covers every use of that primitive in that item.",
   "allowed": [
     {
-      "source": "crates/permguard-host/src/attestation.rs",
-      "item": "testing::write_attestation",
+      "source": "crates/permguard-host/src/credential.rs",
+      "item": "testing::write_credential",
       "primitive": "write",
-      "reason": "a test's own self-signed attestation, `test-support` only, written where the test's configuration names it before the Host reads it; never a file of a volume"
+      "reason": "a test's own self-signed credential, `test-support` only, written where the test's configuration names it before the Host reads it; never a file of a volume"
     },
     {
       "source": "crates/permguard-host/src/membership/registration/testing.rs",
-      "item": "TestHost::attest",
+      "item": "TestHost::issue",
       "primitive": "write",
-      "reason": "a test's attestation signed by its CA, `test-support` only, written where the test reads it before the Host does; never a file of a volume"
+      "reason": "a test's credential signed by its CA, `test-support` only, written where the test reads it before the Host does; never a file of a volume"
     },
     {
       "source": "crates/permguard-host/src/api/replay/files.rs",
@@ -87,21 +87,9 @@
     },
     {
       "source": "crates/permguard-cli/src/client_token.rs",
-      "item": "write_cached",
+      "item": "write_private",
       "primitive": "rename",
-      "reason": "the command line's own access token, kept in the operator's private cache outside any Host volume: written beside it and renamed over it so the next command never reads half a token; the storage library serves a volume the Host claimed, which this is not"
-    },
-    {
-      "source": "crates/permguard-authority-plane/src/admin.rs",
-      "item": "fill",
-      "primitive": "flush",
-      "reason": "a key file the operator is handed: the access key and its secret written once into a new file created owner-only and exclusive, which the library's views, published by rename and readable by the process, are not"
-    },
-    {
-      "source": "crates/permguard-authority-plane/src/admin.rs",
-      "item": "offline_key",
-      "primitive": "write",
-      "reason": "the mark an offline `authority admin-key` leaves for the next start to record in the audit trail: a hint, replaced whole, whose loss loses a record of the key, never the key"
+      "reason": "the command line's own access tokens and the key a JWT's tokens are bound to, kept in the operator's private cache outside any Host volume: written beside it and renamed over it so the next command never reads half of one; the storage library serves a volume the Host claimed, which this is not"
     },
     {
       "source": "crates/permguard-cli/src/engine/workspace/lock.rs",

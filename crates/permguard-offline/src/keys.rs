@@ -231,8 +231,8 @@ pub fn custodian_for(
     .chain([(AUTHORITY_TRUST, config.keys_custody_of(AUTHORITY_TOKENS))])
     .collect();
     let host_custody = config.keys_custody();
-    // A space's attestation key the custody holds needs the token or the KMS as a ring does.
-    let held = held_attestation_keys(config);
+    // A space's credential key the custody holds needs the token or the KMS as a ring does.
+    let held = held_credential_keys(config);
     let uses = |wanted: KeyCustody| {
         held.contains(&wanted)
             || config
@@ -285,31 +285,31 @@ pub fn custodian_for(
     Ok(Arc::new(custodian))
 }
 
-/// The custodies the attestation keys of the Host and of its spaces are held by
-/// (`req1-iam-community.md` The key is the identity): `pkcs11` or `kms`, for each attestation whose
-/// `key` names one. An attestation that does not read is the start's to refuse, by its setting.
-fn held_attestation_keys(config: &Config) -> Vec<permguard_core::config::KeyCustody> {
-    use permguard_core::attestation::{Attestation, AttestationKey, KeyCustodian};
+/// The custodies the credential keys of the Host and of its spaces are held by
+/// (`req1-iam-community.md` The key is the identity): `pkcs11` or `kms`, for each credential whose
+/// `key` names one. A credential that does not read is the start's to refuse, by its setting.
+fn held_credential_keys(config: &Config) -> Vec<permguard_core::config::KeyCustody> {
     use permguard_core::config::KeyCustody;
+    use permguard_core::credential::{Credential, CredentialKey, KeyCustodian};
     use permguard_core::planes::settings::{
-        AUTHORITY_ATTESTATION, CONTROL_ATTESTATION, DATA_ATTESTATION,
+        AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL,
     };
 
-    let planes = [AUTHORITY_ATTESTATION, CONTROL_ATTESTATION, DATA_ATTESTATION]
+    let planes = [AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL]
         .into_iter()
         .filter_map(|keys| {
-            Attestation::stated(keys, |key| config.setting(key))
+            Credential::stated(keys, |key| config.setting(key))
                 .ok()
                 .flatten()
         });
     config
-        .attestation()
+        .credential()
         .cloned()
         .into_iter()
         .chain(planes)
-        .filter_map(|attestation| match attestation {
-            Attestation::Files {
-                key: AttestationKey::Held { custody, .. },
+        .filter_map(|credential| match credential {
+            Credential::Files {
+                key: CredentialKey::Held { custody, .. },
                 ..
             } => Some(match custody {
                 KeyCustodian::Pkcs11 => KeyCustody::Pkcs11,

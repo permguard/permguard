@@ -106,7 +106,7 @@ pub const SETTING_HOST_TRUST: &str = "PERMGUARD_HOST_TRUST";
 
 /// The org, partition and region an unfederated Host says it runs in,
 /// `permguard://<org>/<partition>/<region>/`: required by `unfederated`, refused by `federated`,
-/// whose attestation gives them.
+/// whose credential gives them.
 pub const SETTING_HOST_NAMESPACE: &str = "PERMGUARD_HOST_NAMESPACE";
 
 /// Runtime setting key for a file holding that witness, read at start: what a replica that reads
@@ -147,7 +147,7 @@ pub const SETTING_OTEL_SAMPLE_RATE: &str = "PERMGUARD_OTEL_SAMPLE_RATE";
 
 /// Runtime setting key for the admin listen address.
 pub const SETTING_ADMIN_ADDR: &str = "PERMGUARD_ADMIN_ADDR";
-/// Where the Host listener is reached from outside, when that is not where it binds: what the
+/// Where the Operations API is reached from outside, when that is not where it binds: what the
 /// registry's `jwks_uri` and the telemetry listener's redirect name (WP-2.5).
 pub const SETTING_ADMIN_PUBLIC_URL: &str = "PERMGUARD_ADMIN_PUBLIC_URL";
 
@@ -160,7 +160,7 @@ pub const SETTING_ADMIN_PUBLIC_URL: &str = "PERMGUARD_ADMIN_PUBLIC_URL";
 pub const SETTING_PUBLIC_TLS_CERT: &str = "PERMGUARD_PUBLIC_TLS_CERT";
 /// Private key of [`SETTING_PUBLIC_TLS_CERT`].
 pub const SETTING_PUBLIC_TLS_KEY: &str = "PERMGUARD_PUBLIC_TLS_KEY";
-/// `none` (TLS, the default) or `attestation` (mTLS): whether the public surface demands a client
+/// `none` (TLS, the default) or `credential` (mTLS): whether the public surface demands a client
 /// certificate, its key proved with no authority (`req1-iam-community.md` Configure a listener).
 pub const SETTING_PUBLIC_TLS_CLIENT_AUTH: &str = "PERMGUARD_PUBLIC_TLS_CLIENT_AUTH";
 /// Lowest protocol version the public surface accepts.
@@ -193,7 +193,7 @@ pub const SETTING_PUBLIC_ERROR_DETAIL: &str = "PERMGUARD_PUBLIC_ERROR_DETAIL";
 pub const SETTING_ADMIN_TLS_CERT: &str = "PERMGUARD_ADMIN_TLS_CERT";
 /// Private key of [`SETTING_ADMIN_TLS_CERT`].
 pub const SETTING_ADMIN_TLS_KEY: &str = "PERMGUARD_ADMIN_TLS_KEY";
-/// `none` (TLS, the default) or `attestation` (mTLS), for the Host listener.
+/// `none` (TLS, the default) or `credential` (mTLS), for the Operations API.
 pub const SETTING_ADMIN_TLS_CLIENT_AUTH: &str = "PERMGUARD_ADMIN_TLS_CLIENT_AUTH";
 /// Lowest protocol version the administrative surface accepts.
 pub const SETTING_ADMIN_TLS_MIN_VERSION: &str = "PERMGUARD_ADMIN_TLS_MIN_VERSION";
@@ -291,32 +291,31 @@ pub const SETTING_PLATFORM_URL: &str = "PERMGUARD_PLATFORM_URL";
 /// Who must answer at `platform.url`: the Platform Plane's identifier, a `platform-plane` of the
 /// Host's own org and partition (target).
 pub const SETTING_PLATFORM_IDENTIFIER: &str = "PERMGUARD_PLATFORM_IDENTIFIER";
-/// The certificate of the authority that attests the Platform Plane and the Authority Plane, a
+/// The certificate of the CA that certifies the Platform Plane and the Authority Plane, a
 /// file (target): every Host roots its trust in the platform there.
 pub const SETTING_PLATFORM_ANCHOR: &str = "PERMGUARD_PLATFORM_ANCHOR";
 /// How often the Host reads the Platform Plane's document again: 5 minutes unless stated (target).
 pub const SETTING_PLATFORM_REFRESH: &str = "PERMGUARD_PLATFORM_REFRESH";
 
-/// The Host's own attestation (target): its certificate, whose URI SAN is `…/host/<host_id>`.
-pub const SETTING_ATTESTATION_CERT: &str = "PERMGUARD_ATTESTATION_CERT";
-/// The private key of the Host's attestation certificate.
-pub const SETTING_ATTESTATION_KEY: &str = "PERMGUARD_ATTESTATION_KEY";
-/// The chain sent with the Host's attestation certificate.
-pub const SETTING_ATTESTATION_CHAIN: &str = "PERMGUARD_ATTESTATION_CHAIN";
+/// The Host's own credential (target): its certificate, whose URI SAN is `…/host/<host_id>`.
+pub const SETTING_CREDENTIAL_CERT: &str = "PERMGUARD_CREDENTIAL_CERT";
+/// The private key of the Host's credential certificate.
+pub const SETTING_CREDENTIAL_KEY: &str = "PERMGUARD_CREDENTIAL_KEY";
+/// The chain sent with the Host's credential certificate.
+pub const SETTING_CREDENTIAL_CHAIN: &str = "PERMGUARD_CREDENTIAL_CHAIN";
 /// The SPIFFE Workload API the Host reads its X.509-SVID from, in place of files.
-pub const SETTING_ATTESTATION_SPIFFE_SOCKET: &str = "PERMGUARD_ATTESTATION_SPIFFE_SOCKET";
+pub const SETTING_CREDENTIAL_SPIFFE_SOCKET: &str = "PERMGUARD_CREDENTIAL_SPIFFE_SOCKET";
 /// The SPIFFE ID of the one SVID the Host takes from the Workload API.
-pub const SETTING_ATTESTATION_SPIFFE_ID: &str = "PERMGUARD_ATTESTATION_SPIFFE_ID";
+pub const SETTING_CREDENTIAL_SPIFFE_ID: &str = "PERMGUARD_CREDENTIAL_SPIFFE_ID";
 
-/// The settings of the Host's own `attestation`.
-pub const HOST_ATTESTATION: crate::attestation::AttestationKeys =
-    crate::attestation::AttestationKeys {
-        cert: SETTING_ATTESTATION_CERT,
-        key: SETTING_ATTESTATION_KEY,
-        chain: SETTING_ATTESTATION_CHAIN,
-        spiffe_socket: SETTING_ATTESTATION_SPIFFE_SOCKET,
-        spiffe_id: SETTING_ATTESTATION_SPIFFE_ID,
-    };
+/// The settings of the Host's own `credential`.
+pub const HOST_CREDENTIAL: crate::credential::CredentialKeys = crate::credential::CredentialKeys {
+    cert: SETTING_CREDENTIAL_CERT,
+    key: SETTING_CREDENTIAL_KEY,
+    chain: SETTING_CREDENTIAL_CHAIN,
+    spiffe_socket: SETTING_CREDENTIAL_SPIFFE_SOCKET,
+    spiffe_id: SETTING_CREDENTIAL_SPIFFE_ID,
+};
 
 /// Where the Host's Peer API binds (target): one listener for every space, other Hosts and their
 /// Planes its callers, possibly over the internet; on [`DEFAULT_PEER_PORT`] unless the address
@@ -1586,7 +1585,7 @@ pub struct Config {
     platform_refresh: Duration,
     host_trust: crate::trust::HostTrust,
     host_namespace: Option<crate::identifier::Prefix>,
-    attestation: Option<crate::attestation::Attestation>,
+    credential: Option<crate::credential::Credential>,
     peer_addr: Option<String>,
     peer_public_url: Option<String>,
     revocation_refresh: Duration,
@@ -1751,7 +1750,7 @@ pub struct Config {
     declared: BTreeSet<String>,
     declared_values: BTreeMap<String, String>,
     // Which layer each effective setting came from, for the effective-configuration document the
-    // Host API answers (WP-2.5): the last layer that supplied a non-empty value wins, as in
+    // Operations API answers (WP-2.5): the last layer that supplied a non-empty value wins, as in
     // `from_layers`.
     origins: BTreeMap<String, (String, SettingOrigin)>,
     sections: BTreeMap<&'static str, Arc<dyn AnyConfigSection>>,
@@ -1833,7 +1832,7 @@ impl Default for Config {
             host_trust: crate::trust::HostTrust::Federated,
             host_namespace: None,
             platform_refresh: crate::platform::DEFAULT_PLATFORM_REFRESH,
-            attestation: None,
+            credential: None,
             peer_addr: None,
             peer_public_url: None,
             revocation_refresh: DEFAULT_REVOCATION_REFRESH,
@@ -2061,7 +2060,7 @@ impl Config {
         Ok(config)
     }
 
-    /// The Host's `platform` block and its own `attestation` (target): `url`, `identifier` and
+    /// The Host's `platform` block and its own `credential` (target): `url`, `identifier` and
     /// `anchor` name the Platform Plane together, or not at all.
     fn apply_platform(&mut self, settings: &BTreeMap<String, String>) -> Result<()> {
         let value = |key: &str| {
@@ -2089,7 +2088,7 @@ impl Config {
                     .collect();
                 bail!(
                     "`platform` names the Platform Plane by its url, its identifier and the anchor \
-                     its attestation chains to, together: missing {}",
+                     its credential chains to, together: missing {}",
                     missing.join(" and ")
                 );
             }
@@ -2098,9 +2097,10 @@ impl Config {
             self.platform_refresh = parse_duration(value)
                 .with_context(|| format!("reading {SETTING_PLATFORM_REFRESH}"))?;
         }
-        self.attestation = crate::attestation::Attestation::stated(HOST_ATTESTATION, |key| {
+        let stated = crate::credential::Credential::stated(HOST_CREDENTIAL, |key| {
             settings.get(key).map(String::as_str)
         })?;
+        self.credential = stated;
         Ok(())
     }
 
@@ -2108,20 +2108,22 @@ impl Config {
     /// layer has applied.
     /// `host.trust` decides what the Host may name (`req1-iam-community.md` Trust: federated or
     /// unfederated): what an unfederated Host must not name is refused, never ignored, and a
-    /// federated Host takes its org, partition and region from its attestation, never a setting.
+    /// federated Host takes its org, partition and region from its credential, never a setting.
     fn check_trust(&self) -> Result<()> {
         match self.host_trust {
             crate::trust::HostTrust::Federated => {
                 if self.host_namespace.is_some() {
                     bail!(
-                        "{SETTING_HOST_NAMESPACE} (`host.namespace`) is set on a federated Host:                          its org, partition and region come from its attestation; only                          `host.trust: unfederated` states a namespace"
+                        "{SETTING_HOST_NAMESPACE} (`host.namespace`) is set on a federated Host: \
+                         its org, partition and region come from its credential; only \
+                         `host.trust: unfederated` states a namespace"
                     );
                 }
             }
             crate::trust::HostTrust::Unfederated => {
                 let named = [
                     ("`platform`", self.platform.is_some()),
-                    ("`attestation`", self.attestation.is_some()),
+                    ("`credential`", self.credential.is_some()),
                     ("`admin` (the Operations API)", self.admin_addr.is_some()),
                     ("`peer` (the Peer API)", self.peer_addr.is_some()),
                 ];
@@ -2132,13 +2134,17 @@ impl Config {
                     .collect();
                 if !refused.is_empty() {
                     bail!(
-                        "an unfederated Host (`host.trust: unfederated`) names {}: it reads no                          Platform Plane, holds no attestation and serves neither the Operations                          API nor the Peer API; remove them, or make the Host federated",
+                        "an unfederated Host (`host.trust: unfederated`) names {}: it reads no \
+                         Platform Plane, holds no credential and serves neither the Operations \
+                         API nor the Peer API; remove them, or make the Host federated",
                         refused.join(", ")
                     );
                 }
                 if self.host_namespace.is_none() {
                     bail!(
-                        "an unfederated Host (`host.trust: unfederated`) names no                          {SETTING_HOST_NAMESPACE} (`host.namespace`): the org, partition and region                          it runs in, `permguard://<org>/<partition>/<region>/`"
+                        "an unfederated Host (`host.trust: unfederated`) names no \
+                         {SETTING_HOST_NAMESPACE} (`host.namespace`): the org, partition and region \
+                         it runs in, `permguard://<org>/<partition>/<region>/`"
                     );
                 }
             }
@@ -2362,7 +2368,7 @@ impl Config {
 
         let declared_addresses = self.declared_addresses()?;
 
-        // A process serving only the Server Host operations surface, or only the Host listener
+        // A process serving only the Server Host operations surface, or only the Operations API
         // (WP-2.5), is a legal deployment — it answers its operational contract and authorizes
         // nothing a plane would. What is refused is a process with no listener at all: nothing
         // could ever reach it, so starting it can only be a mistake.
@@ -2380,7 +2386,7 @@ impl Config {
                 "the configuration defines no listen address at all: set `public.http.addr` or \
                  `public.grpc.addr`, configure a plane public address, pass --public-http-addr, \
                  keep the Server Host surface (`host.addr`, default {DEFAULT_TELEMETRY_ADDR}), or \
-                 bind the Host listener (`admin.addr`)"
+                 bind the Operations API (`admin.addr`)"
             );
         }
 
@@ -2624,16 +2630,18 @@ impl Config {
         Ok(())
     }
 
-    /// The listeners this configuration states alone, the Host listener and telemetry, as
+    /// The listeners this configuration states alone, the Operations API and telemetry, as
     /// discovery and `GET /host/v1/status` publish them (WP-2.11); the server adds each Plane's.
     pub fn core_listeners(&self) -> Vec<crate::listener::ListenerReport> {
-        use crate::listener::{HOST_LISTENER, ListenerClass, ListenerReport, TELEMETRY_LISTENER};
+        use crate::listener::{
+            ListenerClass, ListenerReport, OPERATIONS_LISTENER, TELEMETRY_LISTENER,
+        };
 
         let mut listeners = Vec::new();
         if self.admin_addr().is_some() {
             listeners.push(ListenerReport::of(
-                HOST_LISTENER,
-                ListenerClass::Host,
+                OPERATIONS_LISTENER,
+                ListenerClass::Operations,
                 self.admin_tls.as_ref(),
                 false,
             ));
@@ -2656,10 +2664,10 @@ impl Config {
     /// administration to every client that authority ever signed — which, for the authority that
     /// also issues ordinary service certificates, is usually all of them.
     ///
-    /// The surface is the Host listener (WP-2.5, owner decision of 2026-10-06): TLS is required,
-    /// and mutual TLS with it, `client_auth: attestation`, unless the deployment is in development
-    /// *and* the bind is a loopback address — both, because either alone is a laptop convention
-    /// that a cluster copies.
+    /// The surface is the Operations API (`admin`, WP-2.5, owner decision of 2026-10-06): TLS is
+    /// required, and mutual TLS with it, `client_auth: credential`, unless the deployment is in
+    /// development *and* the bind is a loopback address — both, because either alone is a laptop
+    /// convention that a cluster copies.
     fn validate_admin_access(&self) -> Result<()> {
         let Some(address) = self.admin_addr() else {
             return Ok(());
@@ -2667,9 +2675,9 @@ impl Config {
 
         let Some(tls) = self.admin_tls.as_ref() else {
             bail!(
-                "the Host listener is bound to {address} without TLS: set `admin.tls.cert` and \
-                 `admin.tls.key`, because grants and keys are administered over it and nothing \
-                 administrative travels in the clear"
+                "the Operations API (`admin`) is bound to {address} without TLS: set \
+                 `admin.tls.cert` and `admin.tls.key`, because grants and keys are administered \
+                 over it and nothing administrative travels in the clear"
             );
         };
 
@@ -2679,8 +2687,8 @@ impl Config {
             }
 
             bail!(
-                "the Host listener is bound to {address} and demands no client certificate: set \
-                 `admin.tls.client_auth: attestation`; only a loopback bind under \
+                "the Operations API (`admin`) is bound to {address} and demands no client \
+                 certificate: set `admin.tls.client_auth: credential`; only a loopback bind under \
                  `development_mode: true` may serve it over plain TLS"
             );
         }
@@ -2730,7 +2738,7 @@ impl Config {
         Ok(())
     }
 
-    /// Where the Host listener says it is reached, when the deployment states it: the URL the
+    /// Where the Operations API says it is reached, when the deployment states it: the URL the
     /// keys redirect and the registry's `jwks_uri` name while the listener serves plain TLS, and
     /// what the Host's documents will name once it has an identity (WP-2.2). Reached over TLS,
     /// so `https`. Not required: behind mutual TLS nothing names the listener to a stranger yet,
@@ -2740,8 +2748,8 @@ impl Config {
             && !url.starts_with("https://")
         {
             bail!(
-                "`admin.public_url` is `{url}`: the Host listener is reached over TLS, so it \
-                 is an https URL"
+                "`admin.public_url` is `{url}`: the Operations API (`admin`) is reached over TLS, so \
+                 it is an https URL"
             );
         }
 
@@ -3324,7 +3332,7 @@ impl Config {
 
     /// What discovery says about peer sessions: served by the Peer API's own listener, `peer.addr`,
     /// whenever one is configured, whatever the Operations API is (`req1-iam-community.md` APIs).
-    /// That listener runs mutual TLS 1.3 with the caller's attestation by construction, and the
+    /// That listener runs mutual TLS 1.3 with the caller's credential by construction, and the
     /// PeerChannel still requires a client certificate and a TLS 1.3 channel binding on each
     /// connection.
     pub fn peer_sessions(&self) -> PeerSessionsReport {
@@ -3340,7 +3348,7 @@ impl Config {
         }
     }
 
-    /// Where the Host listener is reached from outside, trimmed of a trailing slash, when stated.
+    /// Where the Operations API is reached from outside, trimmed of a trailing slash, when stated.
     pub fn admin_public_url(&self) -> Option<&str> {
         self.admin_public_url
             .as_deref()
@@ -3349,7 +3357,7 @@ impl Config {
             .map(|url| url.trim_end_matches('/'))
     }
 
-    /// Whether the Host listener may serve plain TLS, demanding no client certificate: only a
+    /// Whether the Operations API may serve plain TLS, demanding no client certificate: only a
     /// loopback bind
     /// under `development_mode` (owner decision, 2026-10-06). The listener re-checks this where
     /// it binds, so a composition that skipped validation decides the same.
@@ -3570,9 +3578,9 @@ impl Config {
         self.platform_refresh
     }
 
-    /// The Host's own attestation, when `attestation` states one (target).
-    pub fn attestation(&self) -> Option<&crate::attestation::Attestation> {
-        self.attestation.as_ref()
+    /// The Host's own credential, when `credential` states one (target).
+    pub fn credential(&self) -> Option<&crate::credential::Credential> {
+        self.credential.as_ref()
     }
 
     /// Where the Host's Peer API binds, when stated (target).
@@ -4668,20 +4676,20 @@ impl Config {
             .collect()
     }
 
-    /// The value in force of one setting of the Host's `attestation`.
-    fn attestation_setting(&self, key: &str) -> Option<String> {
-        use crate::attestation::Attestation;
+    /// The value in force of one setting of the Host's `credential`.
+    fn credential_setting(&self, key: &str) -> Option<String> {
+        use crate::credential::Credential;
         let path = |path: &Path| Some(path.display().to_string());
-        match (self.attestation.as_ref()?, key) {
-            (Attestation::Files { cert, .. }, SETTING_ATTESTATION_CERT) => path(cert),
-            (Attestation::Files { key, .. }, SETTING_ATTESTATION_KEY) => Some(key.to_string()),
-            (Attestation::Files { chain, .. }, SETTING_ATTESTATION_CHAIN) => {
+        match (self.credential.as_ref()?, key) {
+            (Credential::Files { cert, .. }, SETTING_CREDENTIAL_CERT) => path(cert),
+            (Credential::Files { key, .. }, SETTING_CREDENTIAL_KEY) => Some(key.to_string()),
+            (Credential::Files { chain, .. }, SETTING_CREDENTIAL_CHAIN) => {
                 chain.as_deref().and_then(path)
             }
-            (Attestation::Spiffe { socket, .. }, SETTING_ATTESTATION_SPIFFE_SOCKET) => {
+            (Credential::Spiffe { socket, .. }, SETTING_CREDENTIAL_SPIFFE_SOCKET) => {
                 Some(socket.clone())
             }
-            (Attestation::Spiffe { id, .. }, SETTING_ATTESTATION_SPIFFE_ID) => Some(id.clone()),
+            (Credential::Spiffe { id, .. }, SETTING_CREDENTIAL_SPIFFE_ID) => Some(id.clone()),
             _ => None,
         }
     }
@@ -4829,11 +4837,11 @@ impl Config {
                 .as_ref()
                 .map(|held| held.anchor().display().to_string()),
             SETTING_PLATFORM_REFRESH => d(self.platform_refresh),
-            SETTING_ATTESTATION_CERT
-            | SETTING_ATTESTATION_KEY
-            | SETTING_ATTESTATION_CHAIN
-            | SETTING_ATTESTATION_SPIFFE_SOCKET
-            | SETTING_ATTESTATION_SPIFFE_ID => self.attestation_setting(key),
+            SETTING_CREDENTIAL_CERT
+            | SETTING_CREDENTIAL_KEY
+            | SETTING_CREDENTIAL_CHAIN
+            | SETTING_CREDENTIAL_SPIFFE_SOCKET
+            | SETTING_CREDENTIAL_SPIFFE_ID => self.credential_setting(key),
             SETTING_PEER_ADDR => self.peer_addr.clone(),
             SETTING_PEER_PUBLIC_URL => self.peer_public_url.clone(),
             SETTING_REVOCATION_REFRESH => d(self.revocation_refresh),
@@ -5102,7 +5110,7 @@ impl Config {
     }
 
     /// Every setting this build reads that a layer supplied, with the layer it came from: the
-    /// effective configuration as the Host API reports it, values included. A pair no setting
+    /// effective configuration as the Operations API reports it, values included. A pair no setting
     /// reads — the rest of the process environment — is not here. The caller masks what is secret.
     pub fn supplied_settings(&self) -> impl Iterator<Item = (&str, &str, SettingOrigin)> {
         self.origins
@@ -5286,7 +5294,7 @@ impl Config {
                 "{SETTING_ADMIN_PEER_SESSIONS} (`admin.peer_sessions`) is removed: peer sessions \
                  are served by the Peer API on its own listener, {SETTING_PEER_ADDR} \
                  (`peer.addr`, port {DEFAULT_PEER_PORT}), under mutual TLS 1.3 with the caller's \
-                 attestation; the Operations API, `admin`, serves operators only; remove the \
+                 credential; the Operations API, `admin`, serves operators only; remove the \
                  setting"
             );
         }
@@ -6930,12 +6938,12 @@ pub fn retired_member_setting(name: &str) -> Option<&'static str> {
     match name {
         "host.peers" | "PERMGUARD_HOST_PEERS" => Some(
             "Hosts no longer pin each other: a session carries the access token of the space it \
-             acts for, and a Control Plane is proved by its attestation and first-contact proof \
+             acts for, and a Control Plane is proved by its credential and first-contact proof \
              for the identifier a Data Plane follows, `dataPlane.control.identifier`",
         ),
         "host.join.pin_fingerprint" | "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT" => Some(
             "a join pins no coordinator: it reaches the Control Plane `dataPlane.control` names, \
-             proved by its attestation and first-contact proof for `dataPlane.control.identifier`",
+             proved by its credential and first-contact proof for `dataPlane.control.identifier`",
         ),
         "host.join"
         | "PERMGUARD_HOST_JOIN_INVITATION_FILE"
@@ -7148,11 +7156,11 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_PLATFORM_IDENTIFIER,
     SETTING_PLATFORM_ANCHOR,
     SETTING_PLATFORM_REFRESH,
-    SETTING_ATTESTATION_CERT,
-    SETTING_ATTESTATION_KEY,
-    SETTING_ATTESTATION_CHAIN,
-    SETTING_ATTESTATION_SPIFFE_SOCKET,
-    SETTING_ATTESTATION_SPIFFE_ID,
+    SETTING_CREDENTIAL_CERT,
+    SETTING_CREDENTIAL_KEY,
+    SETTING_CREDENTIAL_CHAIN,
+    SETTING_CREDENTIAL_SPIFFE_SOCKET,
+    SETTING_CREDENTIAL_SPIFFE_ID,
     SETTING_PEER_ADDR,
     SETTING_PEER_PUBLIC_URL,
     SETTING_REVOCATION_REFRESH,
@@ -7231,11 +7239,11 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY,
     SETTING_PLATFORM_ANCHOR,
-    SETTING_ATTESTATION_CERT,
-    SETTING_ATTESTATION_KEY,
-    SETTING_ATTESTATION_CHAIN,
-    SETTING_ATTESTATION_SPIFFE_SOCKET,
-    SETTING_ATTESTATION_SPIFFE_ID,
+    SETTING_CREDENTIAL_CERT,
+    SETTING_CREDENTIAL_KEY,
+    SETTING_CREDENTIAL_CHAIN,
+    SETTING_CREDENTIAL_SPIFFE_SOCKET,
+    SETTING_CREDENTIAL_SPIFFE_ID,
     SETTING_PEER_ADDR,
     SETTING_PEER_PUBLIC_URL,
 ];
@@ -7272,10 +7280,11 @@ const BUILD_VARIABLES: &[&str] = &["PERMGUARD_BUILD_", "PERMGUARD_COPYRIGHT_"];
 /// named exactly, which the server passes over (BUG-0069). One environment shared by a server and
 /// its clients is the usual developer shell, CI job and compose file; a misspelt or retired name of
 /// a server setting is none of these, and still fails startup by name. The CLI's test
-/// `every_client_variable_is_known_to_the_server` keeps this list whole.
+/// `every_client_variable_is_known_to_the_server` keeps this list whole. The credential's
+/// variables, `PERMGUARD_CREDENTIAL_*`, are also the Host's own settings: a shell that sets them
+/// for the CLI gives a Host started from it the same credential.
 pub const CLIENT_VARIABLES: &[&str] = &[
     // The CLI.
-    "PERMGUARD_ACCESS_KEY",
     "PERMGUARD_AUTHOR",
     "PERMGUARD_AUTHORITY_TLS_CA_FILE",
     "PERMGUARD_AUTHORITY_TLS_SERVER_NAME",
@@ -7283,22 +7292,24 @@ pub const CLIENT_VARIABLES: &[&str] = &[
     "PERMGUARD_CONFIG",
     "PERMGUARD_CONTROL_PLANE",
     "PERMGUARD_CONTROL_PLANE_ENDPOINT",
+    "PERMGUARD_CREDENTIAL_CERT",
+    "PERMGUARD_CREDENTIAL_CHAIN",
+    "PERMGUARD_CREDENTIAL_JWT_FILE",
+    "PERMGUARD_CREDENTIAL_KEY",
+    "PERMGUARD_CREDENTIAL_KEY_REF",
+    "PERMGUARD_CREDENTIAL_SPIFFE_ID",
+    "PERMGUARD_CREDENTIAL_SPIFFE_SOCKET",
     "PERMGUARD_DATA_PLANE",
     "PERMGUARD_DATA_PLANE_ENDPOINT",
     "PERMGUARD_HOST_ENDPOINT",
     "PERMGUARD_PLATFORM",
     "PERMGUARD_PLATFORM_ANCHOR",
     "PERMGUARD_PLATFORM_ENDPOINT",
-    "PERMGUARD_SECRET_KEY_FILE",
-    "PERMGUARD_SPIFFE_ID",
-    "PERMGUARD_SPIFFE_SOCKET",
     "PERMGUARD_TLS_CA_FILE",
-    "PERMGUARD_TLS_CERT_FILE",
-    "PERMGUARD_TLS_KEY_FILE",
-    "PERMGUARD_TLS_KEY_REF",
     "PERMGUARD_TLS_SERVER_NAME",
     "PERMGUARD_TLS_SKIP_VERIFY",
     "PERMGUARD_TOKEN_FILE",
+    "PERMGUARD_TOKEN_KEY_FILE",
     "PERMGUARD_WORKSPACE_ONE_POLICY_PER_FILE",
     // The SDKs.
     "PERMGUARD_PDP_URL",
@@ -7409,7 +7420,7 @@ mod tests {
             client_auth: Some("A"),
             min_version: "M",
         };
-        let only: BTreeMap<String, String> = [("A".to_owned(), "attestation".to_owned())].into();
+        let only: BTreeMap<String, String> = [("A".to_owned(), "credential".to_owned())].into();
         let refused = tls_of(&only, "C", "K", keys)
             .expect_err("no TLS")
             .to_string();

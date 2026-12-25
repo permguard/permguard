@@ -12,8 +12,9 @@
 //! call's resource is built in the native form ([`ledger_resource`]) from those ids and the
 //! tenant its coordinator listed the zone under (`req1-iam-community.md` Resource profile, Routes
 //! unchanged; Partitions and tenants, Data has a tenant), and checked. Names or ids that answer to
-//! no mirror are out of scope unless the caller's grants cover the whole plane, in which case the
-//! decision path answers its own not-found as before.
+//! no mirror are out of scope unless the caller's grants cover the whole plane or every native
+//! resource of the tenant the call names, in which case the decision path answers its own
+//! not-found, `ledger_not_served`, whether the caller is anonymous or bears a token.
 //!
 //! Once authorized, the tenant's fence is read, as this plane holds it of the mirror's
 //! coordinator (Tenants): a plane back from an absence serves none of the tenant's zones until a
@@ -111,8 +112,13 @@ fn gated(
     let Some((root, found)) =
         root.and_then(|root| located(root, tenant, zone, ledger).map(|found| (root, found)))
     else {
+        // A caller covering every ledger the call could name, the tenant's native resources whole,
+        // learns nothing from a miss it could not ask about: the decision path answers its own
+        // `ledger_not_served`, as a ledger applied and not mirrored yet is. Any narrower caller
+        // gets the denial of a ledger outside its scope.
         return authorization
-            .not_found_or_forbidden(actor, operation, &plane)
+            .authorize_native(actor, operation, PLANE, tenant)
+            .or_else(|_| authorization.not_found_or_forbidden(actor, operation, &plane))
             .map(|()| None);
     };
     authorization.authorize(
@@ -324,20 +330,33 @@ mod tests {
         confirmed(root, Vec::new());
     }
 
-    /// An access token's bearer `sa:<account>`, holding `operation` on `selector`.
-    fn token(account: &str, operation: &str, selector: &str) -> Actor {
+    /// An access token of the workload `name`, holding `operation` on `selector`.
+    fn token(name: &str, operation: &str, selector: &str) -> Actor {
+        token_of(
+            &format!(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{name}"
+            ),
+            None,
+            operation,
+            selector,
+        )
+    }
+
+    /// A token of `subject`, its `permguard_tenant` `tenant`, giving `operation` on `selector`.
+    fn token_of(
+        subject: &str,
+        tenant: Option<permguard_core::authz::TenantClaim>,
+        operation: &str,
+        selector: &str,
+    ) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::of_subject(
-                "https://authority.test",
-                &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{account}"),
-            )
-            .expect("a principal"),
+            Principal::of_subject("https://authority.test", subject).expect("a principal"),
             TokenGrant {
-                tenant: None,
+                tenant,
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once(operation.to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
@@ -626,7 +645,8 @@ mod tests {
 
     /// A ledger first served is decided at once for a caller whose grant covers it by its ledger
     /// tree: the asks before its mirror arrived leave nothing that refuses the ask after it
-    /// (`forbidden` for up to the memo's window, before).
+    /// (`forbidden` for up to the memo's window, before). Before, the caller, covering every
+    /// native resource of the tenant, is passed on to the decision path's `ledger_not_served`.
     #[test]
     fn a_ledger_scoped_caller_is_admitted_as_soon_as_the_ledger_is_first_served() {
         let root = scratch("first-served");
@@ -638,13 +658,77 @@ mod tests {
         );
         let closed = Authorization::closed();
         let ask = || evaluation_at(&closed, &caller, &root, Some("acme"), Some("main"));
-        let before = ask().expect_err("no ledger is served yet");
-        assert_eq!(before.code(), codes::common::FORBIDDEN);
+        assert_eq!(
+            ask().expect("no ledger is served yet: not found, not forbidden"),
+            None
+        );
         mirror(&root, "acme", "main");
         assert_eq!(
             ask().expect("decided at once"),
             Some(("acme-id".to_owned(), "main-id".to_owned()))
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A miss is passed on to the decision path's `ledger_not_served` only for a caller covering
+    /// every native resource of the tenant the call names, token or public grant alike; a caller
+    /// scoped narrower, or to another tenant, gets the denial a served ledger outside its scope
+    /// gets, byte for byte, so the answer tells it nothing of what this Plane serves.
+    #[test]
+    fn a_miss_is_not_found_only_for_a_caller_covering_the_tenants_native_resources() {
+        let root = scratch("miss-native");
+        mirror(&root, "billing", "main");
+        let closed = Authorization::closed();
+        let anonymous = Authorization::public_only(&[PublicGrant::new(
+            &[operations::DECISION_EVALUATE],
+            Selector::parse("plane/data/*").expect("a selector"),
+        )]);
+        let native = token(
+            "admin",
+            operations::DECISION_EVALUATE,
+            "plane/data/tenant/application/profile/native/*",
+        );
+        let unserved = |authorization: &Authorization, actor: &Actor| {
+            evaluation_at(authorization, actor, &root, Some("acme"), Some("new"))
+        };
+        assert_eq!(
+            unserved(&anonymous, &Actor::Anonymous).expect("anonymous: not found"),
+            None
+        );
+        assert_eq!(
+            unserved(&closed, &native).expect("the tenant's native resources: not found"),
+            None
+        );
+
+        let zone = token(
+            "billing",
+            operations::DECISION_EVALUATE,
+            "plane/data/tenant/application/profile/native/zone/billing-id/*",
+        );
+        let missed = unserved(&closed, &zone).expect_err("one zone does not cover the miss");
+        mirror(&root, "people", "main");
+        let foreign = evaluation_at(&closed, &zone, &root, Some("people"), Some("main"))
+            .expect_err("a served ledger outside the scope");
+        assert_eq!(missed.code(), codes::common::FORBIDDEN);
+        assert_eq!(missed, foreign, "the same denial, byte for byte");
+
+        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        mirror_of(&root, theirs, "their");
+        let in_theirs = |ledger: &str| {
+            evaluation(
+                &closed,
+                &native,
+                Some(&root),
+                TIMEOUT,
+                theirs,
+                Some("acme"),
+                Some(ledger),
+            )
+        };
+        let unserved = in_theirs("new").expect_err("another tenant's resources are not covered");
+        let served = in_theirs("main").expect_err("another tenant's served ledger");
+        assert_eq!(unserved.code(), codes::common::FORBIDDEN);
+        assert_eq!(unserved, served, "the same denial, byte for byte");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -735,7 +819,8 @@ mod tests {
     /// Routes unchanged, Data has a tenant: the call's resource is the ledger the request names, by
     /// the ids of the mirror that answers to it, under the tenant its coordinator listed the zone
     /// under, in the native form; a grant on another ledger or of another tenant refuses it, and
-    /// ids no mirror answers to are out of scope unless the grant covers the whole plane.
+    /// ids no mirror answers to are out of scope unless the grant covers the whole plane or every
+    /// native resource of the tenant.
     #[test]
     fn sec_048_a_call_is_authorized_under_its_mirrors_tenant_and_ids() {
         const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
@@ -812,25 +897,33 @@ mod tests {
                 "{elsewhere}"
             );
         }
-        // Ids no mirror answers to: the same refusal as another's ledger, unless the whole plane.
+        // Ids no mirror answers to: the same refusal as another's ledger, unless the whole plane or
+        // the tenant's native resources.
         let unknown = "0198f2aa-0000-7000-8000-0000000000ff";
         assert_eq!(
             ask(
-                &format!("plane/data/tenant/{tenant}/profile/native/*"),
+                &format!("plane/data/tenant/{tenant}/profile/native/zone/{ZONE}/*"),
                 unknown
             )
             .expect_err("out of scope")
             .http_status(),
             403
         );
-        assert_eq!(
-            ask("plane/data/*", unknown).expect("its own not found"),
-            None
-        );
+        for covering in [
+            format!("plane/data/tenant/{tenant}/profile/native/*"),
+            "plane/data/*".to_owned(),
+        ] {
+            assert_eq!(
+                ask(&covering, unknown).expect("its own not found"),
+                None,
+                "{covering}"
+            );
+        }
     }
 
-    /// SEC-038: a Data Plane serves a tenant's zones only as the fence it holds of their
-    /// coordinator serves the call, whatever the token's selector covers; back from an absence,
+    /// SEC-038, SEC-066: a Data Plane serves a tenant's zones only as the fence it holds of their
+    /// coordinator serves the call, whatever the token's selector covers and whoever holds it, the
+    /// tenant's own workload included; back from an absence,
     /// with no fence confirmed by a round of this boot, it serves none of them.
     #[test]
     fn sec_038_a_data_plane_serves_a_fenced_tenant_only_as_its_fence_serves() {
@@ -849,6 +942,22 @@ mod tests {
             }],
         );
         let refused = ask().expect_err("suspended");
+        assert_eq!(
+            (refused.code(), refused.http_status()),
+            (permguard_core::codes::iam::TENANT_FENCED, 403)
+        );
+        // SEC-066: the tenant's own workload is stopped as everyone else is.
+        let workload = token_of(
+            "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing",
+            Some(permguard_core::authz::TenantClaim {
+                id: Tenant::Application,
+                r#type: permguard_core::identifier::TenantType::Application,
+            }),
+            operations::DECISION_EVALUATE,
+            "plane/data/tenant/application/*",
+        );
+        let refused = evaluation_at(&closed, &workload, &root, Some("acme"), Some("main"))
+            .expect_err("its tenant suspended");
         assert_eq!(
             (refused.code(), refused.http_status()),
             (permguard_core::codes::iam::TENANT_FENCED, 403)
@@ -1111,7 +1220,7 @@ mod tests {
         .expect("admitted");
         assert_eq!(
             source,
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/sensor",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/sensor",
             "the principal, never the caller's word"
         );
         assert!(

@@ -6,12 +6,13 @@
 //! | Part                 | Rule                                                                       |
 //! | -------------------- | -------------------------------------------------------------------------- |
 //! | A Host revoked       | `POST /authority/v1/revocations/hosts`, under `tokens.revoke` on `plane/authority`: its tokens marked revoked, and no token for it again |
-//! | A key denied         | by its authority's CRL, in the change that brings the CRL: no token for it in any certificate or proof |
-//! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's attestation keys, each proved the Host's by a registration its identity key and the key itself signed |
-//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked alone to the Inventory Plane the platform record names, on a token bound to its attestation |
+//! | A key denied         | by a CRL of its source, in the change that brings the CRL: no token for it in any certificate or proof |
+//! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's credential keys, each proved the Host's by a registration its identity key and the key itself signed |
+//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked alone to the Inventory Plane the platform record names, on a token bound to its credential |
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
+use permguard_authority_contract::revocations::{HOST, KEY, RevocationList, RevocationView};
 use permguard_core::authz::{Actor, operations};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Identifier, Kind, Tenant};
@@ -20,12 +21,12 @@ use permguard_core::{ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
-use super::attestations::{ManagementAnswer, state_failure};
+use super::answers::{ManagementAnswer, state_failure};
 use super::{Authority, Refusal, RevokedTokens, actions, invalid, resource, unavailable};
-use crate::accounts::AccountsError;
+use crate::authority::ChangeError;
 use crate::revocations::{self, Revocation, Revoked};
 use crate::state::{Item, Written};
-use crate::tokens::{IssuedToken, status};
+use crate::tokens::IssuedToken;
 use permguard_host::membership::registration::report::{
     self as key_report, KeyReport, ReportedRegistration,
 };
@@ -54,7 +55,7 @@ pub struct ReportKeys {
     pub host: String,
     /// The Host's enrollment at the coordinator, base64url.
     pub enrollment: String,
-    /// Each registration the coordinator accepted from it, with the attestation key its call
+    /// Each registration the coordinator accepted from it, with the credential key its call
     /// proved.
     pub registrations: Vec<ReportedRegistration>,
 }
@@ -71,75 +72,43 @@ pub struct KeysReported {
 const MAX_PAGE: usize = 1_000;
 const DEFAULT_PAGE: usize = 100;
 
-/// A Host revoked or a key denied, as the API shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevocationView {
-    /// `host` or `key`.
-    pub revoked: String,
-    /// The Host's identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identifier: Option<String>,
-    /// The key's RFC 7638 thumbprint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thumbprint: Option<String>,
-    /// The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<String>,
-    /// That certificate's serial number, hex.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub serial: Option<String>,
-    /// RFC 3339.
-    pub revoked_at: String,
-}
-
-impl RevocationView {
-    fn of(revoked: Revoked) -> Self {
-        match revoked {
-            Revoked::Host { identifier, at } => Self {
-                revoked: "host".to_owned(),
-                identifier: Some(identifier.to_string()),
-                thumbprint: None,
-                authority: None,
-                serial: None,
-                revoked_at: super::rfc3339(at),
-            },
-            Revoked::Key {
-                thumbprint,
-                authority,
-                serial,
-                at,
-            } => Self {
-                revoked: "key".to_owned(),
-                identifier: None,
-                thumbprint: Some(thumbprint),
-                authority: Some(authority),
-                serial: Some(serial),
-                revoked_at: super::rfc3339(at),
-            },
-            Revoked::Reported {
-                thumbprint,
-                host,
-                at,
-            } => Self {
-                revoked: "key".to_owned(),
-                identifier: Some(host.to_string()),
-                thumbprint: Some(thumbprint),
-                authority: None,
-                serial: None,
-                revoked_at: super::rfc3339(at),
-            },
-        }
+/// `revoked` as the API shows it.
+fn view_of(revoked: Revoked) -> RevocationView {
+    match revoked {
+        Revoked::Host { identifier, at } => RevocationView {
+            revoked: HOST.to_owned(),
+            identifier: Some(identifier.to_string()),
+            thumbprint: None,
+            identity_source: None,
+            serial: None,
+            revoked_at: super::rfc3339(at),
+        },
+        Revoked::Key {
+            thumbprint,
+            identity_source,
+            serial,
+            at,
+        } => RevocationView {
+            revoked: KEY.to_owned(),
+            identifier: None,
+            thumbprint: Some(thumbprint),
+            identity_source: Some(identity_source),
+            serial: Some(serial),
+            revoked_at: super::rfc3339(at),
+        },
+        Revoked::Reported {
+            thumbprint,
+            host,
+            at,
+        } => RevocationView {
+            revoked: KEY.to_owned(),
+            identifier: Some(host.to_string()),
+            thumbprint: Some(thumbprint),
+            identity_source: None,
+            serial: None,
+            revoked_at: super::rfc3339(at),
+        },
     }
-}
-
-/// `GET /authority/v1/revocations`: one page of the Hosts revoked and the keys denied, by key,
-/// with the table's revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevocationList {
-    pub revision: u64,
-    pub revocations: Vec<RevocationView>,
-    /// Where the next page starts; empty on the last.
-    pub next_page_token: String,
 }
 
 /// What revoking a Host answers.
@@ -162,9 +131,9 @@ impl Authority {
         taken: SecuritySeq,
         part: u64,
         parts: u64,
-    ) -> Result<(), Failure<AccountsError>> {
+    ) -> Result<(), Failure<ChangeError>> {
         let after = serde_json::to_string(revocation).map_err(|error| {
-            Failure::Refused(AccountsError::Invalid(format!(
+            Failure::Refused(ChangeError::Invalid(format!(
                 "the revocation did not encode: {error}"
             )))
         })?;
@@ -194,7 +163,7 @@ impl Authority {
         principal: &str,
         tenant: Tenant,
         revocation: &Revocation,
-    ) -> Result<(), Failure<AccountsError>> {
+    ) -> Result<(), Failure<ChangeError>> {
         let taken = self.counter.next(applying).map_err(state_failure)?;
         self.record_revocation(applying, principal, tenant, revocation, taken, 1, 1)?;
         Ok(())
@@ -214,8 +183,8 @@ impl Authority {
     /// `tokens.read`; under `keys.report`, what a coordinator that holds registrations reads to
     /// refuse a revoked Host and report its keys, and to revoke the registration of a key denied
     /// (D-WP21-6, Revocation: Key of a replica revoked): the Hosts revoked and the keys denied,
-    /// never an authority's other revocations; and to the Inventory Plane the platform record
-    /// names, on a token bound to its attestation, the Hosts revoked alone, which it refuses.
+    /// never a source's other revocations; and to the Inventory Plane the platform record
+    /// names, on a token bound to its credential, the Hosts revoked alone, which it refuses.
     pub fn list_revocations(
         &self,
         actor: &Actor,
@@ -252,23 +221,20 @@ impl Authority {
         };
         Ok(RevocationList {
             revision,
-            revocations: held.into_iter().map(RevocationView::of).collect(),
+            revocations: held.into_iter().map(view_of).collect(),
             next_page_token,
         })
     }
 
     /// Whether `actor` is the Inventory Plane the platform record names, on a token bound to its
-    /// attestation: what reads the Hosts revoked to refuse them (`req1-iam-community.md`
+    /// credential: what reads the Hosts revoked to refuse them (`req1-iam-community.md`
     /// Revocation, Host compromised).
     fn names_the_inventory(&self, actor: &Actor) -> bool {
         let Actor::Authenticated(context) = actor else {
             return false;
         };
-        let bound = matches!(
-            context.confirmation(),
-            Some(permguard_core::authz::Confirmation::Certificate(_))
-                | Some(permguard_core::authz::Confirmation::Key(_))
-        );
+        // A token's caller, its token bound to its credential's key as every token is.
+        let bound = context.confirmation().is_some();
         let permguard_core::authz::Principal::Identifier { identifier, .. } =
             context.authorization_principal()
         else {
@@ -320,10 +286,10 @@ impl Authority {
                 if self
                     .revocations
                     .get(&key)
-                    .map_err(|error| AccountsError::Unavailable(error.to_string()))?
+                    .map_err(|error| ChangeError::Unavailable(error.to_string()))?
                     .is_some()
                 {
-                    return Err(AccountsError::Refused(permguard_core::ApiError::new(
+                    return Err(ChangeError::Refused(permguard_core::ApiError::new(
                         ErrorClass::Conflict,
                         codes::common::CONFLICT,
                         format!("the Host `{identifier}` is revoked already"),
@@ -350,7 +316,6 @@ impl Authority {
                 let revoked = self.revoke(
                     None,
                     &|token: &IssuedToken| token.subject == subject,
-                    status::INVALID,
                     &principal,
                     now,
                 )?;
@@ -365,7 +330,7 @@ impl Authority {
                             now,
                             false,
                         ),
-                        revocation: RevocationView::of(item.clone()),
+                        revocation: view_of(item.clone()),
                     },
                 })
             },
@@ -383,14 +348,14 @@ impl Authority {
                         now,
                         false,
                     ),
-                    revocation: RevocationView::of(held),
+                    revocation: view_of(held),
                 })
             },
         )?;
         Ok(answer)
     }
 
-    /// `POST /authority/v1/revocations/keys`: a revoked Host's attestation keys, reported by a
+    /// `POST /authority/v1/revocations/keys`: a revoked Host's credential keys, reported by a
     /// coordinator that held its registrations (Revocation, Host compromised). Denied only for a
     /// Host this Authority Plane revoked itself, each proved the Host's by a registration its
     /// identity key and the key itself signed; its tokens are marked revoked, and it gets no token
@@ -423,10 +388,10 @@ impl Authority {
             || match self
                 .revocations
                 .get(&host_key)
-                .map_err(|error| AccountsError::Unavailable(error.to_string()))?
+                .map_err(|error| ChangeError::Unavailable(error.to_string()))?
             {
                 Some(Revoked::Host { .. }) => Ok(()),
-                _ => Err(AccountsError::Refused(permguard_core::ApiError::new(
+                _ => Err(ChangeError::Refused(permguard_core::ApiError::new(
                     ErrorClass::Conflict,
                     codes::common::CONFLICT,
                     format!(
@@ -491,7 +456,6 @@ impl Authority {
                     &|token: &IssuedToken| {
                         token.key.as_ref().is_some_and(|key| denied.contains(key))
                     },
-                    status::INVALID,
                     &principal,
                     now,
                 )?;
@@ -506,7 +470,7 @@ impl Authority {
                             now,
                             false,
                         ),
-                        denied: written.into_iter().map(RevocationView::of).collect(),
+                        denied: written.into_iter().map(view_of).collect(),
                     },
                 })
             },

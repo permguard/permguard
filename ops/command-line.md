@@ -98,17 +98,17 @@ Only that tenant's data is read or decided: a zone of another tenant is one the 
 
 ## Host identity
 
-| Command                         | Grant            | State   | Why |
-| ------------------------------- | ---------------- | ------- | --- |
-| `host identity provision`       | offline          | present |     |
-| `host identity show`            | transport        | present |     |
-| `host identity verify`          | transport        | present |     |
-| `host identity rotate`          | `identity.admin` | present |     |
-| `host identity reset plan`      | `identity.admin` | present |     |
-| `host identity reset run`       | `identity.admin` | present |     |
-| `host authority trust`          | `identity.admin` | present |     |
-| `host attestation show`         | `identity.read`  | present |     |
-| `host spaces remove`            | offline          | present |     |
+| Command                    | Grant            | State   | Why |
+| -------------------------- | ---------------- | ------- | --- |
+| `host identity provision`  | offline          | present |     |
+| `host identity show`       | transport        | present |     |
+| `host identity verify`     | transport        | present |     |
+| `host identity rotate`     | `identity.admin` | present |     |
+| `host identity reset plan` | `identity.admin` | present |     |
+| `host identity reset run`  | `identity.admin` | present |     |
+| `host authority trust`     | `identity.admin` | present |     |
+| `host credential show`     | `identity.read`  | present |     |
+| `host spaces remove`       | offline          | present |     |
 
 ## Membership
 
@@ -139,63 +139,61 @@ Only that tenant's data is read or decided: a zone of another tenant is one the 
 
 ## Keys and secrets
 
-| Command                       | Grant            | State   | Why                                                                                           |
-| ----------------------------- | ---------------- | ------- | --------------------------------------------------------------------------------------------- |
-| `host keys list`              | `keys.read`      | present |                                                                                               |
-| `host keys show`              | public           | present |                                                                                               |
-| `host keys rotate`            | `keys.admin`     | present |                                                                                               |
-| `host keys revoke plan`       | `keys.admin`     | present |                                                                                               |
-| `host keys revoke run`        | `keys.admin`     | present |                                                                                               |
-| `host keys bundle export`     | `keys.read`      | present |                                                                                               |
-| `keys export`                 | offline          | server  |                                                                                               |
-| `host secrets list`           | `secrets.read`   | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
-| `host secrets witness verify` | `secrets.read`   | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
-| `host secrets rotate`         | `secrets.manage` | blocked | the Host API serves no secrets route: its request and answer are not fixed by any package yet |
+| Command                       | Grant            | State   | Why                                                                                                 |
+| ----------------------------- | ---------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `host keys list`              | `keys.read`      | present |                                                                                                     |
+| `host keys show`              | public           | present |                                                                                                     |
+| `host keys rotate`            | `keys.admin`     | present |                                                                                                     |
+| `host keys revoke plan`       | `keys.admin`     | present |                                                                                                     |
+| `host keys revoke run`        | `keys.admin`     | present |                                                                                                     |
+| `host keys bundle export`     | `keys.read`      | present |                                                                                                     |
+| `keys export`                 | offline          | server  |                                                                                                     |
+| `host secrets list`           | `secrets.read`   | blocked | the Operations API serves no secrets route: its request and answer are not fixed by any package yet |
+| `host secrets witness verify` | `secrets.read`   | blocked | the Operations API serves no secrets route: its request and answer are not fixed by any package yet |
+| `host secrets rotate`         | `secrets.manage` | blocked | the Operations API serves no secrets route: its request and answer are not fixed by any package yet |
 
-## Service accounts and access tokens (`authority`)
+## Identities, Identity Sources, permissions and tokens (`authority`)
 
-The Authority Plane's service accounts of each tenant and their access keys, the tokens it issued, the authorities it trusts, its rights table and its built-in roles, at the address the Platform Plane publishes for it (`--platform-endpoint`, `--platform`); the client a command line acts as obtains its tokens as `2-security/7` says.
-A secret key is written once to a new file only its owner reads, and never printed.
+The Authority Plane's Identity Sources and identities of each tenant, the permissions attached to each identity, the permission catalogue and the tokens it issued, at the address the Platform Plane publishes for it (`--platform-endpoint`, `--platform`); the client a command line acts as obtains its tokens as `2-security/7` says.
+Permguard keeps no secret of any identity: no command makes or prints one.
+Every command but `token`, `token forget` and the offline `bootstrap` needs the Authority Plane's management level: it reads its discovery first, and toward one that declares no management it sends nothing and is refused `management_external`, exit 64, naming where the identities are managed.
 
-| Command                              | Grant                       | State   | Why |
-| ------------------------------------ | --------------------------- | ------- | --- |
-| `authority service-accounts list`    | `accounts.read`             | present |     |
-| `authority service-accounts get`     | `accounts.read`             | present |     |
-| `authority service-accounts create`  | `accounts.write`            | present |     |
-| `authority service-accounts update`  | `accounts.write`            | present |     |
-| `authority service-accounts suspend` | `accounts.write`            | present |     |
-| `authority service-accounts resume`  | `accounts.write`            | present |     |
-| `authority service-accounts delete`  | `accounts.write`            | present |     |
-| `authority keys list`                | `accounts.read`             | present |     |
-| `authority keys create`              | `accounts.write`            | present |     |
-| `authority keys delete`              | `accounts.write`            | present |     |
-| `authority tokens list`              | `tokens.read`               | present |     |
-| `authority tokens revoke`            | `tokens.revoke`, or its own | present |     |
-| `authority token`                    | the access key              | present |     |
-| `authority token forget`             | none                        | present |     |
-| `authority token revoke`             | its own token               | present |     |
-| `authority whoami`                   | none                        | present |     |
-| `authority attestations list`        | `attestations.read`         | present |     |
-| `authority attestations get`         | `attestations.read`         | present |     |
-| `authority attestations set`         | `attestations.write`        | present |     |
-| `authority attestations disable`     | `attestations.write`        | present |     |
-| `authority attestations enable`      | `attestations.write`        | present |     |
-| `authority attestations retire`      | `attestations.write`        | present |     |
-| `authority attestations export`      | `attestations.read`         | present |     |
-| `authority attestations apply`       | `attestations.write`        | present |     |
-| `authority rights list`              | `rights.read`               | present |     |
-| `authority rights get`               | `rights.read`, or its own   | present |     |
-| `authority rights set`               | `rights.write`              | present |     |
-| `authority rights delete`            | `rights.write`              | present |     |
-| `authority rights explain`           | `rights.read`, or its own   | present |     |
-| `authority rights export`            | `rights.read`               | present |     |
-| `authority rights apply`             | `rights.write`              | present |     |
-| `authority rights bootstrap`         | offline                     | present |     |
-| `authority roles list`               | `rights.read`               | present |     |
-| `authority roles get`                | `rights.read`               | present |     |
-| `authority plans get`                | the planner, or an approver | present |     |
-| `authority plans approve`            | the change's operation      | present |     |
-| `authority admin-key`                | offline                     | present |     |
+| Command                                   | Grant                       | State   | Why |
+| ----------------------------------------- | --------------------------- | ------- | --- |
+| `authority identity-sources list`         | `identity-sources.read`     | present |     |
+| `authority identity-sources get`          | `identity-sources.read`     | present |     |
+| `authority identity-sources create`       | `identity-sources.write`    | present |     |
+| `authority identity-sources update`       | `identity-sources.write`    | present |     |
+| `authority identity-sources disable`      | `identity-sources.write`    | present |     |
+| `authority identity-sources enable`       | `identity-sources.write`    | present |     |
+| `authority identity-sources retire`       | `identity-sources.write`    | present |     |
+| `authority identity-sources export`       | `identity-sources.read`     | present |     |
+| `authority identity-sources apply`        | `identity-sources.write`    | present |     |
+| `authority identities list`               | `identities.read`           | present |     |
+| `authority identities get`                | `identities.read`           | present |     |
+| `authority identities create`             | `identities.write`          | present |     |
+| `authority identities update`             | `identities.write`          | present |     |
+| `authority identities suspend`            | `identities.write`          | present |     |
+| `authority identities resume`             | `identities.write`          | present |     |
+| `authority identities delete`             | `identities.write`          | present |     |
+| `authority identities explain`            | `identities.read`           | present |     |
+| `authority identities export`             | `identities.read`           | present |     |
+| `authority identities apply`              | `identities.write`          | present |     |
+| `authority identities permissions list`   | `identities.read`           | present |     |
+| `authority identities permissions attach` | `identities.write`          | present |     |
+| `authority identities permissions detach` | `identities.write`          | present |     |
+| `authority permissions list`              | `permissions.read`          | present |     |
+| `authority permissions get`               | `permissions.read`          | present |     |
+| `authority permissions holders`           | `permissions.read`          | present |     |
+| `authority tokens list`                   | `tokens.read`               | present |     |
+| `authority tokens revoke`                 | `tokens.revoke`, or its own | present |     |
+| `authority token`                         | the credential              | present |     |
+| `authority token forget`                  | none                        | present |     |
+| `authority token revoke`                  | its own token               | present |     |
+| `authority whoami`                        | its own identity            | present |     |
+| `authority bootstrap`                     | offline                     | present |     |
+| `authority plans get`                     | the planner, or an approver | present |     |
+| `authority plans approve`                 | the change's operation      | present |     |
 
 ## Offline provisioning
 
@@ -225,17 +223,17 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Streams
 
-| Command                      | Grant              | State   | Why                                                           |
-| ---------------------------- | ------------------ | ------- | ------------------------------------------------------------- |
-| `host streams list`          | `streams.read`     | present |                                                               |
-| `host streams frontier`      | `streams.read`     | present |                                                               |
-| `host streams signers`       | `streams.read`     | present |                                                               |
-| `host streams runs`          | `streams.read`     | present |                                                               |
-| `host streams subscriptions` | `streams.read`     | present |                                                               |
-| `host streams gaps`          | `streams.read`     | present |                                                               |
-| `host streams anchors`       | `streams.read`     | present |                                                               |
-| `host imports gaps accept`   | `membership.admin` | present |                                                               |
-| `streams verify`             | offline            | blocked | no package of this plan schedules the offline stream verifier |
+| Command                      | Grant                             | State   | Why                                                           |
+| ---------------------------- | --------------------------------- | ------- | ------------------------------------------------------------- |
+| `host streams list`          | `streams.read`                    | present |                                                               |
+| `host streams frontier`      | `streams.read` or `frontier.read` | present |                                                               |
+| `host streams signers`       | `streams.read`                    | present |                                                               |
+| `host streams runs`          | `streams.read` or `frontier.read` | present |                                                               |
+| `host streams subscriptions` | `streams.read`                    | present |                                                               |
+| `host streams gaps`          | `streams.read`                    | present |                                                               |
+| `host streams anchors`       | `streams.read`                    | present |                                                               |
+| `host imports gaps accept`   | `membership.admin`                | present |                                                               |
+| `streams verify`             | offline                           | blocked | no package of this plan schedules the offline stream verifier |
 
 ## Audit Plane
 
@@ -267,15 +265,15 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Lifecycle
 
-| Command                  | Grant                                                                                                     | State   | Why                                                                                               |
-| ------------------------ | --------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `host status`            | `lifecycle.read`                                                                                          | present |                                                                                                   |
-| `host drain`             | `lifecycle.manage`                                                                                        | blocked | the Host API serves no drain route: its request and answer are not fixed by any package yet       |
-| `host maintenance enter` | `lifecycle.manage`                                                                                        | blocked | the Host API serves no maintenance route: its request and answer are not fixed by any package yet |
-| `host maintenance exit`  | `lifecycle.manage`                                                                                        | blocked | the Host API serves no maintenance route: its request and answer are not fixed by any package yet |
-| `host plans list`        | grant of the planned operation                                                                            | present |                                                                                                   |
-| `host plans approve`     | grant of the planned operation                                                                            | present |                                                                                                   |
-| `reclaim run`            | `membership.read`, `streams.read` on the coordinator's space (`--space`); the namespace's Kubernetes Role | present |                                                                                                   |
+| Command                  | Grant                                                                                                      | State   | Why                                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `host status`            | `lifecycle.read`                                                                                           | present |                                                                                                         |
+| `host drain`             | `lifecycle.manage`                                                                                         | blocked | the Operations API serves no drain route: its request and answer are not fixed by any package yet       |
+| `host maintenance enter` | `lifecycle.manage`                                                                                         | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
+| `host maintenance exit`  | `lifecycle.manage`                                                                                         | blocked | the Operations API serves no maintenance route: its request and answer are not fixed by any package yet |
+| `host plans list`        | grant of the planned operation                                                                             | present |                                                                                                         |
+| `host plans approve`     | grant of the planned operation                                                                             | present |                                                                                                         |
+| `reclaim run`            | `membership.read`, `frontier.read` on the coordinator's space (`--space`); the namespace's Kubernetes Role | present |                                                                                                         |
 
 ## Backup, restore and migration
 
@@ -301,17 +299,17 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Garbage collection and pressure
 
-| Command              | Grant          | State   | Why                                                                                           |
-| -------------------- | -------------- | ------- | --------------------------------------------------------------------------------------------- |
-| `gc objects plan`    | `gc.manage`    | present |                                                                                               |
-| `gc objects run`     | `gc.manage`    | present |                                                                                               |
-| `gc tenant plan`     | `gc.manage`    | present |                                                                                               |
-| `gc tenant run`      | `gc.manage`    | present |                                                                                               |
-| `gc mirrors plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc mirrors run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc imports plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc imports run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc streams plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `gc streams run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
-| `storage quota show` | `storage.read` | blocked | the Host API serves no storage route: its request and answer are not fixed by any package yet |
-| `storage probe`      | `storage.read` | blocked | the Host API serves no storage route: its request and answer are not fixed by any package yet |
+| Command              | Grant          | State   | Why                                                                                                 |
+| -------------------- | -------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `gc objects plan`    | `gc.manage`    | present |                                                                                                     |
+| `gc objects run`     | `gc.manage`    | present |                                                                                                     |
+| `gc tenant plan`     | `gc.manage`    | present |                                                                                                     |
+| `gc tenant run`      | `gc.manage`    | present |                                                                                                     |
+| `gc mirrors plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc mirrors run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc imports plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc imports run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc streams plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `gc streams run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                               |
+| `storage quota show` | `storage.read` | blocked | the Operations API serves no storage route: its request and answer are not fixed by any package yet |
+| `storage probe`      | `storage.read` | blocked | the Operations API serves no storage route: its request and answer are not fixed by any package yet |

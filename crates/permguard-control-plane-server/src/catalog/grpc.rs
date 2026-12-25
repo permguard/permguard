@@ -517,7 +517,7 @@ mod tests {
     use std::sync::Arc;
 
     use permguard_core::authz::{
-        Actor, ActorContext, AuthorizationDetail, Credential, Principal, Selector, TokenGrant,
+        Actor, ActorContext, Authentication, AuthorizationDetail, Principal, Selector, TokenGrant,
         operations,
     };
     use permguard_core::{Catalog as _, Disclosure};
@@ -542,12 +542,12 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )
             .expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         )))
     }
@@ -558,7 +558,7 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )
@@ -568,7 +568,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: operations.iter().map(|op| (*op).to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),

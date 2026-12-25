@@ -76,26 +76,26 @@ working_dir: /var/lib/permguard/data-plane
 
 # The partition's Platform Plane (target): the one every space of this Host reads, which names the
 # Authority, Audit and Inventory Plane. `url`, `identifier` and `anchor` together: the identifier is
-# a `platform-plane` of this Host's own org and partition, the anchor the certificate of the
-# authority that attests the Platform Plane and the Authority Plane. Read again every `refresh`.
+# a `platform-plane` of this Host's own org and partition, the anchor the CA certificate the
+# Platform Plane's and the Authority Plane's credentials chain to. Read again every `refresh`.
 # No Host names its Audit or Inventory Plane: an address or an identifier under `audit` or
 # `inventory` is refused at start.
 # platform:
 #   url: "https://platform.acme.com:11443"
 #   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-#   anchor: /etc/permguard/attestation/chain.pem
+#   anchor: /etc/permguard/credentials/chain.pem
 #   refresh: "5m"                      # the default
 
-# The Host's own attestation (target): a certificate whose URI SAN is `…/host/<host_id>`, its key,
+# The Host's own credential (target): a certificate whose URI SAN is `…/host/<host_id>`, its key,
 # readable by its owner alone, and the chain sent with it; or the one X.509-SVID `spiffe.id` names,
-# from the SPIFFE Workload API. Each Plane states its own in its section. Never an authority the
-# Authority Plane trusts: those are its runtime state (`permguard authority attestations`).
-# attestation:
-#   cert: /etc/permguard/attestation/host.pem
-#   key: /etc/permguard/attestation/host.key
-#   # or a key the Host's custody holds, never a file: `pkcs11:<label>` (`attestation:<thumbprint>`)
-#   # or `kms:<name>` (`pg-attestation-<random>`), the reference a ring's key is kept under there
-#   chain: /etc/permguard/attestation/chain.pem
+# from the SPIFFE Workload API. Each Plane states its own in its section. Never an Identity Source
+# the Authority Plane trusts: those are its runtime state (`permguard authority identity-sources`).
+# credential:
+#   cert: /etc/permguard/credentials/host.pem
+#   key: /etc/permguard/credentials/host.key
+#   # or a key the Host's custody holds, never a file: `pkcs11:<label>` (`credential:<thumbprint>`)
+#   # or `kms:<name>` (`pg-credential-<random>`), the reference a ring's key is kept under there
+#   chain: /etc/permguard/credentials/chain.pem
 #   # or, in place of the files:
 #   # spiffe:
 #   #   socket: unix:///run/spire/sockets/agent.sock
@@ -105,7 +105,7 @@ working_dir: /var/lib/permguard/data-plane
 # of this Host on one listener, `5445` by convention, beside the Operations API on `5444`: the
 # PeerChannel of membership requests, joins and task sessions, key registration, `audit.ship` and
 # `inventory.report`.
-# The TLS handshake shows the attestation of the space whose DNS name the caller asks, so each such
+# The TLS handshake shows the credential of the space whose DNS name the caller asks, so each such
 # space's certificate names its DNS name beside its URI SAN; a token's `aud` must be that space.
 # None unless stated: a Host whose spaces open every connection themselves needs none.
 # peer:
@@ -154,7 +154,7 @@ working_dir: /var/lib/permguard/data-plane
 #   tls:
 #     cert: /etc/permguard/tls/server.pem
 #     key: /etc/permguard/tls/server.key
-#     client_auth: attestation          # off a development loopback
+#     client_auth: credential          # off a development loopback
 
 log:
   level: info
@@ -162,23 +162,23 @@ log:
 
 # The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
 # Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
-# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# file. Whoever answers at `url` must prove `identifier` by its credential under `anchor`; a Host
 # that has never read its document is not ready, and one that holds it keeps working while the
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
   url: "https://localhost:11443"
   identifier: "permguard://localhost/global/local/platform-plane"
-  anchor: /etc/permguard/attestation/chain.pem
+  anchor: /etc/permguard/credentials/chain.pem
 
 dataPlane:
-  # The plane's own attestation (target), as the Host's `attestation`: the certificate whose URI
+  # The plane's own credential (target), as the Host's `credential`: the certificate whose URI
   # SAN is its identifier, or its SVID.
-  # attestation:
-  #   cert: /etc/permguard/attestation/data-plane.pem
-  #   key: /etc/permguard/attestation/data-plane.key
-  #   chain: /etc/permguard/attestation/chain.pem
+  # credential:
+  #   cert: /etc/permguard/credentials/data-plane.pem
+  #   key: /etc/permguard/credentials/data-plane.key
+  #   chain: /etc/permguard/credentials/chain.pem
   # The Control Plane it follows (target): `url` its Peer API, where to connect, `identifier` who
-  # must answer there, proved by its attestation under the authorities the Authority Plane
+  # must answer there, proved by its credential under the Identity Sources the Authority Plane
   # publishes. The Host registers this plane's keys there with this plane's own token, at start,
   # at every rotation and every `audit.ship_interval`; of the Host's own org and partition.
   # control:
@@ -194,15 +194,19 @@ dataPlane:
     http:
       enabled: true
       addr: 0.0.0.0:7443
+      # Where callers reach it, `https://` and `addr` when absent: what a DPoP proof's `htu` names,
+      # and what discovery publishes. A bind of every interface is no address to dial, so state the
+      # name callers use, a gateway's behind one.
+      public_url: "https://localhost:7443"
       # From the `production` profile a public listener beyond loopback serves TLS, or the
       # deployment says an ingress or a mesh sidecar terminates TLS in front of it (WP-2.11).
       # HTTP and gRPC share this address, so they state the same block. The certificate is the
-      # Plane's attestation, whose URI SAN the CLI and the SDKs prove before they send anything;
+      # Plane's credential, whose URI SAN the CLI and the SDKs prove before they send anything;
       # the development one, `tls/data-plane.pem`, under `autogenerate`.
       tls:
-        cert: /etc/permguard/attestation/data-plane.pem
-        key: /etc/permguard/attestation/data-plane.key
-        # client_auth: attestation        # mTLS: a certificate required, its key proved, no authority;
+        cert: /etc/permguard/credentials/data-plane.pem
+        key: /etc/permguard/credentials/data-plane.key
+        # client_auth: credential        # mTLS: a certificate required, its key proved, no authority;
         #                                  # `none`, TLS, when absent: what a caller may do is in its token
         # min_version: "1.3"
         # Behind an ingress or a sidecar that terminates TLS, replace cert and key with this line,
@@ -212,9 +216,10 @@ dataPlane:
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "https://localhost:7443"
       tls:
-        cert: /etc/permguard/attestation/data-plane.pem
-        key: /etc/permguard/attestation/data-plane.key
+        cert: /etc/permguard/credentials/data-plane.pem
+        key: /etc/permguard/credentials/data-plane.key
 
   # ── What this plane mirrors ──────────────────────────────────────────────────────────────────
   # Sync belongs to the data plane: it is the plane that answers decisions that needs the policies,
@@ -455,8 +460,8 @@ experimental:
     enabled: "false"
 
 # Server Host operations surface: process discovery, health, readiness, version, metrics — and
-# the operations ring published as a JWKS at /server-host/v1/keys (a redirect to a Host listener
-# that serves plain TLS; behind `client_auth: attestation` the ring stays here). This surface is what every
+# the operations ring published as a JWKS at /server-host/v1/keys (a redirect to an Operations API
+# that serves plain TLS; behind `client_auth: credential` the ring stays here). This surface is what every
 # Permguard deployment exposes identically, so it defaults to 0.0.0.0:5443 even when this
 # section is absent; `addr: off` is the explicit opt-out for a process that must expose nothing.
 host:
@@ -520,7 +525,7 @@ operations:
     #                        # Leave it off on an unauthenticated surface: the refusal rate is the
     #                        # attacker's to choose, and each refusal is a synchronous write into
     #                        # the evidentiary record. Turn it on only behind authenticated callers
-    #                        # (`client_auth: attestation`) or an ingress that limits the rate. Anonymous refusals
+    #                        # (`client_auth: credential`) or an ingress that limits the rate. Anonymous refusals
     #                        # belong in the metrics, which cannot be inflated into gigabytes.
     pseudonym:
       enabled: true

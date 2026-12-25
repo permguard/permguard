@@ -170,6 +170,11 @@ impl Endpoint {
         &self.host
     }
 
+    /// The port to connect to: the one written, or the scheme's default.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The `host:port` to connect to.
     pub fn authority(&self) -> String {
         format!("{}:{}", self.host, self.port)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The request-id replay window and the server-held plans: the contract their store keeps
-//! ([`ReplayStore`], `1-architecture/8` Store contracts) and what the Host API does with it
+//! ([`ReplayStore`], `1-architecture/8` Store contracts) and what the Operations API does with it
 //! ([`Replay`]).
 //!
 //! Every mutation applied before WP-3.6 was recorded as `{principal, request_id, operation,
@@ -256,7 +256,7 @@ pub trait ReplayStore: Send + Sync {
     ) -> Result<Option<Observed>, ReplayError>;
 }
 
-/// The replay window as the Host API uses it: a store, the requests in flight in this process
+/// The replay window as the Operations API uses it: a store, the requests in flight in this process
 /// and the clock the window is measured by.
 pub struct Replay {
     store: Arc<dyn ReplayStore>,

@@ -5,14 +5,14 @@
 //! use mTLS).
 //!
 //! A fresh all-in-one under `autogenerate` makes no operator's client certificate and no bootstrap
-//! principal: its local CA attests an administrator of `administration` and a developer of
-//! `application`, and the Authority Plane registers that CA as the authority `local` at its first
-//! start, with its CRL, the administrator given what `authority rights bootstrap` gives and the
-//! developer every zone role of `application`. Each person exchanges the certificate for a token at
-//! `/token`, on the Authority Plane's own listener, which asks for a certificate without requiring
-//! one and verifies it against the authorities it holds; the developer's token, bound to the
-//! certificate, then reaches a Control Plane whose listener is `client_auth: attestation`. A
-//! certificate that is no attestation never completes the Authority Plane's handshake, and the
+//! principal: its local CA issues the certificates of an administrator of `administration` and a
+//! developer of `application`, and the Authority Plane registers that CA as the Identity Source
+//! `local` at its first start, with its CRL, the administrator given what `authority bootstrap`
+//! gives and the developer every zone permission of `application`. Each person exchanges the
+//! certificate for a token at `/token`, on the Authority Plane's own listener, which asks for a
+//! certificate without requiring one and verifies it against the Identity Sources it holds; the developer's token, bound to the
+//! certificate, then reaches a Control Plane whose listener is `client_auth: credential`. A
+//! certificate that is no credential never completes the Authority Plane's handshake, and the
 //! token says who the person is, never the certificate on the connection.
 
 #![allow(clippy::expect_used)]
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -95,8 +95,8 @@ fn configure(dir: &Path) -> (u16, u16) {
              dataPlane:\n  public:\n    {}\n",
             support::platform(free_port(), &format!("https://localhost:{authority}"), &support::SHARED),
             public(authority, "none"),
-            public(control, "attestation"),
-            public(data, "attestation"),
+            public(control, "credential"),
+            public(data, "credential"),
         ),
     )
     .expect("the config writes");
@@ -147,7 +147,7 @@ fn presenting(dir: &Path, stem: Option<&str>) -> TlsOptions {
     }
 }
 
-/// A token for `resource`, asked with the certificate `tls` presents attesting `identifier`.
+/// A token for `resource`, asked with the certificate `tls` presents, naming `identifier`.
 fn token(
     endpoint: &str,
     tls: &TlsOptions,
@@ -181,7 +181,7 @@ fn thumbprint(pem: &Path) -> String {
 }
 
 #[test]
-fn the_development_people_are_attested_by_the_local_authority() {
+fn the_development_people_are_proved_by_the_local_identity_source() {
     let dir = std::env::temp_dir().join(format!("permguard-people-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch directory is created");
@@ -202,8 +202,8 @@ fn the_development_people_are_attested_by_the_local_authority() {
         let authority = format!("{scheme}://localhost:{authority_port}");
         let control = format!("{scheme}://localhost:{control_port}");
 
-        // The developer: a token bound to the certificate, of the tenant `application`, attested by
-        // `local`, carrying the zone roles' operations, no role.
+        // The developer: a token bound to the certificate, of the tenant `application`, proved by
+        // `local`, carrying the zone permissions' operations, no permission.
         let bound = token(
             &authority,
             &presenting(&scratch.0, Some("developer")),
@@ -216,10 +216,13 @@ fn the_development_people_are_attested_by_the_local_authority() {
         assert_eq!(claims["sub"].as_str(), Some(developer.as_str()), "{scheme}");
         assert_eq!(claims["permguard_tenant"]["id"], "application", "{scheme}");
         assert_eq!(
-            claims["permguard_attestation"]["authority"], "local",
+            claims["permguard_identity_source"]["name"], "local",
             "{scheme}"
         );
-        assert_eq!(claims["permguard_attestation"]["owner"], "platform");
+        assert_eq!(
+            claims["permguard_identity_source"]["tenant"],
+            "administration"
+        );
         assert_eq!(
             claims["cnf"]["x5t#S256"].as_str(),
             Some(thumbprint(&tls.join("developer.pem")).as_str()),
@@ -237,11 +240,11 @@ fn the_development_people_are_attested_by_the_local_authority() {
             }),
             "{scheme}: {details:?}"
         );
-        // On the `attestation` listener, with the same certificate: served.
+        // On the `credential` listener, with the same certificate: served.
         permguard_client::catalog::client(
             &control,
             &TlsOptions {
-                token: Some(Credential::new(bound.as_bytes().to_vec())),
+                token: Some(Secret::new(bound.as_bytes().to_vec())),
                 ..presenting(&scratch.0, Some("developer"))
             },
             Box::new(Silent),
@@ -256,7 +259,7 @@ fn the_development_people_are_attested_by_the_local_authority() {
             )
         });
 
-        // The administrator: toward the Authority Plane, what `authority rights bootstrap` gives.
+        // The administrator: toward the Authority Plane, what `authority bootstrap` gives.
         let administers = token(
             &authority,
             &presenting(&scratch.0, Some("administrator")),
@@ -275,40 +278,24 @@ fn the_development_people_are_attested_by_the_local_authority() {
             details.iter().any(|element| {
                 element["selector"] == "plane/authority"
                     && element["actions"].as_array().is_some_and(|actions| {
-                        actions.iter().any(|action| action == "rights.write")
+                        actions.iter().any(|action| action == "identities.write")
                     })
             }),
             "{scheme}: {details:?}"
         );
-        let listed = permguard_client::authority::client(
-            &authority,
-            &TlsOptions {
-                token: Some(Credential::new(administers.as_bytes().to_vec())),
-                ..presenting(&scratch.0, Some("administrator"))
-            },
-            Box::new(Silent),
-        )
-        .expect("the Authority Plane's client")
-        .authority("local", None)
-        .unwrap_or_else(|failure| panic!("{scheme}: the local authority: {}", failure.detail));
-        assert_eq!(
-            listed.authority.prefixes,
-            vec!["permguard://localhost/global/"]
-        );
-        assert!(listed.authority.crl.is_some(), "its CRL is kept beside it");
 
-        // A certificate of the local CA that is no attestation, one URI SAN short: the Authority
-        // Plane's listener verifies against its authorities, and ends the handshake.
+        // A certificate of the local CA that is no credential, one URI SAN short: the local source
+        // maps by no rule, so it proves nothing at `/token`, whatever the listener let through.
         let refused = token(
             &authority,
             &presenting(&scratch.0, Some("server")),
             &developer,
             Some(CONTROL_PLANE),
         )
-        .expect_err("no attestation, no token");
+        .expect_err("no credential, no token");
         assert!(
-            refused.contains("tls"),
-            "{scheme}: refused at the handshake: {refused}"
+            refused.contains("invalid_client"),
+            "{scheme}: refused, no source proving it: {refused}"
         );
     }
 }

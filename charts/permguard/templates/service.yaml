@@ -37,14 +37,14 @@ spec:
       targetPort: grpc
       protocol: TCP
     {{- end }}
-    {{- if ($plane.authority | default dict).enabled }}
+    {{- if and (eq $component "control-plane") $.Values.authorityPlane.enabled }}
     - name: authority
       port: {{ $plane.ports.authority }}
       targetPort: authority
       protocol: TCP
     {{- end }}
     {{- with $plane.ports.peer }}
-    # The Host's Peer API. TCP passes through: each connection shows the attestation of the space
+    # The Host's Peer API. TCP passes through: each connection shows the credential of the space
     # whose name the caller asks, and proves it end to end.
     - name: peer
       port: {{ . }}
@@ -132,16 +132,18 @@ spec:
     - name: data-http
       port: {{ .Values.allInOne.ports.dataHttp }}
       targetPort: data-http
+    {{- if .Values.authorityPlane.enabled }}
     - name: authority
       port: {{ .Values.allInOne.ports.authority }}
       targetPort: authority
+    {{- end }}
     - name: peer
       port: {{ .Values.allInOne.ports.peer }}
       targetPort: peer
 ---
 {{- /*
 The all-in-one's shared Planes, each under the name its own workload's Service takes: the Hosts of
-the partition reach each by that name, and the Peer API shows the attestation of the space the name
+the partition reach each by that name, and the Peer API shows the credential of the space the name
 picks, so each space is a name of its own beside the one process.
 */ -}}
 {{- range $space := list "platform" "audit" "inventory" }}
@@ -184,7 +186,7 @@ spec:
       targetPort: telemetry
 {{- end }}
 {{- /*
-The Host listener's Service (TD-2), for the control plane and the all-in-one: where operators,
+The Operations API's Service (TD-2), for the control plane and the all-in-one: where operators,
 member Hosts and the drain controller reach the coordinator. TCP passes through: the peer proof
 stays on one end-to-end TLS connection, which nothing in between terminates.
 */ -}}

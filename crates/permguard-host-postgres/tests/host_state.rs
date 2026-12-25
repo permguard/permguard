@@ -151,9 +151,9 @@ fn a_registry_write_by_an_instance_that_lost_the_lease_writes_nothing() {
 
 fn published(audit: &str, history: &str) -> PlatformRecord {
     let text = format!(
-        "attestation:
-  cert: /etc/permguard/attestation/platform-plane.pem
-  key: /etc/permguard/attestation/platform-plane.key
+        "credential:
+  cert: /etc/permguard/credentials/platform-plane.pem
+  key: /etc/permguard/credentials/platform-plane.key
 authority:
   identifier: {PLANES}/authority-plane
   url: https://ap.acme.com:8443
@@ -170,7 +170,12 @@ inventory:
     );
     let section: permguard_core::Value = serde_norway::from_str(&text).expect("YAML");
     let config = PlatformPlaneConfig::parse(&section).expect("a platformPlane section");
-    permguard_host::platform::document::publish(&config, &id("platform-plane")).expect("published")
+    permguard_host::platform::document::publish(
+        &config,
+        &id("platform-plane"),
+        permguard_core::platform::development_infrastructure(),
+    )
+    .expect("published")
 }
 
 /// The platform record of a shared Host is one row every instance reads, replaced whole under the
@@ -275,9 +280,9 @@ fn the_restore_marker_is_a_row_of_the_shared_state_written_under_the_hosts_lease
 
 fn begin() -> Begin {
     Begin {
-        domain: "rights",
-        operation: "rights.write",
-        action: "authority.rights.recorded",
+        domain: "authority.identities",
+        operation: "identities.write",
+        action: "authority.identities.recorded",
         initiator: Initiator::System("test".to_owned()),
         request: None,
         target: None,

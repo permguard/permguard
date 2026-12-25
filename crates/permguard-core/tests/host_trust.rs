@@ -13,7 +13,7 @@ const NAMESPACE: &str = "permguard://acme.com/global/eu-west-1/";
 const PLATFORM_BLOCK: &str = "platform:
   url: https://platform.acme.com:11443
   identifier: permguard://acme.com/global/eu-west-1/platform-plane
-  anchor: /etc/permguard/attestation/chain.pem
+  anchor: /etc/permguard/credentials/chain.pem
 ";
 
 fn layers(file: &str, environment: &[(&str, &str)]) -> Result<Config, String> {
@@ -59,7 +59,7 @@ fn an_unfederated_host_states_its_namespace_and_nothing_of_a_partition() {
         Some(NAMESPACE)
     );
     assert_eq!(config.platform(), None);
-    assert_eq!(config.attestation(), None);
+    assert_eq!(config.credential(), None);
     assert_eq!(config.admin_addr(), None);
 }
 
@@ -68,8 +68,8 @@ fn sec_049_an_unfederated_host_naming_a_partition_or_an_api_is_refused_naming_it
     for (rest, named) in [
         (PLATFORM_BLOCK, "`platform`"),
         (
-            "attestation:\n  cert: host.pem\n  key: host.key\n",
-            "`attestation`",
+            "credential:\n  cert: host.pem\n  key: host.key\n",
+            "`credential`",
         ),
         ("admin:\n  addr: 127.0.0.1:5444\n", "`admin`"),
         ("peer:\n  addr: 0.0.0.0:5445\n", "`peer`"),
@@ -92,7 +92,38 @@ fn sec_049_a_federated_host_never_states_a_namespace() {
         "{PLATFORM_BLOCK}host:\n  trust: federated\n  namespace: {NAMESPACE}\n"
     ));
     assert!(said.contains(SETTING_HOST_NAMESPACE), "{said}");
-    assert!(said.contains("attestation"), "{said}");
+    assert!(said.contains("credential"), "{said}");
+}
+
+/// The three refusals of `host.trust` read as written, one space between each word: no line of
+/// their text carries the indentation of the source it was written in.
+#[test]
+fn the_refusals_of_the_trust_read_whole() {
+    let federated = refused(&format!(
+        "{PLATFORM_BLOCK}host:\n  trust: federated\n  namespace: {NAMESPACE}\n"
+    ));
+    let naming = refused(&unfederated(PLATFORM_BLOCK));
+    let nameless = refused("host:\n  trust: unfederated\n");
+    for (said, sentence) in [
+        (
+            &federated,
+            "is set on a federated Host: its org, partition and region come from its credential; \
+             only `host.trust: unfederated` states a namespace",
+        ),
+        (
+            &naming,
+            "names `platform`: it reads no Platform Plane, holds no credential and serves neither \
+             the Operations API nor the Peer API; remove them, or make the Host federated",
+        ),
+        (
+            &nameless,
+            "(`host.namespace`): the org, partition and region it runs in, \
+             `permguard://<org>/<partition>/<region>/`",
+        ),
+    ] {
+        assert!(said.contains(sentence), "{said}");
+        assert!(!said.contains("  "), "{said}");
+    }
 }
 
 #[test]

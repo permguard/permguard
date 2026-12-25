@@ -314,7 +314,8 @@ impl Loading {
             Ok(head) => Arc::new(head),
             Err(refusal) => return Err(self.refuse(mirror, &refusal)),
         };
-        self.cache.keep_head(key, Arc::clone(&head));
+        let evicted = self.cache.keep_head(key, Arc::clone(&head));
+        count_evictions(&self.metrics, evicted);
 
         Ok(head)
     }
@@ -393,8 +394,10 @@ impl Loading {
                 bytes = partition.footprint,
                 "a partition was compiled and kept in memory"
             );
-            self.cache
-                .keep_partition(key, &mirror.identity.zone_id, Arc::clone(&partition));
+            let evicted =
+                self.cache
+                    .keep_partition(key, &mirror.identity.zone_id, Arc::clone(&partition));
+            count_evictions(&self.metrics, evicted);
             compiled.push(partition);
         }
 
@@ -528,6 +531,11 @@ struct Loading {
     profile: permguard_core::assurance::AssuranceProfile,
     supervisors: Arc<permguard_languages::worker::Supervisors>,
     single_flight: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>>,
+}
+
+/// Counts the entries a keep evicted to stay inside the cache's bounds.
+fn count_evictions(metrics: &Metrics, evicted: u64) {
+    metrics.add(&super::measure::CACHE_EVICTIONS, &[], evicted as f64);
 }
 
 /// How many single-flight gates are kept before the finished ones are swept.
@@ -975,8 +983,10 @@ impl Decider {
             }
             match snapshot::compile(&mirror.path, &head, name, self.profile, &self.supervisors) {
                 Ok(partition) => {
-                    self.cache
-                        .keep_partition(key, &mirror.identity.zone_id, partition);
+                    let evicted =
+                        self.cache
+                            .keep_partition(key, &mirror.identity.zone_id, partition);
+                    count_evictions(&self.metrics, evicted);
                     compiled += 1;
                 }
                 Err(Refusal::Incompatible(detail)) => {
@@ -1326,7 +1336,7 @@ impl Decider {
                         ),
                     )
                 }
-                // The worker's own account — a panic's message among it — is internal detail: an
+                // The worker's own report — a panic's message among it — is internal detail: an
                 // engine's words can carry policy text or tenant data.
                 crate::blocking::Refused::Failed(why) => ApiError::new(
                     ErrorClass::Internal,

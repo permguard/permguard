@@ -505,7 +505,7 @@ async fn export_zone(
 }
 
 /// The source Host's keys bundle an import verifies an archive from: the bundle's manifest and
-/// items, base64url, as the Host API's key bundle answers them.
+/// items, base64url, as the Operations API's key bundle answers them.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BundleBody {
@@ -1674,7 +1674,7 @@ mod tests {
     #[tokio::test]
     async fn an_export_needs_catalog_read_on_every_ledger_it_carries() {
         use permguard_core::authz::{
-            Actor, ActorContext, Credential, Principal, Selector as Granted, operations,
+            Actor, ActorContext, Authentication, Principal, Selector as Granted, operations,
         };
         use permguard_host::authz::PublicGrant;
 
@@ -1686,10 +1686,10 @@ mod tests {
         let actor = Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/operator",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/operator",
             )
             .expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ));
         let facade = |operation: &'static str, selector: String| CatalogFacade {

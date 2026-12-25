@@ -4,7 +4,7 @@
 # The Inventory Plane on its own: where every Host of the partition reports what it runs. It reads
 # its platform record from the Platform Plane, `task run:platform`, which names it at
 # `https://inventory-plane.localhost:10443`, and the tokens of its callers from the Authority Plane
-# that record names; its listener serves its development attestation, `…/inventory-plane`.
+# that record names; its listener serves its development credential, `…/inventory-plane`.
 development_mode: true
 autogenerate: true
 
@@ -24,21 +24,32 @@ experimental:
     # The Inventory Plane serves no ledger; written out, as in every shipped configuration.
     enabled: "false"
 
+# The Host's port when every Plane runs alone on one machine: the Server Host's, 5443, moved
+# by ten for each row of the ports table, so no two Hosts share one (Platform 5443, Authority
+# 5453, Audit 5463, Inventory 5473, Control 5483, Data 5493). The Inventory Plane's is 5473;
+# an Operations or Peer API this Host binds takes the next two, 5474 and 5475.
 host:
-  addr: 127.0.0.1:5443
+  addr: 127.0.0.1:5473
+
+# The Host's Peer API, two ports above it: where every Host of the partition reports (`inventory.report`) and
+# registers its keys. Each connection is TLS, showing this Plane's credential, picked by the DNS
+# name the caller asks, `inventory-plane.localhost`; the Platform Plane's local file publishes it.
+peer:
+  addr: 127.0.0.1:5475
+  public_url: "https://inventory-plane.localhost:5475"
 
 runtime:
   planes:
     - inventory
 
-# This Host reads its Platform Plane, as every Host does: its attestation proved under the
+# This Host reads its Platform Plane, as every Host does: its credential proved under the
 # volume's local authority.
 platform:
   url: "https://localhost:11443"
   identifier: "permguard://localhost/global/local/platform-plane"
   anchor: tls/ca.pem
 
-# Its own attestation is the development one `autogenerate` writes, `…/inventory-plane`, the
+# Its own credential is the development one `autogenerate` writes, `…/inventory-plane`, the
 # identifier the Platform Plane names.
 inventoryPlane:
   public:

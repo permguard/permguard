@@ -64,26 +64,20 @@ pub fn inspect_command(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // The probes read what every Plane serves: a token given in a file is sent as it is, as
+    // The probes read what every Plane serves: a token given in a file is sent with its key, as
     // before; a credential that asks its own tokens asks none here, one token never serving two
     // Planes (`req1-iam-community.md` After the token, One audience a Plane).
     let mut tls = crate::target::base_tls(globals, &store, trace)?;
-    // The configured attestation is shown on the handshake, as every command shows it, so a
-    // listener that asks a client certificate (`client_auth: attestation`) answers the probe; it
+    // The configured credential is shown on the handshake, as every command shows it, so a
+    // listener that asks a client certificate (`client_auth: credential`) answers the probe; it
     // asks no token.
-    if let Some((certificate, key)) = crate::target::attestation_files(globals, &store, trace)? {
-        tls.cert_file = Some(certificate);
-        match key {
-            crate::client_token::KeyOf::File(key) => tls.key_file = Some(key),
-            crate::client_token::KeyOf::Pem(pem) => {
-                tls.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
-            }
-        }
+    if let Some(files) = crate::target::credential_files(globals, &store, trace)? {
+        files.shown_on(&mut tls);
     }
-    if let Some(crate::client_token::Configured::TokenFile(path)) =
+    if let Some(crate::client_token::Configured::TokenFile(given)) =
         crate::client_token::configured(globals, &store, trace)?
     {
-        tls.token = Some(crate::target::read_token(&path)?);
+        given.sent_on(&mut tls, trace)?;
     }
     // A token goes to no plane unless each is verified TLS (TC-1).
     for (_, endpoint) in &endpoints {

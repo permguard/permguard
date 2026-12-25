@@ -7,10 +7,9 @@
 //!
 //! | Mutation                     | Written back                                                       |
 //! | ---------------------------- | ------------------------------------------------------------------ |
-//! | a rights entry               | the entry as the change left it, or removed; its Data Plane's move recorded or ended |
-//! | an authority                 | the authority as the change left it, its certificates whole        |
+//! | an identity                  | the identity as the change left it, its assignments with it, or removed; its Data Plane's move recorded or ended |
+//! | an Identity Source           | the source as the change left it, its certificates whole, each CRL taken back by its digest from the restored state; a given one it lacks leaves the source `disabled` without it |
 //! | a revocation                 | a Host or a key revoked or reported; a token by `jti` needs nothing: a `dr` retired every key that signed one |
-//! | a change under `accounts.write` | the account, its description, state and keys as the change left them |
 //! | a succession, a document read | the row, with its T                                              |
 //!
 //! Each write states the result, never a step from the state before: a replay a crash interrupted
@@ -20,14 +19,13 @@
 
 use std::sync::Arc;
 
-use permguard_core::identifier::Tenant;
 use permguard_host::operations::mutation::Applying;
 
-use crate::accounts::recorded::AccountMutation;
-use crate::accounts::{AccessKey, Account, AccountStore, AccountsError, Status};
-use crate::authorities::Trusted;
+use crate::identities::Move;
+use crate::ports::{
+    IdentitiesChange, IdentityDirectory, IdentitySourceRegistry, IdentitySourcesChange,
+};
 use crate::revocations::{Revocation, Revoked};
-use crate::rights::{Entry, Move};
 use crate::security::Mutation;
 use crate::state::{Table, Written};
 use crate::successions::Held;
@@ -37,11 +35,10 @@ pub const BY: &str = "restore reconcile";
 
 /// The stopped Authority Plane's state a replay writes.
 pub struct State {
-    pub rights: Arc<dyn Table<Entry>>,
+    pub identities: Arc<dyn IdentityDirectory>,
     pub moves: Arc<dyn Table<Move>>,
-    pub authorities: Arc<dyn Table<Trusted>>,
+    pub identity_sources: Arc<dyn IdentitySourceRegistry>,
     pub revocations: Arc<dyn Table<Revoked>>,
-    pub accounts: Arc<dyn AccountStore>,
     pub successions: Arc<dyn Table<Held>>,
 }
 
@@ -54,31 +51,34 @@ pub fn apply(
 ) -> Result<(), String> {
     let failed = |what: &str, error: &dyn std::fmt::Display| format!("replaying {what}: {error}");
     match mutation {
-        Mutation::Rights {
+        Mutation::Identity {
+            identity,
             identifier,
             after,
             moved,
             move_ended,
         } => {
-            let key = identifier.to_string();
-            let written = match after {
-                Some(entry) => Some(Written::put(entry)),
+            let key = identifier;
+            let change = match after {
+                Some(after) => Some(IdentitiesChange {
+                    written: vec![*after],
+                    removed: Vec::new(),
+                }),
                 // Removed: written only while the state still holds it.
                 None => state
-                    .rights
-                    .get(&key)
-                    .map_err(|error| failed("a rights entry", &error))?
-                    .map(|held| Written {
-                        owner: crate::state::Item::owner(&held),
-                        key: key.clone(),
-                        item: None,
+                    .identities
+                    .get(&identity)
+                    .map_err(|error| failed("an identity", &error))?
+                    .map(|_| IdentitiesChange {
+                        written: Vec::new(),
+                        removed: vec![identity],
                     }),
             };
-            if let Some(written) = written {
+            if let Some(change) = change {
                 state
-                    .rights
-                    .change(applying, vec![written], BY, now)
-                    .map_err(|error| failed("a rights entry", &error))?;
+                    .identities
+                    .change(applying, change, BY, now)
+                    .map_err(|error| failed("an identity", &error))?;
             }
             if let Some(moved) = moved {
                 state
@@ -95,34 +95,54 @@ pub fn apply(
                     .moves
                     .change(
                         applying,
-                        vec![Written {
-                            key,
-                            owner: crate::state::Item::owner(&held),
-                            item: None,
-                        }],
+                        vec![Written::removed(key, crate::state::Item::tenant(&held))],
                         BY,
                         now,
                     )
                     .map_err(|error| failed("the end of a move", &error))?;
             }
         }
-        Mutation::Authority(trusted) => {
+        Mutation::IdentitySource(source) => {
+            let held = state
+                .identity_sources
+                .get(&source.reference())
+                .map_err(|error| failed("an Identity Source", &error))?;
+            let (source, lost) = crate::identity_sources::rebuilt(source, held.as_ref())
+                .map_err(|error| failed("an Identity Source", &error))?;
+            if lost > 0 {
+                tracing::warn!(
+                    event.name = "authority.restore_crl_lost",
+                    component = crate::COMPONENT,
+                    identity_source = %source.reference(),
+                    lost,
+                    "a CRL given to the source after the snapshot is not in the restored state: \
+                     the source is written disabled without it; give the CRL again and enable it"
+                );
+            }
             state
-                .authorities
-                .change(applying, vec![Written::put(trusted)], BY, now)
-                .map_err(|error| failed("an authority", &error))?;
+                .identity_sources
+                .change(
+                    applying,
+                    IdentitySourcesChange {
+                        written: vec![source],
+                        removed: Vec::new(),
+                    },
+                    BY,
+                    now,
+                )
+                .map_err(|error| failed("an Identity Source", &error))?;
         }
         Mutation::Revocation(revocation) => {
             let revoked = match revocation {
                 Revocation::Host { identifier, at } => Revoked::Host { identifier, at },
                 Revocation::Key {
                     thumbprint,
-                    authority,
+                    identity_source,
                     serial,
                     at,
                 } => Revoked::Key {
                     thumbprint,
-                    authority,
+                    identity_source,
                     serial,
                     at,
                 },
@@ -144,7 +164,6 @@ pub fn apply(
                 .change(applying, vec![Written::put(revoked)], BY, now)
                 .map_err(|error| failed("a revocation", &error))?;
         }
-        Mutation::Account(change) => account(state.accounts.as_ref(), applying, change, now)?,
         Mutation::Succession(held) => {
             state
                 .successions
@@ -153,91 +172,4 @@ pub fn apply(
         }
     }
     Ok(())
-}
-
-fn tenant_of(text: &str) -> Result<Tenant, String> {
-    Tenant::parse(text).ok_or_else(|| format!("`{text}` is not a tenant"))
-}
-
-/// A change under `accounts.write`, stated as its result.
-fn account(
-    store: &dyn AccountStore,
-    applying: Option<&Applying<'_>>,
-    change: AccountMutation,
-    now: u64,
-) -> Result<(), String> {
-    let failed = |error: AccountsError| format!("replaying an account change: {error}");
-    let (tenant, name) = change.account();
-    let tenant = tenant_of(tenant)?;
-    let name = name.to_owned();
-    let held = store.get(tenant, &name).map_err(failed)?;
-    let update = |edit: &dyn Fn(&mut Account)| -> Result<(), String> {
-        if held.is_none() {
-            return Err(format!(
-                "the account `{name}` of `{tenant}` is changed by a record, and the state holds \
-                 no such account: the record before it is missing"
-            ));
-        }
-        store
-            .update(
-                applying,
-                tenant,
-                &name,
-                &|account| {
-                    let mut account = account.clone();
-                    edit(&mut account);
-                    Ok(account)
-                },
-                BY,
-                now,
-            )
-            .map(|_| ())
-            .map_err(failed)
-    };
-    match change {
-        AccountMutation::Created {
-            description,
-            created_at,
-            ..
-        } => {
-            if held.is_none() {
-                let mut account = Account::new(tenant, &name, &description, created_at);
-                account.updated_at = created_at;
-                store.create(applying, account, BY, now).map_err(failed)?;
-            }
-            Ok(())
-        }
-        AccountMutation::Updated { description, .. } => {
-            update(&|account| account.description.clone_from(&description))
-        }
-        AccountMutation::Suspended { .. } => update(&|account| account.status = Status::Suspended),
-        AccountMutation::Resumed { .. } => update(&|account| account.status = Status::Active),
-        AccountMutation::Deleted { .. } => {
-            if held.is_some() {
-                store
-                    .delete(applying, tenant, &name, &|_| Ok(()), BY, now)
-                    .map_err(failed)?;
-            }
-            Ok(())
-        }
-        AccountMutation::KeyCreated {
-            access_key,
-            verifier,
-            created_at,
-            expires_at,
-            ..
-        } => update(&|account| {
-            if !account.keys.iter().any(|key| key.access_key == access_key) {
-                account.keys.push(AccessKey {
-                    access_key: access_key.clone(),
-                    secret_hash: verifier.0.clone(),
-                    created_at,
-                    expires_at,
-                });
-            }
-        }),
-        AccountMutation::KeyDeleted { access_key, .. } => {
-            update(&|account| account.keys.retain(|key| key.access_key != access_key))
-        }
-    }
 }

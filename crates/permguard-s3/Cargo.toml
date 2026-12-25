@@ -43,7 +43,7 @@ backend = [
 streams = ["dep:permguard-host", "dep:permguard-postgres", "dep:permguard-stream"]
 # The Control Plane's stores whose objects this bucket keeps: a ledger's, and the archives. They
 # live here and not in the Control Plane's own package, whose domain links no network client.
-# The Authority Plane's stores on the backend: its accounts, tokens and marks.
+# The Authority Plane's stores on the backend: its identities, Identity Sources, tokens and marks.
 # The Audit Plane's store on the backend: its trails, quarantine, contacts and registrations.
 audit-plane = ["dep:permguard-audit-plane", "dep:permguard-postgres"]
 authority-plane = ["dep:permguard-authority-plane", "dep:permguard-postgres"]
@@ -101,6 +101,8 @@ permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-objects.workspace = true
+# The loopback port reserved for a test, which nothing listens on (`ports`).
+permguard-conformance.workspace = true
 rustls.workspace = true
 tokio = { workspace = true }
 zeroize.workspace = true
@@ -131,4 +133,8 @@ required-features = ["backend"]
 
 [[test]]
 name = "profile"
+required-features = ["backend"]
+
+[[test]]
+name = "authority_layout"
 required-features = ["backend"]

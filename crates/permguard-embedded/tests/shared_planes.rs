@@ -3,12 +3,12 @@
 
 //! An application that embeds the Data Plane and composes the partition's Audit and Inventory
 //! Planes beside it, as the all-in-one composes them (`req1-iam-community.md` New Planes): each
-//! section naming its attestation, each Plane runs in a space of its own, ready since the platform
+//! section naming its credential, each Plane runs in a space of its own, ready since the platform
 //! record names it, and answers the application through its facade with the Host's authorization.
 //!
 //! | What the application does               | What it proves                                    |
 //! | --------------------------------------- | ------------------------------------------------- |
-//! | composes both, its file names them      | each in its own space, under its attestation      |
+//! | composes both, its file names them      | each in its own space, under its credential      |
 //! | awaits each facade                      | both up, ready on the platform record             |
 //! | reads each under the public grants      | both serve, with the Host's authorization         |
 //! | reads what no grant gives               | default deny, as on their routes                  |
@@ -30,7 +30,7 @@ const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
 const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
 
-/// A configuration file naming the attestation of the Data Plane, the Audit Plane and the
+/// A configuration file naming the credential of the Data Plane, the Audit Plane and the
 /// Inventory Plane, with the public grants of a read of each, and the volume it names: the test
 /// `tag`'s own, since a Host holds its volume's lock while it serves and the tests of this binary
 /// may run at once in one process.
@@ -51,12 +51,12 @@ fn fixture(tag: &str) -> (PathBuf, PathBuf) {
              authz:\n    public:\n      - operations: [audit.read]\n        selector: \
              \"plane/audit\"\n      - operations: [inventory.read]\n        selector: \
              \"plane/inventory/*\"\n\
-             attestation:\n  cert: {}\n  key: {}\n\
+             credential:\n  cert: {}\n  key: {}\n\
              platform:\n  url: https://localhost:1\n  \
              identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n\
-             dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n\
-             auditPlane:\n  attestation:\n    cert: {}\n    key: {}\n\
-             inventoryPlane:\n  attestation:\n    cert: {}\n    key: {}\n",
+             dataPlane:\n  credential:\n    cert: {}\n    key: {}\n\
+             auditPlane:\n  credential:\n    cert: {}\n    key: {}\n\
+             inventoryPlane:\n  credential:\n    cert: {}\n    key: {}\n",
             volume.to_str().expect("a UTF-8 path"),
             path("host.pem"),
             path("host.key"),
@@ -84,12 +84,12 @@ fn fixture(tag: &str) -> (PathBuf, PathBuf) {
         ("audit-plane", AUDIT_PLANE),
         ("inventory-plane", INVENTORY_PLANE),
     ] {
-        permguard_host::attestation::testing::write_attestation(
+        permguard_host::credential::testing::write_credential(
             &dir.join(format!("{name}.pem")),
             &dir.join(format!("{name}.key")),
             identifier,
         )
-        .expect("an attestation");
+        .expect("a credential");
     }
     (file, volume)
 }
@@ -113,8 +113,8 @@ async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit
     .build()
     .expect("the build's languages are registered once");
     let embedded = embedded.with_authority_refresh().compose(|composition| {
-        composition.with_host_attestation_provisioner(|config, host_id| {
-            permguard_host::attestation::testing::provision_host(config, host_id)
+        composition.with_host_credential_provisioner(|config, host_id| {
+            permguard_host::credential::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)
         })
     });
@@ -132,7 +132,7 @@ async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit
             .expect("the Inventory Plane is composed");
         let health = handle.health();
 
-        // Each under the identifier its attestation names, the one the platform record names:
+        // Each under the identifier its credential names, the one the platform record names:
         // ready.
         assert_eq!(audit.identifier().to_string(), AUDIT_PLANE);
         assert_eq!(audit.standing().not_ready(audit.identifier()), None);
@@ -216,8 +216,8 @@ async fn test_an_embedded_host_whose_record_names_remote_shared_planes_needs_the
     .expect("the build's languages are registered once");
     // Neither shared Plane composed beside it: both run in another process.
     let embedded = embedded.with_authority_refresh().compose(|composition| {
-        composition.with_host_attestation_provisioner(|config, host_id| {
-            permguard_host::attestation::testing::provision_host(config, host_id)
+        composition.with_host_credential_provisioner(|config, host_id| {
+            permguard_host::credential::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)
         })
     });

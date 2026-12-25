@@ -15,6 +15,7 @@ use anyhow::Result;
 use axum::Router;
 use axum::routing::get;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::Notify;
 
 use permguard_core::config::{
     SETTING_SHUTDOWN_DEREGISTER_DELAY, SETTING_SHUTDOWN_DRAIN_TIMEOUT, SETTING_SHUTDOWN_TIMEOUT,
@@ -361,12 +362,20 @@ struct Listener {
 }
 
 impl Listener {
-    async fn bound(work: Duration) -> (Self, SocketAddr) {
+    /// The listener, its address, and what its handler notifies as a request reaches it.
+    async fn bound(work: Duration) -> (Self, SocketAddr, Arc<Notify>) {
+        let entered = Arc::new(Notify::new());
         let router = Router::new().route(
             "/slow",
-            get(move || async move {
-                tokio::time::sleep(work).await;
-                "done"
+            get({
+                let entered = Arc::clone(&entered);
+                move || {
+                    entered.notify_one();
+                    async move {
+                        tokio::time::sleep(work).await;
+                        "done"
+                    }
+                }
             }),
         );
         let surface = Surface::listener("test", "127.0.0.1:0", router)
@@ -379,8 +388,16 @@ impl Listener {
                 surface: Mutex::new(Some(surface)),
             },
             address,
+            entered,
         )
     }
+}
+
+/// Waits until a request has reached the handler, rather than for a time it usually takes.
+async fn reached(entered: &Notify) {
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("the request reaches its handler");
 }
 
 impl Service for Listener {
@@ -427,7 +444,7 @@ async fn ask(address: SocketAddr) -> std::io::Result<String> {
 /// the drain is clean.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shutdown_during_an_in_flight_request_lets_it_finish_within_the_drain() {
-    let (listener, address) = Listener::bound(Duration::from_millis(300)).await;
+    let (listener, address, entered) = Listener::bound(Duration::from_millis(300)).await;
     let services: Vec<Box<dyn Service>> = vec![Box::new(listener)];
     let config = config("5s", "6s");
     let storage = MemoryStorage::new();
@@ -435,7 +452,7 @@ async fn a_shutdown_during_an_in_flight_request_lets_it_finish_within_the_drain(
 
     let in_flight = tokio::spawn(ask(address));
     // The request reaches its handler, then the process is asked to stop.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    reached(&entered).await;
 
     let context =
         ServerContext::new(identity(), &config, &storage, &audit).with_services(&services);
@@ -455,14 +472,14 @@ async fn a_shutdown_during_an_in_flight_request_lets_it_finish_within_the_drain(
 /// A request still running at the drain deadline is cut, and the drain is incomplete.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_outlasting_the_drain_is_cut_and_the_drain_is_incomplete() {
-    let (listener, address) = Listener::bound(Duration::from_secs(30)).await;
+    let (listener, address, entered) = Listener::bound(Duration::from_secs(30)).await;
     let services: Vec<Box<dyn Service>> = vec![Box::new(listener)];
     let config = config("300ms", "1s");
     let storage = MemoryStorage::new();
     let audit = RecordingAuditSink::new();
 
     let in_flight = tokio::spawn(ask(address));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    reached(&entered).await;
 
     let context =
         ServerContext::new(identity(), &config, &storage, &audit).with_services(&services);

@@ -4,7 +4,7 @@
 //! Key registration at a Control Plane, an Audit Plane or an Inventory Plane of this Host, on its
 //! Peer API (`req1-iam-community.md` Memberships, step 3; Key registration; Audit Plane, 2. keys;
 //! APIs): the call reaches the space its token's `aud` names, which the listener already held to
-//! the attestation the connection was shown, and the attestation key it proves is the
+//! the credential the connection was shown, and the credential key it proves is the
 //! certificate the connection showed.
 //!
 //! | Route                                   | Answers                                     |
@@ -20,7 +20,7 @@ use permguard_core::{AccessDenial, ErrorClass, codes};
 use serde::{Deserialize, Serialize};
 
 use super::{HostApi, Refusal};
-use crate::membership::registration::keys::AttestationKey;
+use crate::membership::registration::keys::CredentialKey;
 use crate::membership::registration::registrar::Registered;
 
 /// A Host's enrollment: the COSE_Sign1 `permguard.host.enrollment.v1`, base64url.
@@ -88,7 +88,7 @@ impl HostApi {
 
     /// `POST /host/v1/registrations/register`: a space's registration, with its own token
     /// (`members.join`), on a connection that showed `peer`, the certificate whose key the
-    /// registration names as its attestation.
+    /// registration names as its credential.
     pub fn register_keys(
         &self,
         actor: &Actor,
@@ -97,19 +97,19 @@ impl HostApi {
     ) -> Result<Registered, Refusal> {
         let registration = bytes("registration", &register.registration)?;
         if let Some(plane) = self.peer_served(actor) {
-            let attestation = super::peer_planes::attestation_of(peer)?;
-            return plane.register(actor, &attestation, &registration);
+            let credential = super::peer_planes::credential_of(peer)?;
+            return plane.register(actor, &credential, &registration);
         }
         let registrations = self.registrations_for(actor)?;
-        let attestation = peer
+        let credential = peer
             .and_then(|peer| peer.chain().first())
-            .map(|certificate| AttestationKey::of_certificate(certificate))
+            .map(|certificate| CredentialKey::of_certificate(certificate))
             .transpose()
             .map_err(|why| {
                 AccessDenial::forbidden(format!(
                     "the connection's certificate does not read: {why}"
                 ))
             })?;
-        registrations.register(actor, attestation.as_ref(), &registration)
+        registrations.register(actor, credential.as_ref(), &registration)
     }
 }

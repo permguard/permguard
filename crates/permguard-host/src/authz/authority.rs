@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What a Host trusts access tokens from: the Authority Plane's key sets, its published
-//! authorities and its status lists, as it holds them (`2-security/8` Keys and lists on a Plane;
+//! Identity Sources and its status lists, as it holds them (`2-security/8` Keys and lists on a Plane;
 //! `req1-iam-community.md` Who the server is).
 //!
 //! Two feeds fill it, through the same checks: a Host beside the Authority Plane, in an
 //! all-in-one or on its own Server, is handed them in-process; any other Host fetches them from the
 //! Authority Plane its platform record names, proved under `platform.anchor`. The key sets, `tokens` and `trust`, are held only bound to the Authority
 //! Plane's Host identity, each above the epoch held or at it with the same digest
-//! ([`super::published`]); the authorities only signed with `trust`, ordered by (`revision`,
+//! ([`super::published`]); the Identity Sources only signed with `trust`, ordered by (`revision`,
 //! `issued_at`); a list only under the held `tokens` set and the issuer. What is held is kept in
 //! the [`HeldStore`], so a restart decides at once, and an Authority Plane away keeps a Plane
 //! deciding until a list's `exp`.
@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use permguard_core::identifier::Identifier;
 
 use super::access_tokens::{Anchor, StatusLists, Trust};
-use super::held::{HeldStore, KeptAuthorities, KeptKeys, KeptSet, KeptSets};
+use super::held::{HeldStore, KeptIdentitySources, KeptKeys, KeptSet, KeptSets};
 use super::published::{self, DocumentRefusal, KeySets, Order, PublishedDocument};
 use super::status_lists::{HeldLists, ListRefusal, PinnedKey, Standing, verify_list};
 
@@ -109,10 +109,15 @@ pub struct AuthorityTrust {
     regulated: bool,
     /// `revocation.max_staleness`, in seconds.
     max_staleness: u64,
-    /// The key sets held: `tokens` verifies tokens and lists, `trust` the published authorities.
+    /// The key sets held: `tokens` verifies tokens and lists, `trust` the published Identity
+    /// Sources.
     sets: RwLock<Option<KeySets>>,
-    /// The published authorities held, ordered by (`revision`, `issued_at`).
+    /// The published Identity Sources held, ordered by (`revision`, `issued_at`).
     document: RwLock<Option<PublishedDocument>>,
+    /// The infrastructure's sources the platform record the Host holds names: what alone, beside
+    /// `anchor`, proves a peer server (The infrastructure's sources, SEC-054); none before a
+    /// record is held.
+    infrastructure: RwLock<Vec<permguard_core::platform::InfrastructureSource>>,
     /// The key sets and published documents refused since the last report, by reason.
     published_refused: Mutex<std::collections::BTreeMap<&'static str, u64>>,
     lists: HeldLists,
@@ -178,6 +183,7 @@ impl AuthorityTrust {
             max_staleness: DEFAULT_MAX_STALENESS,
             sets: RwLock::default(),
             document: RwLock::default(),
+            infrastructure: RwLock::default(),
             published_refused: Mutex::default(),
             lists: HeldLists::in_memory(),
             store: None,
@@ -235,7 +241,7 @@ impl AuthorityTrust {
 
     /// A trust kept in `store`, what it held restored: the Authority Plane's Host identity it
     /// trusts, whatever issuer it was trusted at, the key sets bound to it when they still verify
-    /// at `now`, the published authorities that verify under them, then every list that still
+    /// at `now`, the published Identity Sources that verify under them, then every list that still
     /// verifies and has not expired. What the store cannot read is not held: it is fetched again,
     /// and until then no token verifies.
     pub fn kept_in(store: Arc<dyn HeldStore>, issuer: Option<&str>, now: u64) -> Self {
@@ -248,6 +254,7 @@ impl AuthorityTrust {
             max_staleness: DEFAULT_MAX_STALENESS,
             sets: RwLock::default(),
             document: RwLock::default(),
+            infrastructure: RwLock::default(),
             published_refused: Mutex::default(),
             lists: HeldLists::kept_in(Arc::clone(&store)),
             store: Some(Arc::clone(&store)),
@@ -297,8 +304,8 @@ impl AuthorityTrust {
             Ok(sets) if sets.identity == kept.identity => {
                 // The document kept is held only as it verifies under the sets kept, and names
                 // the Authority Plane this trust is for.
-                let document = held.authorities.as_ref().and_then(|authorities| {
-                    published::verify_document(&authorities.token, &sets.trust.keys, now).ok()
+                let document = held.identity_sources.as_ref().and_then(|kept| {
+                    published::verify_document(&kept.token, &sets.trust.keys, now).ok()
                 });
                 if let Some(document) = document
                     && self.names(&document)
@@ -329,7 +336,7 @@ impl AuthorityTrust {
     /// Whether `document` names the Authority Plane this trust is for, taking its identifier
     /// when none is known yet.
     fn names(&self, document: &PublishedDocument) -> bool {
-        let Ok(named) = Identifier::parse(&document.authorities.authority_plane) else {
+        let Ok(named) = Identifier::parse(&document.claims.authority_plane) else {
             return false;
         };
         let mut authority = self
@@ -387,9 +394,28 @@ impl AuthorityTrust {
             .clone()
     }
 
-    /// The published authorities a new peer connection is accepted under at `now`: none held,
+    /// Holds `infrastructure`, the sources the platform record the Host follows names.
+    pub fn hold_infrastructure(
+        &self,
+        infrastructure: &[permguard_core::platform::InfrastructureSource],
+    ) {
+        *self
+            .infrastructure
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = infrastructure.to_vec();
+    }
+
+    /// The infrastructure's sources the platform record held names: none before one is held.
+    pub fn infrastructure(&self) -> Vec<permguard_core::platform::InfrastructureSource> {
+        self.infrastructure
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The published Identity Sources a new peer connection is accepted under at `now`: none held,
     /// or the one held past its `expires_at`, and no new peer connection is accepted.
-    pub fn authorities(&self, now: u64) -> Option<PublishedDocument> {
+    pub fn identity_sources(&self, now: u64) -> Option<PublishedDocument> {
         self.document
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -414,7 +440,7 @@ impl AuthorityTrust {
                 .unwrap_or_else(PoisonError::into_inner);
             if document
                 .as_ref()
-                .is_some_and(|held| held.authorities.authority_plane != identifier.to_string())
+                .is_some_and(|held| held.claims.authority_plane != identifier.to_string())
             {
                 *document = None;
             }
@@ -557,27 +583,27 @@ impl AuthorityTrust {
         }
     }
 
-    /// Holds the published authorities `token`, verified under the held `trust` set at `now`
+    /// Holds the published Identity Sources `token`, verified under the held `trust` set at `now`
     /// and ordered by (`revision`, `issued_at`) against the one held ([`published::order`]): a
     /// later revision, or a refresh of the one held, is kept, then held. Answers whether it
     /// replaced the one held; an earlier document is refused, and so is another digest at the
     /// revision held, which is kept and counted as a conflict.
-    pub fn accept_authorities(&self, token: &str, now: u64) -> Result<bool, DocumentRefusal> {
+    pub fn accept_identity_sources(&self, token: &str, now: u64) -> Result<bool, DocumentRefusal> {
         let accepted = (|| {
             let Some((issuer, sets)) = self.issuer().zip(self.key_sets()) else {
                 return Err(DocumentRefusal::Signature(
-                    "no trust key set is held to verify the authorities with".to_owned(),
+                    "no trust key set is held to verify the Identity Sources with".to_owned(),
                 ));
             };
             let offered = published::verify_document(token, &sets.trust.keys, now)?;
             if !offered.in_force(now) {
-                return Err(DocumentRefusal::Expired(offered.authorities.expires_at));
+                return Err(DocumentRefusal::Expired(offered.claims.expires_at));
             }
             // The Authority Plane this trust is for: the first document names it when nothing
             // else did, every later one must name it.
             if !self.names(&offered) {
                 return Err(DocumentRefusal::Elsewhere(
-                    offered.authorities.authority_plane.clone(),
+                    offered.claims.authority_plane.clone(),
                 ));
             }
             let mut held = self
@@ -585,20 +611,17 @@ impl AuthorityTrust {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             match published::order(
-                held.as_ref().map(|document| &document.authorities),
-                &offered.authorities,
+                held.as_ref().map(|document| &document.claims),
+                &offered.claims,
             )? {
                 Order::Same => Ok(false),
                 Order::Newer | Order::Refresh => {
                     if !self.keep(&issuer, &sets, Some(&offered)) {
                         return Err(DocumentRefusal::Rollback {
                             held: held.as_ref().map_or((0, 0), |document| {
-                                (
-                                    document.authorities.revision,
-                                    document.authorities.issued_at,
-                                )
+                                (document.claims.revision, document.claims.issued_at)
                             }),
-                            offered: (offered.authorities.revision, offered.authorities.issued_at),
+                            offered: (offered.claims.revision, offered.claims.issued_at),
                         });
                     }
                     *held = Some(offered);
@@ -609,7 +632,7 @@ impl AuthorityTrust {
         if let Err(refusal) = &accepted {
             if matches!(refusal, DocumentRefusal::Conflict { .. }) {
                 tracing::warn!(
-                    event.name = "authz.authorities_conflict",
+                    event.name = "authz.identity_sources_conflict",
                     component = "host",
                     detail = %refusal,
                     "the Authority Plane published two documents at one revision: the one held \
@@ -820,10 +843,10 @@ pub fn kept_keys(issuer: &str, sets: &KeySets, document: Option<&PublishedDocume
             tokens: set(&sets.tokens),
             trust: set(&sets.trust),
             keys: sets.document.clone(),
-            authorities: document.map(|document| KeptAuthorities {
-                revision: document.authorities.revision,
-                issued_at: document.authorities.issued_at,
-                digest: document.authorities.digest.clone(),
+            identity_sources: document.map(|document| KeptIdentitySources {
+                revision: document.claims.revision,
+                issued_at: document.claims.issued_at,
+                digest: document.claims.digest.clone(),
                 token: document.token.clone(),
             }),
         }),
@@ -1171,8 +1194,9 @@ mod tests {
         // A set the Host identity did not bind: the `tokens` statement of the held identity,
         // its binding taken from another Host's.
         let mut unbound = sets((3, &tokens_3), 1);
-        unbound[published::KEY_SETS]["tokens"] = TestIdentity::new(9)
-            .key_sets((3, &[&tokens_3]), (1, &[&trust]))[published::KEY_SETS]["tokens"]
+        unbound[permguard_authority_contract::keys::KEY_SETS]["tokens"] = TestIdentity::new(9)
+            .key_sets((3, &[&tokens_3]), (1, &[&trust]))
+            [permguard_authority_contract::keys::KEY_SETS]["tokens"]
             .clone();
         assert!(refused(&trust_held, &unbound, "an unbound set").contains("not bound"));
         // `keys` that are not the bound `tokens` set.
@@ -1211,15 +1235,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// SEC-013: the published authorities never go back to an older version, nor change at the
+    /// SEC-013: the published Identity Sources never go back to an older version, nor change at the
     /// same one: ordered by (`revision`, `issued_at`), a refresh held, an earlier one refused,
     /// another digest at the revision held a conflict that keeps the held one, signed with
     /// `trust` only, and none used past its `expires_at`; across a restart too.
     #[test]
-    fn sec_013_published_authorities_never_go_back_nor_change_at_the_same_revision() {
-        use crate::authz::testing::{TestAuthority, authority};
+    fn sec_013_published_identity_sources_never_go_back_nor_change_at_the_same_revision() {
+        use crate::authz::testing::{TestAuthority, identity_source};
 
-        let root = scratch("sec-013-authorities");
+        let root = scratch("sec-013-identity-sources");
         let volume = Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
@@ -1231,76 +1255,78 @@ mod tests {
         let trust = AuthorityTrust::kept_in(Arc::clone(&store), Some(issuer), *NOW);
         assert_eq!(
             trust
-                .accept_authorities(&publisher.authorities(5, *NOW, vec![]), *NOW)
+                .accept_identity_sources(&publisher.identity_sources(5, *NOW, vec![]), *NOW)
                 .expect_err("no trust set held"),
             DocumentRefusal::Signature(
-                "no trust key set is held to verify the authorities with".to_owned()
+                "no trust key set is held to verify the Identity Sources with".to_owned()
             )
         );
         trust
             .accept_keys(&publisher.key_set(), *NOW, Contact::Attested)
             .expect("the key sets");
-        let acme = vec![authority(
+        let acme = vec![identity_source(
             "acme-ca",
             "permguard://acme.com/global/eu-west-1/",
         )];
         let issued = *NOW - 100;
-        let held = publisher.authorities(5, issued, acme.clone());
-        assert!(trust.accept_authorities(&held, *NOW).expect("the first"));
-        assert!(
-            !trust
-                .accept_authorities(&held, *NOW)
-                .expect("the same again")
-        );
-        let in_force = trust.authorities(*NOW).expect("in force");
-        assert_eq!(in_force.authorities.authorities, acme);
-        assert_eq!(
-            in_force.authorities.expires_at,
-            issued + published::LIFETIME
-        );
-
-        // A refresh: the same revision and digest, issued later.
-        let refreshed = publisher.authorities(5, issued + 10, acme.clone());
+        let held = publisher.identity_sources(5, issued, acme.clone());
         assert!(
             trust
-                .accept_authorities(&refreshed, *NOW)
+                .accept_identity_sources(&held, *NOW)
+                .expect("the first")
+        );
+        assert!(
+            !trust
+                .accept_identity_sources(&held, *NOW)
+                .expect("the same again")
+        );
+        let in_force = trust.identity_sources(*NOW).expect("in force");
+        assert_eq!(in_force.claims.identity_sources, acme);
+        assert_eq!(in_force.claims.expires_at, issued + published::LIFETIME);
+
+        // A refresh: the same revision and digest, issued later.
+        let refreshed = publisher.identity_sources(5, issued + 10, acme.clone());
+        assert!(
+            trust
+                .accept_identity_sources(&refreshed, *NOW)
                 .expect("a refresh")
         );
         // Earlier at the same revision, a lower revision: refused.
         for (document, why) in [
             (
-                publisher.authorities(5, issued + 5, acme.clone()),
+                publisher.identity_sources(5, issued + 5, acme.clone()),
                 "issued earlier",
             ),
             (
-                publisher.authorities(4, *NOW, acme.clone()),
+                publisher.identity_sources(4, *NOW, acme.clone()),
                 "a lower revision",
             ),
         ] {
             assert!(
                 matches!(
-                    trust.accept_authorities(&document, *NOW),
+                    trust.accept_identity_sources(&document, *NOW),
                     Err(DocumentRefusal::Rollback { .. })
                 ),
                 "{why}"
             );
         }
         // Another digest at the revision held: a conflict, the held one kept.
-        let other = vec![authority("evil-ca", "permguard://acme.com/global/")];
+        let other = vec![identity_source("evil-ca", "permguard://acme.com/global/")];
         assert_eq!(
-            trust.accept_authorities(&publisher.authorities(5, *NOW, other.clone()), *NOW),
+            trust
+                .accept_identity_sources(&publisher.identity_sources(5, *NOW, other.clone()), *NOW),
             Err(DocumentRefusal::Conflict { revision: 5 })
         );
         assert_eq!(
-            trust.authorities(*NOW).expect("held").token,
+            trust.identity_sources(*NOW).expect("held").token,
             refreshed,
             "the held one is kept"
         );
         // Signed with a key that signs tokens: never a trust key.
         let tokens_key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("the tokens key");
         assert!(matches!(
-            trust.accept_authorities(
-                &crate::authz::testing::signed_authorities(
+            trust.accept_identity_sources(
+                &crate::authz::testing::signed_identity_sources(
                     &tokens_key,
                     crate::authz::testing::tokens_ring(),
                     6,
@@ -1311,28 +1337,28 @@ mod tests {
             ),
             Err(DocumentRefusal::Signature(_))
         ));
-        // A digest that is not the authorities': refused, whoever signed it.
+        // A digest that is not the Identity Sources': refused, whoever signed it.
         let forged = {
             let mut parts = publisher
-                .authorities(6, *NOW, other.clone())
+                .identity_sources(6, *NOW, other.clone())
                 .split('.')
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             let mut claims: serde_json::Value =
                 serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&parts[1]).expect("base64"))
                     .expect("claims");
-            claims["authorities"] = json!([]);
+            claims["identity_sources"] = json!([]);
             parts[1] = URL_SAFE_NO_PAD.encode(claims.to_string());
             parts.join(".")
         };
         assert!(matches!(
-            trust.accept_authorities(&forged, *NOW),
+            trust.accept_identity_sources(&forged, *NOW),
             Err(DocumentRefusal::Signature(_) | DocumentRefusal::Malformed(_))
         ));
         // Expired on arrival: refused.
         assert!(matches!(
-            trust.accept_authorities(
-                &publisher.authorities(9, *NOW - published::LIFETIME - 1, other.clone()),
+            trust.accept_identity_sources(
+                &publisher.identity_sources(9, *NOW - published::LIFETIME - 1, other.clone()),
                 *NOW
             ),
             Err(DocumentRefusal::Expired(_))
@@ -1344,12 +1370,12 @@ mod tests {
         // No new peer connection under a document past its `expires_at`.
         assert!(
             trust
-                .authorities(issued + 10 + published::LIFETIME - 1)
+                .identity_sources(issued + 10 + published::LIFETIME - 1)
                 .is_some()
         );
         assert!(
             trust
-                .authorities(issued + 10 + published::LIFETIME)
+                .identity_sources(issued + 10 + published::LIFETIME)
                 .is_none()
         );
 
@@ -1357,16 +1383,16 @@ mod tests {
         drop(trust);
         let restarted = AuthorityTrust::kept_in(store, Some(issuer), *NOW);
         assert_eq!(
-            restarted.authorities(*NOW).expect("restored").token,
+            restarted.identity_sources(*NOW).expect("restored").token,
             refreshed
         );
         assert!(matches!(
-            restarted.accept_authorities(&publisher.authorities(4, *NOW, acme), *NOW),
+            restarted.accept_identity_sources(&publisher.identity_sources(4, *NOW, acme), *NOW),
             Err(DocumentRefusal::Rollback { .. })
         ));
         assert!(
             restarted
-                .accept_authorities(&publisher.authorities(6, *NOW, other), *NOW)
+                .accept_identity_sources(&publisher.identity_sources(6, *NOW, other), *NOW)
                 .expect("a later revision")
         );
         let _ = std::fs::remove_dir_all(root);
@@ -1518,7 +1544,7 @@ mod tests {
         assert_eq!(fetched.anchor(), None, "no identifier is known yet");
         assert!(
             fetched
-                .accept_authorities(&publisher.published_authorities(), *NOW)
+                .accept_identity_sources(&publisher.published_identity_sources(), *NOW)
                 .expect("the first document")
         );
         assert_eq!(
@@ -1537,10 +1563,10 @@ mod tests {
             .accept_keys(&publisher.key_set(), *NOW, Contact::Attested)
             .expect("the key sets");
         assert!(matches!(
-            elsewhere.accept_authorities(&publisher.published_authorities(), *NOW),
+            elsewhere.accept_identity_sources(&publisher.published_identity_sources(), *NOW),
             Err(DocumentRefusal::Elsewhere(_))
         ));
-        assert!(elsewhere.authorities(*NOW).is_none());
+        assert!(elsewhere.identity_sources(*NOW).is_none());
     }
 
     /// BUG-0336: an unknown list asks for the lists once per uri in a while, another uri asks

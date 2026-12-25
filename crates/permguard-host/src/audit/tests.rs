@@ -107,8 +107,8 @@ fn the_registry_is_well_formed_and_refuses_a_forbidden_fact() {
 fn every_action_the_host_records_is_registered() {
     for (action, root) in [
         (crate::operations::grants::AUDIT_COMMITTED, HOST),
-        ("authority.service_account.created", AUTHORITY),
-        ("authority.access_key.created", AUTHORITY),
+        ("authority.identities.created", AUTHORITY),
+        ("authority.identities.credential_created", AUTHORITY),
         ("authority.token.revoked", AUTHORITY),
     ] {
         let schema = REGISTRY
@@ -333,33 +333,6 @@ fn an_unregistered_action_an_undeclared_fact_or_a_wrong_resource_appends_nothing
     assert!(
         std::fs::read_dir(&trails).expect("listed").next().is_none(),
         "no trail was even opened"
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn a_key_made_offline_is_recorded_with_its_access_key() {
-    // BUG-0348: the registry declared no fact, so the start's record was refused and dropped.
-    let root = scratch("offline-key");
-    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    let (_, time) = guard();
-    let engine = open_engine(&volume, time);
-    engine
-        .append(
-            &AuditEvent::new(AUDIT_ADMIN_KEY_OFFLINE, Subject::System("offline"))
-                .on("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin")
-                .with_facts(&[("access_key_id", Fact::Text("pgak_ABCDEFGHIJKLMNOPQRST"))]),
-            None,
-        )
-        .expect("the registry declares the access key");
-    let trail = engine.trail_dir(Class::Security, AUTHORITY).expect("trail");
-    let record = trail::read_day(&trail, &trail::days(&trail).expect("listed")[0])
-        .expect("read")
-        .remove(0);
-    assert_eq!(record.action, AUDIT_ADMIN_KEY_OFFLINE);
-    assert_eq!(
-        record.facts["access_key_id"],
-        record::FactValue::Text("pgak_ABCDEFGHIJKLMNOPQRST".to_owned())
     );
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1733,6 +1706,47 @@ impl checkpoint::CheckpointSigner for Refusing {
     }
 }
 
+/// A Host's first start: the `host.operations` ring is open and registered as the signer before
+/// the key service gives it its first key. Until then the engine awaits that key, which the sweep
+/// at start waits for rather than log a seal that could not be made; once the ring holds a key,
+/// the sweep seals what was recorded meanwhile.
+#[test]
+fn a_ring_without_its_first_key_is_awaited_not_failed() {
+    use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+    use permguard_core::KeyManager as _;
+    let root = scratch("first-key");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let engine = open_engine(&volume, Arc::clone(&time));
+    assert!(!engine.awaits_first_key(), "no signer, nothing awaited");
+    let ring = Arc::new(
+        Ring::open(
+            &volume,
+            HOST_OPERATIONS,
+            permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+            Policy {
+                publish_ahead: Duration::from_secs(600),
+                rotate_every: Duration::from_secs(3650 * 86_400),
+                retain: Duration::from_secs(3650 * 86_400),
+            },
+            time,
+        )
+        .expect("the ring opens"),
+    );
+    engine.seal_with(ring.clone());
+    start(&engine);
+    assert!(engine.awaits_first_key(), "the ring has no key yet");
+
+    ring.maintain().expect("the first key");
+    assert!(!engine.awaits_first_key(), "the ring holds its first key");
+    let written = engine.sweep().expect("swept");
+    assert!(
+        !written.is_empty(),
+        "what was recorded before the first key is sealed"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_trail_that_seals_does_not_clear_another_ones_failure() {
     let root = scratch("seal-degraded");
@@ -2806,7 +2820,7 @@ mod shipping {
     /// process's numbered actions are, an ordinary one, and the Host's own.
     const REGISTRY: &[ActionSchema] = &[
         ActionSchema {
-            action: "rights.changed",
+            action: "assignments.changed",
             class: Class::Security,
             root: CONTROL,
             facts: &[
@@ -2831,7 +2845,7 @@ mod shipping {
             phases: false,
         },
         ActionSchema {
-            action: "rights.crossed",
+            action: "assignments.crossed",
             class: Class::Security,
             root: CONTROL,
             facts: &[
@@ -3070,6 +3084,7 @@ mod shipping {
         let base = crate::platform::testing::record("https://localhost:8443").expect("a record");
         crate::platform::document::sealed(
             identifier("platform-plane"),
+            permguard_core::platform::development_infrastructure(),
             base.authority().clone(),
             SharedPlane {
                 identifier: identifier(audit),
@@ -3151,7 +3166,7 @@ mod shipping {
         ];
         engine
             .append(
-                &AuditEvent::new("rights.changed", Subject::System("authority"))
+                &AuditEvent::new("assignments.changed", Subject::System("authority"))
                     .in_resource(resource)
                     .on(&number_text)
                     .with_facts(&facts),
@@ -3883,7 +3898,7 @@ mod shipping {
             ];
             f.engine
                 .append(
-                    &AuditEvent::new("rights.changed", Subject::System("authority"))
+                    &AuditEvent::new("assignments.changed", Subject::System("authority"))
                         .in_resource(resource)
                         .with_facts(&facts),
                     None,
@@ -4288,7 +4303,7 @@ mod shipping {
                 let space = space(&f).to_string();
                 f.engine
                     .append(
-                        &AuditEvent::new("rights.crossed", Subject::System("authority"))
+                        &AuditEvent::new("assignments.crossed", Subject::System("authority"))
                             .in_resource(ZONE_TWO)
                             .with_facts(&[
                                 ("plane_id", Fact::Text(&space)),

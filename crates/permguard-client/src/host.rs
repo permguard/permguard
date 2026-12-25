@@ -1,11 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener, as a client sees it (TC-1): one facade over REST and gRPC, the scheme of
+//! The Operations API, as a client sees it (TC-1): one facade over REST and gRPC, the scheme of
 //! one URL deciding which (`https` or `grpcs`).
 //!
-//! The answers are the Host API's own views (`permguard_host::api`), read from JSON over REST and
-//! mapped field for field from the generated messages over gRPC, so a command built on this
+//! The answers are the Operations API's own views (`permguard_host::api`), read from JSON over REST
+//! and mapped field for field from the generated messages over gRPC, so a command built on this
 //! facade prints the same report whichever transport carried it. A refusal is the same
 //! `{class, code, message}` on both: the REST body, or the gRPC status and its metadata.
 //!
@@ -20,7 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_host::api::authority::{AuthorityTrusted, PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::identity::{
-    AttestationView, AttestationsView, IdentityRotated, IdentityVerified, IdentityView,
+    CredentialView, CredentialsView, IdentityRotated, IdentityVerified, IdentityView,
     RotateIdentity, VerifyIdentity,
 };
 use permguard_host::api::members::{
@@ -84,7 +84,7 @@ impl Change {
     }
 }
 
-/// What the Host listener answers, whichever transport asked.
+/// What the Operations API answers, whichever transport asked.
 pub trait Host: Operations {
     /// `GET /host/v1/status`, `OperationsService.GetStatus`.
     fn status(&self) -> Result<StatusView, Failure>;
@@ -103,8 +103,8 @@ pub trait Host: Operations {
     fn stream_anchors(&self, stream: &StreamName<'_>) -> Result<AnchorList, Failure>;
     /// `GET /host/v1/identity`, `IdentityService.GetIdentity`.
     fn identity(&self) -> Result<IdentityView, Failure>;
-    /// `GET /host/v1/attestations`, `IdentityService.ListAttestations`.
-    fn attestations(&self) -> Result<AttestationsView, Failure>;
+    /// `GET /host/v1/credentials`, `IdentityService.ListCredentials`.
+    fn credentials(&self) -> Result<CredentialsView, Failure>;
     /// `POST /host/v1/identity/verify`, `IdentityService.VerifyIdentity`.
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure>;
     /// `POST /host/v1/identity/rotate`, `IdentityService.RotateIdentity`.
@@ -226,7 +226,7 @@ fn query_value(value: &str) -> String {
         .collect()
 }
 
-/// A path segment the Host API names: an id, refused when it would leave its segment.
+/// A path segment the Operations API names: an id, refused when it would leave its segment.
 fn segment(id: &str) -> Result<&str, Failure> {
     // Only visible ASCII: a space or a line break would leave the request line (after the TC-2
     // review).
@@ -266,7 +266,7 @@ fn json(body: &impl serde::Serialize) -> Result<String, Failure> {
     serde_json::to_string(body).map_err(|error| usage(error.to_string()))
 }
 
-/// Connects to a Host listener: `https`/`http` ride REST, `grpcs`/`grpc` gRPC.
+/// Connects to an Operations API: `https`/`http` ride REST, `grpcs`/`grpc` gRPC.
 pub fn client(
     url: &str,
     tls: &TlsOptions,
@@ -342,8 +342,8 @@ impl Host for RestHost {
         )
     }
 
-    fn attestations(&self) -> Result<AttestationsView, Failure> {
-        self.get("/host/v1/attestations")
+    fn credentials(&self) -> Result<CredentialsView, Failure> {
+        self.get("/host/v1/credentials")
     }
 
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure> {
@@ -863,26 +863,26 @@ impl Host for GrpcHost {
         })
     }
 
-    fn attestations(&self) -> Result<AttestationsView, Failure> {
+    fn credentials(&self) -> Result<CredentialsView, Failure> {
         let mut client =
             proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
         let answer = self
             .0
             .run(
-                "ListAttestations",
-                client.list_attestations(proto::ListAttestationsRequest {}),
+                "ListCredentials",
+                client.list_credentials(proto::ListCredentialsRequest {}),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(AttestationsView {
-            attestations: answer
-                .attestations
+        Ok(CredentialsView {
+            credentials: answer
+                .credentials
                 .into_iter()
-                .map(|held| AttestationView {
+                .map(|held| CredentialView {
                     space: held.space,
                     identifier: held.identifier,
-                    source: held.source,
+                    kind: held.kind,
                     key: held.key,
-                    authority: held.authority,
+                    issuer: held.issuer,
                     expires: held.expires,
                     x5t_s256: held.x5t_s256,
                     spiffe_id: held.spiffe_id,
@@ -1530,40 +1530,6 @@ fn status_of(answer: proto::GetStatusResponse) -> StatusView {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use super::*;
-
-    /// WP-5.7b: a stream read's path keeps the resource inside its query value whatever it
-    /// holds, and refuses a plane or type that is not one path segment.
-    #[test]
-    fn a_stream_path_escapes_the_resource_and_refuses_a_bad_name() {
-        let stream = StreamName {
-            plane: "data",
-            stream_type: "decisions",
-            resource: "plane/data/tenant/application/profile/native/zone/z%1/ledger/l#1?x=&y",
-        };
-        assert_eq!(
-            stream_path(&stream, "frontier").expect("a path"),
-            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Ftenant%2Fapplication%2Fprofile%2Fnative%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
-        );
-        for plane in ["a/b", "..", "", "a%2Fb", "a?b", "a b", "a\r\nX: y", "à"] {
-            let bad = StreamName { plane, ..stream };
-            assert!(stream_path(&bad, "frontier").is_err(), "{plane}");
-            assert!(checked(&bad).is_err(), "{plane}");
-        }
-        assert!(
-            checked(&StreamName {
-                stream_type: "x#y",
-                ..stream
-            })
-            .is_err()
-        );
-    }
-}
-
 /// Which change of a grant a call asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantChangeKind {
@@ -1633,5 +1599,39 @@ fn grant_changed_in(answer: proto::GrantResponse) -> GrantChanged {
         grant: grant_in(answer.grant.unwrap_or_default()),
         grants_affected: answer.grants_affected,
         memberships_affected: answer.memberships_affected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// WP-5.7b: a stream read's path keeps the resource inside its query value whatever it
+    /// holds, and refuses a plane or type that is not one path segment.
+    #[test]
+    fn a_stream_path_escapes_the_resource_and_refuses_a_bad_name() {
+        let stream = StreamName {
+            plane: "data",
+            stream_type: "decisions",
+            resource: "plane/data/tenant/application/profile/native/zone/z%1/ledger/l#1?x=&y",
+        };
+        assert_eq!(
+            stream_path(&stream, "frontier").expect("a path"),
+            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Ftenant%2Fapplication%2Fprofile%2Fnative%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
+        );
+        for plane in ["a/b", "..", "", "a%2Fb", "a?b", "a b", "a\r\nX: y", "à"] {
+            let bad = StreamName { plane, ..stream };
+            assert!(stream_path(&bad, "frontier").is_err(), "{plane}");
+            assert!(checked(&bad).is_err(), "{plane}");
+        }
+        assert!(
+            checked(&StreamName {
+                stream_type: "x#y",
+                ..stream
+            })
+            .is_err()
+        );
     }
 }

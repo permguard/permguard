@@ -98,17 +98,6 @@ groups:
 
   - name: permguard-decision-log
     rules:
-      - alert: PermguardDecisionLogBacklogGrowing
-        expr: sum by (component) (permguard_decisions_unshipped_records) > 1000
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "{{ $labels.component }} decision log backlog is not draining"
-          description: >-
-            Records are durable locally but have not been acknowledged by the control plane. Check
-            control-plane reachability and the decision-log shipper.
-
       - alert: PermguardEvidenceLate
         expr: histogram_quantile(0.99, sum by (component, le) (rate(permguard_stream_ship_freshness_seconds_bucket[5m]))) > 2
         for: 10m
@@ -133,27 +122,6 @@ groups:
             acknowledgement for more than five minutes: the control plane's decision and event
             reads miss what was decided since. The Host health names the streams under
             `degraded: shipping`.
-
-      - alert: PermguardDecisionLogDroppedRecords
-        expr: increase(permguard_decisions_dropped_total[5m]) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "Decision records were dropped"
-
-      - alert: PermguardDecisionLogDiscontinuity
-        expr: increase(permguard_decisions_discontinuities_total[5m]) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "A decision stream recorded a discontinuity"
-
-      - alert: PermguardDecisionLogBatchRejected
-        expr: increase(permguard_decisions_shipped_total{outcome="rejected"}[5m]) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "The control plane rejected a decision-log batch"
 
   - name: permguard-tls
     rules:

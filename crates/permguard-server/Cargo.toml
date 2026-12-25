@@ -17,16 +17,17 @@ publish = false
 autobenches = false
 
 [dependencies]
-# The Host API answers binary members as base64url over REST and as bytes over gRPC (WP-2.2).
+# The Operations API answers binary members as base64url over REST and as bytes over gRPC (WP-2.2).
 base64.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap = { workspace = true, optional = true }
 # The Authority surface's refresh of the key set and status lists a Host verifies tokens with.
-# The PeerChannel's frames, which the Host listener and a member's sessions share.
+# The PeerChannel's frames, which the Peer API and a member's sessions share.
 # `authority` and `http`: the tokens a coordinator in this process asks for the Host and its spaces
 # at the Authority Plane (`plane::in_process`).
 permguard-client = { workspace = true, features = ["peer", "authority", "http"] }
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 # A Plane's own database and its connection: feature `database`.
 permguard-database = { workspace = true, optional = true }
@@ -48,7 +49,7 @@ permguard-events = { workspace = true, features = ["storage", "stream"] }
 permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "provision", "storage"] }
 permguard-telemetry.workspace = true
 permguard-transport.workspace = true
-# The Host listener's gRPC half, `permguard.host.v1`, compiled by `build.rs` from `contracts/proto`.
+# The Operations API's gRPC half, `permguard.host.v1`, compiled by `build.rs` from `contracts/proto`.
 # The contracts this package speaks, generated once for the workspace.
 permguard-contracts = { workspace = true, features = ["host-client", "host-server", "health-client", "health-server"] }
 prost.workspace = true
@@ -88,7 +89,7 @@ tracing-opentelemetry = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, optional = true }
 
-# The kit by default: the composition, the listeners, the Host API and the registration of a
+# The kit by default: the composition, the listeners, the Operations API and the registration of a
 # Plane's module. What a program owns beside them is a feature its binary selects, none by default
 # (`11-refactoring/1-dependencies.md`, The server kit and other editions).
 [features]
@@ -126,12 +127,13 @@ axum-server.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 # `start_paused` lets the shutdown-budget test exhaust a thirty second budget instantly.
 tokio = { workspace = true, features = ["test-util"] }
-# The cross-transport vectors of the Host API: the parity harness and the generated gRPC client.
+# The cross-transport vectors of the Operations API: the parity harness and the generated gRPC
+# client.
 permguard-conformance.workspace = true
 http-body-util.workspace = true
 # Two Hosts' listeners and their peers' client certificates, over loopback mutual TLS (WP-2.3).
 rcgen.workspace = true
-# A membership session's connection opened by hand: its server proved by its attestation.
+# A membership session's connection opened by hand: its server proved by its credential.
 permguard-tls.workspace = true
 # The status list an access token's entry is read from, decoded as a member would (WP-11.4).
 permguard-objects.workspace = true

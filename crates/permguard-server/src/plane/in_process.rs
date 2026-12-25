@@ -2,21 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What a coordinating Plane in the Host's own process authenticates the Host and its spaces with
-//! (`req1-iam-community.md` Key registration, Run a Plane with its attestation, Token profiles).
+//! (`req1-iam-community.md` Key registration, Run a Plane with its credential, Token profiles).
 //!
 //! ```text
-//! registrant ── its attestation ──▶ /token of the Authority Plane the platform record names
+//! registrant ── its credential ──▶ /token of the Authority Plane the platform record names
 //!            ◀── a token, aud the coordinator, bound to the certificate (cnf.x5t#S256)
-//! token + certificate ──▶ the process's authenticator, on the attestation profile ──▶ Actor
+//! token + certificate ──▶ the process's authenticator, on the credential profile ──▶ Actor
 //! Actor + the certificate's key ──▶ the coordinator's facade, as its routes call it
 //! ```
 //!
 //! | Rule                       | Here                                                           |
 //! | -------------------------- | -------------------------------------------------------------- |
-//! | nothing minted             | every token comes from `/token`, asked with the registrant's own attestation |
+//! | nothing minted             | every token comes from `/token`, asked with the registrant's own credential |
 //! | the Authority Plane proved | under `platform.anchor`, as the identifier the platform record names |
 //! | nothing bypassed           | the token is verified by the authenticator every listener uses, its `aud` the coordinator, its `cnf.x5t#S256` the certificate presented |
-//! | the key the call proves    | the key of that certificate, what a registration's `attestation` names |
+//! | the key the call proves    | the key of that certificate, what a registration's `credential` names |
 //!
 //! The same shapes as a call on the Peer API of a coordinator elsewhere (WP-26): only the
 //! transport is left out.
@@ -33,19 +33,19 @@ use permguard_core::PlaneContext;
 use permguard_core::authz::{Actor, Authenticator, ListenerProfile, Presented};
 use permguard_core::codes;
 use permguard_core::identifier::Identifier;
-use permguard_host::attestation::{SpaceAttestation, SpaceAttestations};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
+use permguard_host::credential::{SpaceCredential, SpaceCredentials};
 use permguard_host::membership::registration::host::{InProcess, Registrant};
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
 use permguard_host::spaces::PlaneId;
 
 /// What a registrant's call carries once its token is verified: who it acts as, and the
-/// attestation key it proved.
+/// credential key it proved.
 pub struct Called {
     pub actor: Actor,
-    pub attestation: AttestationKey,
+    pub credential: CredentialKey,
 }
 
 /// How long one exchange with the Authority Plane may take.
@@ -64,7 +64,7 @@ pub struct Registrants {
     authenticator: Arc<dyn Authenticator>,
     platform: Arc<HeldPlatform>,
     anchor: Arc<PlatformAnchor>,
-    attestations: Arc<SpaceAttestations>,
+    credentials: Arc<SpaceCredentials>,
     sources: SpaceSources,
 }
 
@@ -88,7 +88,7 @@ pub struct Parts {
     config: permguard_core::Config,
     in_process: Option<Arc<InProcess>>,
     platform: Option<Arc<HeldPlatform>>,
-    attestations: Option<Arc<SpaceAttestations>>,
+    credentials: Option<Arc<SpaceCredentials>>,
     metrics: permguard_core::Metrics,
 }
 
@@ -99,7 +99,7 @@ impl Parts {
             config: context.config().clone(),
             in_process: context.extension::<InProcess>(),
             platform: context.extension::<HeldPlatform>(),
-            attestations: context.extension::<SpaceAttestations>(),
+            credentials: context.extension::<SpaceCredentials>(),
             metrics: context.metrics().clone(),
         }
     }
@@ -107,7 +107,7 @@ impl Parts {
 
 impl Registrants {
     /// The calls of the Host composed under `context`: its authenticator, its platform record,
-    /// `platform.anchor` and every space's attestation.
+    /// `platform.anchor` and every space's credential.
     pub fn of(context: &PlaneContext<'_>) -> Result<Self, String> {
         Self::made(&Parts::of(context))
     }
@@ -130,37 +130,37 @@ impl Registrants {
             .platform()
             .ok_or("`platform` names no Platform Plane")?;
         let anchor = Arc::new(PlatformAnchor::read(&parts.config.resolve(named.anchor()))?);
-        let attestations = parts
-            .attestations
+        let credentials = parts
+            .credentials
             .clone()
-            .ok_or("the Host read no attestation")?;
+            .ok_or("the Host read no credential")?;
         Ok(Self {
             authenticator,
             sources: SpaceSources::new(
                 Arc::clone(&platform),
                 Arc::clone(&anchor),
-                Arc::clone(&attestations),
+                Arc::clone(&credentials),
             )
             .metered(parts.metrics.clone()),
             platform,
             anchor,
-            attestations,
+            credentials,
         })
     }
 
-    /// The attestation of `registrant`: the Host's own, or the space's of that plane id.
-    fn attestation(&self, registrant: Registrant) -> Option<&SpaceAttestation> {
+    /// The credential of `registrant`: the Host's own, or the space's of that plane id.
+    fn credential(&self, registrant: Registrant) -> Option<&SpaceCredential> {
         let space = match registrant {
             Registrant::Host => None,
             Registrant::Space(plane_id) => Some(plane_id),
         };
-        self.attestations
+        self.credentials
             .0
             .iter()
-            .find(|attestation| attestation.space == space)
+            .find(|credential| credential.space == space)
     }
 
-    /// The tokens of the attestation of the space `space`, the Host's own under `None`, at the
+    /// The tokens of the credential of the space `space`, the Host's own under `None`, at the
     /// Authority Plane the platform record names now, proved under `platform.anchor` (D-236).
     pub fn source(&self, space: Option<PlaneId>) -> Result<Arc<TokenSource>, String> {
         self.sources.source(space)
@@ -171,9 +171,9 @@ impl Registrants {
     /// coordinating Plane asks the Authority Plane with, its own token (`key-reporter`).
     pub fn authority(&self, identifier: &Identifier) -> Result<Authority, String> {
         let space = self
-            .attestations
+            .credentials
             .of(identifier)
-            .ok_or_else(|| format!("{identifier} has no attestation in this process"))?
+            .ok_or_else(|| format!("{identifier} has no credential in this process"))?
             .space;
         let source = self.source(space)?;
         let record = self
@@ -202,8 +202,8 @@ impl Registrants {
 
     /// What `act` answers for `registrant`'s call toward `coordinator`, made once more with a new
     /// token when the token is refused (`unauthenticated`), by this process's authenticator or by
-    /// the coordinator: a change of the rights revokes the tokens of every identifier whose rights
-    /// it changes, and a call refused at authentication applied nothing
+    /// the coordinator: a change of permissions revokes the tokens of every identifier whose
+    /// permissions it changes, and a call refused at authentication applied nothing
     /// (`req1-iam-community.md` Revocation; D-WP41-3).
     pub fn acting<T>(
         &self,
@@ -217,8 +217,8 @@ impl Registrants {
         };
         match attempt() {
             Err(refusal) if refusal.code == codes::common::UNAUTHENTICATED => {
-                if let Some(attestation) = self.attestation(registrant)
-                    && let Ok(source) = self.source(attestation.space)
+                if let Some(credential) = self.credential(registrant)
+                    && let Ok(source) = self.source(credential.space)
                 {
                     source.forget();
                 }
@@ -230,46 +230,46 @@ impl Registrants {
 
     /// `registrant`'s call toward `coordinator`: a token the Authority Plane issued it toward the
     /// coordinator, bound to its certificate, verified by the process's authenticator with that
-    /// certificate on the attestation profile, as an `attestation` listener verifies it.
+    /// certificate on the credential profile, as a `credential` listener verifies it.
     pub fn call(
         &self,
         registrant: Registrant,
         coordinator: &Identifier,
     ) -> Result<Called, Refusal> {
-        let attestation = self
-            .attestation(registrant)
-            .ok_or_else(|| unavailable("the registrant has no attestation in this process"))?;
+        let credential = self
+            .credential(registrant)
+            .ok_or_else(|| unavailable("the registrant has no credential in this process"))?;
         let source = self
-            .source(attestation.space)
-            .map_err(|why| unavailable(format!("{}: {why}", attestation.identifier)))?;
-        let attested = source
-            .attested()
+            .source(credential.space)
+            .map_err(|why| unavailable(format!("{}: {why}", credential.identifier)))?;
+        let certificate = source
+            .certificate()
             .map_err(|failure| unavailable(failure.detail))?
-            .ok_or_else(|| unavailable("the attestation does not read"))?;
+            .ok_or_else(|| unavailable("the credential does not read"))?;
         let issued = source
             .token(
                 Some(&coordinator.to_string()),
                 Listener::Mtls,
-                Some(&attested),
+                Some(&certificate),
             )
             .map_err(|failure| {
                 unavailable(format!(
                     "no token toward {coordinator} for {}: {} ({})",
-                    attestation.identifier, failure.detail, failure.reason
+                    credential.identifier, failure.detail, failure.reason
                 ))
             })?;
-        let chain = attested.chain();
+        let chain = certificate.chain();
         let leaf = chain
             .first()
-            .ok_or_else(|| unavailable("the attestation holds no certificate"))?;
+            .ok_or_else(|| unavailable("the credential holds no certificate"))?;
         let peer = permguard_transport::identity_of(leaf)
-            .ok_or_else(|| unavailable("the attestation's certificate does not read"))?
+            .ok_or_else(|| unavailable("the credential's certificate does not read"))?
             .with_chain(chain.iter().map(|der| der.as_ref().to_vec()).collect());
         let bearer = std::str::from_utf8(issued.token.expose())
             .map_err(|_| unavailable("the token is not text"))?;
         let audiences = [coordinator.clone()];
         let presented =
-            Presented::new(Some(&peer), Some(bearer)).on(ListenerProfile::Attestation, &audiences);
+            Presented::new(Some(&peer), Some(bearer)).on(ListenerProfile::Credential, &audiences);
         let actor = self
             .authenticator
             .authenticate(&presented)
@@ -277,7 +277,7 @@ impl Registrants {
                 if denial.is_pending() {
                     unavailable(denial.message().to_owned())
                 } else {
-                    // Refused as a listener refuses it, revoked by a change of the rights among
+                    // Refused as a listener refuses it, revoked by a change of permissions among
                     // others: the next call asks a new one, never this one again.
                     source.forget();
                     Refusal {
@@ -286,7 +286,7 @@ impl Registrants {
                     }
                 }
             })?;
-        let attestation = AttestationKey::of_certificate(leaf.as_ref()).map_err(unavailable)?;
-        Ok(Called { actor, attestation })
+        let credential = CredentialKey::of_certificate(leaf.as_ref()).map_err(unavailable)?;
+        Ok(Called { actor, credential })
     }
 }

@@ -210,10 +210,8 @@ const fn mutation_with_reason(action: &'static str, root: &'static str) -> Actio
 pub const AUDIT_TOKEN_ISSUED: &str = "authority.token.issued";
 /// A token request the Authority Plane refused.
 pub const AUDIT_TOKEN_REFUSED: &str = "authority.token.refused";
-/// A key made offline for `admin`, recorded at the next start.
-pub const AUDIT_ADMIN_KEY_OFFLINE: &str = "authority.admin_key.offline";
-/// The tokens a start made what their accounts say (`2-security/8` Stores): what a change of an
-/// account had left to do of its tokens when the process stopped.
+/// The tokens a start made what their identities say (`2-security/8` Stores): what a change of an
+/// identity had left to do of its tokens when the process stopped.
 pub const AUDIT_TOKENS_COMPLETED: &str = "authority.tokens.completed";
 /// The bootstrap principal acting on a joined member (WP-12.4).
 pub const AUDIT_AUTHZ_BOOTSTRAP: &str = "host.authz.bootstrap";
@@ -238,15 +236,13 @@ pub const AUDIT_SHIP_CLOSED: &str = "host.audit.ship_closed";
 
 /// never the token.
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
-/// An authority of the Authority Plane, whole, as a change left it.
-pub const AUDIT_AUTHORITY_RECORDED: &str = "authority.attestation.recorded";
-/// An entry of the rights table, whole before and after a change, with the move it records.
-pub const AUDIT_RIGHTS_RECORDED: &str = "authority.rights.recorded";
+/// An Identity Source of the Authority Plane, whole, as a change left it.
+pub const AUDIT_IDENTITY_SOURCE_RECORDED: &str = "authority.identity_sources.recorded";
+/// An identity of the Authority Plane, whole before and after a change, its credentials by access
+/// key and hash, never a secret, with the move it records.
+pub const AUDIT_IDENTITY_RECORDED: &str = "authority.identities.recorded";
 /// A revocation of the Authority Plane, whole: a Host, a key or a token, each a security mutation.
 pub const AUDIT_REVOCATION_RECORDED: &str = "authority.revocation.recorded";
-/// A change under `accounts.write`, whole: an account made, described, suspended, resumed or
-/// deleted, an access key made with its verifier or deleted, each a security mutation.
-pub const AUDIT_ACCOUNT_RECORDED: &str = "authority.account.recorded";
 /// A succession of the partition's Audit or Inventory Plane the Authority Plane recorded, whole,
 /// with its T, or a document read after a restore: each a security mutation
 /// (`req1-iam-community.md` Changing the Audit Plane, step 4).
@@ -265,34 +261,39 @@ pub const REGISTRY: &[ActionSchema] = &[
     // The Host's time guard (WP-2.12).
     action("host.clock_anomaly", Class::Security, HOST),
     action("host.clock_restored", Class::Security, HOST),
-    // A space's attestation near its end, then past it (`req1-iam-community.md` Run a Plane with
-    // its attestation).
+    // A space's credential near its end, then past it (`req1-iam-community.md` Run a Plane with
+    // its credential).
     action(
-        crate::attestation::AUDIT_ATTESTATION_EXPIRING,
+        crate::credential::AUDIT_CREDENTIAL_EXPIRING,
         Class::Security,
         HOST,
     ),
     action(
-        crate::attestation::AUDIT_ATTESTATION_EXPIRED,
+        crate::credential::AUDIT_CREDENTIAL_EXPIRED,
         Class::Security,
         HOST,
     ),
     // The recovery principal's commitment, offline (`2-security/8` Authorization).
     mutation("host.bootstrap.committed", HOST),
-    // The Authority Plane's service accounts and access keys; a secret, its hash or a token is
-    // never a fact.
-    mutation("authority.service_account.created", AUTHORITY),
-    mutation("authority.service_account.updated", AUTHORITY),
-    mutation("authority.service_account.suspended", AUTHORITY),
-    mutation("authority.service_account.resumed", AUTHORITY),
-    mutation("authority.service_account.deleted", AUTHORITY),
-    mutation("authority.access_key.created", AUTHORITY),
-    mutation("authority.access_key.deleted", AUTHORITY),
+    // The Authority Plane's identities, their credentials and their assignments, changed at
+    // runtime or by `authority bootstrap`; a secret or a token is never a fact (`req1-iam-
+    // community.md` Manage identities and permissions, Audit).
+    mutation("authority.identities.created", AUTHORITY),
+    mutation("authority.identities.updated", AUTHORITY),
+    mutation("authority.identities.suspended", AUTHORITY),
+    mutation("authority.identities.resumed", AUTHORITY),
+    mutation("authority.identities.deleted", AUTHORITY),
+    mutation("authority.identities.credential_created", AUTHORITY),
+    mutation("authority.identities.credential_revoked", AUTHORITY),
+    mutation("authority.identities.permissions_attached", AUTHORITY),
+    mutation("authority.identities.permissions_detached", AUTHORITY),
+    mutation("authority.identities.applied", AUTHORITY),
+    mutation("authority.identities.bootstrapped", AUTHORITY),
     // An access token an administrator revoked.
     mutation("authority.token.revoked", AUTHORITY),
     // A Host revoked at the Authority Plane: its tokens end, and it gets none again.
     mutation("authority.host.revoked", AUTHORITY),
-    // A revoked Host's attestation keys a coordinator reported, denied (`keys.report`).
+    // A revoked Host's credential keys a coordinator reported, denied (`keys.report`).
     mutation("authority.keys.reported", AUTHORITY),
     mutation("authority.platform.followed", AUTHORITY),
     // Every revocation of the Authority Plane, whole, with the space's `security_seq`, in the
@@ -313,10 +314,6 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 16 * 1024,
         phases: true,
     },
-    // Every change under `accounts.write`, whole, with the space's `security_seq`, in the trail
-    // of the account's tenant, so `restore reconcile` rebuilds the accounts and their keys; a
-    // key's record carries its verifier, never its secret (`req1-iam-community.md` Restore and
-    // clone).
     ActionSchema {
         action: AUDIT_SUCCESSION_RECORDED,
         class: Class::Security,
@@ -332,41 +329,30 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 16 * 1024,
         phases: true,
     },
-    ActionSchema {
-        action: AUDIT_ACCOUNT_RECORDED,
-        class: Class::Security,
-        root: AUTHORITY,
-        facts: &[
-            ("change", FactType::Text(16)),
-            ("after", FactType::Text(4 * 1024)),
-            ("security_epoch", FactType::Uint),
-            ("security_number", FactType::Uint),
-        ],
-        max_bytes: 16 * 1024,
-        phases: true,
-    },
-    // The authorities that attest identifiers at `/token`, changed at runtime: each a security
-    // mutation, and the whole authority after it beside it, its certificates whole, so a replay
-    // rebuilds it (`req1-iam-community.md` Trust the CA at the Authority Plane, Audit).
-    mutation("authority.attestation.set", AUTHORITY),
-    mutation("authority.attestation.disabled", AUTHORITY),
-    mutation("authority.attestation.enabled", AUTHORITY),
-    mutation("authority.attestation.retired", AUTHORITY),
-    mutation("authority.attestation.applied", AUTHORITY),
-    // What the trust fetcher read for an authority, a bundle or a CRL, stored as a change of the
-    // authorities (`req1-iam-community.md` The bundle: an endpoint or a fixed root, Lock).
-    mutation("authority.attestation.fetched", AUTHORITY),
+    // The Identity Sources, changed at runtime: each a security mutation, and the whole source
+    // before and after it beside it, its certificates whole, so a replay rebuilds it
+    // (`req1-iam-community.md` Register the CA as an Identity Source, Audit).
+    mutation("authority.identity_sources.created", AUTHORITY),
+    mutation("authority.identity_sources.updated", AUTHORITY),
+    mutation("authority.identity_sources.disabled", AUTHORITY),
+    mutation("authority.identity_sources.enabled", AUTHORITY),
+    mutation("authority.identity_sources.retired", AUTHORITY),
+    mutation("authority.identity_sources.deleted", AUTHORITY),
+    mutation("authority.identity_sources.applied", AUTHORITY),
+    // What the trust fetcher read for a source, a bundle or a CRL, stored as a change of the
+    // sources (`req1-iam-community.md` The bundle: an endpoint or a fixed root, Lock).
+    mutation("authority.identity_sources.fetched", AUTHORITY),
     // A change under `operations.dual_control` planned, and a second principal's approval of it
     // (`req1-iam-community.md` Trust the CA at the Authority Plane, Who).
     mutation("authority.plan.created", AUTHORITY),
     mutation("authority.plan.approved", AUTHORITY),
     ActionSchema {
-        action: AUDIT_AUTHORITY_RECORDED,
+        action: AUDIT_IDENTITY_SOURCE_RECORDED,
         class: Class::Security,
         root: AUTHORITY,
         facts: &[
-            ("owner", FactType::Text(64)),
-            ("id", FactType::Text(64)),
+            ("tenant", FactType::Text(64)),
+            ("name", FactType::Text(64)),
             ("before", FactType::Text(30 * 1024)),
             ("after", FactType::Text(30 * 1024)),
             ("security_epoch", FactType::Uint),
@@ -381,20 +367,18 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 64 * 1024,
         phases: true,
     },
-    // The rights table, changed at runtime or by `authority rights bootstrap`: each change a
-    // security mutation, and each entry it writes, whole before and after, beside it in the trail
-    // of the entry's owner, with the move or the barrier it records (`req1-iam-community.md` Manage
-    // the rights, Audit; Moving a Data Plane to another cluster).
-    mutation("authority.rights.set", AUTHORITY),
-    mutation("authority.rights.deleted", AUTHORITY),
-    mutation("authority.rights.applied", AUTHORITY),
-    mutation("authority.rights.bootstrapped", AUTHORITY),
+    // Each identity a change writes or removes, whole before and after, its credentials by access
+    // key and hash, beside the change in the trail of the identity's tenant, with the move or the
+    // barrier it records and the plan it ran under, so `restore reconcile` rebuilds it
+    // (`req1-iam-community.md` Manage identities and permissions, Audit; Moving a Data Plane to
+    // another cluster).
     ActionSchema {
-        action: AUDIT_RIGHTS_RECORDED,
+        action: AUDIT_IDENTITY_RECORDED,
         class: Class::Security,
         root: AUTHORITY,
         facts: &[
-            ("owner", FactType::Text(64)),
+            ("tenant", FactType::Text(64)),
+            ("name", FactType::Text(64)),
             ("identifier", FactType::Text(2048)),
             ("before", FactType::Text(28 * 1024)),
             ("after", FactType::Text(28 * 1024)),
@@ -441,11 +425,6 @@ pub const REGISTRY: &[ActionSchema] = &[
         ],
         max_bytes: 4 * 1024,
         phases: false,
-    },
-    // The access key made offline, by its identifier: never its secret (BUG-0348).
-    ActionSchema {
-        facts: &[("access_key_id", FactType::Text(64))],
-        ..action(AUDIT_ADMIN_KEY_OFFLINE, Class::Security, AUTHORITY)
     },
     ActionSchema {
         action: AUDIT_TOKENS_COMPLETED,
@@ -620,7 +599,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
-    // A Host API call an access token allowed: its `jti` and operation.
+    // An Operations API call an access token allowed: its `jti` and operation.
     ActionSchema {
         action: AUTHZ_TOKEN,
         class: Class::Access,
@@ -1705,6 +1684,16 @@ impl Engine {
     /// Whether a checkpoint signer is registered: without one this process seals nothing.
     pub fn seals(&self) -> bool {
         self.inner.signer.get().is_some()
+    }
+
+    /// Whether the registered signer's key set has never held a key: a Host's first start, before
+    /// the key service's startup pass gives the ring its first key. No seal can be made until it
+    /// does, and nothing has failed.
+    pub fn awaits_first_key(&self) -> bool {
+        self.inner
+            .signer
+            .get()
+            .is_some_and(|signer| signer.key_set_epoch() == 0)
     }
 
     /// Checkpoints every trail on the volume now, as [`Engine::checkpoint`] does one (WP-4.9: the

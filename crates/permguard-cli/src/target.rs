@@ -344,7 +344,7 @@ pub fn resolve(
 /// What a connection toward `resource`, a Plane's or a Host's identifier, the Authority Plane when
 /// `None`, shows and sends (`req1-iam-community.md` CLI, After the token): the configured
 /// credential, one at most, its token asked for that destination and of the listener's profile;
-/// or the token a file gives, as it is. A relative path from a flag or the environment is resolved
+/// or the token a file gives, with the key it is bound to. A relative path from a flag or the environment is resolved
 /// against the working directory, one from the configuration file against that file's directory
 /// (owner decision of 2026-10-10). Nothing secret is ever traced.
 pub fn tls(
@@ -355,9 +355,8 @@ pub fn tls(
 ) -> Result<TlsOptions, Failure> {
     let mut options = base_tls(globals, store, trace)?;
     match crate::client_token::configured(globals, store, trace)? {
-        Some(crate::client_token::Configured::TokenFile(named)) => {
-            trace.say(format!("bearer token: {}", named.display()));
-            options.token = Some(read_token(&named)?);
+        Some(crate::client_token::Configured::TokenFile(given)) => {
+            given.sent_on(&mut options, trace)?;
         }
         Some(_) => {
             if let Some(client) = crate::client_token::client(globals, store, trace)? {
@@ -396,7 +395,7 @@ pub fn plane_tls(
 /// Authority Plane to ask it of. Otherwise the Host's own material alone, the one credential
 /// configured checked first: the certificate on the connection, which the Host's recovery
 /// principal is recognised by, or the token a file gives. A credential that obtains its tokens, an
-/// access key or an SVID, is refused before anything is sent: its token is asked for a destination,
+/// SVID, is refused before anything is sent: its token is asked for a destination,
 /// and a call naming none has none to ask for, so no token of another destination, the Authority
 /// Plane's included, ever reaches whatever answers at `--host-endpoint` (After the token: one
 /// `aud` per destination).
@@ -412,18 +411,11 @@ pub fn host_tls(
     let mut options = base_tls(globals, store, trace)?;
     match crate::client_token::configured(globals, store, trace)? {
         None => {}
-        Some(crate::client_token::Configured::TokenFile(named)) => {
-            trace.say(format!("bearer token: {}", named.display()));
-            options.token = Some(read_token(&named)?);
+        Some(crate::client_token::Configured::TokenFile(given)) => {
+            given.sent_on(&mut options, trace)?;
         }
-        Some(crate::client_token::Configured::Certificate { certificate, key }) => {
-            options.cert_file = Some(certificate);
-            match key {
-                crate::client_token::KeyOf::File(key) => options.key_file = Some(key),
-                crate::client_token::KeyOf::Pem(pem) => {
-                    options.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
-                }
-            }
+        Some(crate::client_token::Configured::Certificate(files)) => {
+            files.shown_on(&mut options);
         }
         Some(asking) => {
             return Err(Failure::usage(match resource {
@@ -519,6 +511,7 @@ pub fn base_tls(globals: &Globals, store: &Store, _trace: &Trace) -> Result<TlsO
             None => configured("tls.ca_file", store, globals),
         },
         cert_file: None,
+        chain_file: None,
         key_file: None,
         server_name: server_name(globals, store)?,
         skip_verify: skip_verify(globals)?,
@@ -530,24 +523,29 @@ pub fn base_tls(globals: &Globals, store: &Store, _trace: &Trace) -> Result<TlsO
     })
 }
 
-/// The attestation the flags or the configuration name, a certificate and its key, when they
-/// name one: the key a flag (or its variable) names, then a reference, `tls.key_ref`, then the
-/// configuration file, where naming it twice is a mistake rather than a precedence. Half an
-/// attestation, a certificate without its key or a key without its certificate, is refused.
-pub fn attestation_files(
+/// The credential the flags or the configuration name, a certificate, its intermediates and its
+/// key, when they name one: the key a flag (or its variable) names, then a reference,
+/// `credential.key_ref`, then the configuration file, where naming it twice is a mistake rather
+/// than a precedence. Half a credential, a certificate without its key, a key or a chain without
+/// its certificate, is refused.
+pub fn credential_files(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-) -> Result<Option<(std::path::PathBuf, crate::client_token::KeyOf)>, Failure> {
-    use crate::client_token::KeyOf;
-    let certificate = match &globals.tls_cert_file {
+) -> Result<Option<permguard_client::credentials::CertificateFiles>, Failure> {
+    use permguard_client::credentials::KeyAt;
+    let certificate = match &globals.credential_cert {
         Some(flag) => Some(rooted_at(&globals.workdir, flag)),
-        None => configured("tls.cert_file", store, globals),
+        None => configured("credential.cert", store, globals),
     };
-    let key_file = setting_value("tls.key_file", store);
-    let key_ref = setting_value("tls.key_ref", store);
-    let key = if let Some(flag) = &globals.tls_key_file {
-        Some(KeyOf::File(rooted_at(&globals.workdir, flag)))
+    let chain = match &globals.credential_chain {
+        Some(flag) => Some(rooted_at(&globals.workdir, flag)),
+        None => configured("credential.chain", store, globals),
+    };
+    let key_file = setting_value("credential.key", store);
+    let key_ref = setting_value("credential.key_ref", store);
+    let key = if let Some(flag) = &globals.credential_key {
+        Some(KeyAt::File(rooted_at(&globals.workdir, flag)))
     } else {
         match (key_ref, key_file) {
             (
@@ -555,70 +553,82 @@ pub fn attestation_files(
                 Some((_, crate::settings::Origin::File)),
             ) => {
                 return Err(Failure::usage(
-                    "the client key is named twice in the configuration, by `tls.key_file` and \
-                     by `tls.key_ref`: keep one",
+                    "the client key is named twice in the configuration, by `credential.key` and \
+                     by `credential.key_ref`: keep one",
                 ));
             }
             (Some((reference, origin)), _) => {
                 Some(key_by_reference(&reference, origin, store, globals, trace)?)
             }
-            (None, Some(_)) => configured("tls.key_file", store, globals).map(KeyOf::File),
+            (None, Some(_)) => configured("credential.key", store, globals).map(KeyAt::File),
             (None, None) => None,
         }
     };
     match (certificate, key) {
-        (Some(certificate), Some(key)) => Ok(Some((certificate, key))),
+        (Some(certificate), Some(key)) => {
+            Ok(Some(permguard_client::credentials::CertificateFiles {
+                certificate,
+                chain,
+                key,
+            }))
+        }
+        (None, None) if chain.is_some() => Err(Failure::usage(
+            "the credential's chain is configured without its certificate: credential.cert \
+             (--credential-cert)",
+        )),
         (None, None) => Ok(None),
         (Some(_), None) => Err(Failure::usage(
-            "the attestation's certificate is configured without its key: tls.key_file \
-             (--tls-key-file) or tls.key_ref",
+            "the credential's certificate is configured without its key: credential.key \
+             (--credential-key) or credential.key_ref",
         )),
         (None, Some(_)) => Err(Failure::usage(
-            "the attestation's key is configured without its certificate: tls.cert_file \
-             (--tls-cert-file)",
+            "the credential's key is configured without its certificate: credential.cert \
+             (--credential-cert)",
         )),
     }
 }
 
-/// The key a `tls.key_ref` names: a variable's PEM, or a file resolved as its origin resolves.
+/// The key a `credential.key_ref` names: a variable's PEM, or a file resolved as its origin resolves.
 fn key_by_reference(
     reference: &str,
     origin: crate::settings::Origin,
     store: &Store,
     globals: &Globals,
     trace: &Trace,
-) -> Result<crate::client_token::KeyOf, Failure> {
-    use crate::client_token::KeyOf;
+) -> Result<permguard_client::credentials::KeyAt, Failure> {
+    use permguard_client::credentials::KeyAt;
     match reference.split_once(':') {
         Some(("env", name)) if !name.is_empty() => {
-            trace.say(format!("client key: the variable {name} [tls.key_ref]"));
+            trace.say(format!(
+                "client key: the variable {name} [credential.key_ref]"
+            ));
             let pem = std::env::var_os(name).ok_or_else(|| {
                 Failure::usage(format!(
-                    "`tls.key_ref` names the variable {name}, which is not set"
+                    "`credential.key_ref` names the variable {name}, which is not set"
                 ))
             })?;
             let pem = pem.into_string().map_err(|_| {
                 Failure::usage(format!(
-                    "`tls.key_ref` names the variable {name}, which does not hold text"
+                    "`credential.key_ref` names the variable {name}, which does not hold text"
                 ))
             })?;
             if pem.trim().is_empty() {
                 return Err(Failure::usage(format!(
-                    "`tls.key_ref` names the variable {name}, which is empty"
+                    "`credential.key_ref` names the variable {name}, which is empty"
                 )));
             }
-            Ok(KeyOf::Pem(zeroize::Zeroizing::new(pem.into_bytes())))
+            Ok(KeyAt::Pem(zeroize::Zeroizing::new(pem.into_bytes())))
         }
         Some(("file", named)) if !named.is_empty() => {
-            trace.say(format!("client key: {named} [tls.key_ref]"));
+            trace.say(format!("client key: {named} [credential.key_ref]"));
             let named = std::path::Path::new(named);
-            Ok(KeyOf::File(match origin {
+            Ok(KeyAt::File(match origin {
                 crate::settings::Origin::File => rooted_at(&config_dir(store), named),
                 _ => rooted_at(&globals.workdir, named),
             }))
         }
         _ => Err(Failure::usage(
-            "`tls.key_ref` is a reference: env:NAME or file:PATH",
+            "`credential.key_ref` is a reference: env:NAME or file:PATH",
         )),
     }
 }
@@ -666,7 +676,7 @@ pub(crate) fn rooted_at(base: &std::path::Path, path: &std::path::Path) -> std::
 }
 
 /// Reads the bearer token from `path`, by the library's rule (TC-1): a refusal is a usage error.
-pub fn read_token(path: &std::path::Path) -> Result<permguard_client::tls::Credential, Failure> {
+pub fn read_token(path: &std::path::Path) -> Result<permguard_client::tls::Secret, Failure> {
     crate::token::read(path).map_err(Failure::usage)
 }
 
@@ -680,7 +690,7 @@ pub enum Class {
     Control,
     /// The Data Plane public API.
     Data,
-    /// The Host listener.
+    /// The Operations API.
     Host,
     /// A Server Host's volume, offline.
     Volume,
@@ -694,7 +704,7 @@ impl Class {
             Self::Local => "the workspace alone",
             Self::Control => "the control plane",
             Self::Data => "the data plane",
-            Self::Host => "the Host listener",
+            Self::Host => "the Operations API (`admin`)",
             Self::Volume => "a Server Host's volume",
             Self::Planes => "both planes",
         }
@@ -784,22 +794,23 @@ mod tests {
             control_endpoint: None,
             data_plane: Some("permguard://localhost/global/local/data-plane/local".to_owned()),
             data_endpoint: Some("http://127.0.0.1:1".to_owned()),
-            spiffe_socket: None,
-            spiffe_id: None,
+            credential_spiffe_socket: None,
+            credential_spiffe_id: None,
+            credential_jwt_file: None,
             platform_anchor: None,
             host_endpoint: None,
             volume: None,
             token_file: None,
-            access_key: None,
-            secret_key_file: None,
+            token_key_file: None,
             platform: None,
             platform_endpoint: None,
             accept_identity: None,
             authority_tls_ca_file: None,
             authority_tls_server_name: None,
             tls_ca_file: None,
-            tls_cert_file: None,
-            tls_key_file: None,
+            credential_cert: None,
+            credential_chain: None,
+            credential_key: None,
             tls_server_name: None,
             tls_skip_verify: false,
         }

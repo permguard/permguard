@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Deleting a tenant on this Control Plane (`req1-iam-community.md`, Tenants on the volume, step
-//! 6): `permguard gc tenant plan` and `run`, the Host API's garbage-collection job `tenant` on
-//! `plane/control/tenant/<tenant>`, under `gc.manage`.
+//! 6): `permguard gc tenant plan` and `run`, the Operations API's garbage-collection job `tenant`
+//! on `plane/control/tenant/<tenant>`, under `gc.manage`.
 //!
 //! | The run                                  | Refused `deletion_incomplete` unless                |
 //! | ---------------------------------------- | --------------------------------------------------- |

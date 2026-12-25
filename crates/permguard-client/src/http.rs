@@ -23,7 +23,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -172,7 +172,7 @@ impl fmt::Display for Error {
             }
             Self::ClientCertificateRequired { address } => write!(
                 f,
-                "`{address}` requires a client certificate: pass --tls-cert-file and --tls-key-file"
+                "`{address}` requires a client certificate: pass --credential-cert and --credential-key"
             ),
             Self::Resolve { address, source } => write!(f, "resolving `{address}`: {source}"),
             Self::Refused { address } => {
@@ -193,7 +193,7 @@ impl fmt::Display for Error {
                 f,
                 "`{address}` closed the connection before answering ({source}): a listener that \
                  requires a client certificate does so when none is presented — pass \
-                 --tls-cert-file and --tls-key-file if it does"
+                 --credential-cert and --credential-key if it does"
             ),
             Self::Closed {
                 address, source, ..
@@ -236,7 +236,7 @@ pub struct Client {
     /// Built once, because reading the material and parsing it is per-process work, not per-request.
     config: Option<Arc<ClientConfig>>,
     /// The `Authorization` header line the operator's token makes, when there is one (TC-1).
-    /// The one copy outside a `Credential`: `Client` is not `Debug`, and must not become so
+    /// The one copy outside a `Secret`: `Client` is not `Debug`, and must not become so
     /// without masking this.
     authorization: String,
     /// Told once per JSON exchange. Silent unless a caller asks — the CLI's
@@ -415,7 +415,7 @@ impl Client {
     }
 
     /// One request and its answer's bytes. With the client's own credential, a request whose token
-    /// the server refused, `401`, revoked by a rights change or expired, was served nothing: the
+    /// the server refused, `401`, revoked by a change of permissions or expired, was served nothing: the
     /// token is dropped and the request sent once more with a new one, on a new connection; a
     /// second refusal is the answer, never a loop.
     fn round_trip(
@@ -455,19 +455,19 @@ impl Client {
                 source: crate::tls::Error::Config { detail },
             })?;
         let authorizer = self.tls.authorizer.as_ref();
-        let attested = authorizer
-            .map(|authorizer| authorizer.attested())
+        let certificate = authorizer
+            .map(|authorizer| authorizer.certificate())
             .transpose()
             .map_err(|failure| Error::Credential { failure })?
             .flatten();
         let address = endpoint.authority();
-        let tcp = connect(&address, self.timeout)?;
+        let tcp = connect(endpoint, &address, self.timeout)?;
         tcp.set_write_timeout(Some(self.timeout))
             .map_err(|source| Error::Transport { source })?;
         tcp.set_read_timeout(Some(self.timeout))
             .map_err(|source| Error::Transport { source })?;
 
-        let (mut stream, listener) = self.wrap(endpoint, &address, tcp, attested.as_ref())?;
+        let (mut stream, listener) = self.wrap(endpoint, &address, tcp, certificate.as_ref())?;
         // What a proof's `htu` names: the URL called, without query.
         let url = format!(
             "https://{}{}",
@@ -481,7 +481,13 @@ impl Client {
             let mut carried_token = false;
             if let Some(authorizer) = authorizer {
                 for (name, value) in authorizer
-                    .headers(listener, attested.as_ref(), method, &url, nonce.as_deref())
+                    .headers(
+                        listener,
+                        certificate.as_ref(),
+                        method,
+                        &url,
+                        nonce.as_deref(),
+                    )
                     .map_err(|failure| Error::Credential {
                         failure: crate::credentials::at_address(failure, &address),
                     })?
@@ -542,13 +548,13 @@ impl Client {
 
     /// Hands back the stream the request is written to: the socket, or TLS over it, and the
     /// listener's profile its handshake told: with the client's own credential the connection
-    /// shows its attestation, or no certificate, and tells whether the listener asked for one.
+    /// shows its credential, or no certificate, and tells whether the listener asked for one.
     fn wrap(
         &self,
         endpoint: &Endpoint,
         address: &str,
         mut tcp: TcpStream,
-        attested: Option<&Arc<crate::credentials::Attested>>,
+        certificate: Option<&Arc<crate::credentials::Certificate>>,
     ) -> Result<(Box<dyn ReadWrite>, crate::credentials::Listener), Error> {
         if !endpoint.is_tls() {
             return Ok((Box::new(tcp), crate::credentials::Listener::Tls));
@@ -564,18 +570,19 @@ impl Client {
         };
         let name = tls::server_name(self.tls.name_for(endpoint.host()))
             .map_err(|source| Error::Tls { source })?;
-        // With the client's own credential, the connection shows its attestation, or nothing, and
+        // With the client's own credential, the connection shows its credential, or nothing, and
         // tells the listener's profile; otherwise the configured client certificate, if any.
-        let (config, showing) = match &self.tls.authorizer {
-            Some(_) => {
-                let (config, showing) =
-                    crate::credentials::showing(config, attested).map_err(|detail| Error::Tls {
-                        source: tls::Error::Config { detail },
-                    })?;
-                (config, Some(showing))
-            }
-            None => (Arc::clone(config), None),
-        };
+        let (config, showing) =
+            match &self.tls.authorizer {
+                Some(_) => {
+                    let (config, showing) = crate::credentials::showing(config, certificate)
+                        .map_err(|detail| Error::Tls {
+                            source: tls::Error::Config { detail },
+                        })?;
+                    (config, Some(showing))
+                }
+                None => (Arc::clone(config), None),
+            };
         let mut connection =
             ClientConnection::new(config, name).map_err(|error| Error::Handshake {
                 address: address.to_owned(),
@@ -602,12 +609,14 @@ trait ReadWrite: Read + Write {}
 
 impl<T: Read + Write> ReadWrite for T {}
 
-/// Connects within the deadline, trying every address the name resolves to.
+/// Connects to `endpoint`, written `address` in a failure, within the deadline, trying every
+/// address its host resolves to as [`permguard_core::resolve`] says: a `localhost` name is the
+/// loopback whatever the system's resolver answers.
 ///
 /// A host with several addresses — a name with both an A and a AAAA record, most commonly — is a
 /// host where the first address can be the unreachable one. Giving up there would report a plane as
 /// down while it is answering perfectly well on its other address.
-fn connect(address: &str, timeout: Duration) -> Result<TcpStream, Error> {
+fn connect(endpoint: &Endpoint, address: &str, timeout: Duration) -> Result<TcpStream, Error> {
     // Never from a decision (TS-4): refused before the name is resolved, so nothing leaves the
     // process.
     permguard_core::egress::check(permguard_core::egress::Target::ControlPlane).map_err(
@@ -616,13 +625,13 @@ fn connect(address: &str, timeout: Duration) -> Result<TcpStream, Error> {
             source,
         },
     )?;
-    let resolved: Vec<SocketAddr> = address
-        .to_socket_addrs()
-        .map_err(|source| Error::Resolve {
-            address: address.to_owned(),
-            source,
-        })?
-        .collect();
+    let resolved =
+        permguard_core::resolve::addresses(endpoint.host(), endpoint.port()).map_err(|source| {
+            Error::Resolve {
+                address: address.to_owned(),
+                source,
+            }
+        })?;
 
     if resolved.is_empty() {
         return Err(Error::Resolve {

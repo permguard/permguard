@@ -18,6 +18,7 @@
 //! | `the_open_list_never_retires`   | an open list never retires, whatever expired in it         |
 //! | `the_newest_token_reads_first`  | live tokens newest first; a key's last use                 |
 //! | `an_operation_is_found`         | a status changed in an operation is found by it            |
+//! | `a_jti_is_spent_once`           | a JWT's `jti` spent with its token, once a source, until its end |
 //!
 //! The suite does not retire a closed list: closing one takes every entry of a list drawn.
 
@@ -25,6 +26,7 @@
 
 use std::sync::Arc;
 
+use permguard_authority_contract::published::RuleForm;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::uuid_text;
@@ -32,27 +34,30 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_objects::status_list::ENTRIES;
 
-use super::{IssuedToken, TokenDraft, TokenError, TokenStore, status};
+use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status};
+use crate::identity_sources::Subject;
 
 const NOW: u64 = 1_800_000_000;
-const KEY: &str = "pgak_AAAAAAAAAAAAAAAAAAAA";
 
 fn draft(subject: &str) -> TokenDraft {
     TokenDraft {
         subject: subject.to_owned(),
-        access_key: KEY.to_owned(),
         audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
-        authority: Some("platform/acme-ca".to_owned()),
+        identity_source: Some("administration/acme-ca".to_owned()),
         anchor: Some("ab".repeat(32)),
         certificate: Some("x5t".to_owned()),
         key: Some("jkt".to_owned()),
         serial: Some("0a1b2c".to_owned()),
-        spiffe_id: Some("spiffe://acme.com/ns/billing/sa/billing".to_owned()),
+        source_subject: Some(Subject {
+            form: RuleForm::Spiffe,
+            value: "spiffe://acme.com/ns/billing/sa/billing".to_owned(),
+        }),
         expires_at: NOW + 3_600,
+        spent: None,
     }
 }
 
@@ -99,6 +104,72 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     the_newest_token_reads_first(&*make());
     a_dr_retires_every_list(&*make());
     a_deleted_tenant_is_forgotten(&*make());
+    a_jti_is_spent_once(&*make());
+}
+
+/// The `jti` replay cache (SEC-064): a JWT's `jti` is spent with the token it obtains, by its
+/// issuer, refused `Replayed` while unexpired with nothing written, whichever source admits it,
+/// read as spent by [`TokenStore::spending`], spent again once its end has passed; another
+/// issuer's `jti` of the same text is its own.
+fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
+    let corp = "https://idp.acme.com";
+    let (ours, theirs) = ("administration/corp-idp", "application/corp-idp");
+    let asserted = |source: &str, issuer: &str, jti: &str, until: u64| TokenDraft {
+        spent: Some(Spent {
+            source: source.to_owned(),
+            issuer: issuer.to_owned(),
+            jti: jti.to_owned(),
+            until,
+        }),
+        ..draft("lucia")
+    };
+    assert_eq!(
+        store.spending(ours, corp, "j-1", NOW).expect("read"),
+        Spending::Unspent
+    );
+    store
+        .issue(asserted(ours, corp, "j-1", NOW + 360), NOW)
+        .expect("spent with its token");
+    for source in [ours, theirs] {
+        assert_eq!(
+            store.spending(source, corp, "j-1", NOW).expect("read"),
+            Spending::Spent,
+            "{source}"
+        );
+    }
+    let before = store.live_tokens(NOW).expect("read").len();
+    assert!(matches!(
+        store.issue(asserted(theirs, corp, "j-1", NOW + 360), NOW + 10),
+        Err(TokenError::Replayed)
+    ));
+    assert_eq!(
+        store.live_tokens(NOW).expect("read").len(),
+        before,
+        "nothing written"
+    );
+    store
+        .issue(
+            asserted(
+                "application/partner-idp",
+                "https://idp.partner.example",
+                "j-1",
+                NOW + 360,
+            ),
+            NOW,
+        )
+        .expect("another issuer's jti is its own");
+    assert_eq!(
+        store.spending(ours, corp, "j-1", NOW + 360).expect("read"),
+        Spending::Unspent,
+        "past its end"
+    );
+    store
+        .issue(asserted(ours, corp, "j-1", NOW + 720), NOW + 360)
+        .expect("spent again past its end");
+    assert!(matches!(
+        store.issue(asserted(ours, corp, "j-1", NOW + 720), NOW + 361),
+        Err(TokenError::Replayed)
+    ));
 }
 
 /// Tenants on the volume, deleting a tenant (D-885): a tenant's tokens are refused forgetting
@@ -108,7 +179,7 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
 fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
     let tenant = "0198f2aa-0000-7000-8000-0000000000d1";
     let theirs = format!(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/service-account/payroll"
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/workload/payroll"
     );
     let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
     let token = store.issue(draft(&theirs), NOW).expect("issued");
@@ -118,7 +189,7 @@ fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
         "a live token of the tenant is revoked before it is forgotten"
     );
     store
-        .set_status(None, &of(&theirs), status::INVALID, "t", NOW)
+        .invalidate(None, &of(&theirs), "t", NOW)
         .expect("revoked");
     assert_eq!(
         store.remove_tenant(gone, NOW).expect("kept"),
@@ -173,7 +244,6 @@ fn an_empty_store<S: TokenStore + ?Sized>(store: &S) {
             .expect("the list reads")
             .is_none()
     );
-    assert!(store.last_used(KEY).expect("the key reads").is_none());
     assert!(
         store
             .operation(&OperationId::from_bytes([7; 16]))
@@ -216,13 +286,23 @@ fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
         assert_eq!(token.status, status::VALID);
         assert_eq!(token.issued_at, NOW);
         assert_eq!(token.expires_at, NOW + 3_600);
-        assert_eq!(token.access_key, KEY);
         assert_eq!(&held(store, token), token);
         assert_eq!(entry(store, token), status::VALID);
     }
     assert_eq!(first.subject, "billing");
-    assert_eq!(first.authority.as_deref(), Some("platform/acme-ca"));
+    assert_eq!(
+        first.identity_source.as_deref(),
+        Some("administration/acme-ca")
+    );
     assert_eq!(first.certificate.as_deref(), Some("x5t"));
+    assert_eq!(
+        first.source_subject,
+        Some(Subject {
+            form: RuleForm::Spiffe,
+            value: "spiffe://acme.com/ns/billing/sa/billing".to_owned(),
+        }),
+        "the subject is kept with its form"
+    );
     assert_eq!(
         store.list_ids().expect("the lists read").len(),
         super::OPEN_LISTS
@@ -261,12 +341,12 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
         .expect("the list reads")
         .expect("the list is held");
 
-    let set = |value: u8| store.set_status(None, &of("billing"), value, "t", NOW);
-    assert_eq!(set(status::SUSPENDED).expect("set"), 1);
-    let suspended = revision(store);
-    assert!(suspended > before, "a status changed is a change");
-    assert_eq!(held(store, &billing).status, status::SUSPENDED);
-    assert_eq!(entry(store, &billing), status::SUSPENDED);
+    let invalidate = || store.invalidate(None, &of("billing"), "t", NOW);
+    assert_eq!(invalidate().expect("invalidated"), 1);
+    let ended = revision(store);
+    assert!(ended > before, "a status changed is a change");
+    assert_eq!(held(store, &billing).status, status::INVALID);
+    assert_eq!(entry(store, &billing), status::INVALID);
     assert!(
         store
             .changed_at(&billing.list_id)
@@ -275,36 +355,18 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
             > listed,
         "a status change is a change of its list"
     );
-    assert_eq!(
-        set(status::SUSPENDED).expect("nothing"),
-        0,
-        "the status it holds"
-    );
-    assert_eq!(set(status::INVALID).expect("set"), 1);
-    assert_eq!(entry(store, &billing), status::INVALID);
-    assert_eq!(
-        set(status::VALID).expect("nothing"),
-        0,
-        "INVALID is terminal"
-    );
-    assert_eq!(set(status::SUSPENDED).expect("nothing"), 0);
+    assert_eq!(invalidate().expect("nothing"), 0, "INVALID is terminal");
     assert_eq!(held(store, &billing).status, status::INVALID);
-    let ended = revision(store);
-    assert!(ended > suspended);
 
-    // The other account's token was never selected.
+    // The other identity's token was never selected.
     assert_eq!(held(store, &payroll).status, status::VALID);
     assert_eq!(entry(store, &payroll), status::VALID);
     assert_eq!(
         store
-            .set_status(None, &of("nobody"), status::INVALID, "t", NOW)
+            .invalidate(None, &of("nobody"), "t", NOW)
             .expect("nothing"),
         0
     );
-    assert!(matches!(
-        store.set_status(None, &of("payroll"), 9, "t", NOW),
-        Err(TokenError::Invalid(_))
-    ));
     assert_eq!(
         revision(store),
         ended,
@@ -319,14 +381,14 @@ fn an_expired_token_is_left<S: TokenStore + ?Sized>(store: &S) {
     let past = token.expires_at + CLOCK_SKEW;
     assert_eq!(
         store
-            .set_status(None, &of("billing"), status::INVALID, "t", past)
+            .invalidate(None, &of("billing"), "t", past)
             .expect("nothing"),
         0
     );
     assert_eq!(revision(store), before);
     assert_eq!(
         store
-            .set_status(None, &of("billing"), status::INVALID, "t", past - 1)
+            .invalidate(None, &of("billing"), "t", past - 1)
             .expect("set"),
         1
     );
@@ -365,7 +427,6 @@ fn the_newest_token_reads_first<S: TokenStore + ?Sized>(store: &S) {
         .map(|token| token.jti)
         .collect();
     assert_eq!(live, vec![second.jti, first.jti]);
-    assert_eq!(store.last_used(KEY).expect("the key reads"), Some(NOW + 10));
     // Not yet expired is live; at its expiry a token is not.
     let live = store
         .live_tokens(first.expires_at)
@@ -381,7 +442,7 @@ fn an_operation_is_found<S: TokenStore + ?Sized>(store: &S, operate: Operate<'_>
     operate(&mut |applying| {
         assert_eq!(
             store
-                .set_status(Some(applying), &of("billing"), status::INVALID, "t", NOW)
+                .invalidate(Some(applying), &of("billing"), "t", NOW)
                 .expect("set in the operation"),
             1
         );
@@ -403,7 +464,7 @@ fn an_operation_is_found<S: TokenStore + ?Sized>(store: &S, operate: Operate<'_>
     operate(&mut |applying| {
         assert_eq!(
             store
-                .set_status(Some(applying), &of("nobody"), status::INVALID, "t", NOW)
+                .invalidate(Some(applying), &of("nobody"), "t", NOW)
                 .expect("nothing"),
             0
         );

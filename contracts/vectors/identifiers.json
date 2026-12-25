@@ -226,13 +226,13 @@
         "name": "mario"
       },
       {
-        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/admin",
         "org": "acme.com",
         "partition": "global",
         "region": "eu-west-1",
         "kind": "authority-plane",
         "tenant": "administration",
-        "principal": "service-account",
+        "principal": "workload",
         "name": "admin"
       },
       {
@@ -246,13 +246,13 @@
         "name": "lucia"
       },
       {
-        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
         "org": "acme.com",
         "partition": "global",
         "region": "eu-west-1",
         "kind": "authority-plane",
         "tenant": "application",
-        "principal": "service-account",
+        "principal": "workload",
         "name": "billing"
       },
       {
@@ -568,6 +568,16 @@
         "why": "`person` is not a principal"
       },
       {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/client/ci",
+        "code": "invalid_argument",
+        "why": "`client` is not a principal: a principal is `identity` or `workload`"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+        "code": "invalid_argument",
+        "why": "`service-account` is not a principal: a principal is `identity` or `workload`"
+      },
+      {
         "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity",
         "code": "invalid_argument",
         "why": "a principal without a name"
@@ -786,11 +796,11 @@
           "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia"
         ],
         "covers_not": [
-          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing"
         ]
       },
       {
-        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/",
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/",
         "org": "acme.com",
         "partition": "global",
         "segments": [
@@ -798,13 +808,13 @@
           "authority-plane",
           "tenants",
           "application",
-          "service-account"
+          "workload"
         ],
         "covers": [
-          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing"
         ],
         "covers_not": [
-          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin"
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/admin"
         ]
       },
       {

@@ -12,7 +12,7 @@
 # qualification record is written (default `takeover-qualification.json`), the `evidence` a group's
 # `persistence.takeover` names; `platform image` the Platform Plane's (default
 # `permguard/platform-plane:e2e`): every Host reads its platform record there, so the release runs
-# the partition's Platform Plane, its attestation signed by an authority the run makes
+# the partition's Platform Plane, its credential signed by an authority the run makes
 # (`scripts/chart-pki.sh`), naming an Authority, Audit and Inventory Plane this run does not start.
 # On a disposable kind cluster by default; with KUBECONFIG and NO_KIND=1 against the cluster and the
 # STORAGE_CLASS being qualified.
@@ -112,7 +112,7 @@ platformPlane:
   enabled: true
   repository: "${platform_image%:*}"
   assurance: { profile: development }
-  attestations: { platform: { secretName: platform-plane } }
+  credentials: { platform: { secretName: platform-plane } }
   authority: { url: "https://authority.permguard-takeover.invalid:8443" }
   audit: { peer: "https://audit.permguard-takeover.invalid:5445", url: "https://audit.permguard-takeover.invalid:9443" }
   inventory: { peer: "https://inventory.permguard-takeover.invalid:5445", url: "https://inventory.permguard-takeover.invalid:10443" }

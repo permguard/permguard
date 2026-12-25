@@ -22,14 +22,11 @@ mod support;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
 
-use permguard_authority_plane::rights::{self, Entry, Rights};
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::catalog::Catalog;
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
-use permguard_core::identifier::Identifier;
+use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -82,7 +79,7 @@ struct Ports {
 }
 
 /// Writes the configuration: the Authority Plane in TLS, its listener asking for a certificate by
-/// itself; the Control and Data Planes in mTLS, `client_auth: attestation`.
+/// itself; the Control and Data Planes in mTLS, `client_auth: credential`.
 fn configure(dir: &Path) -> Ports {
     let ports = Ports {
         authority: free_port(),
@@ -117,8 +114,8 @@ fn configure(dir: &Path) -> Ports {
             free_port(),
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none"),
-            public(ports.control, "attestation"),
-            public(ports.data, "attestation"),
+            public(ports.control, "credential"),
+            public(ports.data, "credential"),
         ),
     )
     .expect("the config writes");
@@ -155,9 +152,10 @@ fn start(dir: &Path) -> Running {
 }
 
 /// The development volume, its people seeded by a first start, the administrator then given, as
-/// `authority rights set` gives an administrator of the platform, `zone-manager` on the Control
-/// Plane and `ledger-reader` inside another tenant, beside what `authority rights bootstrap`
-/// gave it: written offline, the runtime stopped. Answers the runtime started again.
+/// `authority identities permissions attach` gives an administrator of the platform,
+/// `zone-manager` on the Control Plane and `ledger-reader` inside another tenant, beside the
+/// `authority-admin` the first start gave it: written offline, the runtime stopped. Answers the
+/// runtime started again.
 fn deployed(dir: &Path) -> (Ports, Running) {
     let ports = configure(dir);
     drop(start(dir));
@@ -169,28 +167,18 @@ fn deployed(dir: &Path) -> (Ports, Running) {
     )
     .expect("the Authority Plane's directory");
     let options = volume.journal_options(permguard_host::storage::journal::Options::default());
-    let (table, _) =
-        FileTable::<Entry>::open(&plane, rights::DIRECTORY, options).expect("the rights open");
-    let entry: Entry = serde_json::from_value(serde_json::json!({
-        "identifier": person("administration", "administrator"),
-        "grants": [
-            { "resource": AUTHORITY_PLANE, "scopes": ["authority-admin@plane/authority"] },
-            {
-                "resource": CONTROL_PLANE,
-                "scopes": [
-                    "zone-manager@plane/control/*",
-                    format!("ledger-reader@plane/control/tenant/{OTHER_TENANT}/profile/native/*"),
-                ],
-            },
+    let ledger_reader =
+        format!("ledger-reader@plane/control/tenant/{OTHER_TENANT}/profile/native/*");
+    seed_identity(
+        &plane,
+        options,
+        &person("administration", "administrator"),
+        &[
+            (AUTHORITY_PLANE, "authority-admin@plane/authority"),
+            (CONTROL_PLANE, "zone-manager@plane/control/*"),
+            (CONTROL_PLANE, &ledger_reader),
         ],
-    }))
-    .expect("an entry");
-    Rights::new(
-        table as Arc<_>,
-        Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
-    )
-    .seed(entry, "test", permguard_core::time::unix_now())
-    .expect("seeded");
+    );
     drop(volume);
     (ports, start(dir))
 }
@@ -214,7 +202,7 @@ fn presenting(dir: &Path, stem: &str) -> TlsOptions {
 /// `tls`, sending `token`.
 fn sending(tls: &TlsOptions, token: &str) -> TlsOptions {
     TlsOptions {
-        token: Some(Credential::new(token.as_bytes().to_vec())),
+        token: Some(Secret::new(token.as_bytes().to_vec())),
         ..tls.clone()
     }
 }
@@ -244,7 +232,7 @@ fn token(
 /// One element of the scope type.
 fn element(selector: &str, actions: &[&str]) -> serde_json::Value {
     serde_json::json!([{
-        "type": permguard_core::authz::SCOPE_TYPE,
+        "type": permguard_authority_contract::claims::SCOPE_TYPE,
         "selector": selector,
         "actions": actions,
     }])
@@ -430,14 +418,15 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
         assert_eq!(code(&refused), "forbidden", "{scheme}: {refused}");
 
         // At the Data Plane, the call's resource is the ledger under the tenant its mirror names
-        // (D-WP39-1): ids no mirror answers to are refused as another tenant's ledger is, to a
-        // caller whose token does not cover the whole Plane; the narrowed token is refused too.
+        // (D-WP39-1): ids no mirror answers to are a ledger not served to a caller whose token
+        // covers the tenant's native resources, as to the anonymous caller of a public grant; the
+        // token narrowed to another zone is refused as for any ledger out of its scope.
         let deciding = token(&authority, dir, "developer", &developer, DATA_PLANE, None);
         let unmirrored = decide(&data, dir, "developer", &deciding, &zone.id, &main.id)
             .expect_err("no mirror of a ledger just created");
         assert!(
-            unmirrored.starts_with("forbidden"),
-            "{scheme}: answered as any ledger out of scope: {unmirrored}"
+            unmirrored.starts_with("ledger_not_served"),
+            "{scheme}: answered as a ledger not served yet: {unmirrored}"
         );
         let narrowed = token(
             &authority,
@@ -521,13 +510,13 @@ fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
             None,
         );
         let local = |tls: TlsOptions| {
-            permguard_client::authority::client(
+            permguard_client::authority::management(
                 &authority,
                 &sending(&tls, &bound),
                 Box::new(Silent),
             )
-            .expect("the Authority Plane's client")
-            .authority("local", None)
+            .expect("the Authority Plane's management")
+            .permissions(None)
         };
         local(presenting(dir, "administrator"))
             .unwrap_or_else(|failure| panic!("{scheme}: its own certificate: {failure}"));
@@ -546,4 +535,58 @@ fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
             );
         }
     }
+}
+
+/// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
+/// assignments `(destination, <permission>@<selector>)` of the identity of `identifier` the first
+/// start made, its name, subject and sources kept.
+fn seed_identity(
+    plane: &permguard_host::storage::Dir,
+    options: permguard_host::storage::journal::Options,
+    identifier: &str,
+    assignments: &[(&str, &str)],
+) {
+    use permguard_authority_plane::identities::{self, Assignment, Identity};
+    use permguard_authority_plane::key::Key;
+    use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
+
+    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::STORE, options)
+        .expect("the identities open");
+    let directory = identities::local::LocalDirectory::new(table);
+    let key = Key::parse(identifier).expect("a key");
+    let now = permguard_core::time::unix_now();
+    let assignments: Vec<Assignment> = assignments
+        .iter()
+        .enumerate()
+        .map(|(at, (resource, written))| {
+            let (permission, selector) = written.split_once('@').expect("an assignment");
+            Assignment {
+                id: format!("0198f2b1-0000-7000-8000-{:012}", at + 1),
+                resource: Key::parse(resource).expect("a destination"),
+                permission: permission.to_owned(),
+                selector: selector.to_owned(),
+            }
+        })
+        .collect();
+    let held = directory
+        .all()
+        .expect("the identities read")
+        .into_iter()
+        .find(|held| held.identifier == key)
+        .expect("the first start made the identity");
+    let written = Identity {
+        assignments,
+        ..held
+    };
+    directory
+        .change(
+            None,
+            IdentitiesChange {
+                written: vec![written],
+                removed: Vec::new(),
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
 }

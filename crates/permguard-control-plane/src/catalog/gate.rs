@@ -12,8 +12,8 @@
 //! here and the token's elements are checked against it, and only then is the zone read and
 //! used. Before either, a caller holding the operation nowhere under the Plane is refused, so
 //! resolving a name tells nothing to whoever holds nothing here; a name that resolves to nothing
-//! is answered as out of scope unless the caller covers the whole Plane, or the whole zone for a
-//! ledger's name.
+//! is answered as out of scope unless the caller covers everything it could have named: every
+//! native resource of the call's tenant for a zone's name, the whole zone for a ledger's name.
 //!
 //! Every gate of this Plane builds its resource through [`zone_resource`] and
 //! [`ledger_resource`], so the tenant a call names reaches every check through one door. The
@@ -301,7 +301,9 @@ impl Gate<'_> {
     }
 
     /// The id of the zone `zone` names: the id itself, read nowhere, or the id its name resolves
-    /// to in the call's tenant, with the zone that read found.
+    /// to in the call's tenant, with the zone that read found. A name that resolves to nothing is
+    /// not found to a caller holding `operation` on every native resource of that tenant, the
+    /// whole Plane's holder among them, and to any other the refusal of a zone it is not granted.
     fn zone_id(
         &self,
         actor: &Actor,
@@ -313,10 +315,11 @@ impl Gate<'_> {
             name @ Selector::Name(_) => match self.catalog.get_zone(zone.tenant, &name) {
                 Ok(found) => Ok((found.id.clone(), Some(found))),
                 Err(error @ CatalogError::NotFound { .. }) => {
-                    self.authorization.not_found_or_forbidden(
+                    self.authorization.authorize_native(
                         actor,
                         operation,
-                        &plane_resource(),
+                        crate::PLANE,
+                        zone.tenant,
                     )?;
                     Err(super::catalog_refusal(error))
                 }
@@ -343,7 +346,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
@@ -351,7 +354,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: Confirmation::Bearer,
+                confirmation: Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once(operation.to_owned()).collect(),
                     selector: Granted::parse(selector).expect("a selector"),
@@ -546,20 +549,30 @@ mod tests {
             403
         );
 
-        // An unknown name: forbidden to a caller of one zone, not found to one of the Plane.
+        // An unknown name: forbidden to a caller of one zone, not found to one of every native
+        // resource of the call's tenant, or of the Plane; forbidden to one of another tenant's.
         let refused = gate
             .zone(&on_zone, read, "nowhere", Reach::Zone)
             .expect_err("unknown");
         assert_eq!(status(refused), 403);
+        for whole in [
+            "plane/control/*",
+            "plane/control/tenant/application/profile/native/*",
+        ] {
+            let refused = gate
+                .zone(&holding(read, whole), read, "nowhere", Reach::Zone)
+                .expect_err("unknown");
+            assert_eq!(status(refused), 404, "{whole}");
+            let refused = gate
+                .ledger(&holding(read, whole), read, "nowhere", "main")
+                .expect_err("unknown");
+            assert_eq!(status(refused), 404, "{whole}");
+        }
+        let administration = holding(read, "plane/control/tenant/administration/profile/native/*");
         let refused = gate
-            .zone(
-                &holding(read, "plane/control/*"),
-                read,
-                "nowhere",
-                Reach::Zone,
-            )
+            .zone(&administration, read, "nowhere", Reach::Zone)
             .expect_err("unknown");
-        assert_eq!(status(refused), 404);
+        assert_eq!(status(refused), 403);
         let _ = std::fs::remove_dir_all(&root);
     }
 

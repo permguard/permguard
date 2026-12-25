@@ -291,7 +291,7 @@ async fn a_dormant_member_resumes_only_by_an_operator_and_its_clock_restarts() {
     clocks.advance(10);
     assert_eq!(pass.dormancy_due(), 0, "the pass does not resume");
     assert_eq!(status(&c, &id), Status::Suspended);
-    // The operator's resume, at the coordinator's time as the Host API issues it.
+    // The operator's resume, at the coordinator's time as the Operations API issues it.
     let now = c.context.time.now_secs();
     let resumed = c
         .host

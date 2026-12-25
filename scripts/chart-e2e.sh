@@ -11,7 +11,7 @@
 # -t permguard/data-plane:e2e .`), `platform image` the Platform Plane's (default
 # `permguard/platform-plane:e2e`, `PACKAGE=permguard-platform-plane-server`,
 # `BIN=permguard-platform-plane`). The script creates a disposable kind cluster, loads the images,
-# installs the partition's Platform Plane, its attestation signed by an authority the run makes
+# installs the partition's Platform Plane, its credential signed by an authority the run makes
 # (`scripts/chart-pki.sh`), and one stateful group of three replicas that read their platform
 # record there, and proves, each step named as it runs:
 #
@@ -90,7 +90,7 @@ platformPlane:
   enabled: true
   repository: "${platform_image%:*}"
   assurance: { profile: development }
-  attestations: { platform: { secretName: platform-plane } }
+  credentials: { platform: { secretName: platform-plane } }
   authority: { url: "https://authority.permguard-e2e.invalid:8443" }
   audit: { peer: "https://audit.permguard-e2e.invalid:5445", url: "https://audit.permguard-e2e.invalid:9443" }
   inventory: { peer: "https://inventory.permguard-e2e.invalid:5445", url: "https://inventory.permguard-e2e.invalid:10443" }

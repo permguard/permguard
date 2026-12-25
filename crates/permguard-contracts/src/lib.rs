@@ -36,7 +36,7 @@ pub mod data {
     }
 }
 
-/// `permguard.host.v1`: the Host API.
+/// `permguard.host.v1`: the Operations API.
 #[cfg(feature = "host")]
 pub mod host {
     #[allow(clippy::all, clippy::pedantic, missing_docs)]

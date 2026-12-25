@@ -4,7 +4,7 @@
 //! Turning an identifier into something you can correlate but not read.
 //!
 //! Masking hides a person and loses the trail with them: two masked records are indistinguishable, so
-//! "what did this account do" stops being answerable. A pseudonym keeps the trail and drops the
+//! "what did this user do" stops being answerable. A pseudonym keeps the trail and drops the
 //! identity — the same input always yields the same token, and the token reveals nothing.
 //!
 //! Three properties make that true, and all three are part of the contract:

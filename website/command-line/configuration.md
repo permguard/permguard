@@ -36,35 +36,36 @@ error: no control-plane.identifier is configured: the Plane a command talks to i
 
 ## Global flags
 
-| Flag                                 | Environment                           | What it sets                                                                                     |
-| ------------------------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `-o, --output <OUTPUT>`              |                                       | `terminal` (default), `json` or `yaml`                                                           |
-| `-v, --verbose`                      |                                       | narrates what is being done, on stderr                                                           |
-| `-w, --workdir <DIR>`                |                                       | the directory relative paths are resolved against; `.` by default                                |
-| `--config <FILE>`                    | `PERMGUARD_CONFIG`                    | the configuration file, instead of `~/.permguard/cli/config.yml`                                 |
-| `--control-plane <IDENTIFIER>`       | `PERMGUARD_CONTROL_PLANE`             | the Control Plane a command talks to: its token's resource, proved by the Plane                  |
-| `--control-endpoint <URL>`           | `PERMGUARD_CONTROL_PLANE_ENDPOINT`    | where the Control Plane is reached, overriding resolution                                        |
-| `--data-plane <IDENTIFIER>`          | `PERMGUARD_DATA_PLANE`                | the Data Plane a command talks to: its token's resource, proved by the Plane                     |
-| `--data-endpoint <URL>`              | `PERMGUARD_DATA_PLANE_ENDPOINT`       | where the Data Plane is reached, overriding resolution                                           |
-| `--platform <IDENTIFIER>`            | `PERMGUARD_PLATFORM`                  | the Platform Plane's identifier, `…/platform-plane`                                              |
-| `--platform-endpoint <URL>`          | `PERMGUARD_PLATFORM_ENDPOINT`         | where the Platform Plane is reached, which names the Authority, Audit and Inventory Plane        |
-| `--platform-anchor <FILE>`           | `PERMGUARD_PLATFORM_ANCHOR`           | the authority that attests the Platform Plane and the Authority Plane                            |
-| `--spiffe-socket <SOCKET>`           | `PERMGUARD_SPIFFE_SOCKET`             | the SPIFFE Workload API whose X.509-SVID is the credential, used only when named                 |
-| `--spiffe-id <SPIFFE_ID>`            | `PERMGUARD_SPIFFE_ID`                 | the SVID taken, when the socket gives more than one                                              |
-| `--host-endpoint <URL>`              | `PERMGUARD_HOST_ENDPOINT`             | where a Host's Operations API is reached: `admin`, port `5444` in the shipped templates          |
-| `--volume <DIR>`                     |                                       | a Server Host's volume, its `working_dir`, for the offline commands: server stopped              |
-| `--token-file <FILE>`                | `PERMGUARD_TOKEN_FILE`                | a bearer token file, readable by its owner only, sent over verified TLS only                     |
-| `--access-key <KEY>`                 | `PERMGUARD_ACCESS_KEY`                | the access key the CLI obtains its tokens with                                                   |
-| `--secret-key-file <FILE>`           | `PERMGUARD_SECRET_KEY_FILE`           | the file holding that key's secret key, readable by its owner only                               |
-| `--authority-tls-ca-file <FILE>`     | `PERMGUARD_AUTHORITY_TLS_CA_FILE`     | the CA the Authority Plane is checked against, when it is not the Planes'                        |
-| `--authority-tls-server-name <NAME>` | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME` | the name the Authority Plane's certificate is checked against, when not its host                 |
-| `--tls-ca-file <FILE>`               | `PERMGUARD_TLS_CA_FILE`               | the CA an endpoint's certificate is checked against (PEM)                                        |
-| `--tls-cert-file <FILE>`             | `PERMGUARD_TLS_CERT_FILE`             | an attestation: the credential at `/token`, and the certificate on mutual TLS (PEM)              |
-| `--tls-key-file <FILE>`              | `PERMGUARD_TLS_KEY_FILE`              | the private key of that attestation (PEM)                                                        |
-| `--tls-server-name <NAME>`           | `PERMGUARD_TLS_SERVER_NAME`           | the name the certificate is checked against, when it is not the endpoint's host                  |
-| `--tls-skip-verify`                  | `PERMGUARD_TLS_SKIP_VERIFY`           | skips the DNS check of a server certificate, never the proof of its identifier: development only |
-| `-V, --version`                      |                                       | prints the CLI's version and build                                                               |
-| `--accept-identity <FINGERPRINT>`    |                                       | the Host identity to pin on a first contact with a remote that has none                          |
+| Flag                                  | Environment                           | What it sets                                                                                     |
+| ------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `-o, --output <OUTPUT>`               |                                       | `terminal` (default), `json` or `yaml`                                                           |
+| `-v, --verbose`                       |                                       | narrates what is being done, on stderr                                                           |
+| `-w, --workdir <DIR>`                 |                                       | the directory relative paths are resolved against; `.` by default                                |
+| `--config <FILE>`                     | `PERMGUARD_CONFIG`                    | the configuration file, instead of `~/.permguard/cli/config.yml`                                 |
+| `--control-plane <IDENTIFIER>`        | `PERMGUARD_CONTROL_PLANE`             | the Control Plane a command talks to: its token's resource, proved by the Plane                  |
+| `--control-endpoint <URL>`            | `PERMGUARD_CONTROL_PLANE_ENDPOINT`    | where the Control Plane is reached, overriding resolution                                        |
+| `--data-plane <IDENTIFIER>`           | `PERMGUARD_DATA_PLANE`                | the Data Plane a command talks to: its token's resource, proved by the Plane                     |
+| `--data-endpoint <URL>`               | `PERMGUARD_DATA_PLANE_ENDPOINT`       | where the Data Plane is reached, overriding resolution                                           |
+| `--platform <IDENTIFIER>`             | `PERMGUARD_PLATFORM`                  | the Platform Plane's identifier, `…/platform-plane`                                              |
+| `--platform-endpoint <URL>`           | `PERMGUARD_PLATFORM_ENDPOINT`         | where the Platform Plane is reached, which names the Authority, Audit and Inventory Plane        |
+| `--platform-anchor <FILE>`            | `PERMGUARD_PLATFORM_ANCHOR`           | the CA certificate the Platform Plane's and the Authority Plane's credentials chain to           |
+| `--credential-spiffe-socket <SOCKET>` | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`  | the SPIFFE Workload API whose X.509-SVID is the credential, used only when named                 |
+| `--credential-spiffe-id <SPIFFE_ID>`  | `PERMGUARD_CREDENTIAL_SPIFFE_ID`      | the SVID taken, when the socket gives more than one                                              |
+| `--credential-jwt-file <FILE>`        | `PERMGUARD_CREDENTIAL_JWT_FILE`       | a file holding one JWT of an `oidc` source, the credential: read again for every token           |
+| `--host-endpoint <URL>`               | `PERMGUARD_HOST_ENDPOINT`             | where a Host's Operations API is reached: `admin`, port `5444` in the shipped templates          |
+| `--volume <DIR>`                      |                                       | a Server Host's volume, its `working_dir`, for the offline commands: server stopped              |
+| `--token-file <FILE>`                 | `PERMGUARD_TOKEN_FILE`                | a token given, readable by its owner only, sent over verified TLS only with its key              |
+| `--token-key-file <FILE>`             | `PERMGUARD_TOKEN_KEY_FILE`            | the private key of that token's `cnf.jkt`, readable by its owner only                            |
+| `--authority-tls-ca-file <FILE>`      | `PERMGUARD_AUTHORITY_TLS_CA_FILE`     | the CA the Authority Plane is checked against, when it is not the Planes'                        |
+| `--authority-tls-server-name <NAME>`  | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME` | the name the Authority Plane's certificate is checked against, when not its host                 |
+| `--tls-ca-file <FILE>`                | `PERMGUARD_TLS_CA_FILE`               | the CA an endpoint's certificate is checked against (PEM)                                        |
+| `--credential-cert <FILE>`            | `PERMGUARD_CREDENTIAL_CERT`           | a certificate: the credential at `/token`, and the certificate on mutual TLS (PEM)               |
+| `--credential-key <FILE>`             | `PERMGUARD_CREDENTIAL_KEY`            | the private key of that credential (PEM)                                                         |
+| `--credential-chain <FILE>`           | `PERMGUARD_CREDENTIAL_CHAIN`          | the intermediate certificates sent after that certificate (PEM), optional                        |
+| `--tls-server-name <NAME>`            | `PERMGUARD_TLS_SERVER_NAME`           | the name the certificate is checked against, when it is not the endpoint's host                  |
+| `--tls-skip-verify`                   | `PERMGUARD_TLS_SKIP_VERIFY`           | skips the DNS check of a server certificate, never the proof of its identifier: development only |
+| `-V, --version`                       |                                       | prints the CLI's version and build                                                               |
+| `--accept-identity <FINGERPRINT>`     |                                       | the Host identity to pin on a first contact with a remote that has none                          |
 
 A relative path to a TLS file or a token file is resolved against `--workdir` when a flag or a variable gives it, and against the file's own directory when the configuration file does.
 
@@ -74,19 +75,19 @@ A commit `apply` makes names its author: `PERMGUARD_AUTHOR` when it is set, othe
 
 Each command reaches one target, and a flag that names another target is refused as a usage error: a command never falls back from one Plane or Host to another.
 
-| Target           | Selected by                                       | Commands                                                                                        |
-| ---------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| local            | nothing; `-w` names the workspace                 | `init` `refresh` `validate` `test` `plan` `status` `history` `objects`                          |
-| local            | nothing                                           | `version` `completion` `config` `discover`                                                      |
-| Control Plane    | the workspace's remote, by its identifier         | `remote` `clone` `checkout` `pull` `apply` `verify`                                             |
-| Control Plane    | `control-plane.identifier` (`--control-plane`)    | `zones` `ledgers` `tenants` `decisions` `events`                                                |
-| Data Plane       | `data-plane.identifier` (`--data-plane`)          | `check` `test --remote`                                                                         |
-| every Plane      | the Platform, Control and Data Plane configured   | `inspect`                                                                                       |
-| Platform Plane   | `--platform-endpoint` or `--platform`             | `platform`, and every command that asks a token                                                 |
-| Authority Plane  | the one the Platform Plane names                  | `authority`                                                                                     |
-| Audit, Inventory | the one the Platform Plane names                  | `audit`, `inventory`                                                                            |
-| Operations API   | `--host-endpoint`, a token for `--host`/`--space` | `host` online, `evidence anchors`, `gc`, `reclaim`                                              |
-| volume           | `--volume` or `--server-config`, server stopped   | `restore` `migrate` `backup` `authority admin-key` `authority rights bootstrap`, `host` offline |
+| Target           | Selected by                                       | Commands                                                               |
+| ---------------- | ------------------------------------------------- | ---------------------------------------------------------------------- |
+| local            | nothing; `-w` names the workspace                 | `init` `refresh` `validate` `test` `plan` `status` `history` `objects` |
+| local            | nothing                                           | `version` `completion` `config` `discover`                             |
+| Control Plane    | the workspace's remote, by its identifier         | `remote` `clone` `checkout` `pull` `apply` `verify`                    |
+| Control Plane    | `control-plane.identifier` (`--control-plane`)    | `zones` `ledgers` `tenants` `decisions` `events`                       |
+| Data Plane       | `data-plane.identifier` (`--data-plane`)          | `check` `test --remote`                                                |
+| every Plane      | the Platform, Control and Data Plane configured   | `inspect`                                                              |
+| Platform Plane   | `--platform-endpoint` or `--platform`             | `platform`, and every command that asks a token                        |
+| Authority Plane  | the one the Platform Plane names                  | `authority`                                                            |
+| Audit, Inventory | the one the Platform Plane names                  | `audit`, `inventory`                                                   |
+| Operations API   | `--host-endpoint`, a token for `--host`/`--space` | `host` online, `evidence anchors`, `gc`, `reclaim`                     |
+| volume           | `--volume` or `--server-config`, server stopped   | `restore` `migrate` `backup` `authority bootstrap`, `host` offline     |
 
 A command that talks to a workspace remote refuses `--control-plane` and `--control-endpoint`: the remote names its own Control Plane, and `remote` changes it.
 `decisions` and `events` read the evidence through the Control Plane, not the Data Plane.
@@ -106,59 +107,58 @@ Before it sends anything, the CLI proves the Plane it reached: the server certif
 Its DNS name is checked as well, under `--tls-ca-file` or the platform store; a DNS name alone is never enough.
 Under `auth.client.platform_anchor` the Platform, Authority and Audit Planes are proved under the anchor instead of their DNS names, and a workspace remote also gives its first-contact proof (see [Workspaces & Policies](./workspaces#the-host-identity-a-remote-is-pinned-to)).
 A Plane whose certificate names another identifier, or none, is refused in the handshake, `identity_mismatch`, exit 64: nothing was sent to it.
-Every Plane's listener therefore serves its attestation, as the shipped TLS configurations do.
+Every Plane's listener therefore serves its credential, as the shipped TLS configurations do.
 A Host's Operations API is not a Plane, and is checked by its DNS name only.
 
 Under `auth.client.platform_anchor` a Plane reached in the clear, `http://` or `grpc://`, is refused before anything is sent, `tls_expected`, exit 64, the message naming the address: the anchor asks every Plane to prove its identifier, which only TLS can.
 Without the anchor, a development workspace may reach a Plane in the clear, which has no certificate to prove, and the CLI sends it no credential.
-A command that has one configured is refused there rather than send it, and so is one under `--tls-skip-verify`, which would hand it to whoever answered:
-
-```text
-error: a bearer token is sent only over verified TLS: this endpoint is in the clear; use https:// or grpcs://, or drop --token-file
-```
+A command that has one configured is refused there rather than send it, and so is one under `--tls-skip-verify`, which would hand it to whoever answered.
 
 `--tls-skip-verify` skips the DNS check of a server certificate, never the proof of its identifier, and is for development only.
 
 ## TLS and credentials
 
-Against TLS, give the CA the endpoints' certificates chain to, and for mutual TLS an attestation, a certificate and its key; the key can also be named by reference in the configuration, `tls.key_ref` as `env:NAME` or `file:PATH`.
+Against TLS, give the CA the endpoints' certificates chain to, and for mutual TLS a credential, a certificate and its key; the key can also be named by reference in the configuration, `credential.key_ref` as `env:NAME` or `file:PATH`.
 
 ```sh
 permguard --platform-endpoint https://platform.acme.com:11443 --platform-anchor ca.pem \
   --control-plane permguard://acme.com/global/eu-west-1/control-plane/billing \
-  --tls-ca-file ca.pem --tls-cert-file mario.pem --tls-key-file mario.key \
+  --tls-ca-file ca.pem --credential-cert mario.pem --credential-key mario.key \
   zones list
 ```
 
 A command authenticates with one credential:
 
-| Credential          | Given by                                                 | What the CLI does                                                               |
-| ------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| an attestation      | `--tls-cert-file` and `--tls-key-file`, or `tls.*`       | obtains a token bound to the certificate, for the Plane each command talks to   |
-| an SVID             | `--spiffe-socket`, and `--spiffe-id` when there are more | the same, with the X.509-SVID the Workload API gives                            |
-| an access key       | `--secret-key-file` (and `--access-key`)                 | obtains a bearer token, for TLS listeners only                                  |
-| a bearer token file | `--token-file`, or `auth.token_file`                     | sends the token as it is, never renewed; the file is readable by its owner only |
+| Credential          | Given by                                                                                                      | What the CLI does                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| a certificate       | `--credential-cert` and `--credential-key`, `--credential-chain` when it has intermediates, or `credential.*` | obtains a token bound to the certificate, for the Plane each command talks to   |
+| an SVID             | `--credential-spiffe-socket`, and `--credential-spiffe-id` when there are more                                | the same, with the X.509-SVID the Workload API gives                            |
+| a JWT               | `--credential-jwt-file`, or `credential.jwt.file`                                                             | obtains a token bound by DPoP to a key it keeps, for TLS listeners only         |
+| a token given       | `--token-file` with `--token-key-file`, or with the certificate of its `cnf.x5t#S256`                         | sends it with its key's proofs, or beside its certificate on mTLS; never renews |
 
 One credential at a time: two configured together are refused, naming both.
 
 ```text
-error: one credential per configuration: an access key and a certificate are configured together; keep one
+error: one credential per configuration: a certificate and a JWT file are configured together; keep one
 ```
 
-An SVID is used only when `auth.client.spiffe.socket` names the Workload API: `SPIFFE_ENDPOINT_SOCKET` alone never changes the CLI's credential.
-A CLI with an SVID is the workload the authority's mapping names, and its rights are that identifier's.
-An access key reaches no listener that asks for a client certificate: the CLI says so, and names the settings of a certificate.
+An SVID is used only when `credential.spiffe.socket` names the Workload API: `SPIFFE_ENDPOINT_SOCKET` alone never changes the CLI's credential.
+A CLI with an SVID is a workload, as an application with an SDK is: its `sub` is the Permguard ID its Identity Source's mapping gives the SVID, and its permissions are those of the identity that ID matches.
+With a JWT the CLI reads `credential.jwt.file` again each time it asks a token, so the agent that writes it keeps it fresh; a JWT is spent at the token endpoint, and one already used is refused, which the CLI reports as a JWT to replace.
+It binds the token with DPoP to an EC P-256 key it makes when it first asks one, kept owner-only in `tokens/jwt-key.pem` beside the tokens it binds.
+A JWT reaches no listener that asks for a client certificate: the CLI says so, and names the settings of a certificate.
+A setting outside these names is no credential: a command that needs a token and finds none configured is refused, naming the settings the CLI reads.
 
 A token is asked of the Authority Plane the Platform Plane names, at the address the Platform Plane publishes, for the identifier of the Plane a command talks to, the token's `resource`.
 The Platform Plane is reached at `auth.client.platform_endpoint`, or resolved from `auth.client.platform` as any Plane is.
 
 A kept token lives under `~/.permguard/cli/tokens/`, in a file only its owner reads, and is reused until a minute before it expires, or until half its lifetime is left when it lives less than two minutes.
-`auth.client.scope` (`PERMGUARD_CLIENT_SCOPE`) narrows the operations the token asks for, never widens them; unset, it asks for every operation the rights give toward that destination.
-A token a Plane refuses, revoked by a rights change for instance, is dropped, asked again once, and the request sent once more; a second refusal is the answer.
+`auth.client.scope` (`PERMGUARD_CLIENT_SCOPE`) narrows the operations the token asks for, never widens them; unset, it asks for every operation the identity's assignments give toward that destination.
+A token a Plane refuses, revoked by a change of its identity's permissions for instance, is dropped, asked again once, and the request sent once more; a second refusal is the answer.
 `permguard authority token forget` drops the kept token, and `permguard authority token revoke` revokes it on every Plane: see [Authority](./authority#tokens).
 
 ```sh
-permguard --platform-endpoint https://platform.acme.com:11443 --secret-key-file ./billing.key \
+permguard --platform-endpoint https://platform.acme.com:11443 --credential-jwt-file /run/ci/permguard.jwt \
   --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 \
   check -f request.json --zone <zone-id> --ledger <ledger-id>
 ```
@@ -190,30 +190,31 @@ permguard config show -o json | jq '.settings[].origin'
 
 These are the keys the file holds:
 
-| Key                             | Environment                               | Default | What it is                                                                       |
-| ------------------------------- | ----------------------------------------- | ------- | -------------------------------------------------------------------------------- |
-| `control-plane.identifier`      | `PERMGUARD_CONTROL_PLANE`                 |         | the Control Plane a command talks to, by identifier                              |
-| `control-plane.endpoint`        | `PERMGUARD_CONTROL_PLANE_ENDPOINT`        |         | where the Control Plane is reached, overriding resolution                        |
-| `data-plane.identifier`         | `PERMGUARD_DATA_PLANE`                    |         | the Data Plane a command talks to, by identifier                                 |
-| `data-plane.endpoint`           | `PERMGUARD_DATA_PLANE_ENDPOINT`           |         | where the Data Plane is reached, overriding resolution                           |
-| `host.endpoint`                 | `PERMGUARD_HOST_ENDPOINT`                 |         | where a Host's Operations API is reached                                         |
-| `tls.ca_file`                   | `PERMGUARD_TLS_CA_FILE`                   |         | the CA an endpoint's certificate is checked against (PEM)                        |
-| `tls.cert_file`                 | `PERMGUARD_TLS_CERT_FILE`                 |         | an attestation: the credential at `/token`, and the certificate on mutual TLS    |
-| `tls.key_file`                  | `PERMGUARD_TLS_KEY_FILE`                  |         | the private key of that attestation (PEM)                                        |
-| `tls.key_ref`                   | `PERMGUARD_TLS_KEY_REF`                   |         | that key by reference instead: `env:NAME` or `file:PATH`                         |
-| `tls.server_name`               | `PERMGUARD_TLS_SERVER_NAME`               |         | the name a certificate is checked against, when not its host                     |
-| `workspace.one_policy_per_file` | `PERMGUARD_WORKSPACE_ONE_POLICY_PER_FILE` | `false` | whether `validate` refuses a file holding more than one policy                   |
-| `auth.token_file`               | `PERMGUARD_TOKEN_FILE`                    |         | the operator's bearer token file, readable by its owner only                     |
-| `auth.client.access_key`        | `PERMGUARD_ACCESS_KEY`                    |         | the access key the CLI obtains its tokens with                                   |
-| `auth.client.secret_file`       | `PERMGUARD_SECRET_KEY_FILE`               |         | the file holding that key's secret key, readable by its owner only               |
-| `auth.client.spiffe.socket`     | `PERMGUARD_SPIFFE_SOCKET`                 |         | the SPIFFE Workload API whose SVID is the credential                             |
-| `auth.client.spiffe.id`         | `PERMGUARD_SPIFFE_ID`                     |         | the SVID taken, when the socket gives more than one                              |
-| `auth.client.platform`          | `PERMGUARD_PLATFORM`                      |         | the Platform Plane's identifier                                                  |
-| `auth.client.platform_endpoint` | `PERMGUARD_PLATFORM_ENDPOINT`             |         | where the Platform Plane is reached                                              |
-| `auth.client.platform_anchor`   | `PERMGUARD_PLATFORM_ANCHOR`               |         | the authority that attests the Platform Plane and the Authority Plane            |
-| `auth.client.tls_ca_file`       | `PERMGUARD_AUTHORITY_TLS_CA_FILE`         |         | the CA the Authority Plane's DNS certificate is checked against                  |
-| `auth.client.tls_server_name`   | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME`     |         | the name the Authority Plane's certificate is checked against, when not its host |
-| `auth.client.scope`             | `PERMGUARD_CLIENT_SCOPE`                  |         | the operations a token asks for, narrowing what the rights give                  |
+| Key                             | Environment                               | Default | What it is                                                                             |
+| ------------------------------- | ----------------------------------------- | ------- | -------------------------------------------------------------------------------------- |
+| `control-plane.identifier`      | `PERMGUARD_CONTROL_PLANE`                 |         | the Control Plane a command talks to, by identifier                                    |
+| `control-plane.endpoint`        | `PERMGUARD_CONTROL_PLANE_ENDPOINT`        |         | where the Control Plane is reached, overriding resolution                              |
+| `data-plane.identifier`         | `PERMGUARD_DATA_PLANE`                    |         | the Data Plane a command talks to, by identifier                                       |
+| `data-plane.endpoint`           | `PERMGUARD_DATA_PLANE_ENDPOINT`           |         | where the Data Plane is reached, overriding resolution                                 |
+| `host.endpoint`                 | `PERMGUARD_HOST_ENDPOINT`                 |         | where a Host's Operations API is reached                                               |
+| `tls.ca_file`                   | `PERMGUARD_TLS_CA_FILE`                   |         | the CA an endpoint's certificate is checked against (PEM)                              |
+| `credential.cert`               | `PERMGUARD_CREDENTIAL_CERT`               |         | a certificate: the credential at `/token`, and the certificate on mutual TLS           |
+| `credential.key`                | `PERMGUARD_CREDENTIAL_KEY`                |         | the private key of that credential (PEM)                                               |
+| `credential.chain`              | `PERMGUARD_CREDENTIAL_CHAIN`              |         | the intermediates sent after that certificate (PEM), optional                          |
+| `credential.key_ref`            | `PERMGUARD_CREDENTIAL_KEY_REF`            |         | that key by reference instead: `env:NAME` or `file:PATH`                               |
+| `tls.server_name`               | `PERMGUARD_TLS_SERVER_NAME`               |         | the name a certificate is checked against, when not its host                           |
+| `workspace.one_policy_per_file` | `PERMGUARD_WORKSPACE_ONE_POLICY_PER_FILE` | `false` | whether `validate` refuses a file holding more than one policy                         |
+| `auth.token_file`               | `PERMGUARD_TOKEN_FILE`                    |         | a token given, never renewed, readable by its owner only                               |
+| `auth.token_key_file`           | `PERMGUARD_TOKEN_KEY_FILE`                |         | the private key of that token's `cnf.jkt` (PEM), readable by its owner only            |
+| `credential.spiffe.socket`      | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`      |         | the SPIFFE Workload API whose SVID is the credential                                   |
+| `credential.spiffe.id`          | `PERMGUARD_CREDENTIAL_SPIFFE_ID`          |         | the SVID taken, when the socket gives more than one                                    |
+| `credential.jwt.file`           | `PERMGUARD_CREDENTIAL_JWT_FILE`           |         | the file holding one JWT of an `oidc` source, readable by its owner only               |
+| `auth.client.platform`          | `PERMGUARD_PLATFORM`                      |         | the Platform Plane's identifier                                                        |
+| `auth.client.platform_endpoint` | `PERMGUARD_PLATFORM_ENDPOINT`             |         | where the Platform Plane is reached                                                    |
+| `auth.client.platform_anchor`   | `PERMGUARD_PLATFORM_ANCHOR`               |         | the CA certificate the Platform Plane's and the Authority Plane's credentials chain to |
+| `auth.client.tls_ca_file`       | `PERMGUARD_AUTHORITY_TLS_CA_FILE`         |         | the CA the Authority Plane's DNS certificate is checked against                        |
+| `auth.client.tls_server_name`   | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME`     |         | the name the Authority Plane's certificate is checked against, when not its host       |
+| `auth.client.scope`             | `PERMGUARD_CLIENT_SCOPE`                  |         | the operations a token asks for, narrowing what the identity's assignments give        |
 
 ## Where a Plane is reached
 

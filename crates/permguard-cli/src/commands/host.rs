@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard host …`: a Server Host, through its Host listener, and offline its volume.
+//! `permguard host …`: a Server Host, through its Operations API, and offline its volume.
 //!
 //! Offline, the server stopped (the process lock refuses a volume another process holds),
 //! `grants bootstrap` writes the Host's one recovery principal's commitment, once: an operation of
@@ -169,7 +169,7 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
         HostAction::Backup { .. } => ("host backup", Takes::Host),
         HostAction::Imports { .. } => ("host imports", Takes::Space),
         HostAction::Authority { .. } => ("host authority", Takes::Host),
-        HostAction::Attestation { .. } => ("host attestation", Takes::Host),
+        HostAction::Credential { .. } => ("host credential", Takes::Host),
         HostAction::Spaces { .. } => ("host spaces", Takes::Neither),
     }
 }
@@ -214,9 +214,9 @@ pub fn host_command(
         HostAction::Authority { action } => {
             super::host_ops::authority(globals, about, action, trace)
         }
-        HostAction::Attestation {
-            action: crate::args::HostAttestationAction::Show,
-        } => super::host_ops::attestations(globals, about, trace),
+        HostAction::Credential {
+            action: crate::args::HostCredentialAction::Show,
+        } => super::host_ops::credentials(globals, about, trace),
         HostAction::Spaces { .. } => Err(Failure::internal("`host spaces` is dispatched above")),
     }
 }
@@ -243,7 +243,7 @@ fn spaces_remove(
         .filter(|plane_id| *plane_id != PlaneId::HOST)
         .ok_or_else(|| {
             Failure::usage(format!(
-                "--space `{named}` is not a space's plane id, as `permguard host attestation show` \
+                "--space `{named}` is not a space's plane id, as `permguard host credential show` \
                  lists them"
             ))
         })?;
@@ -1138,7 +1138,7 @@ pub(super) fn online_host(
     online_host_with_store(globals, trace, &url, &store, None)
 }
 
-/// The Host listener, its token asked for `resource`, the Host or a space a call is about
+/// The Operations API, its token asked for `resource`, the Host or a space a call is about
 /// (`req1-iam-community.md` APIs: a call to the Operations API carries a token for what it is
 /// about).
 pub(super) fn online_host_toward(
@@ -1156,7 +1156,7 @@ pub(super) fn online_host_toward(
     online_host_with_store(globals, trace, &url, &store, Some(resource))
 }
 
-/// The Host listener, its token asked for `space` when one is named, else for the Host: a
+/// The Operations API, its token asked for `space` when one is named, else for the Host: a
 /// membership call is answered by the side of the space its token is for.
 pub(super) fn online_host_about(
     globals: &Globals,
@@ -1194,7 +1194,7 @@ impl Report for JsonReport {
     }
 }
 
-/// `permguard host streams …` (WP-5.7b): the Host API's stream reads, printed as it answers
+/// `permguard host streams …` (WP-5.7b): the Operations API's stream reads, printed as it answers
 /// them; `runs` lists the frontier's runs, the producer's and each consumer's, as one history.
 fn streams(
     globals: &Globals,
@@ -1668,7 +1668,8 @@ struct ResetPlan {
     plan_digest: String,
     /// RFC 3339.
     expires: String,
-    /// The approvals the Host API must record before the run, under `operations.dual_control`.
+    /// The approvals the Operations API must record before the run, under
+    /// `operations.dual_control`.
     approvals_required: u64,
 }
 
@@ -1687,7 +1688,7 @@ struct ResetPlanned {
 /// The mode an offline reset runs in: no coordinator is reached.
 const RESET_MODE: &str = "emergency";
 
-/// What a Host API refusal says, for a CLI failure.
+/// What an Operations API refusal says, for a CLI failure.
 pub(super) fn refusal_text(refusal: &permguard_host::api::Refusal) -> String {
     refusal
         .error()
@@ -1723,7 +1724,7 @@ impl Report for ResetPlan {
                 out,
                 "The plan requires {} approval(s) before it runs, each by a distinct holder of \
                  `identity.admin`: planned offline, its planner is unauthenticated and counts for \
-                 nobody. `POST /host/v1/plans/{}/approve` on the Host API.",
+                 nobody. `POST /host/v1/plans/{}/approve` on the Operations API.",
                 self.approvals_required, self.plan_id
             )?;
         }
@@ -1902,7 +1903,7 @@ fn reset(
                 .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
             let (mut plan, bound) = reset_plan(&opened, &store, reason);
 
-            // The receipt is signed by the volume's `host.operations`, as the Host API's are.
+            // The receipt is signed by the volume's `host.operations`, as the Operations API's are.
             let time = std::sync::Arc::new(permguard_host::time::TimeGuard::system(
                 config.time_max_clock_skew(),
             ));
@@ -1952,8 +1953,8 @@ fn reset(
                 Failure::unavailable(format!("{}: {remedy}", refusal_text(&refusal)))
             })?;
 
-            // The plans store the Host API reads, approvals included; then the receipt file, so
-            // an `--out` already there records nothing; then the plan.
+            // The plans store the Operations API reads, approvals included; then the receipt file,
+            // so an `--out` already there records nothing; then the plan.
             let replay = open_plans(&held, &mutations, now)?;
             write_new(&out, &issued.envelope)?;
             let target = Some(format!("reset:{}", opened.host_id_text()));

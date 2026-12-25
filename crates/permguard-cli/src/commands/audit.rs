@@ -72,8 +72,8 @@ pub(super) fn audit_planes(
         let identifier = identifier.to_string();
         tls.expect_identifier = Some(identifier.clone());
         match (&configured, &client) {
-            (Some(crate::client_token::Configured::TokenFile(path)), _) => {
-                tls.token = Some(crate::target::read_token(path)?);
+            (Some(crate::client_token::Configured::TokenFile(given)), _) => {
+                given.sent_on(&mut tls, trace)?;
             }
             (Some(_), Some(client)) => {
                 tls.authorizer = Some(client.toward(Some(&identifier)));
@@ -81,9 +81,9 @@ pub(super) fn audit_planes(
             (Some(_), None) => {}
             (None, _) => {
                 return Err(Failure::usage(
-                    "no credential is configured: a certificate (--tls-cert-file and \
-                     --tls-key-file), an SVID (--spiffe-socket) or an access key \
-                     (--secret-key-file); or --token-file",
+                    "no credential is configured: a certificate (--credential-cert and \
+                     --credential-key), or an SVID (--credential-spiffe-socket); \
+                     or --token-file",
                 ));
             }
         }

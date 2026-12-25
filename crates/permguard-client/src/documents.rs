@@ -78,7 +78,7 @@ impl Plane {
         match self {
             Self::Control => Some("/control-plane/v1/keys"),
             Self::Data => Some("/data-plane/v1/keys"),
-            Self::Authority => Some("/authority/v1/keys"),
+            Self::Authority => Some(permguard_authority_contract::paths::KEYS),
             Self::Audit | Self::Inventory => None,
         }
     }
@@ -265,7 +265,7 @@ impl Documents for RestDocuments {
         if self.plane != Plane::Authority {
             return Err(not_on(self.plane, "status lists"));
         }
-        self.get("/authority/v1/status-lists")
+        self.get(permguard_authority_contract::paths::STATUS_LISTS)
     }
 
     fn interface(&self, interface: Interface) -> Result<Value, Failure> {

@@ -66,6 +66,8 @@ name = "push_crash"
 required-features = ["crash-points"]
 
 [dev-dependencies]
+# The catalog's conformance suite, `permguard_core::catalog::suite`, run on the PostgreSQL catalog.
+permguard-core = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # A schema of a test's own at the Host's tables and the Plane's, and the mutation engine over it.
 permguard-host-postgres = { workspace = true, features = ["test-support"] }

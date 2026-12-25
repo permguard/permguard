@@ -126,8 +126,8 @@ fn test_what_is_already_there_is_never_overwritten() {
 
 #[test]
 fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
-    use permguard_core::planes::settings::{CONTROL_ATTESTATION, DATA_ATTESTATION};
-    // No listener asks for TLS, and the Planes that run here have attestations of their own.
+    use permguard_core::planes::settings::{CONTROL_CREDENTIAL, DATA_CREDENTIAL};
+    // No listener asks for TLS, and the Planes that run here have credentials of their own.
     let without = volume("no-tls");
     let pairs = [
         (
@@ -143,28 +143,28 @@ fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
             "control,data",
         ),
         (
-            CONTROL_ATTESTATION.cert,
-            "/etc/permguard/attestation/control-plane.pem",
+            CONTROL_CREDENTIAL.cert,
+            "/etc/permguard/credentials/control-plane.pem",
         ),
         (
-            CONTROL_ATTESTATION.key,
-            "/etc/permguard/attestation/control-plane.key",
+            CONTROL_CREDENTIAL.key,
+            "/etc/permguard/credentials/control-plane.key",
         ),
         (
-            DATA_ATTESTATION.cert,
-            "/etc/permguard/attestation/data-plane.pem",
+            DATA_CREDENTIAL.cert,
+            "/etc/permguard/credentials/data-plane.pem",
         ),
         (
-            DATA_ATTESTATION.key,
-            "/etc/permguard/attestation/data-plane.key",
+            DATA_CREDENTIAL.key,
+            "/etc/permguard/credentials/data-plane.key",
         ),
     ];
     let mut declared = vec![permguard_core::config::SETTING_RUNTIME_PLANES.to_owned()];
     declared.extend(
-        CONTROL_ATTESTATION
+        CONTROL_CREDENTIAL
             .settings()
             .into_iter()
-            .chain(DATA_ATTESTATION.settings())
+            .chain(DATA_CREDENTIAL.settings())
             .map(str::to_owned),
     );
     let planes = Config::from_layers(
@@ -225,7 +225,7 @@ fn attested(path: &Path) -> (String, (bool, bool)) {
 /// `req1-iam-community.md` What goes away: beside a development Authority Plane, the local
 /// authority attests two people, the administrator of `administration` and the developer of
 /// `application`, each by the one URI SAN of a certificate it signed, for client authentication
-/// only, where a space's attestation serves too; their keys are their owner's alone, and a
+/// only, where a space's credential serves too; their keys are their owner's alone, and a
 /// certificate the volume holds is kept.
 #[test]
 fn test_the_local_authority_attests_the_administrator_and_the_developer() {
@@ -237,14 +237,14 @@ fn test_the_local_authority_attests_the_administrator_and_the_developer() {
         "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator",
         "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer",
     ];
-    for (person, expected) in permguard_host::attestation::DEVELOPMENT_PEOPLE
+    for (person, expected) in permguard_host::credential::DEVELOPMENT_PEOPLE
         .iter()
         .zip(expected)
     {
         assert_eq!(person.identifier, expected);
         let (certificate, key) = person.development;
         assert_eq!(
-            permguard_host::attestation::identifier_of(&root.join(certificate))
+            permguard_host::credential::identifier_of(&root.join(certificate))
                 .expect("one identifier")
                 .to_string(),
             expected
@@ -274,10 +274,10 @@ fn test_the_local_authority_attests_the_administrator_and_the_developer() {
 }
 
 #[test]
-fn test_the_authority_plane_run_here_is_given_an_attestation_by_the_local_authority() {
-    // No listener asks for TLS, but the Planes run here with no attestation configured: the local
+fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authority() {
+    // No listener asks for TLS, but the Planes run here with no credential configured: the local
     // authority is made, and signs each one naming its development identifier.
-    let root = volume("attestation");
+    let root = volume("credential");
     prepare(&generating(&root, &[])).expect("the volume is prepared");
     for file in [
         "tls/ca.pem",
@@ -305,7 +305,7 @@ fn test_the_authority_plane_run_here_is_given_an_attestation_by_the_local_author
         ),
     ] {
         assert_eq!(
-            permguard_host::attestation::identifier_of(&root.join(file))
+            permguard_host::credential::identifier_of(&root.join(file))
                 .expect("one identifier")
                 .to_string(),
             identifier
@@ -313,20 +313,20 @@ fn test_the_authority_plane_run_here_is_given_an_attestation_by_the_local_author
     }
     // The Host's, once its identity names it.
     let host_id = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-    permguard_std::provision::prepare_host_attestation(&generating(&root, &[]), host_id)
-        .expect("the Host's attestation");
+    permguard_std::provision::prepare_host_credential(&generating(&root, &[]), host_id)
+        .expect("the Host's credential");
     assert_eq!(
-        permguard_host::attestation::identifier_of(&root.join("tls/host.pem"))
+        permguard_host::credential::identifier_of(&root.join("tls/host.pem"))
             .expect("one identifier")
             .to_string(),
         format!("permguard://localhost/global/local/host/{host_id}")
     );
-    let made = fs::read(root.join("tls/authority-plane.pem")).expect("the attestation reads");
+    let made = fs::read(root.join("tls/authority-plane.pem")).expect("the credential reads");
     prepare(&generating(&root, &[])).expect("prepared again");
     assert_eq!(
-        fs::read(root.join("tls/authority-plane.pem")).expect("the attestation reads"),
+        fs::read(root.join("tls/authority-plane.pem")).expect("the credential reads"),
         made,
-        "an attestation the volume holds is kept"
+        "a credential the volume holds is kept"
     );
 }
 
@@ -436,14 +436,14 @@ fn assert_owner_only(path: &Path) {
 
 /// SEC-015, `req1-iam-community.md` The key is the identity: no private key is readable by anyone
 /// but its owner, on every platform. Every key provisioning writes (the local authority's, the
-/// server's, each space's attestation and the two people's) is its owner's alone, and so are the
+/// server's, each space's credential and the two people's) is its owner's alone, and so are the
 /// secret, the certificates and the revocation list beside them, and the directories that hold
 /// them, though the volume was open to others before: `0600` and `0700` on Unix, an access list
 /// granting the owner alone on Windows. `production` verifies every file of the volume private,
 /// and refused the server's own generated certificates when they were `0644`.
 #[test]
 fn sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone() {
-    use permguard_host::attestation::{
+    use permguard_host::credential::{
         AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE, DEVELOPMENT_PEOPLE, HOST,
     };
 
@@ -457,11 +457,11 @@ fn sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone() {
         ],
     );
     prepare(&config).expect("the volume is prepared");
-    permguard_std::provision::prepare_host_attestation(
+    permguard_std::provision::prepare_host_credential(
         &config,
         "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
     )
-    .expect("the Host's attestation");
+    .expect("the Host's credential");
 
     let mut files = vec![
         "tls/ca.key",
@@ -512,13 +512,13 @@ fn key_identifiers(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
 
 /// Every certificate the local authority makes passes a strict X.509 verifier, as Python 3.13 and
 /// newer verify by default (`VERIFY_X509_STRICT`): the authority states its key usage and its
-/// Subject Key Identifier, and each certificate it signs, the server's, every space's attestation
+/// Subject Key Identifier, and each certificate it signs, the server's, every space's credential
 /// and the two people's, carries its own Subject Key Identifier and names the authority's as its
 /// Authority Key Identifier (RFC 5280, section 4.2.1). Checked by reading the extensions, then by
 /// `openssl verify -x509_strict`.
 #[test]
 fn test_every_certificate_the_local_authority_makes_passes_a_strict_verifier() {
-    use permguard_host::attestation::{
+    use permguard_host::credential::{
         AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE, DEVELOPMENT_PEOPLE, HOST,
     };
 
@@ -531,11 +531,11 @@ fn test_every_certificate_the_local_authority_makes_passes_a_strict_verifier() {
         ],
     );
     prepare(&config).expect("the volume is prepared");
-    permguard_std::provision::prepare_host_attestation(
+    permguard_std::provision::prepare_host_credential(
         &config,
         "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
     )
-    .expect("the Host's attestation");
+    .expect("the Host's credential");
 
     let authority = root.join("tls/ca.pem");
     let (authority_key, _) = key_identifiers(&authority);

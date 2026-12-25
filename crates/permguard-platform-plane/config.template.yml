@@ -29,18 +29,18 @@ runtime:
 platform:
   url: "https://platform.acme.com:11443"
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
-  anchor: /etc/permguard/attestation/chain.pem
+  # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
+  anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
   # Audit or Inventory Plane only as the succession its `history` declares.
   # refresh: "5m"
 
-# The Host's own attestation.
-attestation:
-  cert: /etc/permguard/attestation/host.pem
+# The Host's own credential.
+credential:
+  cert: /etc/permguard/credentials/host.pem
   # or a key the Host's custody holds, never a file: `pkcs11:<label>` or `kms:<name>`
-  key: /etc/permguard/attestation/host.key
-  chain: /etc/permguard/attestation/chain.pem
+  key: /etc/permguard/credentials/host.key
+  chain: /etc/permguard/credentials/chain.pem
   # Never an X.509-SVID: a Host that runs the Platform Plane proves every space it serves, its own
   # included, by a certificate under `platform.anchor`, and refuses an SVID at start
   # (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root).
@@ -67,7 +67,7 @@ attestation:
 #   tls:
 #     cert: /etc/permguard/tls/server.pem
 #     key: /etc/permguard/tls/server.key
-#     client_auth: attestation
+#     client_auth: credential
 
 # This Host's own trail and report: shipped to the Audit Plane, a batch or a heartbeat every
 # `audit.ship_interval`, a checkpoint of each trail sealed every `audit.checkpoint_interval` even
@@ -79,15 +79,27 @@ attestation:
 #   report_interval: "60s"             # the default
 
 platformPlane:
-  # Its own attestation: its identifier, which gives the org and partition every Plane it names
+  # Its own credential: its identifier, which gives the org and partition every Plane it names
   # must be of, and the certificate its one listener serves.
-  attestation:
-    cert: /etc/permguard/attestation/platform-plane.pem
-    key: /etc/permguard/attestation/platform-plane.key
-    chain: /etc/permguard/attestation/chain.pem
+  credential:
+    cert: /etc/permguard/credentials/platform-plane.pem
+    key: /etc/permguard/credentials/platform-plane.key
+    chain: /etc/permguard/credentials/chain.pem
   public:
     # One HTTPS listener, port 11443 unless stated; no gRPC.
     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
+  # The Identity Sources of `administration` that prove the partition's Hosts and Planes, each by
+  # its name at the Authority Plane and its kind, `x509` (a private CA or an external PKI) or
+  # `spiffe` (a trust domain): one or more, required, but under `autogenerate`, where it is the
+  # development CA's, `{ name: local, kind: x509 }`. Published by name and kind only. A Host whose
+  # credential, its own or a space's, is of a kind none of them has refuses to start; the trust
+  # root, this Plane and the Authority Plane, proves itself by a certificate under
+  # `platform.anchor` whatever they name.
+  infrastructure:
+    sources:
+      - { name: acme-ca, kind: x509 }
+      - { name: acme-spire, kind: spiffe }
+  # The partition's Authority Plane, Permguard's or another product's, named the same way.
   authority:
     identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
     # Its public listener, the issuer its tokens name.

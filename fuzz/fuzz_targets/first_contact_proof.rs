@@ -13,6 +13,6 @@ fuzz_target!(|data: &[u8]| {
     };
     // Whatever it decodes, a proof that verifies carries a chain to check and its claims.
     if let Ok((_, chain)) = first_contact::verify(proof) {
-        assert!(!chain.is_empty(), "a verified proof names its attestation");
+        assert!(!chain.is_empty(), "a verified proof names its credential");
     }
 });

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::status::BITS;
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use sha2::{Digest as _, Sha256};
 
@@ -22,8 +23,6 @@ use super::held::{HeldStore, Named};
 pub const MAX_LIST_TOKEN_BYTES: usize = 1024 * 1024;
 /// The most lists an index names.
 pub const MAX_LISTS: usize = 1_024;
-/// The bits per entry every list carries.
-pub const BITS: u8 = 2;
 
 /// A public key of the held `authority.tokens` set.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1315,10 +1315,10 @@ mod strict {
             permguard_core::authz::ActorContext::new(
                 permguard_core::authz::Principal::of_subject(
                     "https://authority.test",
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/auditor",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/auditor",
                 )
                 .expect("a principal"),
-                permguard_core::authz::Credential::Certificate,
+                permguard_core::authz::Authentication::Certificate,
                 None,
             ),
         ))

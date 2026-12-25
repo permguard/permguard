@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What an identity reset does to the memberships (WP-4.1, owner decisions of 2026-10-09), the
-//! steps the Host API and the offline CLI share. Asking each coordinator to revoke is
+//! steps the Operations API and the offline CLI share. Asking each coordinator to revoke is
 //! [`super::member::Member::revoke`]; what is left is settled here, each membership its own
 //! mutation.
 //!

@@ -16,8 +16,8 @@
 //!
 //! - **The same binary.** The supervisor starts the executable it is running from with
 //!   [`WORKER_ARGUMENT`] as its first argument; each binary that evaluates calls [`serve_if_worker`]
-//!   first thing in `main`, so the argument is a hidden internal command no public or Host API
-//!   exposes.
+//!   first thing in `main`, so the argument is a hidden internal command no public or Operations
+//!   API exposes.
 //! - **A small pool of long-lived workers per runtime**, so a decision does not pay a process
 //!   start, and bounded: a caller that finds every worker busy waits for one until its deadline.
 //! - **Length-prefixed CBOR frames** on a private descriptor the worker took over from its

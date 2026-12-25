@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! a Host's registration  ─▶ [`AuditPlane::register_keys`]: the Host's `host.operations` keys,
-//!                           each space bound to its Host and to the attestation key its call
+//!                           each space bound to its Host and to the credential key its call
 //!                           proves, checked against the token of its call
 //! audit.ship batch       ─▶ [`Stream::accept`]: on a call of its own, checked against that
 //!                           call's token and the key it proves, at acceptance and in the commit;
@@ -26,7 +26,7 @@
 //! | -------------------- | ---------------------------------------------------------------------------- |
 //! | named, or not ready  | [`Standing`]: active, read only in the record's `history`, or not ready (`infrastructure_mismatch`) |
 //! | bound to its call    | a batch and a registration against the token of their own call, as a unary call's (expiry, status list, degraded lists): at acceptance and at commit; a stream closed once its own token expired |
-//! | bound to its key     | a trail ships only on a call proving the attestation key its registration here proved, not revoked |
+//! | bound to its key     | a trail ships only on a call proving the credential key its registration here proved, not revoked |
 //! | degraded             | no write once the Authority Plane's revocations are unread for `revocation.max_staleness` |
 //! | backup barrier       | every write held by the Host's backup barrier as a mutation is: refused retryably while it holds |
 //! | kept first           | a batch is stored before its acknowledgement; a batch kept is acknowledged again |

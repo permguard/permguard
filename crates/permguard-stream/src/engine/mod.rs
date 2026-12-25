@@ -572,7 +572,7 @@ impl fmt::Debug for Served {
 }
 
 impl Served {
-    /// The Host API's reads of these producers (WP-5.7a), with what else the server serves.
+    /// The Operations API's reads of these producers (WP-5.7a), with what else the server serves.
     pub fn reads(&self) -> reads::Reads {
         self.inspected
             .iter()

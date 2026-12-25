@@ -3,11 +3,12 @@
 #
 # The Compose lab's Authority Plane Host (`req1-iam-community.md` Authority Plane): alone on its
 # Host, as production recommends, started once the Platform Plane serves. It exchanges every
-# attestation for a token and is the only one that signs tokens.
+# credential for a token and is the only one that signs tokens.
 #
-# Its authorities and rights live in its state, never in this file: the lab's authority and the
-# first administrator are given once, offline, before its first start (`permguard authority rights
-# bootstrap --authority`, run by `permguard-lab serve`), and everything after through its API.
+# Its Identity Sources, identities and their permissions live in its state, never in this file: the
+# lab's CA as the source `local`, the identities of the Hosts and Planes and the first
+# administrator are given once, offline, before its first start (`permguard authority bootstrap
+# --file`, run by `permguard-lab serve`), and everything after through its API.
 #
 # A lab, on its own network: the development profile and a test authority. Never a template for a
 # deployment.
@@ -23,33 +24,33 @@ runtime: { planes: [authority] }
 host: { addr: 0.0.0.0:5443 }
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+  tls: { cert: /var/lib/permguard/credentials/admin.crt, key: /var/lib/permguard/credentials/admin.key, client_auth: credential }
 
 platform:
   url: "https://platform-plane:11443"
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
-attestation:
-  cert: /var/lib/permguard/attestation/host.crt
-  key: /var/lib/permguard/attestation/host.key
+credential:
+  cert: /var/lib/permguard/credentials/host.crt
+  key: /var/lib/permguard/credentials/host.key
   chain: /lab/pki/ca.crt
 
-# Its listener serves its attestation, `…/authority-plane`, which every Host and client proves
+# Its listener serves its credential, `…/authority-plane`, which every Host and client proves
 # under the anchor; it asks a client certificate without requiring one: certificates and SVIDs
-# come with one, access keys without.
+# come with one, a JWT of an `oidc` source without.
 authorityPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/authority-plane.crt
-    key: /var/lib/permguard/attestation/authority-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/authority-plane.crt
+    key: /var/lib/permguard/credentials/authority-plane.key
     chain: /lab/pki/ca.crt
   public:
     http:
       addr: 0.0.0.0:8443
       public_url: "https://authority-plane:8443"
-      tls: { cert: /var/lib/permguard/attestation/authority-plane.crt, key: /var/lib/permguard/attestation/authority-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/authority-plane.crt, key: /var/lib/permguard/credentials/authority-plane.key }
     grpc:
       addr: 0.0.0.0:8443
-      tls: { cert: /var/lib/permguard/attestation/authority-plane.crt, key: /var/lib/permguard/attestation/authority-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/authority-plane.crt, key: /var/lib/permguard/credentials/authority-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }

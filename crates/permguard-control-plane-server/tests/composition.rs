@@ -278,7 +278,7 @@ fn the_composed_binary_refuses_a_public_listener_in_the_clear_beyond_loopback() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The membership store's answer a test fixes, as the Host API would give it.
+/// The membership store's answer a test fixes, as the Operations API would give it.
 struct Members;
 
 impl permguard_host::composition::ServingMembers for Members {

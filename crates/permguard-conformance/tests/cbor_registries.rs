@@ -633,9 +633,9 @@ fn head_statement_samples() -> Vec<Sample> {
 }
 
 fn authority_samples() -> Vec<Sample> {
-    use permguard_authority_plane::accounts::files::AccountRecord;
-    use permguard_authority_plane::accounts::{AccessKey, Account, Status};
-    use permguard_authority_plane::state::files::Change;
+    use permguard_authority_contract::published::RuleForm;
+    use permguard_authority_plane::identity_sources::Subject;
+    use permguard_authority_plane::state::files::{Change, Commit};
     use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
     use permguard_core::authz::{AuthorizationDetail, Selector};
     use permguard_core::identifier::Tenant;
@@ -645,56 +645,10 @@ fn authority_samples() -> Vec<Sample> {
         actions: ["decision.evaluate".to_owned()].into_iter().collect(),
         selector: Selector::parse("plane/data/*").expect("a selector"),
     };
-    let account = Account {
-        tenant: Tenant::Application,
-        name: "billing".to_owned(),
-        description: "the billing service".to_owned(),
-        status: Status::Active,
-        keys: vec![
-            AccessKey {
-                access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                secret_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
-                created_at: 1_800_000_000,
-                expires_at: Some(1_900_000_000),
-            },
-            AccessKey {
-                access_key: "pgak_BBBBBBBBBBBBBBBBBBBB".to_owned(),
-                secret_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
-                created_at: 1_800_000_000,
-                expires_at: None,
-            },
-        ],
-        created_at: 1_800_000_000,
-        updated_at: 1_800_000_000,
-        revision: 1,
-    };
-    let held = AccountRecord {
-        tenant: Tenant::Application,
-        name: "billing".to_owned(),
-        revision: 1,
-        at: 1_800_000_000,
-        by: "sa:admin".to_owned(),
-        operation_id: Some(OperationId::from_bytes(HOST_ID)),
-        account: Some(account),
-    };
-    let deleted = AccountRecord {
-        tenant: Tenant::Application,
-        name: "billing".to_owned(),
-        revision: 2,
-        at: 1_800_000_100,
-        by: "sa:admin".to_owned(),
-        operation_id: None,
-        account: None,
-    };
-    let record_decoder = || -> Option<Decoder> {
-        Some(Box::new(|bytes: &[u8]| {
-            verdict(AccountRecord::decode(bytes))
-        }))
-    };
     let at = |mut transition: TokenTransition, revision: u64| {
         transition.revision = revision;
         transition.at = 1_800_000_000;
-        transition.by = "sa:billing".to_owned();
+        transition.by = "authority".to_owned();
         transition
     };
     let mut opened = at(TokenTransition::new(kinds::LIST_OPEN), 1);
@@ -704,29 +658,31 @@ fn authority_samples() -> Vec<Sample> {
     issued.index = Some(424_242);
     issued.jti = Some(SCOPE_ID);
     issued.subject = Some(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing"
             .to_owned(),
     );
-    issued.access_key = Some("pgak_AAAAAAAAAAAAAAAAAAAA".to_owned());
     issued.details = Some(vec![detail.clone()]);
     issued.expires_at = Some(1_800_003_600);
     issued.audience =
         Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
-    let mut attested = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
-    attested.list_id = Some(ZONE_ID);
-    attested.index = Some(7);
-    attested.jti = Some(HOST_ID);
-    attested.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
-    attested.details = Some(vec![detail]);
-    attested.expires_at = Some(1_800_000_600);
-    attested.audience =
+    let mut listed = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
+    listed.list_id = Some(ZONE_ID);
+    listed.index = Some(7);
+    listed.jti = Some(HOST_ID);
+    listed.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
+    listed.details = Some(vec![detail]);
+    listed.expires_at = Some(1_800_000_600);
+    listed.audience =
         Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
-    attested.authority = Some("platform/acme-ca".to_owned());
-    attested.anchor = Some("4f1c".repeat(16));
-    attested.certificate = Some(THUMBPRINT_A.to_owned());
-    attested.key = Some(THUMBPRINT_B.to_owned());
-    attested.serial = Some("0a1b2c3d".to_owned());
-    attested.spiffe_id = Some("spiffe://acme.com/ns/orders/sa/orders".to_owned());
+    listed.identity_source = Some("administration/acme-ca".to_owned());
+    listed.anchor = Some("4f1c".repeat(16));
+    listed.certificate = Some(THUMBPRINT_A.to_owned());
+    listed.key = Some(THUMBPRINT_B.to_owned());
+    listed.serial = Some("0a1b2c3d".to_owned());
+    listed.source_subject = Some(Subject {
+        form: RuleForm::Spiffe,
+        value: "spiffe://acme.com/ns/orders/sa/orders".to_owned(),
+    });
     let mut revoked = at(TokenTransition::new(kinds::TOKEN_STATUS), 3);
     revoked.jti = Some(SCOPE_ID);
     revoked.status = Some(1);
@@ -734,6 +690,10 @@ fn authority_samples() -> Vec<Sample> {
     let mut retired = at(TokenTransition::new(kinds::LIST_RETIRE), 4);
     retired.list_id = Some(ZONE_ID);
     let bare = at(TokenTransition::new(kinds::LIST_RETIRE), 5);
+    let mut spent = at(TokenTransition::new(kinds::ASSERTION_SPEND), 6);
+    spent.issuer = Some("https://idp.acme.com".to_owned());
+    spent.assertion = Some("jti-0198f2aa".to_owned());
+    spent.expires_at = Some(1_800_000_360);
     let token_decoder = || -> Option<Decoder> {
         Some(Box::new(|bytes: &[u8]| {
             verdict(TokenTransition::decode(bytes))
@@ -743,24 +703,6 @@ fn authority_samples() -> Vec<Sample> {
     let state_decoder =
         || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Change::decode(bytes)))) };
     vec![
-        sample(
-            "account_record",
-            held.encode().expect("encodes"),
-            &[
-                "account_record.operation_id",
-                "account_record.description",
-                "account_record.keys",
-                "account_record.created_at",
-                "access_key.expires_at",
-            ],
-            record_decoder(),
-        ),
-        sample(
-            "account_record",
-            deleted.encode().expect("encodes"),
-            &[],
-            record_decoder(),
-        ),
         sample(
             "token_transition",
             encoded(&opened),
@@ -775,7 +717,6 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.index",
                 "token_transition.jti",
                 "token_transition.subject",
-                "token_transition.access_key",
                 "token_transition.details",
                 "token_transition.expires_at",
                 "token_transition.audience",
@@ -784,7 +725,7 @@ fn authority_samples() -> Vec<Sample> {
         ),
         sample(
             "token_transition",
-            encoded(&attested),
+            encoded(&listed),
             &[
                 "token_transition.list_id",
                 "token_transition.index",
@@ -793,12 +734,12 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.details",
                 "token_transition.expires_at",
                 "token_transition.audience",
-                "token_transition.authority",
+                "token_transition.identity_source",
                 "token_transition.anchor",
                 "token_transition.certificate",
                 "token_transition.key",
                 "token_transition.serial",
-                "token_transition.spiffe_id",
+                "token_transition.source_subject",
             ],
             token_decoder(),
         ),
@@ -820,6 +761,16 @@ fn authority_samples() -> Vec<Sample> {
         ),
         sample("token_transition", encoded(&bare), &[], token_decoder()),
         sample(
+            "token_transition",
+            encoded(&spent),
+            &[
+                "token_transition.issuer",
+                "token_transition.assertion",
+                "token_transition.expires_at",
+            ],
+            token_decoder(),
+        ),
+        sample(
             "state_change",
             Change {
                 revision: 2,
@@ -829,11 +780,10 @@ fn authority_samples() -> Vec<Sample> {
                 operation_id: Some(OperationId::from_bytes(HOST_ID)),
                 items: vec![
                     (
-                        "platform/acme-ca".to_owned(),
-                        "platform".to_owned(),
-                        Some(br#"{"id":"acme-ca"}"#.to_vec()),
+                        "administration/acme-ca".to_owned(),
+                        Some(br#"{"name":"acme-ca"}"#.to_vec()),
                     ),
-                    ("platform/legacy-ca".to_owned(), "platform".to_owned(), None),
+                    ("administration/legacy-ca".to_owned(), None),
                 ],
             }
             .encode()
@@ -854,6 +804,17 @@ fn authority_samples() -> Vec<Sample> {
             .expect("encodes"),
             &[],
             state_decoder(),
+        ),
+        sample(
+            "state_commit",
+            Commit {
+                revision: 3,
+                tenants: vec![Tenant::Administration, Tenant::Application],
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| verdict(Commit::decode(bytes)))),
         ),
     ]
 }
@@ -979,7 +940,7 @@ fn registration_samples() -> Vec<Sample> {
         plane_id: ZONE_ID,
         boot_id: SCOPE_ID,
         generation,
-        attestation: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
+        credential_key: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
         keys: vec![key.clone()],
         previous,
         challenge: CHALLENGE.to_owned(),

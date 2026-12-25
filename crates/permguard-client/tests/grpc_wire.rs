@@ -152,7 +152,7 @@ impl ZoneCatalog for FakePlane {
         if asked == "missing" {
             return Err(Status::not_found("nothing answers to missing"));
         }
-        // An account granted one ledger of the zone, not the zone (BUG-0485).
+        // An identity given one ledger of the zone, not the zone (BUG-0485).
         if asked == "scoped" {
             return Err(Status::permission_denied("the zone itself is not granted"));
         }
@@ -538,7 +538,7 @@ fn the_catalog_answers_over_grpc() {
     assert!(refusal.detail.contains("nothing answers"), "{refusal:?}");
 }
 
-/// BUG-0485: a checkout reads the ledger alone, which names its zone's id, so an account granted
+/// BUG-0485: a checkout reads the ledger alone, which names its zone's id, so an identity given
 /// the one ledger and not its zone binds it, the zone named by name or by id.
 #[test]
 fn resolve_reads_the_ledger_and_its_zones_id_without_the_zone() {
@@ -763,9 +763,7 @@ fn a_push_over_grpcs_carries_the_operators_token() {
         &format!("grpcs://localhost:{}", address.port()),
         &TlsOptions {
             ca_file: Some(ca),
-            token: Some(permguard_client::tls::Credential::new(
-                b"op-token-123".to_vec(),
-            )),
+            token: Some(permguard_client::tls::Secret::new(b"op-token-123".to_vec())),
             ..TlsOptions::default()
         },
         Box::new(Silent),

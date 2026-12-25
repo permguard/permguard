@@ -22,62 +22,77 @@ The reason, the client and the address go to the log, where your security toolin
 
 `POST /authority/v1/token` answers a refusal as OAuth 2.0 does, with `error` and `error_description`, and never says why a credential failed.
 
-| `error`                         | HTTP | When the token endpoint answers it                                                                              |
-| ------------------------------- | ---: | --------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`               |  400 | the request is malformed: a parameter missing or not of its form                                                |
-| `invalid_client`                |  401 | the credential does not verify: an unknown or wrong key, or a certificate no `active` authority attests         |
-| `invalid_scope`                 |  400 | `scope` asks an operation the rights do not give for that destination                                           |
-| `invalid_target`                |  400 | `resource` is not a destination of the caller's entry (RFC 8707)                                                |
-| `invalid_authorization_details` |  400 | `authorization_details` is malformed, of another `type`, or beyond the rights (RFC 9396)                        |
-| `unsupported_grant_type`        |  400 | a grant other than `client_credentials`                                                                         |
-| `tenant_unknown`                |  400 | a principal of a tenant the Authority Plane does not hold                                                       |
-| `tenant_forbidden`              |  403 | an element outside the caller's tenant: the stored rights broke tenant containment, and the refusal is recorded |
-| `tenant_fenced`                 |  403 | a principal of a tenant that is suspended or being deleted                                                      |
-| `use_dpop_nonce`                |  400 | the DPoP proof lacks the replica's current nonce: sign again with the `DPoP-Nonce` given, once                  |
-| `invalid_dpop_proof`            |  400 | the DPoP proof does not verify                                                                                  |
-| `dpop_proof_replayed`           |  400 | a DPoP proof this replica has already seen                                                                      |
-| `slow_down`                     |  429 | too many requests from one client this minute                                                                   |
-| `temporarily_unavailable`       |  503 | the Authority Plane cannot issue now                                                                            |
+| `error`                         | HTTP | When the token endpoint answers it                                                                                          |
+| ------------------------------- | ---: | --------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`               |  400 | the request is malformed: a parameter missing or not of its form                                                            |
+| `invalid_client`                |  401 | the credential does not verify by an `active` Identity Source its identity admits, or a JWT is refused at a step of its own |
+| `invalid_scope`                 |  400 | `scope` asks an operation the identity's permissions do not give for that destination                                       |
+| `invalid_target`                |  400 | `resource` is not a destination of the caller's identity (RFC 8707)                                                         |
+| `invalid_authorization_details` |  400 | `authorization_details` is malformed, of another `type`, or beyond the identity's permissions (RFC 9396)                    |
+| `unsupported_grant_type`        |  400 | a grant other than `client_credentials`                                                                                     |
+| `tenant_unknown`                |  400 | a principal of a tenant the Authority Plane does not hold                                                                   |
+| `tenant_forbidden`              |  403 | an element outside the caller's tenant: the stored assignments broke tenant containment, and the refusal is recorded        |
+| `tenant_fenced`                 |  403 | a principal of a tenant that is suspended or being deleted                                                                  |
+| `use_dpop_nonce`                |  400 | the DPoP proof lacks the replica's current nonce: sign again with the `DPoP-Nonce` given, once                              |
+| `invalid_dpop_proof`            |  400 | the DPoP proof does not verify, or a request proves no key: no token is issued without one                                  |
+| `dpop_proof_replayed`           |  400 | a DPoP proof this replica has already seen                                                                                  |
+| `slow_down`                     |  429 | too many requests from one client this minute                                                                               |
+| `rate_limited`                  |  429 | an `oidc` source holds too many client assertions unexpired: ask again later                                                |
+| `temporarily_unavailable`       |  503 | the Authority Plane cannot issue now                                                                                        |
 
 A Plane answers a DPoP proof it refuses with `401`, the same codes, and a `WWW-Authenticate: DPoP` challenge; on `use_dpop_nonce` it also gives a fresh `DPoP-Nonce`, and the client signs again with it, once.
+
+A JWT of an `oidc` source refused at one of its steps is answered `invalid_client` too, naming no source, so a caller learns nothing of the sources or their keys; the log and the Authority Plane's trail record the step's reason:
+
+| Reason                | The JWT presented                                                                                         |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `assertion_malformed` | is no compact JWS, or lacks `iss`, `aud`, `exp`, `jti` or the source's claim                              |
+| `issuer_unknown`      | names an `iss` no `active` `oidc` source holds                                                            |
+| `jwks_stale`          | is of a source whose JWKS is past its `max_age` without a good fetch                                      |
+| `assertion_signature` | names a key the JWKS in force lacks, or its signature does not verify                                     |
+| `assertion_audience`  | names another `aud` than the source's `audience`                                                          |
+| `assertion_expired`   | has expired, or its `exp` lies further ahead than the source's `max_lifetime`                             |
+| `assertion_replayed`  | carries a `jti` already admitted for its issuer, whichever source admitted it: a JWT is spent at `/token` |
 
 ## On every Plane
 
 The management and Plane APIs answer a refusal with its `class`, `code` and `message`, the same codes over HTTP and gRPC, as `contracts/codes.json` registers them.
-These are the codes of identities, rights, tenants and memberships.
+These are the codes of identities, Identity Sources, permissions, tenants and memberships.
 
-| Code                      | HTTP | gRPC                  | When                                                                                                                                             |
-| ------------------------- | ---: | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tenant_forbidden`        |  403 | `PERMISSION_DENIED`   | a principal of type `application` reaches outside its tenant, or is given a role its tenant may not hold; `zones create --tenant administration` |
-| `tenant_unknown`          |  400 | `INVALID_ARGUMENT`    | a tenant the Authority Plane does not hold, at `rights set` or at `/token`                                                                       |
-| `tenant_fenced`           |  403 | `PERMISSION_DENIED`   | a call about a tenant its fence does not serve                                                                                                   |
-| `tenant_deleted`          |  409 | `FAILED_PRECONDITION` | `zones create` under a tenant whose tombstone the Control Plane holds                                                                            |
-| `fence_transition`        |  409 | `FAILED_PRECONDITION` | a fence change other than `open` and `suspended` to each other, or either to `deleting`                                                          |
-| `deletion_incomplete`     |  409 | `FAILED_PRECONDITION` | `gc tenant run` before every participant replica is cleaned or excluded, or while a zone or a hold is left                                       |
-| `role_unknown`            |  400 | `INVALID_ARGUMENT`    | a role or an operation the Authority Plane does not define                                                                                       |
-| `role_forbidden`          |  403 | `PERMISSION_DENIED`   | an entry that covers a Host or a Plane given a role other than a member role                                                                     |
-| `owner_forbidden`         |  403 | `PERMISSION_DENIED`   | a rights change on an entry of an owner the giver does not manage                                                                                |
-| `rights_ceiling`          |  403 | `PERMISSION_DENIED`   | a gift beyond what the giver's own entry holds                                                                                                   |
-| `rights_lockout`          |  409 | `FAILED_PRECONDITION` | a change that would leave no attested administrator with `rights.write` on `plane/authority`                                                     |
-| `rights_widening`         |  409 | `FAILED_PRECONDITION` | a removal that would let a shorter entry give more, without `--allow-widen`                                                                      |
-| `cluster_conflict`        |  409 | `FAILED_PRECONDITION` | a second Control Plane destination for a Data Plane's entry                                                                                      |
-| `barrier_unmet`           |  409 | `FAILED_PRECONDITION` | a moved Data Plane's new Control Plane, or a fence exclusion, without a barrier that holds                                                       |
-| `plan_approvals_missing`  |  409 | `FAILED_PRECONDITION` | a change dual control holds, asked without an approved plan: the plan is named                                                                   |
-| `authority_forbidden`     |  403 | `PERMISSION_DENIED`   | a tenant's authority given a prefix outside that tenant's identifiers                                                                            |
-| `trust_widening`          |  409 | `FAILED_PRECONDITION` | retiring or narrowing an authority would let a shorter one attest what it covered, without `--allow-widen`                                       |
-| `infrastructure_mismatch` |  400 | `INVALID_ARGUMENT`    | a shared Plane other than the one the Platform Plane names, or one in its `history` asked to write                                               |
-| `idempotency_conflict`    |  409 | `FAILED_PRECONDITION` | an idempotency key used again with another request                                                                                               |
-| `invalid_selector`        |  400 | `INVALID_ARGUMENT`    | a selector without its tenant or `profile/native`, or with another profile                                                                       |
-| `grant_outside_lineage`   |  400 | `INVALID_ARGUMENT`    | a grant or a request outside its parent grant                                                                                                    |
-| `registration_clone`      |  409 | `FAILED_PRECONDITION` | a key registration under another boot beside a live session: two copies of one volume                                                            |
-| `registration_stale`      |  409 | `FAILED_PRECONDITION` | a key registration that skips or forks the history, or a lower generation                                                                        |
-| `restore_not_reconciled`  |  503 | `UNAVAILABLE`         | a restored Plane asked to serve before `restore reconcile`                                                                                       |
-| `ledger_expired`          |  503 | `UNAVAILABLE`         | a Data Plane's mirror of the zone is older than `dataPlane.mirrors.expire_after`                                                                 |
+| Code                        | HTTP | gRPC                  | When                                                                                                                                                                                       |
+| --------------------------- | ---: | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tenant_forbidden`          |  403 | `PERMISSION_DENIED`   | a principal of type `application` reaches outside its tenant, or is given a permission its tenant may not hold; `zones create --tenant administration`                                     |
+| `tenant_unknown`            |  400 | `INVALID_ARGUMENT`    | a tenant the Authority Plane does not hold, when an identity is written or at `/token`                                                                                                     |
+| `tenant_fenced`             |  403 | `PERMISSION_DENIED`   | a call about a tenant its fence does not serve                                                                                                                                             |
+| `tenant_deleted`            |  409 | `FAILED_PRECONDITION` | `zones create` under a tenant whose tombstone the Control Plane holds                                                                                                                      |
+| `fence_transition`          |  409 | `FAILED_PRECONDITION` | a fence change other than `open` and `suspended` to each other, or either to `deleting`                                                                                                    |
+| `deletion_incomplete`       |  409 | `FAILED_PRECONDITION` | `gc tenant run` before every participant replica is cleaned or excluded, or while a zone or a hold is left                                                                                 |
+| `permission_unknown`        |  400 | `INVALID_ARGUMENT`    | a permission or an operation the catalogue does not define                                                                                                                                 |
+| `permission_forbidden`      |  403 | `PERMISSION_DENIED`   | an identity that covers a Host or a Plane given a permission other than a member permission                                                                                                |
+| `subject_outside_source`    |  400 | `INVALID_ARGUMENT`    | an exact identity whose subject its source does not map to its Permguard ID                                                                                                                |
+| `owner_forbidden`           |  403 | `PERMISSION_DENIED`   | a change of an identity of a tenant the giver does not manage                                                                                                                              |
+| `assignment_ceiling`        |  403 | `PERMISSION_DENIED`   | a gift beyond what the giver's own identity holds                                                                                                                                          |
+| `admin_lockout`             |  409 | `FAILED_PRECONDITION` | a change that would leave no administrator proved by an `active` `x509` source with `identities.write` on `plane/authority`                                                                |
+| `assignment_widening`       |  409 | `FAILED_PRECONDITION` | a removal that would let a shorter identity or destination give more, without `--allow-widen`                                                                                              |
+| `cluster_conflict`          |  409 | `FAILED_PRECONDITION` | a second Control Plane destination for a Data Plane's identity                                                                                                                             |
+| `barrier_unmet`             |  409 | `FAILED_PRECONDITION` | a moved Data Plane's new Control Plane, or a fence exclusion, without a barrier that holds                                                                                                 |
+| `plan_approvals_missing`    |  409 | `FAILED_PRECONDITION` | a change dual control holds, asked without an approved plan: the plan is named                                                                                                             |
+| `identity_source_forbidden` |  403 | `PERMISSION_DENIED`   | a tenant's Identity Source whose rules map outside that tenant's identifiers                                                                                                               |
+| `trust_widening`            |  409 | `FAILED_PRECONDITION` | a removal that would let a source the removed identity did not admit prove what it covered, without `--allow-widen`                                                                        |
+| `infrastructure_mismatch`   |  400 | `INVALID_ARGUMENT`    | a shared Plane other than the one the Platform Plane names, or one in its `history` asked to write; an identity of a Host or a Plane that admits a source the Platform Plane does not name |
+| `idempotency_conflict`      |  409 | `FAILED_PRECONDITION` | an idempotency key used again with another request                                                                                                                                         |
+| `invalid_selector`          |  400 | `INVALID_ARGUMENT`    | a selector without its tenant or `profile/native`, or with another profile                                                                                                                 |
+| `grant_outside_lineage`     |  400 | `INVALID_ARGUMENT`    | a grant or a request outside its parent grant                                                                                                                                              |
+| `registration_clone`        |  409 | `FAILED_PRECONDITION` | a key registration under another boot beside a live session: two copies of one volume                                                                                                      |
+| `registration_stale`        |  409 | `FAILED_PRECONDITION` | a key registration that skips or forks the history, or a lower generation                                                                                                                  |
+| `restore_not_reconciled`    |  503 | `UNAVAILABLE`         | a restored Plane asked to serve before `restore reconcile`                                                                                                                                 |
+| `ledger_expired`            |  503 | `UNAVAILABLE`         | a Data Plane's mirror of the zone is older than `dataPlane.mirrors.expire_after`                                                                                                           |
 
 A token that does not verify is answered `401`, `unauthenticated`, and an operation its token does not hold `403`, `forbidden`: the reason goes to the log, never to the caller.
 Two codes are no answer at all: a Host stops at start with `spaces_mismatch` when its configuration names other spaces than its registry, and reports `platform_changed` in its health and to the Inventory Plane when its Platform Plane publishes a document it does not follow.
 
-The SDKs and the CLI add their own, raised before anything is sent: `identity_mismatch` when a server's certificate names another identifier than the one expected, `tls_client_certificate_required` when a listener runs mutual TLS and the credential is an access key, and `connect_failed` when a server was never reached.
+The SDKs and the CLI add their own, raised before anything is sent: `identity_mismatch` when a server's certificate names another identifier than the one expected, `tls_client_certificate_required` when a listener runs mutual TLS and the credential has no certificate to show, a JWT or a DPoP token given, and `connect_failed` when a server was never reached.
+The CLI answers a management command `management_external`, exit 64, naming where the identities are managed, when the Authority Plane's discovery declares no management level.
 
 ## Logs as JSON
 
@@ -100,15 +115,15 @@ Filter on `event.name` to keep only what the SIEM needs.
 `authority.token_refused` is written by the Authority Plane for every token request it refuses.
 
 ```json
-{"timestamp":"2026-12-10T15:10:06.757135Z","level":"INFO","message":"a token request was refused","event.name":"authority.token_refused","component":"authority-plane","reason":"invalid_client","client_id":"pgak_AAAAAAAAAAAAAAAAAAAA","source":"127.0.0.1","target":"permguard_authority_plane::authority","spans":[{"request.id":"d160201add7c01b9","name":"request"}]}
+{"timestamp":"2026-12-10T15:10:06.757135Z","level":"INFO","message":"a token request was refused","event.name":"authority.token_refused","component":"authority-plane","reason":"invalid_client","client_id":"permguard://acme.com/global/eu-west-1/application/orders","source":"127.0.0.1","target":"permguard_authority_plane::authority","spans":[{"request.id":"d160201add7c01b9","name":"request"}]}
 ```
 
-| Field        | What it holds                                                                                  |
-| ------------ | ---------------------------------------------------------------------------------------------- |
-| `reason`     | the `error` answered, from the table above                                                     |
-| `client_id`  | the access key or the identifier the caller named, when it has the form of one; `unknown` else |
-| `source`     | the caller's address, as the listener saw it or as a trusted proxy forwarded it                |
-| `request.id` | the request's id, which the answer carries back in `X-Request-Id`                              |
+| Field        | What it holds                                                                     |
+| ------------ | --------------------------------------------------------------------------------- |
+| `reason`     | the `error` answered, from the table above, or the step's reason of a JWT refused |
+| `client_id`  | the identifier the caller named, when it has the form of one; `unknown` else      |
+| `source`     | the caller's address, as the listener saw it or as a trusted proxy forwarded it   |
+| `request.id` | the request's id, which the answer carries back in `X-Request-Id`                 |
 
 `authz.token_refused` is written by a Plane, and by the Host, for every token it refuses.
 
@@ -126,29 +141,29 @@ Filter on `event.name` to keep only what the SIEM needs.
 
 | Step | What it checks                                                                                     |
 | ---: | -------------------------------------------------------------------------------------------------- |
-|    1 | the token's form: a compact JWS whose header and claims read                                       |
-|    2 | an access token, signed with a key of the Authority Plane's `tokens` set this Plane holds          |
-|    3 | the signature                                                                                      |
-|    4 | the issuer, an `aud` that is this Plane, a `sub` that is an identifier, and its `permguard_tenant` |
-|    5 | its times                                                                                          |
-|    6 | its status list: revoked or suspended, and the list's own freshness                                |
-|    7 | its key: the certificate on a mutual TLS connection for `cnf.x5t#S256`, a DPoP proof for `cnf.jkt` |
+| 1    | the token's form: a compact JWS whose header and claims read                                       |
+| 2    | an access token, signed with a key of the Authority Plane's `tokens` set this Plane holds          |
+| 3    | the signature                                                                                      |
+| 4    | the issuer, an `aud` that is this Plane, a `sub` that is an identifier, and its `permguard_tenant` |
+| 5    | its times                                                                                          |
+| 6    | its status list: revoked, and the list's own freshness                                             |
+| 7    | its key: the certificate on a mutual TLS connection for `cnf.x5t#S256`, a DPoP proof for `cnf.jkt` |
 
 `authz.dpop_refused` is written for a DPoP proof refused, with its `error.code`.
-Neither line carries a secret key, a proof or a token.
+Neither line carries a private key, a JWT, a proof or a token.
 
 ## Alerts worth raising
 
-| Pattern                                                       | What it may mean                                                  |
-| ------------------------------------------------------------- | ----------------------------------------------------------------- |
-| many `invalid_client` from one `source`                       | someone guessing secret keys or presenting stolen certificates    |
-| `invalid_client` for one `client_id` from an unknown `source` | a key leaked, or a client moved: check with its owner             |
-| `tenant_forbidden` at the token endpoint                      | stored rights that broke tenant containment: read the audit trail |
-| `slow_down` from one `source`                                 | a client in a loop, or a flood                                    |
-| `authz.token_refused` at step 7                               | a token used without the key it is bound to: a copy               |
-| `authz.token_refused` at step 4, another audience             | a token sent to a Plane it was not issued for                     |
-| `authz.token_refused` at step 6, `revoked or suspended`       | a revoked client still trying                                     |
-| `authz.dpop_refused` with `dpop_proof_replayed`               | a DPoP proof sent twice: a replayed request                       |
+| Pattern                                                       | What it may mean                                                       |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| many `invalid_client` from one `source`                       | someone presenting stolen certificates or forged JWTs                  |
+| `invalid_client` for one `client_id` from an unknown `source` | a credential leaked, or a client moved: check with its owner           |
+| `tenant_forbidden` at the token endpoint                      | stored assignments that broke tenant containment: read the audit trail |
+| `slow_down` from one `source`                                 | a client in a loop, or a flood                                         |
+| `authz.token_refused` at step 7                               | a token used without the key it is bound to: a copy                    |
+| `authz.token_refused` at step 4, another audience             | a token sent to a Plane it was not issued for                          |
+| `authz.token_refused` at step 6, `revoked`                    | a revoked client still trying                                          |
+| `authz.dpop_refused` with `dpop_proof_replayed`               | a DPoP proof sent twice: a replayed request                            |
 
 ## The audit trail keeps no address
 

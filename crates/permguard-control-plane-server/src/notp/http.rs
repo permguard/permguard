@@ -1207,9 +1207,9 @@ mod tests {
     /// `req1-iam-community.md` Workspace remotes, CL Memberships ("Serve the first-contact proof on
     /// a Control Plane's public listener"): with a challenge, both transports answer the
     /// presentation, the statement and a proof that verifies under the Control Plane's
-    /// attestation and binds the challenge, its identifier, the Host identity's fingerprint and
+    /// credential and binds the challenge, its identifier, the Host identity's fingerprint and
     /// the statement's digest; a malformed challenge is the caller's, and a Control Plane without
-    /// an attestation proves nothing.
+    /// a credential proves nothing.
     #[tokio::test]
     async fn test_both_transports_answer_the_first_contact_proof() {
         use crate::v1::git_like_store_server::GitLikeStore;
@@ -1220,7 +1220,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pg-first-contact-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
         let ca = permguard_host::x509::testing::Ca::new("acme", None);
-        let (der, key) = ca.attest_server(BILLING, &["localhost"]);
+        let (der, key) = ca.issue_server(BILLING, &["localhost"]);
         let pem = {
             let body = base64::engine::general_purpose::STANDARD.encode(&der);
             let lines: Vec<&str> = body
@@ -1239,14 +1239,10 @@ mod tests {
 
         let (presentation, _) = golden_presentation();
         let (facade, _, _) = testing_facade_with(None, None);
-        let unattested = facade.clone().with_presentation(Some(presentation.clone()));
-        let facade =
-            unattested
-                .clone()
-                .with_attesting(Some(permguard_host::first_contact::Attesting::at(
-                    certificate,
-                    key_file,
-                )));
+        let without_credential = facade.clone().with_presentation(Some(presentation.clone()));
+        let facade = without_credential.clone().with_credential(Some(
+            permguard_host::first_contact::SigningCredential::at(certificate, key_file),
+        ));
         let challenge = first_contact::challenge().expect("a challenge");
 
         let answer = routes(facade.clone())
@@ -1312,11 +1308,11 @@ mod tests {
             .expect("the route answers");
         assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
         let refused = GitLikeStore::get_ring_statement(
-            &crate::served::Served(unattested),
+            &crate::served::Served(without_credential),
             tonic::Request::new(crate::v1::GetRingStatementRequest { challenge }),
         )
         .await
-        .expect_err("no attestation proves nothing");
+        .expect_err("no credential proves nothing");
         assert_eq!(refused.code(), tonic::Code::Unavailable);
         let _ = std::fs::remove_dir_all(&dir);
     }

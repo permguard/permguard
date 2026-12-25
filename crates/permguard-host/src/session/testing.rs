@@ -8,22 +8,25 @@
 
 #![allow(clippy::expect_used)]
 
+use std::sync::LazyLock;
+
+use permguard_authority_contract::permissions::catalog;
 use permguard_core::authz::{
     Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
 };
 use permguard_core::identifier::Identifier;
 use permguard_core::tls::ServerTrust;
 
-use crate::first_contact::Attesting;
+use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
 use crate::membership::registration::control::{ControlRegistrations, ENROLL};
 use crate::membership::registration::host::RegisteringKey;
-use crate::membership::registration::keys::AttestationKey;
+use crate::membership::registration::keys::CredentialKey;
 use crate::membership::registration::record::{
     Body, Countersigner, Enrollment, Generation, LIFETIME, Registration,
 };
 use crate::membership::registration::registrar::Registered;
-use crate::membership::registration::testing::Attests;
+use crate::membership::registration::testing::Countersigning;
 use crate::spaces::{PlaneId, Space};
 
 /// The Authority Plane every test token names as its issuer.
@@ -89,7 +92,7 @@ pub fn token_of(
                 .collect(),
             tenant: None,
             audience: audience.to_string(),
-            confirmation: Confirmation::Bearer,
+            confirmation: Confirmation::Key("jkt".to_owned()),
             expires_at,
             degraded: false,
             jti: "j".to_owned(),
@@ -111,9 +114,16 @@ pub fn grant_of(actor: &Actor) -> TokenGrant {
 
 /// The operations `data-plane-member` gives: `members.join` and every task's.
 pub fn member_operations() -> &'static [&'static str] {
-    permguard_core::authz::Role::find("data-plane-member")
-        .expect("a built-in role")
-        .operations
+    static OPERATIONS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        catalog()
+            .find("data-plane-member")
+            .expect("a built-in role")
+            .operations
+            .iter()
+            .map(String::as_str)
+            .collect()
+    });
+    &OPERATIONS
 }
 
 /// A space's token toward the Control Plane `audience`: `data-plane-member` under both Plane
@@ -174,15 +184,15 @@ pub fn enroll(registrations: &ControlRegistrations, identity: &Identity, now: u6
 }
 
 /// Registers `space` of `identity`'s Host at `registrations`, with the space's token, on a
-/// connection proving `key`, the key `attesting` signs with: `keys` bound to its boot under
+/// connection proving `key`, the key `credential` signs with: `keys` bound to its boot under
 /// `generation`, continuing `previous`. The Host enrolls first.
 #[allow(clippy::too_many_arguments)]
 pub fn register(
     registrations: &ControlRegistrations,
     identity: &Identity,
     space: &Space,
-    attesting: &Attesting,
-    key: &AttestationKey,
+    credential: &SigningCredential,
+    key: &CredentialKey,
     keys: &[&dyn RegisteringKey],
     generation: Generation,
     previous: Option<permguard_objects::digest::Digest>,
@@ -205,7 +215,7 @@ pub fn register(
         plane_id: *space.plane_id().as_bytes(),
         boot_id: identity.boot_id(),
         generation,
-        attestation: key.thumbprint().to_owned(),
+        credential_key: key.thumbprint().to_owned(),
         keys,
         previous,
         challenge,
@@ -217,7 +227,7 @@ pub fn register(
     let registration = Registration::sign(
         body,
         identity,
-        &Attests(attesting, key.thumbprint().to_owned()),
+        &Countersigning(credential, key.thumbprint().to_owned()),
         &signers,
     )
     .expect("signed");

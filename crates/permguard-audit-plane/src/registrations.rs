@@ -23,7 +23,7 @@ use permguard_core::keys::{Jwk, JwkSet};
 use permguard_core::{AccessDenial, ErrorClass, codes};
 use permguard_host::keys::PublicKey;
 use permguard_host::keys::ring::{HOST_OPERATIONS, jwk_of};
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::record::{Body, Registration as KeyRegistration};
 use permguard_host::membership::registration::registrar::{Caller, Registered, Sessions};
 use permguard_host::session;
@@ -134,7 +134,7 @@ impl Registration {
             identifier: body.identifier.clone(),
             host_id: body.host_id,
             host_key: body.host_key.clone(),
-            attestation: body.attestation.clone(),
+            credential_key: body.credential_key.clone(),
             plane_id,
             boot_id: body.boot_id,
             generation: body.generation.value(),
@@ -217,7 +217,7 @@ impl AuditPlane {
             .enroll(
                 Caller {
                     principal: &principal,
-                    attestation: None,
+                    credential: None,
                     stands: Some(&stands),
                 },
                 enrollment,
@@ -227,14 +227,14 @@ impl AuditPlane {
     }
 
     /// Step 2: a space's keys, or the Host's own `host.operations` key, by the space or the Host
-    /// with its own token (`members.join`) on a call proving `attestation`. The Audit Plane's own
+    /// with its own token (`members.join`) on a call proving `credential`. The Audit Plane's own
     /// checks run first on the body, then the registrar verifies every signature, the chain, the
     /// challenge and the generation and records it, and only then is it kept here: answers the
     /// registration held, its digest what the next one names as its `previous`.
     pub fn register_keys(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         registration: &[u8],
     ) -> Result<Registered, Refusal> {
         self.authorize(actor, JOIN, &Resource::plane(crate::PLANE))?;
@@ -269,7 +269,7 @@ impl AuditPlane {
             .register(
                 Caller {
                     principal: &principal,
-                    attestation: Some(attestation),
+                    credential: Some(credential),
                     stands: Some(&stands),
                 },
                 registration,

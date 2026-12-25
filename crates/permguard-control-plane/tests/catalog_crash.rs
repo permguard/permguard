@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use permguard_control_plane::catalog::{self, CatalogFacade, ledgers, zones};
 use permguard_control_plane::refusal::Refusal;
-use permguard_core::authz::{Actor, ActorContext, Credential, Principal};
+use permguard_core::authz::{Actor, ActorContext, Authentication, Principal};
 use permguard_core::catalog::{Catalog, Selector};
 use permguard_core::{Disclosure, Zone, codes};
 use permguard_host::composition::{Authorization, MutationHandle};
@@ -61,10 +61,10 @@ fn actor() -> Actor {
     Actor::Authenticated(ActorContext::new(
         Principal::of_subject(
             "https://authority.test",
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/operator",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/operator",
         )
         .expect("a principal"),
-        Credential::Certificate,
+        Authentication::Certificate,
         None,
     ))
 }

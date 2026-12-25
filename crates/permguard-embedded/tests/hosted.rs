@@ -66,10 +66,10 @@ fn fixture() -> (PathBuf, PathBuf) {
                 dir.join(format!("{section}.pem")),
                 dir.join(format!("{section}.key")),
             );
-            permguard_host::attestation::testing::write_attestation(&cert, &key, identifier)
-                .expect("a shared Plane's attestation");
+            permguard_host::credential::testing::write_credential(&cert, &key, identifier)
+                .expect("a shared Plane's credential");
             shared.push_str(&format!(
-                "{section}:\n  attestation:\n    cert: {}\n    key: {}\n",
+                "{section}:\n  credential:\n    cert: {}\n    key: {}\n",
                 cert.to_str().expect("a UTF-8 path"),
                 key.to_str().expect("a UTF-8 path"),
             ));
@@ -81,10 +81,10 @@ fn fixture() -> (PathBuf, PathBuf) {
             "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
              authz:\n    public:\n      - operations: [decision.evaluate]\n        selector: \
              \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
-             attestation:\n  cert: {}\n  key: {}\n\
+             credential:\n  cert: {}\n  key: {}\n\
              platform:\n  url: https://localhost:1\n  \
              identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n\
-             dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n{shared}",
+             dataPlane:\n  credential:\n    cert: {}\n    key: {}\n{shared}",
             volume.to_str().expect("a UTF-8 path"),
             dir.join("host.pem").to_str().expect("a UTF-8 path"),
             dir.join("host.key").to_str().expect("a UTF-8 path"),
@@ -104,14 +104,14 @@ fn fixture() -> (PathBuf, PathBuf) {
     permguard_host::platform::testing::record("https://localhost:8443")
         .and_then(|record| permguard_host::platform::testing::keep(&volume, &record))
         .expect("the platform record");
-    // Every space starts with its attestation: the Data Plane's here, the Host's once its
+    // Every space starts with its credential: the Data Plane's here, the Host's once its
     // identity is open.
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &dir.join("data-plane.pem"),
         &dir.join("data-plane.key"),
         DATA_PLANE,
     )
-    .expect("the Data Plane's attestation");
+    .expect("the Data Plane's credential");
     (file, volume)
 }
 
@@ -124,16 +124,16 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     )
     .build()
     .expect("the build's languages are registered once");
-    // The Host's attestation, written once its identity is open, and the client it reads its
+    // The Host's credential, written once its identity is open, and the client it reads its
     // Platform Plane with.
     let embedded = embedded.with_authority_refresh().compose(|composition| {
-        composition.with_host_attestation_provisioner(|config, host_id| {
-            permguard_host::attestation::testing::provision_host(config, host_id)
+        composition.with_host_credential_provisioner(|config, host_id| {
+            permguard_host::credential::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)
         })
     });
     // The partition's Audit and Inventory Planes, composed as the all-in-one composes them:
-    // dormant when the file names neither's attestation, running here when it names both.
+    // dormant when the file names neither's credential, running here when it names both.
     let (embedded, audit) = embedded.with_audit_plane();
     let (embedded, inventory) = embedded.with_inventory_plane();
     let config = embedded.config(&file).expect("the server's configuration");
@@ -223,7 +223,7 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
                 .expect("the registry reads")
                 .is_some(),
             !REACHES_SHARED_PLANES,
-            "{kind:?}: a space only when the file names its attestation"
+            "{kind:?}: a space only when the file names its credential"
         );
     }
 

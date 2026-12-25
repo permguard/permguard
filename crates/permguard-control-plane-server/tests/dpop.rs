@@ -62,7 +62,7 @@ fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
-/// The workload's key: P-256, as an attestation key is in the specification's examples.
+/// The workload's key: P-256, as a credential key is in the specification's examples.
 struct Key(EcdsaKeyPair);
 
 impl Key {
@@ -307,13 +307,9 @@ fn http_get(port: u16, ca: &Path, path: &str, headers: &[(&str, &str)]) -> Answe
     }
 }
 
-/// A free port of the loopback interface.
+/// A loopback port reserved for this test ([`permguard_conformance::ports`]).
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a free port")
-        .local_addr()
-        .expect("its address")
-        .port()
+    permguard_conformance::ports::free_port().expect("a free loopback port")
 }
 
 /// The supported load balancer (What a Plane checks: L4, or L7 without per-request rebalancing)
@@ -533,11 +529,7 @@ fn a_replayed_proof_is_refused_and_a_nonce_retry_served_behind_the_load_balancer
 fn sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols() {
     let dir = scratch("server");
     let authority = TestAuthority::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a free port")
-        .local_addr()
-        .expect("its address")
-        .port();
+    let port = free_port();
     let ca = serve(&dir, &authority, port);
     let key = Key::new();
     let jkt = thumbprint(&key.jwk()).expect("a thumbprint");

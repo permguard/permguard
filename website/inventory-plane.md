@@ -129,16 +129,15 @@ import { withBase } from 'vitepress'
       <article><small>ADMINISTRATOR · READ</small><strong>The partition, drawn</strong><span>under <code>inventory.read</code></span></article>
     </div>
     <div class="vp-doc pgx-anatomy">
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>The rights it needs</b><span>Every Host as <code>host-member</code> toward the Inventory Plane; an administrator as <code>inventory-reader</code>, a platform role.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>The permissions it needs</b><span>Every Host as <code>host-member</code> toward the Inventory Plane; an administrator as <code>inventory-reader</code>, a platform permission.</span></div>
 
 ```bash
-permguard authority rights set permguard://acme.com/global/eu-west-1/host/ \
+permguard authority identities permissions attach hosts --tenant administration \
   --resource permguard://acme.com/global/eu-west-1/inventory-plane \
-  --scope "host-member@plane/inventory/*"
-permguard authority rights set \
-  permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario \
+  --permission "host-member@plane/inventory/*"
+permguard authority identities permissions attach mario --tenant administration \
   --resource permguard://acme.com/global/eu-west-1/inventory-plane \
-  --scope "inventory-reader@plane/inventory/*"
+  --permission "inventory-reader@plane/inventory/*"
 ```
 
 </div>
@@ -153,7 +152,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">The command line proves the Inventory Plane's attestation, <code>…/inventory-plane</code>, under the platform anchor before it sends anything. In development the all-in-one gives every Host its rights at its first start.</p>
+    <p class="pgx-anatomy__note">The command line proves the Inventory Plane's credential, <code>…/inventory-plane</code>, under the platform anchor before it sends anything. In development the all-in-one gives every Host its permissions at its first start.</p>
   </section>
 
   <section class="pgx-section" id="report">
@@ -222,7 +221,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
               "identifier": "permguard://localhost/global/local/control-plane/local",
               "host_id": "01a27eec-d520-728c-a2fc-cc3c6983ec39",
               "plane_id": "01a27eec-d520-7373-9048-e42dbef46c6d",
-              "endpoint": null,
+              "endpoint": "https://localhost:6443",
               "state": "ready",
               "tenants": []
             }
@@ -236,7 +235,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 ```
 
 </div>
-    <p class="pgx-anatomy__note"><code>permguard inventory show -o json</code> on a development all-in-one, shortened: two of its four shared Planes and one of its two clusters. Its Control Plane is served in the clear there, so it reports no <code>endpoint</code>.</p>
+    <p class="pgx-anatomy__note"><code>permguard inventory show -o json</code> on a development all-in-one, shortened: two of its four shared Planes and one of its two clusters. Each space reports the <code>endpoint</code> its listener names, its <code>public_url</code>, over TLS like every Plane listener.</p>
   </section>
 
   <section class="pgx-section" id="liveness">
@@ -256,7 +255,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
     <div class="pgx-principles">
       <article><span>Developers</span><h3>Nothing to register.</h3><p>No step announces a new Plane: its Host reports it at start, with the endpoint it serves.</p></article>
       <article><span>Platform &amp; IT</span><h3>The whole partition, drawn.</h3><p>Every region, cluster, Host and space, which Hosts went quiet, and each tenant's usage, from one API.</p></article>
-      <article><span>Security &amp; CISO</span><h3>Advisory by design.</h3><p>A report changes no right and no membership. Authorization, revocation and uniqueness stay with the Authority Plane and the memberships.</p></article>
+      <article><span>Security &amp; CISO</span><h3>Advisory by design.</h3><p>A report changes no permission and no membership. Authorization, revocation and uniqueness stay with the Authority Plane and the memberships.</p></article>
     </div>
   </section>
 

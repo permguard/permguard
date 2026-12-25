@@ -13,6 +13,7 @@
 //! | trail       | every record followed, its digests before and after (`host.platform.followed`), and every one refused (`host.platform.changed`) |
 //! | ready       | a Host that has never held a valid document is not ready ([`HeldPlatform::report`]) |
 //! | unreachable | the held record keeps serving, and the Platform Plane is reported unreachable          |
+//! | credentials | each credential the Host holds of a kind among `infrastructure.sources`, at every start against the record held, at the first against the first document read ([`check_credentials`], [`HeldPlatform::admitting`]) |
 //!
 //! Reaching the Platform Plane, proved under `platform.anchor`, is the client's
 //! (`permguard-client` `platform_refresh`); the record on `postgresql-s3`, a row of the Host's
@@ -21,8 +22,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use permguard_core::identifier::Identifier;
-use permguard_core::platform::{Followed, PlatformRecord};
+use permguard_core::Config;
+use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::platform::{
+    Followed, PlatformRecord, SETTING_INFRASTRUCTURE_SOURCES, SourceKind,
+};
 use permguard_objects::cbor::Value;
 
 use crate::identity::record::{Labelled, encode, uint};
@@ -192,6 +196,77 @@ pub struct HeldPlatform {
     /// An Audit or Inventory Plane refused this Host `infrastructure_mismatch`: read the document
     /// again at once.
     wanted: AtomicBool,
+    /// The credentials the Host holds, each of a kind the first document must admit.
+    admitting: Vec<HeldCredential>,
+    /// Why the Host stops: the first document names no source of a credential it holds.
+    stopped: Mutex<Option<String>>,
+    /// What stops the Host then.
+    stop: Option<Stop>,
+}
+
+/// What stops the Host when the first document names no source of a credential it holds.
+pub type Stop = Box<dyn Fn() + Send + Sync>;
+
+/// A credential a Host holds, its own or a space's, by the setting that states it and its kind
+/// (`req1-iam-community.md` The infrastructure's sources, At the Host): a certificate with its key
+/// and chain is `x509`, an SVID from the Workload API `spiffe`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCredential {
+    /// The setting, `credential` for the Host's own, `<plane>Plane.credential` for a space's.
+    pub setting: &'static str,
+    pub kind: SourceKind,
+}
+
+/// The credentials a Host's spaces hold, its own among them, each by its kind; `None` on a Host
+/// that runs the Platform Plane or the Authority Plane, the trust root, which proves every space
+/// by a certificate under `platform.anchor` whatever `infrastructure.sources` names (SEC-050).
+pub fn held_credentials<'a>(
+    spaces: impl IntoIterator<Item = (&'a crate::credential::Space, &'a Config)>,
+) -> Result<Option<Vec<HeldCredential>>, String> {
+    let mut held = Vec::new();
+    for (space, config) in spaces {
+        if matches!(space.kind, Kind::PlatformPlane | Kind::AuthorityPlane) {
+            return Ok(None);
+        }
+        let kind = match crate::credential::svid_of(config, space)? {
+            Some(_) => SourceKind::Spiffe,
+            None => SourceKind::X509,
+        };
+        held.push(HeldCredential {
+            setting: space.section,
+            kind,
+        });
+    }
+    Ok(Some(held))
+}
+
+/// Refuses a credential the Host holds of a kind no source of `record`'s `infrastructure.sources`
+/// has, naming its setting (SEC-054): a certificate where every source is `spiffe`, an SVID where
+/// every source is `x509`. Which source signed it is `/token`'s to judge (SEC-053).
+pub fn check_credentials(record: &PlatformRecord, held: &[HeldCredential]) -> Result<(), String> {
+    let Some(refused) = held
+        .iter()
+        .find(|credential| !record.admits(credential.kind))
+    else {
+        return Ok(());
+    };
+    let (what, give) = match refused.kind {
+        SourceKind::X509 => ("a certificate", "an SVID of a `spiffe` source"),
+        SourceKind::Spiffe => ("an SVID", "a certificate of an `x509` source"),
+    };
+    let named: Vec<String> = record
+        .infrastructure()
+        .iter()
+        .map(|source| format!("{} ({})", source.name, source.kind))
+        .collect();
+    Err(format!(
+        "`{}` is {what}, of kind `{}`, and the platform's {SETTING_INFRASTRUCTURE_SOURCES} names \
+         no source of that kind, only {}: a Host proves its operational traffic only by a \
+         credential of a source the platform names; give it {give} it names",
+        refused.setting,
+        refused.kind,
+        named.join(", ")
+    ))
 }
 
 impl std::fmt::Debug for HeldPlatform {
@@ -220,6 +295,9 @@ impl HeldPlatform {
             unreachable: Mutex::default(),
             changed: Mutex::default(),
             wanted: AtomicBool::new(false),
+            admitting: Vec::new(),
+            stopped: Mutex::default(),
+            stop: None,
         }
     }
 
@@ -268,6 +346,27 @@ impl HeldPlatform {
     pub fn recording(mut self, recorder: Arc<dyn PlatformRecorder>) -> Self {
         self.recorder = Some(recorder);
         self
+    }
+
+    /// The same, the first document it reads checked against `held`, the credentials the Host
+    /// holds ([`check_credentials`]): one that names no source of their kind is not held, and
+    /// `stop` stops the Host, refusing to start (SEC-054), its reason [`Self::stop_reason`]. A
+    /// record held already is checked at start by the caller; a refresh that removes a kind is
+    /// followed, the Host refused its next token and its next start (`req1-iam-community.md` The
+    /// infrastructure's sources, Changing them).
+    #[must_use]
+    pub fn admitting(mut self, held: Vec<HeldCredential>, stop: Stop) -> Self {
+        self.admitting = held;
+        self.stop = Some(stop);
+        self
+    }
+
+    /// Why the Host stops, once the first document names no source of a credential it holds.
+    pub fn stop_reason(&self) -> Option<String> {
+        self.stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The Platform Plane this Host follows.
@@ -335,6 +434,21 @@ impl HeldPlatform {
             );
         }
         let mut record = self.record.write().unwrap_or_else(PoisonError::into_inner);
+        if let Err(reason) = check_credentials(&offered, &self.admitting) {
+            if record.is_none() {
+                drop(record);
+                return self.stop(reason);
+            }
+            // Followed, as every change of the sources is: the Authority Plane refuses this
+            // Host's next token, and its next start refuses the record it then holds.
+            tracing::error!(
+                event.name = "host.platform_infrastructure_removed",
+                component = "host",
+                reason = %reason,
+                "the Platform Plane no longer names a source of a credential this Host holds: its \
+                 next token and its next start are refused"
+            );
+        }
         let (followed, before) = match record.as_ref() {
             None => (Followed::Moved, None),
             Some(held) => match held.follow(&offered) {
@@ -446,6 +560,22 @@ impl HeldPlatform {
         Offered::Refused(reason)
     }
 
+    /// The first document names no source of a credential the Host holds: nothing is held, and
+    /// the Host stops.
+    fn stop(&self, reason: String) -> Offered {
+        tracing::error!(
+            event.name = "host.platform_infrastructure_refused",
+            component = "host",
+            reason = %reason,
+            "the Platform Plane names no source of a credential this Host holds: it stops"
+        );
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason.clone());
+        if let Some(stop) = &self.stop {
+            stop();
+        }
+        Offered::Refused(reason)
+    }
+
     fn unrecorded(&self, error: &str) -> Offered {
         let reason = format!("the document could not be kept: {error}");
         self.unreachable(reason.clone());
@@ -517,11 +647,14 @@ impl HeldPlatform {
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
     use permguard_core::identifier::Identifier;
-    use permguard_core::platform::{AuthorityPlane, PlatformRecord, SharedPlane};
+    use permguard_core::platform::{
+        AuthorityPlane, PlatformRecord, SharedPlane, development_infrastructure,
+    };
 
     use super::{PlatformStore as _, VolumePlatform};
 
-    /// The development partition's record, its Authority Plane at `authority`.
+    /// The development partition's record, its Authority Plane at `authority`, its Hosts and Planes
+    /// proved by the development CA's source, `local`, as `autogenerate` names it.
     pub fn record(authority: &str) -> Result<PlatformRecord, String> {
         let id = |path: &str| {
             Identifier::parse(&format!("permguard://localhost/global/local/{path}"))
@@ -537,6 +670,7 @@ pub mod testing {
         };
         super::document::sealed(
             id("platform-plane")?,
+            development_infrastructure(),
             AuthorityPlane {
                 identifier: id("authority-plane")?,
                 url: authority.to_owned(),

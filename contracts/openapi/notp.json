@@ -695,7 +695,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "At a workspace's first contact, the caller's challenge: unpadded base64url of 16 to 64 bytes. The answer then carries `proof`; a malformed challenge is `400 invalid_argument`, and a Control Plane with no attestation answers `503 identity_unavailable`.",
+            "description": "At a workspace's first contact, the caller's challenge: unpadded base64url of 16 to 64 bytes. The answer then carries `proof`; a malformed challenge is `400 invalid_argument`, and a Control Plane with no credential answers `503 identity_unavailable`.",
             "x-grpc-field": "challenge"
           }
         ],
@@ -729,7 +729,7 @@
             }
           },
           "503": {
-            "description": "No Host identity presents the ring, or the ring holds no identity-signed binding of its epoch yet. At a first contact, also a Control Plane with no attestation, which proves no identifier.",
+            "description": "No Host identity presents the ring, or the ring holds no identity-signed binding of its epoch yet. At a first contact, also a Control Plane with no credential, which proves no identifier.",
             "content": {
               "application/json": {
                 "schema": {
@@ -770,7 +770,7 @@
           },
           "proof": {
             "type": "string",
-            "description": "Only with a challenge: the first-contact proof, a compact JWS of type `permguard-first-contact+jwt` whose `x5c` carries the Control Plane's attestation, signed by its key over the challenge, the identifier, the Host identity's fingerprint and the ring statement's digest.",
+            "description": "Only with a challenge: the first-contact proof, a compact JWS of type `permguard-first-contact+jwt` whose `x5c` carries the Control Plane's credential, signed by its key over the challenge, the identifier, the Host identity's fingerprint and the ring statement's digest.",
             "x-grpc-field": "proof"
           }
         },

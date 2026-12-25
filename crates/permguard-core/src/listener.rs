@@ -4,11 +4,11 @@
 //! The three listener classes and what each listener of a process demands of its clients
 //! (WP-2.11, owner decisions of 2026-10-10).
 //!
-//! | Class          | Minimum                                                       | Refused at Bootstrap, from `production`                          |
-//! | -------------- | ------------------------------------------------------------- | ---------------------------------------------------------------- |
-//! | `host`         | TLS; mTLS; Host proof for peers; Host grants for operators    | no TLS; no `client_auth: attestation` beyond a development loopback (WP-2.5) |
-//! | `plane_public` | TLS; explicit deployment auth policy; deny by default         | the clear on a bind that is not loopback, unless `upstream_tls`  |
-//! | `telemetry`    | loopback or private bind; TLS outside that trust              | the clear on a public IP literal                                 |
+//! | Class          | Minimum                                               | Refused at Bootstrap, from `production`                                     |
+//! | -------------- | ----------------------------------------------------- | --------------------------------------------------------------------------- |
+//! | `operations`   | TLS; mTLS; Host grants for operators                  | no TLS; no `client_auth: credential` beyond a development loopback (WP-2.5) |
+//! | `plane_public` | TLS; explicit deployment auth policy; deny by default | the clear on a bind that is not loopback, unless `upstream_tls`             |
+//! | `telemetry`    | loopback or private bind; TLS outside that trust      | the clear on a public IP literal                                            |
 //!
 //! No class widens authentication silently: what a listener demands is refused when it falls
 //! below the class, or published, in the process discovery document and `GET /host/v1/status`,
@@ -20,8 +20,8 @@ use serde::Serialize;
 
 use crate::tls::TlsSettings;
 
-/// The Host listener's surface name.
-pub const HOST_LISTENER: &str = "host-api";
+/// The Operations API's surface name: the listener of the configuration's `admin` section, `5444`.
+pub const OPERATIONS_LISTENER: &str = "operations-api";
 /// The telemetry listener's surface name.
 pub const TELEMETRY_LISTENER: &str = "telemetry";
 
@@ -29,7 +29,8 @@ pub const TELEMETRY_LISTENER: &str = "telemetry";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ListenerClass {
-    Host,
+    /// The Operations API's, for operators.
+    Operations,
     PlanePublic,
     Telemetry,
 }
@@ -38,7 +39,7 @@ impl ListenerClass {
     /// The word a report spells.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Host => "host",
+            Self::Operations => "operations",
             Self::PlanePublic => "plane_public",
             Self::Telemetry => "telemetry",
         }
@@ -54,7 +55,7 @@ pub enum ListenerAuthentication {
     /// TLS the process serves, no client certificate.
     Tls,
     /// TLS the process serves, a client certificate demanded and its key proved, with no
-    /// authority: `client_auth: attestation`.
+    /// authority: `client_auth: credential`.
     MutualTls,
     /// TLS the process serves, a client certificate asked without being required, verified against
     /// every authority the Authority Plane registered: the Authority Plane's own listener.
@@ -79,7 +80,7 @@ impl ListenerAuthentication {
 /// One listener as discovery and the Host status publish it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListenerReport {
-    /// The surface: `host-api`, `telemetry`, or a Plane's `<plane>-<protocol>`.
+    /// The surface: `operations-api`, `telemetry`, or a Plane's `<plane>-<protocol>`.
     pub name: String,
     pub class: ListenerClass,
     pub authentication: ListenerAuthentication,
@@ -227,15 +228,15 @@ mod tests {
             ListenerAuthentication::None,
             "the clear asks no certificate"
         );
-        let mutual = tls.with_client_auth(crate::ClientAuth::Attestation);
-        let mutual = ListenerReport::of("x", ListenerClass::Host, Some(&mutual), false);
+        let mutual = tls.with_client_auth(crate::ClientAuth::Credential);
+        let mutual = ListenerReport::of("x", ListenerClass::Operations, Some(&mutual), false);
         assert_eq!(mutual.authentication, ListenerAuthentication::MutualTls);
         let json = serde_json::to_value(&mutual).expect("serializes");
         assert_eq!(
             json,
             serde_json::json!({
                 "name": "x",
-                "class": "host",
+                "class": "operations",
                 "authentication": "mutual_tls",
                 "tls_min_version": "1.3",
             })

@@ -487,7 +487,7 @@ pub fn check_under(scope: &ReadScope, read: &Read, document: Option<&KeyDocument
     // A record with no path at all is a record the store could not account for, which is the same
     // answer as a path that does not check out.
     not_included += read.records.len().saturating_sub(read.inclusion.len());
-    // An export containing an envelope that is not even a well-formed event-batch attestation is
+    // An export containing an envelope that is not even a well-formed event-batch credential is
     // not wholly verified merely because another envelope happened to cover all returned records.
     not_included += malformed_envelopes;
 

@@ -9,25 +9,27 @@
 # Defaults `permguard/{data-plane,control-plane,cli,platform-plane}:e2e`, built from the
 # repository's Dockerfile with PACKAGE and BIN, and the operator's shell, `permguard/lab:local`
 # (`lab/compose/Dockerfile`). The partition's Platform Plane, a control plane running the Authority
-# Plane, its attestation signed by an authority this script mints (`scripts/chart-pki.sh`), and one
-# group of two replicas that keep evidence, each with its Host listener and its public listener
+# Plane, its credential signed by an authority this script mints (`scripts/chart-pki.sh`), and one
+# group of two replicas that keep evidence, each with its Operations API and its public listener
 # over TLS from Secrets this script mints, and the drain controller's CronJob every minute, acting
-# as the service account `reclaim`. Every CLI call starts at the Platform Plane, from a pod of the
-# cluster: the address it publishes for the Authority Plane is the control plane's Service. The
-# group scales `2 → 1`, and each step is named as it runs:
+# as the workload `reclaim` of `administration`. Every CLI call starts at the Platform Plane, from a
+# pod of the cluster: the address it publishes for the Authority Plane is the control plane's
+# Service. The group scales `2 → 1`, and each step is named as it runs:
 #
-#   admin's key read out of the control plane's volume, as the chart's notes say
-#   the service account `reclaim` of `administration`, an automated operator proved by its
-#   certificate (D-962), attested by the run's authority, given the reads of the memberships and the
-#   streams toward the Control Plane the group follows, its certificate a Secret
+#   the chart's bootstrap bundle applied offline, as the chart's notes say: the run's authority,
+#     the infrastructure's source, and the administrator, proved by a certificate
+#   the workload `reclaim` of `administration`, an automated operator proved by its certificate
+#     (D-962), given by the chart's bundle the reads of the memberships and the streams toward the
+#     Control Plane the group follows, its certificate a Secret
 #   the controller creates a fenced drain Job for the retained claim
 #   the drain Job claims a new generation, recovers and prints a signed drain receipt
 #   a receipt the coordinator cannot vouch for keeps the claim (it holds no membership of the replica)
 #   a forced timeout never deletes an evidence claim (the Job held by an unschedulable Pod until
 #     its deadline ends it; the controller keeps the claim and the Job)
 #
-# It needs docker, kind, kubectl, helm, jq and openssl, and pulls busybox for the ephemeral
-# container that reads admin's key. The cluster is deleted at the end unless KEEP=1.
+# Every identity is proved by a certificate of the run's authority: Permguard keeps no secret of
+# any. It needs docker, kind, kubectl, helm, jq and openssl. The cluster is deleted at the end
+# unless KEEP=1.
 set -euo pipefail
 
 data_plane="${1:-permguard/data-plane:e2e}"
@@ -74,7 +76,7 @@ for image in "${data_plane}" "${control_plane}" "${cli}" "${platform_image}" "${
 done
 k create namespace "${namespace}" >/dev/null 2>&1 || kubectl create namespace "${namespace}"
 
-step "a private authority, the Platform and Authority Planes' attestations, the listeners' certificates"
+step "a private authority, the Platform and Authority Planes' credentials, the listeners' certificates"
 pki="$(mktemp -d)"
 pki_init "${pki}"
 issue() { # name, subject (unused: the SANs say who), SANs, usage
@@ -108,24 +110,35 @@ cat >"${values}" <<EOF
 developmentMode: true
 autogenerate: true
 image: { registry: "", pullPolicy: IfNotPresent, tag: e2e }
+# The control plane's volume outlives a stop: \`bootstrap\` applies the bundle to it offline.
+persistence: { enabled: true, size: 128Mi }
 # The development partition's Platform Plane, served by this release: it names the control plane's
 # Authority Plane; the Audit and Inventory Planes this run does not start.
 platform:
   identifier: ${partition}/platform-plane
   anchor: { secretName: platform-anchor }
+# The first administrator, proved by a certificate of the run's authority.
+authorityPlane:
+  administrator: { name: administrator, source: e2e }
 platformPlane:
   enabled: true
   repository: "${platform_image%:*}"
   assurance: { profile: development }
-  attestations: { platform: { secretName: platform-plane } }
+  credentials: { platform: { secretName: platform-plane } }
+  # The run's authority proves the Hosts and Planes, the administrator and the drain controller.
+  infrastructure:
+    sources:
+      - name: e2e
+        kind: x509
+        anchor: { pem: $(jq -Rs . <"${pki}/ca.crt") }
   audit: { peer: "https://audit.permguard-e2e.invalid:5445", url: "https://audit.permguard-e2e.invalid:9443" }
   inventory: { peer: "https://inventory.permguard-e2e.invalid:5445", url: "https://inventory.permguard-e2e.invalid:10443" }
 controlPlane:
   repository: "${control_plane%:*}"
   identifier: ${partition}/control-plane/local
   assurance: { profile: development }
-  # Its Authority Plane's listener serves this attestation, proved under the anchor.
-  attestations: { authority: { secretName: authority-plane } }
+  # Its Authority Plane's listener serves this credential, proved under the anchor.
+  credentials: { authority: { secretName: authority-plane } }
   tls: { secretName: control-plane-tls }
   hostListener: { enabled: true, tls: { secretName: control-plane-host } }
 dataPlane:
@@ -163,52 +176,63 @@ k rollout status "deployment/${release}-permguard-platform-plane" --timeout 300s
 k rollout status "deployment/${release}-permguard-control-plane" --timeout 300s
 k wait --for=jsonpath='{.status.phase}'=Running "pod/${workload}-0" "pod/${workload}-1" --timeout 300s >/dev/null
 
-step "admin's key read out of the control plane's volume, as the chart's notes say"
-pod="$(k get pod -l "app.kubernetes.io/instance=${release},app.kubernetes.io/component=control-plane" -o jsonpath='{.items[0].metadata.name}')"
-k patch pod "${pod}" --subresource ephemeralcontainers --type strategic -p '{"spec":{"ephemeralContainers":[{"name":"admin-key","image":"busybox:1.36","command":["sleep","600"],"securityContext":{"runAsNonRoot":true,"runAsUser":65532,"runAsGroup":65532,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"state","mountPath":"/v"}]}]}}' >/dev/null
-k wait pod "${pod}" --for=jsonpath='{.status.ephemeralContainerStatuses[0].state.running}' --timeout=180s >/dev/null
-(umask 077; k exec "${pod}" -c admin-key -- sh -c 'cat /v/volume/spaces/*/data/admin.key' >"${pki}/admin.key")
-k exec "${pod}" -c admin-key -- sh -c 'rm /v/volume/spaces/*/data/admin.key'
-grep -q '^access_key: pgak_' "${pki}/admin.key" || fail "the volume held no key for admin"
-echo "admin's key read and removed from the volume"
+step "the chart's bootstrap bundle applied offline, as the chart's notes say"
+# The Authority Plane issues no token before \`bootstrap\` (SEC-061): the bundle the chart renders,
+# applied once on its volume, every replica stopped, from a pod that mounts it.
+cp="${release}-permguard-control-plane"
+k get configmap "${release}-permguard-bootstrap" -o jsonpath='{.data.bootstrap\.yaml}' >"${pki}/bootstrap.yaml"
+k create configmap bootstrap-bundle --from-file=bootstrap.yaml="${pki}/bootstrap.yaml" >/dev/null
+k scale "deployment/${cp}" --replicas 0
+k wait --for=delete pod -l "app.kubernetes.io/instance=${release},app.kubernetes.io/component=control-plane" --timeout 180s >/dev/null
+# The pod the chart's notes describe: what the control plane's server container mounts, its
+# volume, its configuration, its credentials and the platform's anchor, and the bundle, with no
+# Service links as in the chart's pods; the command reads the Authority Plane's identifier from its
+# credential and \`platform.anchor\` from that configuration.
+overrides="$(k get "deployment/${cp}" -o json | jq -c --arg image "${operator_image}" '
+    .spec.template.spec as $pod
+    | ($pod.containers[] | select(.name == "control-plane")) as $server
+    | {spec: {securityContext: $pod.securityContext, enableServiceLinks: $pod.enableServiceLinks,
+        containers: [{name: "bootstrap", image: $image,
+            command: ["permguard", "authority", "bootstrap", "--volume", "/var/lib/permguard/volume",
+                "--server-config", "/etc/permguard/config.yml", "--file", "/bundle/bootstrap.yaml"],
+            volumeMounts: ($server.volumeMounts + [{name: "bundle", mountPath: "/bundle", readOnly: true}])}],
+        volumes: ($pod.volumes + [{name: "bundle", configMap: {name: "bootstrap-bundle"}}])}}')"
+k run bootstrap --image "${operator_image}" --image-pull-policy IfNotPresent --restart Never --overrides "${overrides}" >/dev/null
+k wait --for=jsonpath='{.status.phase}'=Succeeded pod/bootstrap --timeout 180s >/dev/null ||
+    fail "bootstrap did not apply the bundle: $(k logs pod/bootstrap 2>&1 | tail -5)"
+k delete pod/bootstrap configmap/bootstrap-bundle >/dev/null
+k scale "deployment/${cp}" --replicas 1
+k rollout status "deployment/${cp}" --timeout 300s
+echo "the bundle applied: the source e2e and the administrator"
 
-step "the service account reclaim of administration, proved by its certificate, given the reads it needs"
+step "the workload reclaim of administration, proved by its certificate, given the reads it needs"
 # The operator works from a pod of the cluster, where the address the Platform Plane publishes for
 # the Authority Plane, the control plane's Service, answers.
+pki_issue "${pki}" administrator "URI:${partition}/authority-plane/tenants/administration/identity/administrator" clientAuth
 k run operator --image "${operator_image}" --image-pull-policy IfNotPresent --restart Never \
     --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532},"containers":[{"name":"operator","image":"'"${operator_image}"'","command":["sleep","3600"],"volumeMounts":[{"name":"anchor","mountPath":"/anchor","readOnly":true}]}],"volumes":[{"name":"anchor","secret":{"secretName":"platform-anchor"}}]}}' >/dev/null
 k wait --for=condition=Ready pod/operator --timeout 180s >/dev/null
-k cp "${pki}/admin.key" operator:/tmp/admin.key >/dev/null
+k cp "${pki}/administrator.crt" operator:/tmp/administrator.pem >/dev/null
+k cp "${pki}/administrator.key" operator:/tmp/administrator.key >/dev/null
 as_admin() {
     k exec operator -- permguard --workdir /tmp --tls-ca-file /anchor/ca.crt \
         --platform-endpoint "https://${release}-permguard-platform-plane:11443" \
         --platform "${partition}/platform-plane" --platform-anchor /anchor/ca.crt \
-        --access-key "$(sed -n 's/^access_key: //p' "${pki}/admin.key")" \
-        --secret-key-file /tmp/admin.key authority "$@"
+        --credential-cert /tmp/administrator.pem --credential-key /tmp/administrator.key authority "$@"
 }
 for _ in $(seq 30); do as_admin whoami >/dev/null 2>&1 && break; sleep 2; done
-reclaim="${partition}/authority-plane/tenants/administration/service-account/reclaim"
-as_admin service-accounts create reclaim --tenant administration --description "the drain controller"
-# The run's authority attests the controller's certificate, never an access key (D-962).
-cat >"${pki}/reclaim-ca.yml" <<EOF
-id: e2e-operators
-format: x509
-anchor: { file: ./ca.crt }
-prefixes:
-  - ${reclaim}
-EOF
-k cp "${pki}/ca.crt" operator:/tmp/ca.crt >/dev/null
-k cp "${pki}/reclaim-ca.yml" operator:/tmp/reclaim-ca.yml >/dev/null
-as_admin attestations set --file /tmp/reclaim-ca.yml >/dev/null
-# The row the chart's `<release>-member-rights` states for it, toward the group's Control Plane.
-as_admin rights set "${reclaim}" --resource "${partition}/control-plane/local" \
-    --scope "membership.read@plane/control/*" \
-    --scope "membership.read,streams.read@plane/data/*"
+reclaim="${partition}/authority-plane/tenants/administration/workload/reclaim"
 pki_issue "${pki}" reclaim "URI:${reclaim}" clientAuth
 pki_secret "${namespace}" reclaim-key "${pki}" reclaim
 helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${values}" \
     --set dataPlane.drainController.enabled=true --timeout 6m
 k get cronjob "${workload}-reclaim" >/dev/null || fail "no drain controller after the upgrade"
+# The identity the chart's bundle states for it, toward the group's Control Plane, proved by the
+# run's authority, the infrastructure's source.
+k get configmap "${release}-permguard-bootstrap" -o jsonpath='{.data.bootstrap\.yaml}' >"${pki}/bootstrap.yaml"
+grep -q "workload/reclaim" "${pki}/bootstrap.yaml" || fail "the bundle names no drain controller"
+k cp "${pki}/bootstrap.yaml" operator:/tmp/bootstrap.yaml >/dev/null
+as_admin identities apply --file /tmp/bootstrap.yaml --tenant administration >/dev/null
 echo "the drain controller acts as reclaim"
 
 step "the controller creates a fenced drain Job for the retained claim"

@@ -21,7 +21,7 @@ use permguard_core::{AccessDenial, ChannelBinding, PeerIdentity, PeerSessionsRep
 
 use super::{HostApi, Refusal};
 use crate::membership::registration::control::ControlRegistrations;
-use crate::membership::registration::keys::AttestationKey;
+use crate::membership::registration::keys::CredentialKey;
 use crate::session::{Context, CoordinatingSpace, Known, Responder, bounds};
 
 /// Whether the listener serves peer sessions, as `GET /host/v1/status` answers it: `reason` is
@@ -197,7 +197,7 @@ impl HostApi {
                     ))
                 }
             })?;
-        let attestation = AttestationKey::of_certificate(certificate).map_err(|why| {
+        let credential = CredentialKey::of_certificate(certificate).map_err(|why| {
             refused(
                 AccessDenial::forbidden(format!(
                     "the connection's certificate does not read: {why}"
@@ -217,7 +217,7 @@ impl HostApi {
             space.clone(),
             Arc::clone(&self.keys),
             actor.clone(),
-            attestation,
+            credential,
             *binding.exporter(),
         )
         .holding(admitted))

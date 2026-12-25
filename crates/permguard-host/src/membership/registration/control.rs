@@ -10,7 +10,7 @@
 //! | --------------------------- | ------------------------------------ | ---------------- |
 //! | [`ControlRegistrations::challenge`] | `hosts.enroll` or `members.join` | the registrant |
 //! | [`ControlRegistrations::enroll`]    | `hosts.enroll`                   | the Host       |
-//! | [`ControlRegistrations::register`]  | `members.join`, the call proving the attestation key the body names | the space |
+//! | [`ControlRegistrations::register`]  | `members.join`, the call proving the credential key the body names | the space |
 //!
 //! Every call is checked at acceptance and again inside the mutation that commits it: its token
 //! still stands (its expiry, its status list, the Plane's degraded mode), and the Authority
@@ -20,7 +20,7 @@
 //!
 //! The same registrations admit the Control Plane's membership sessions
 //! ([`ControlRegistrations::admit`]): a session acts for the space whose registration its token's
-//! `sub` and its connection's attestation key name, and the live sessions of the Control Plane's
+//! `sub` and its connection's credential key name, and the live sessions of the Control Plane's
 //! side of the memberships are what tells another boot of a space from a clone (SEC-007).
 
 use std::sync::Arc;
@@ -33,7 +33,7 @@ use permguard_core::{AccessDenial, ErrorClass, codes};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use super::keys::AttestationKey;
+use super::keys::CredentialKey;
 use super::record::{Enrollment, Registration};
 use super::registrar::{Caller, Registered, Registrar, Sessions};
 use super::revocations::{Freshness, Learnt, Revoked};
@@ -161,7 +161,7 @@ impl ControlRegistrations {
             .enroll(
                 Caller {
                     principal: principal_of(actor)?,
-                    attestation: None,
+                    credential: None,
                     stands: Some(&stands),
                 },
                 enrollment,
@@ -171,12 +171,12 @@ impl ControlRegistrations {
     }
 
     /// Step 2, space registration: a space's keys bound to its enrolled Host, by the space with
-    /// its own token (`members.join`), on a call proving `attestation`. Answers the digest the
+    /// its own token (`members.join`), on a call proving `credential`. Answers the digest the
     /// next registration names as its `previous`.
     pub fn register(
         &self,
         actor: &Actor,
-        attestation: Option<&AttestationKey>,
+        credential: Option<&CredentialKey>,
         registration: &[u8],
     ) -> Result<Registered, Refusal> {
         self.authorize(actor, JOIN)?;
@@ -186,7 +186,7 @@ impl ControlRegistrations {
             .register(
                 Caller {
                     principal: principal_of(actor)?,
-                    attestation,
+                    credential,
                     stands: Some(&stands),
                 },
                 registration,
@@ -198,7 +198,7 @@ impl ControlRegistrations {
 
     /// Whether `actor`'s token holds `operation` anywhere under `plane/control`, toward this
     /// Control Plane: a Host's `hosts.enroll@plane/control/*`, a Data Plane's `members.join` on
-    /// the zones its rights name.
+    /// the zones its permissions name.
     fn authorize(&self, actor: &Actor, operation: &str) -> Result<(), AccessDenial> {
         self.authorization
             .may_act_under(actor, operation, &Resource::plane(PLANE))?;
@@ -214,18 +214,18 @@ impl ControlRegistrations {
     }
 
     /// Admits a membership session of `operation`, opened with `actor`'s token on a connection
-    /// whose client certificate proves `attestation` (`req1-iam-community.md` Memberships; Key
+    /// whose client certificate proves `credential` (`req1-iam-community.md` Memberships; Key
     /// registration, step 3): `members.join` held under `plane/control`, or for `prove`
     /// `members.join` or `hosts.enroll`; the token toward this Control Plane, still standing, and
     /// the Authority Plane's revocations read within `revocation.max_staleness`; then, for any
     /// operation but `prove`, the registration held here whose `identifier` is the token's `sub`
-    /// and whose attestation key the connection proves, its Host enrolled and neither revoked
+    /// and whose credential key the connection proves, its Host enrolled and neither revoked
     /// (SEC-002: a space that holds none registers first). Answers that registration with the Host
     /// identity its enrollment here proved, and that identity's presentation; `None` for `prove`.
     pub fn admit(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         operation: Operation,
     ) -> Result<Option<Admitted>, session::Refusal> {
         let authorized = match operation {
@@ -271,7 +271,7 @@ impl ControlRegistrations {
             }
             let registration = Registration::decode(&registration.bytes().map_err(unreadable)?)
                 .map_err(|error| unreadable(error.0))?;
-            if registration.body().attestation == attestation.thumbprint() {
+            if registration.body().credential_key == credential.thumbprint() {
                 held = Some(registration.body().clone());
                 break;
             }
@@ -287,7 +287,7 @@ impl ControlRegistrations {
             .map_err(unreadable)?
         {
             return Err(session::Refusal::forbidden(
-                "the space's registration is revoked here: its Host or its attestation key",
+                "the space's registration is revoked here: its Host or its credential key",
             ));
         }
         let host = registry
@@ -371,7 +371,7 @@ mod tests {
         "permguard://acme.com/global/eu-west-1/control-plane/payments";
     /// The Control Plane's space, which coordinates.
     const SPACE: PlaneId = PlaneId::from_bytes([7; 16]);
-    /// A zone of billing, where the Data Plane's rights put `members.join`.
+    /// A zone of billing, where the Data Plane's permissions put `members.join`.
     const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     const MAX_STALENESS: Duration = Duration::from_secs(300);
 
@@ -448,7 +448,7 @@ mod tests {
                 }],
                 tenant: None,
                 audience: audience.to_owned(),
-                confirmation: Confirmation::Bearer,
+                confirmation: Confirmation::Key("jkt".to_owned()),
                 expires_at: NOW + 600,
                 degraded: false,
                 jti: "j".to_owned(),
@@ -591,7 +591,7 @@ mod tests {
     }
 
     /// SEC-002: no instance is registered without its Host's identity key and its own keys
-    /// signing: a call that proves no attestation key, or another than the one the body names,
+    /// signing: a call that proves no credential key, or another than the one the body names,
     /// is refused, and a registration for another workload than the token's.
     #[test]
     fn sec_002_no_space_registers_at_its_control_plane_without_its_host_and_its_keys_signing() {
@@ -611,9 +611,9 @@ mod tests {
         let refused = coordinating
             .control
             .register(&space_token(), None, held.bytes())
-            .expect_err("no attestation key proved");
+            .expect_err("no credential key proved");
         assert_eq!(code(&refused), codes::common::FORBIDDEN);
-        let (_, another) = host.attest("another", DATA_PLANE);
+        let (_, another) = host.issue("another", DATA_PLANE);
         let refused = coordinating
             .control
             .register(&space_token(), Some(&another), held.bytes())
@@ -635,14 +635,14 @@ mod tests {
         assert_eq!(code(&refused), codes::common::FORBIDDEN);
         // A Host with an identity of its own, not enrolled, cannot register this one's space.
         let thief = TestHost::new(root.join("thief"));
-        let (attesting, key) = thief.attest("stolen", DATA_PLANE);
+        let (credential, key) = thief.issue("stolen", DATA_PLANE);
         let stolen = registration(
             &coordinating.control,
             &thief,
             &TestSpace {
                 identifier: space.identifier.clone(),
                 plane_id: space.plane_id,
-                attesting,
+                credential,
                 key,
             },
             Generation::Claim(0),

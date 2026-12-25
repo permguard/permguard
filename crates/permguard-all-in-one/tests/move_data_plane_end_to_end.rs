@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Moving a Data Plane to another cluster, end to end (`req1-iam-community.md` Moving a Data Plane
-//! to another cluster, steps 1 to 6; Rights, One cluster; SEC-040; D-766).
+//! to another cluster, steps 1 to 6; Identities and permissions, One cluster; SEC-040; D-766).
 //!
 //! Three Hosts, each a process on a volume of its own: the first runs the Platform and Authority
 //! Planes and the Control Plane `billing`, the second the Control Plane `payments`, the third the
@@ -26,7 +26,10 @@ const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payment
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
 const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
 const MEMBER: &str = "data-plane-member@plane/control/tenant/application/profile/native/*";
-const MANAGER: &str = "membership-manager,membership.read@plane/control/tenant/application/*";
+const MANAGER: [&str; 2] = [
+    "membership-manager@plane/control/tenant/application/*",
+    "membership.read@plane/control/tenant/application/*",
+];
 /// The test the offline command lines run in.
 const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";
 
@@ -129,7 +132,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
     .expect("written");
     hosts::start(&first).stop();
     hosts::bootstrap(OFFLINE, &first, &first.join("tls/administrator.pem"));
-    hosts::attest(&first, &first, "billing", BILLING);
+    hosts::issue_credential(&first, &first, "billing", BILLING);
     std::fs::write(
         first.join("config.yml"),
         billing_config("[platform, authority, control]", true),
@@ -138,7 +141,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
     let _billing = hosts::start(&first);
     // The cluster `payments`, on a Host of its own under the same authority.
     hosts::share_authority(&first, &second);
-    hosts::attest(&first, &second, "payments", PAYMENTS);
+    hosts::issue_credential(&first, &second, "payments", PAYMENTS);
     std::fs::write(
         second.join("config.yml"),
         format!(
@@ -159,23 +162,23 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
         platform,
     };
 
-    // The rights of the specification's table: every Host enrolls at both Control Planes, the
+    // The permissions of the specification's table: every Host enrolls at both Control Planes, the
     // Data Plane joins `billing` and ships its trail at the Audit Plane, and the administrator
     // manages both clusters' zones, grants and memberships.
     for control in [BILLING, PAYMENTS] {
-        cli.rights(
+        cli.attach(
             &format!("{PREFIX}/host/"),
             control,
             &["hosts.enroll@plane/control/*"],
         );
-        cli.rights(
+        cli.attach(
             ADMINISTRATOR,
             control,
-            &["zone-manager@plane/control/*", MANAGER],
+            &["zone-manager@plane/control/*", MANAGER[0], MANAGER[1]],
         );
     }
-    cli.rights(DATA_PLANE, BILLING, &[MEMBER]);
-    cli.rights(DATA_PLANE, AUDIT, &["audit-member@plane/audit/*"]);
+    cli.attach(DATA_PLANE, BILLING, &[MEMBER]);
+    cli.attach(DATA_PLANE, AUDIT, &["audit-member@plane/audit/*"]);
 
     let logs_of_controls = [first.as_path(), second.as_path()];
     // A zone in each cluster, and a grant there admitting the Data Plane, its task mirroring the
@@ -233,7 +236,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
 
     // The Data Plane, on a Host of its own, follows `billing`.
     hosts::share_authority(&first, &member);
-    hosts::attest(&first, &member, "billing-dp-01", DATA_PLANE);
+    hosts::issue_credential(&first, &member, "billing-dp-01", DATA_PLANE);
     let follow = |peer: u16, control: &str| {
         std::fs::write(
             member.join("config.yml"),
@@ -270,16 +273,9 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
 
     // Step 1: every replica stopped.
     running.stop();
-    // Step 2: the Data Plane's `billing` destination deleted; its entry keeps its Audit Plane's,
+    // Step 2: the Data Plane's `billing` destination detached; its identity keeps its Audit Plane's,
     // so nothing widens, and the move is recorded.
-    cli.ok(&[
-        "authority",
-        "rights",
-        "delete",
-        DATA_PLANE,
-        "--resource",
-        BILLING,
-    ]);
+    cli.detach(DATA_PLANE, BILLING);
     // Step 3: its memberships at `billing` revoked.
     for held in &joined {
         let id = held["membership_id"].as_str().expect("an id");
@@ -336,29 +332,25 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
         "{}",
         sessions.report
     );
-    let refused = cli.run(&[
+    let data_plane = support::identities::identity(&|args| cli.ok(args), DATA_PLANE);
+    let to_payments = [
         "authority",
-        "rights",
-        "set",
-        DATA_PLANE,
+        "identities",
+        "permissions",
+        "attach",
+        &data_plane,
+        "--tenant",
+        "administration",
         "--resource",
         PAYMENTS,
-        "--scope",
+        "--permission",
         MEMBER,
-    ]);
+    ];
+    let refused = cli.run(&to_payments);
     assert_eq!(refused.code, "barrier_unmet", "{}", refused.said);
-    cli.ok(&[
-        "authority",
-        "rights",
-        "set",
-        DATA_PLANE,
-        "--resource",
-        PAYMENTS,
-        "--scope",
-        MEMBER,
-        "--barrier",
-        "stopped",
-    ]);
+    let mut stopped = to_payments.to_vec();
+    stopped.extend(["--barrier", "stopped"]);
+    cli.ok(&stopped);
 
     // Step 5: the space restarted on `payments` drops the old cluster before it joins; step 6:
     // it joins `payments` at start inside the grant there, and mirrors its zone.

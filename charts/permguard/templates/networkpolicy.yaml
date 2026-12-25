@@ -23,7 +23,11 @@ break those or grow into an allow-everything.
 {{- $peers := dict }}
 {{- $listeners := dict }}
 {{- if .Values.controlPlane.enabled }}
-{{- $_ := set $components "control-plane" (list .Values.controlPlane.ports.http .Values.controlPlane.ports.grpc .Values.controlPlane.ports.authority .Values.controlPlane.ports.telemetry) }}
+{{- $public := list .Values.controlPlane.ports.http .Values.controlPlane.ports.grpc }}
+{{- if .Values.authorityPlane.enabled }}
+{{- $public = append $public .Values.controlPlane.ports.authority }}
+{{- end }}
+{{- $_ := set $components "control-plane" (append $public .Values.controlPlane.ports.telemetry) }}
 {{- $_ := set $peers "control-plane" .Values.controlPlane.ports.peer }}
 {{- $_ := set $listeners "control-plane" .Values.controlPlane.hostListener }}
 {{- end }}
@@ -39,7 +43,11 @@ break those or grow into an allow-everything.
 {{- end }}
 {{- if .Values.allInOne.enabled }}
 {{- $aio := .Values.allInOne.ports }}
-{{- $_ := set $components "all-in-one" (list $aio.controlHttp $aio.dataHttp $aio.authority $aio.platform $aio.audit $aio.inventory $aio.telemetry) }}
+{{- $public := list $aio.controlHttp $aio.dataHttp }}
+{{- if .Values.authorityPlane.enabled }}
+{{- $public = append $public $aio.authority }}
+{{- end }}
+{{- $_ := set $components "all-in-one" (concat $public (list $aio.platform $aio.audit $aio.inventory $aio.telemetry)) }}
 {{- $_ := set $peers "all-in-one" $aio.peer }}
 {{- $_ := set $listeners "all-in-one" .Values.allInOne.hostListener }}
 {{- end }}

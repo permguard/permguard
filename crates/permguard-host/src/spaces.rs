@@ -345,7 +345,7 @@ pub enum Mismatch {
     Removed(Vec<String>),
     /// Two spaces of the configuration name one identifier.
     Twice(String),
-    /// A space's attestation names no Plane.
+    /// A space's credential names no Plane.
     NotAPlane(String),
     /// The OS random source refused a plane id.
     NoRandom,
@@ -373,7 +373,7 @@ impl fmt::Display for Mismatch {
             ),
             Self::NotAPlane(identifier) => write!(
                 f,
-                "`{identifier}` is no Plane a space runs: a space's attestation names a Plane"
+                "`{identifier}` is no Plane a space runs: a space's credential names a Plane"
             ),
             Self::NoRandom => f.write_str("the OS random source refused a plane id"),
         }

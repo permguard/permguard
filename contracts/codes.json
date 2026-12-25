@@ -255,6 +255,12 @@
       "kind": "local",
       "class": "unavailable"
     },
+    "client.MANAGEMENT_EXTERNAL": {
+      "code": "management_external",
+      "contract": "6-command-line/1-command-line.md",
+      "kind": "local",
+      "class": "validation"
+    },
     "client.NOT_LIVE": {
       "code": "not_live",
       "contract": "6-command-line/1-command-line.md",
@@ -428,323 +434,323 @@
     },
     "host.AUDIT_UNAVAILABLE": {
       "code": "audit_unavailable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.GRANT_STORE_UNAVAILABLE": {
       "code": "grant_store_unavailable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.GRANT_TERMINAL": {
       "code": "grant_terminal",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.GRANT_UNKNOWN": {
       "code": "grant_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "not_found"
     },
     "host.IDENTITY_UNAVAILABLE": {
       "code": "identity_unavailable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.MUTATION_UNRECORDED": {
       "code": "mutation_unrecorded",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "internal"
     },
     "host.NOT_SERVED_YET": {
       "code": "not_served_yet",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.PEER_SESSIONS_UNSERVEABLE": {
       "code": "peer_sessions_unserveable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.PLAN_APPROVALS_MISSING": {
       "code": "plan_approvals_missing",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.PLAN_APPROVAL_REFUSED": {
       "code": "plan_approval_refused",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.PLAN_DIGEST_MISMATCH": {
       "code": "plan_digest_mismatch",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "validation"
     },
     "host.PLAN_EXPIRED": {
       "code": "plan_expired",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.PLAN_SELF_APPROVAL": {
       "code": "plan_self_approval",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.PLAN_UNKNOWN": {
       "code": "plan_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "not_found"
     },
     "host.PRINCIPAL_BOUND_EXCEEDED": {
       "code": "principal_bound_exceeded",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.REPLAY_UNAVAILABLE": {
       "code": "replay_unavailable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.REQUEST_ID_REUSED": {
       "code": "request_id_reused",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.REQUEST_IN_FLIGHT": {
       "code": "request_in_flight",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.REVISION_MISMATCH": {
       "code": "revision_mismatch",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.RING_UNKNOWN": {
       "code": "ring_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "not_found"
     },
     "host.RING_UNREADABLE": {
       "code": "ring_unreadable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.RING_NOT_MUTABLE": {
       "code": "ring_not_mutable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "validation"
     },
     "host.KEY_UNKNOWN": {
       "code": "key_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "not_found"
     },
     "host.KEY_REVOKED": {
       "code": "key_revoked",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.KEY_ROTATION_PENDING": {
       "code": "key_rotation_pending",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.FRONTIER_UNREPRODUCIBLE": {
       "code": "frontier_unreproducible",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.MEMBERSHIP_UNKNOWN": {
       "code": "membership_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "not_found"
     },
     "host.MEMBERSHIP_TRANSITION_REFUSED": {
       "code": "membership_transition_refused",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.MEMBERSHIP_WIDENED": {
       "code": "membership_widened",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "validation"
     },
     "host.TASK_UNSERVED": {
       "code": "task_unserved",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "validation"
     },
     "host.ASSURANCE_UNAVAILABLE": {
       "code": "assurance_unavailable",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.ASSURANCE_REFUSED": {
       "code": "assurance_refused",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "validation"
     },
     "host.EPOCH_STALE": {
       "code": "epoch_stale",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.EPOCH_UNKNOWN": {
       "code": "epoch_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.LEASE_EXPIRED": {
       "code": "lease_expired",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.CLONE_SUSPECTED": {
       "code": "clone_suspected",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.MEMBERSHIP_HELD": {
       "code": "membership_held",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.INVALID_SELECTOR": {
       "code": "invalid_selector",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "validation"
     },
     "host.MEMBER_NAME_TAKEN": {
       "code": "member_name_taken",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.MEMBER_RECORD_CONFLICT": {
       "code": "member_record_conflict",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.MEMBERSHIP_CONFLICT": {
       "code": "membership_conflict",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.AUTHORITY_MISMATCH": {
       "code": "authority_mismatch",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.CONTROL_NOT_DRAINED": {
       "code": "control_not_drained",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.TASK_BUSY": {
       "code": "task_busy",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.RATE_LIMITED": {
       "code": "rate_limited",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.REPORT_OUT_OF_ORDER": {
       "code": "report_out_of_order",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.WATCH_OVERFLOW": {
       "code": "watch_overflow",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.ENROLLMENT_REFUSED": {
       "code": "enrollment_refused",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "validation"
     },
     "host.MANIFEST_EQUIVOCATION": {
       "code": "manifest_equivocation",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.MANIFEST_NOT_SUCCESSOR": {
       "code": "manifest_not_successor",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.PEER_CLIENT_UNCONFIGURED": {
       "code": "peer_client_unconfigured",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "unavailable"
     },
     "host.IDENTITY_RESET_INCOMPLETE": {
       "code": "identity_reset_incomplete",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "refusal",
       "class": "conflict"
     },
     "host.SESSION_REFUSED": {
       "code": "session_refused",
-      "contract": "7-contracts/8-contract-host-api.md",
+      "contract": "7-contracts/8-contract-operations-peer-apis.md",
       "kind": "denial"
     },
-    "iam.AUTHORITY_FORBIDDEN": {
-      "code": "authority_forbidden",
+    "iam.IDENTITY_SOURCE_FORBIDDEN": {
+      "code": "identity_source_forbidden",
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 403
@@ -862,32 +868,32 @@
       "kind": "refusal",
       "class": "unavailable"
     },
-    "iam.RIGHTS_CEILING": {
-      "code": "rights_ceiling",
+    "iam.ASSIGNMENT_CEILING": {
+      "code": "assignment_ceiling",
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 403
     },
-    "iam.RIGHTS_LOCKOUT": {
-      "code": "rights_lockout",
+    "iam.ADMIN_LOCKOUT": {
+      "code": "admin_lockout",
       "contract": "req1-iam-community.md",
       "kind": "refusal",
       "class": "conflict"
     },
-    "iam.RIGHTS_WIDENING": {
-      "code": "rights_widening",
+    "iam.ASSIGNMENT_WIDENING": {
+      "code": "assignment_widening",
       "contract": "req1-iam-community.md",
       "kind": "refusal",
       "class": "conflict"
     },
-    "iam.ROLE_FORBIDDEN": {
-      "code": "role_forbidden",
+    "iam.PERMISSION_FORBIDDEN": {
+      "code": "permission_forbidden",
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 403
     },
-    "iam.ROLE_UNKNOWN": {
-      "code": "role_unknown",
+    "iam.PERMISSION_UNKNOWN": {
+      "code": "permission_unknown",
       "contract": "req1-iam-community.md",
       "kind": "refusal",
       "class": "validation"
@@ -896,6 +902,12 @@
       "code": "spaces_mismatch",
       "contract": "req1-iam-community.md",
       "kind": "log"
+    },
+    "iam.SUBJECT_OUTSIDE_SOURCE": {
+      "code": "subject_outside_source",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
     },
     "iam.TENANT_DELETED": {
       "code": "tenant_deleted",
@@ -932,6 +944,41 @@
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 401
+    },
+    "iam.ISSUER_UNKNOWN": {
+      "code": "issuer_unknown",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_MALFORMED": {
+      "code": "assertion_malformed",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_AUDIENCE": {
+      "code": "assertion_audience",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_EXPIRED": {
+      "code": "assertion_expired",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_REPLAYED": {
+      "code": "assertion_replayed",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_SIGNATURE": {
+      "code": "assertion_signature",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.JWKS_STALE": {
+      "code": "jwks_stale",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
     },
     "legacy.REJECTED": {
       "code": "rejected",

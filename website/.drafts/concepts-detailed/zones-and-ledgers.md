@@ -151,10 +151,13 @@ Matching is by whole path segment, so a zone's grant never spills into another z
 Give each workload the zone it needs and nothing more:
 
 ```sh
-permguard authority service-accounts create pusher --description "CI policy push" \
-  --scope 'policy.push@plane/control/zone/<zone-id>/*'
-permguard authority service-accounts create billing --description "the billing service" \
-  --scope 'decision.evaluate,event.submit@plane/data/zone/<zone-id>/*'
+permguard authority identities permissions attach pusher --tenant application \
+  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
+  --permission 'policy.push@plane/control/zone/<zone-id>/*'
+permguard authority identities permissions attach billing --tenant application \
+  --resource permguard://acme.com/global/eu-west-1/data-plane/ \
+  --permission 'decision.evaluate@plane/data/zone/<zone-id>/*' \
+  --permission 'event.submit@plane/data/zone/<zone-id>/*'
 ```
 
 A token decides alone, and absence of a grant is a deny: `403` for a token without the scope.

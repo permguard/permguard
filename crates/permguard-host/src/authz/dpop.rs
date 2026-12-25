@@ -28,6 +28,8 @@
 //! [`Replica::check`] is what a Plane runs on a `DPoP` token's request; the Authority Plane runs the
 //! same at `/token`, with no access token and no `cnf.jkt` to match, and binds the token it issues
 //! to the [`Proved::jkt`] it answers.
+//!
+//! [`ALGORITHMS`]: permguard_authority_contract::dpop::ALGORITHMS
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
@@ -35,18 +37,15 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::dpop::PROOF_TYPE;
 use permguard_core::codes;
 use permguard_core::{Metric, Metrics};
 use sha2::{Digest as _, Sha256};
 
-/// The `typ` of a DPoP proof (RFC 9449, section 4.2).
-pub const PROOF_TYPE: &str = "dpop+jwt";
 /// The most bytes a proof takes, checked before it is split.
 pub const MAX_PROOF_BYTES: usize = 8 * 1024;
 /// How far a proof's `iat` may be from now, either way.
 pub const IAT_WINDOW: u64 = 60;
-/// The signature algorithms a proof may use: asymmetric, as RFC 9449 requires.
-pub const ALGORITHMS: [&str; 5] = ["ES256", "ES384", "EdDSA", "RS256", "PS256"];
 /// The proofs refused because the replica changed its nonce when its `jti` cache was full
 /// (`dpop.nonce_saturation`): never silent (SEC-014).
 pub const NONCE_SATURATION: Metric = Metric::counter(

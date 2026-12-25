@@ -336,6 +336,10 @@ pub mod client {
     pub const TLS_CLIENT_IDENTITY_REJECTED: &str = "tls_client_identity_rejected";
     pub const TLS_CLIENT_IDENTITY_INCOMPLETE: &str = "tls_client_identity_incomplete";
     pub const TLS_CLIENT_CERTIFICATE_REQUIRED: &str = "tls_client_certificate_required";
+    /// A management command toward an Authority Plane whose discovery declares no management:
+    /// nothing is sent, and the answer names where it is managed (`req1-iam-community.md` The
+    /// contract of an Authority Plane, SEC-056).
+    pub const MANAGEMENT_EXTERNAL: &str = "management_external";
     /// A decision export file that cannot be read, does not parse, declares another format, or
     /// ends before its last page (WP-6.3b, owner decision of 2026-10-20).
     pub const DECISION_EXPORT_MALFORMED: &str = "decision_export_malformed";
@@ -459,8 +463,8 @@ pub mod storage {
     pub const BACKEND_UNSUPPORTED: &str = "storage_backend_unsupported";
 }
 
-/// The Host API, `/host/v1` and `permguard.host.v1` (WP-2.5): what the common envelope refuses
-/// beyond the shared codes.
+/// The Operations API, `/host/v1` and `permguard.host.v1` (WP-2.5): what the common envelope
+/// refuses beyond the shared codes.
 pub mod host {
     /// A request id a principal already used for a different mutation inside the replay window.
     pub const REQUEST_ID_REUSED: &str = "request_id_reused";
@@ -570,7 +574,7 @@ pub mod host {
     pub const MANIFEST_EQUIVOCATION: &str = "manifest_equivocation";
     /// A membership manifest that is not the exact successor of the one held (WP-4.1).
     pub const MANIFEST_NOT_SUCCESSOR: &str = "manifest_not_successor";
-    /// This Host cannot reach a coordinator: its Host listener has no TLS certificate or demands no client certificate, `client_auth: attestation` (WP-4.1).
+    /// This Host cannot reach a coordinator: its Operations API has no TLS certificate or demands no client certificate, `client_auth: credential` (WP-4.1).
     pub const PEER_CLIENT_UNCONFIGURED: &str = "peer_client_unconfigured";
     /// A coordinator did not acknowledge the revocation: a normal identity reset does not complete; an emergency one marks those memberships orphaned (WP-4.1).
     pub const IDENTITY_RESET_INCOMPLETE: &str = "identity_reset_incomplete";
@@ -587,62 +591,74 @@ pub mod host {
 }
 
 /// Identity and access management, memberships and the shared Planes of the target
-/// (`req1-iam-community.md`, Change list, Contracts): rights, roles, attestations, tenants and their
-/// fences, the management APIs, key registrations, the Platform Plane and restore. Each answers the
-/// HTTP status and gRPC code the specification's table gives it.
+/// (`req1-iam-community.md`, Change list, Contracts): identities, permissions, Identity Sources,
+/// credentials, tenants and their fences, the management APIs, key registrations, the Platform
+/// Plane and restore. Each answers the HTTP status and gRPC code the specification's table gives
+/// it.
 pub mod iam {
-    /// A principal of type `application` reaches outside its tenant, is given a role the role
-    /// policy refuses, an application's entry a role that is not a zone role, or a key covers a
-    /// tenant's identifiers from above its branch; `zones create --tenant administration`. `403`.
+    /// A principal of type `application` reaches outside its tenant, is given a permission the
+    /// permission policy refuses, an application's identity a permission that is not a zone
+    /// permission, or an identity covers a tenant's identifiers from above its branch;
+    /// `zones create --tenant administration`. `403`.
     pub const TENANT_FORBIDDEN: &str = "tenant_forbidden";
     /// A tenant the Authority Plane's tenant directory does not hold, in a principal's identifier,
-    /// at `rights set` or at `/token`; a Plane never answers it. `400`.
+    /// at `identities permissions attach` or at `/token`; a Plane never answers it. `400`.
     pub const TENANT_UNKNOWN: &str = "tenant_unknown";
-    /// A role or an operation the Authority Plane does not define, in a scope given to `rights set`
-    /// or `apply`, or asked of `roles get`. `400`.
-    pub const ROLE_UNKNOWN: &str = "role_unknown";
-    /// An entry that covers a Host or a Plane given a role other than a member role, or
-    /// `key-reporter` toward another Plane than its Authority Plane; the management entry of
-    /// `…/tenant-plane` given a role or a selector outside its bounds. `403`.
-    pub const ROLE_FORBIDDEN: &str = "role_forbidden";
-    /// A change of rights or of authorities that would leave no attested administrator identity
-    /// with `rights.write` on `plane/authority`. `409`.
-    pub const RIGHTS_LOCKOUT: &str = "rights_lockout";
-    /// Removing an entry or a destination would let a shorter one give an operation the removed
-    /// one did not, and `allow_widen` was not given. `409`.
-    pub const RIGHTS_WIDENING: &str = "rights_widening";
-    /// A gift beyond the giver's ceiling, read from its entry as it stood before the change. `403`.
-    pub const RIGHTS_CEILING: &str = "rights_ceiling";
-    /// A rights change on an entry of an owner the giver does not manage. `403`.
+    /// A permission or an operation the Authority Plane's catalogue does not define, in an
+    /// assignment `identities permissions attach` or `identities apply` gives, or asked of
+    /// `permissions get` (`req1-iam-community.md` Manage identities and permissions). `400`.
+    pub const PERMISSION_UNKNOWN: &str = "permission_unknown";
+    /// An identity that covers a Host or a Plane given a permission other than a member
+    /// permission, or `key-reporter` toward another Plane than its Authority Plane; the management
+    /// identity of `…/tenant-plane` given a permission or a selector outside its bounds; a prefix
+    /// identity covering `…/workload/` given an `Administrative` operation in `production`. `403`.
+    pub const PERMISSION_FORBIDDEN: &str = "permission_forbidden";
+    /// A change of identities, of their assignments or of Identity Sources that would leave no
+    /// identity under `…/tenants/administration/identity/` with `identities.write` on
+    /// `plane/authority`, `active` and admitting an `active` source of kind `x509`. `409`.
+    pub const ADMIN_LOCKOUT: &str = "admin_lockout";
+    /// Removing an identity or an assignment would let a shorter identity or destination give an
+    /// operation the removed one did not, and `allow_widen` was not given. `409`.
+    pub const ASSIGNMENT_WIDENING: &str = "assignment_widening";
+    /// A gift beyond the giver's ceiling, read from its identity's assignments as they stood
+    /// before the change. `403`.
+    pub const ASSIGNMENT_CEILING: &str = "assignment_ceiling";
+    /// A change of an identity of a tenant the giver does not manage. `403`.
     pub const OWNER_FORBIDDEN: &str = "owner_forbidden";
-    /// `rights set` or `apply` toward a second Control Plane destination for an entry that covers a
-    /// Data Plane, a prefix one, or a swap in one `apply`. `409`.
+    /// `identities permissions attach` or `apply` toward a second Control Plane destination for
+    /// an identity that covers a Data Plane, a prefix one, or a swap in one `apply`. `409`.
     pub const CLUSTER_CONFLICT: &str = "cluster_conflict";
-    /// `rights set` toward a Control Plane for a Data Plane whose move is recorded, `apply` toward
-    /// a Control Plane for such a Data Plane, or `tenants fence exclude` for a replica, without a
-    /// barrier that holds. `409`.
+    /// `identities permissions attach` toward a Control Plane for a Data Plane whose move is
+    /// recorded, `apply` toward a Control Plane for such a Data Plane, or `tenants fence exclude`
+    /// for a replica, without a barrier that holds. `409`.
     pub const BARRIER_UNMET: &str = "barrier_unmet";
-    /// A tenant's authority given a prefix outside `…/authority-plane/tenants/<t>/` and
-    /// `…/application/tenants/<t>/`, or a Host's, a Plane's or a platform application's. `403`.
-    pub const AUTHORITY_FORBIDDEN: &str = "authority_forbidden";
-    /// Retiring or narrowing an authority would let a shorter one attest what it covered, and
-    /// `allow_widen` was not given or the caller may not manage that one. `409`.
+    /// A tenant's Identity Source whose rules map outside `…/authority-plane/tenants/<t>/` and
+    /// `…/application/tenants/<t>/`, to a Host's, a Plane's or a platform application's
+    /// identifier. `403`.
+    pub const IDENTITY_SOURCE_FORBIDDEN: &str = "identity_source_forbidden";
+    /// Removing an identity would let a source the removed identity did not admit prove an
+    /// identifier it covered, through a shorter identity, and `allow_widen` was not given. `409`.
     pub const TRUST_WIDENING: &str = "trust_widening";
-    /// A rights destination of a shared Plane's kind other than the one the Platform Plane names;
-    /// an Audit or Inventory Plane that is not the named one, or one in its `history` asked to
-    /// write. `400`.
+    /// An exact identity of an `x509` or a `spiffe` source whose subject its source's rules do
+    /// not map to its Permguard ID: the subject lies outside its source, the CA's domain or the
+    /// trust domain (SEC-052), at `identities create` and `identities apply`. `400`.
+    pub const SUBJECT_OUTSIDE_SOURCE: &str = "subject_outside_source";
+    /// A destination of a shared Plane's kind other than the one the Platform Plane names; an
+    /// Audit or Inventory Plane that is not the named one, or one in its `history` asked to write;
+    /// an identity that covers a Host or a Plane admitting a source outside
+    /// `infrastructure.sources`. `400`.
     pub const INFRASTRUCTURE_MISMATCH: &str = "infrastructure_mismatch";
     /// A `resource` that is not a destination of the caller's entry at `/token` (RFC 8707). `400`.
     pub const INVALID_TARGET: &str = "invalid_target";
     /// A token request whose `authorization_details` is malformed, of another `type` than the
-    /// scope type, or asks a selector or an operation its rights do not give (RFC 9396). `400`.
+    /// scope type, or asks a selector or an operation its assignments do not give (RFC 9396). `400`.
     pub const INVALID_AUTHORIZATION_DETAILS: &str = "invalid_authorization_details";
-    /// A credential `/token` cannot prove: no verifier reads it, or the one that reads it refuses
-    /// it, an access key of no live account, a certificate no `active` authority attests, a Host
-    /// revoked or a key denied; it names no authority, account or key (RFC 6749, section 5.2).
-    /// `401`.
+    /// A credential `/token` cannot prove: no Identity Source verifies it, its identity does not
+    /// admit the source that does (SEC-053), a Host revoked or a key denied, or a client secret,
+    /// which Permguard never holds (SEC-059); it names no source, identity or key (RFC 6749,
+    /// section 5.2). `401`.
     pub const INVALID_CLIENT: &str = "invalid_client";
-    /// A token request that asks an operation its rights do not give toward the destination, or
+    /// A token request that asks an operation its assignments do not give toward the destination, or
     /// whose token would allow nothing (RFC 6749, section 5.2). `400`.
     pub const INVALID_SCOPE: &str = "invalid_scope";
     /// A token a Plane refuses: its signature, issuer, audience, times or status, a claim of
@@ -692,6 +708,25 @@ pub mod iam {
     /// A restored Plane asked to serve before `restore reconcile` proved its security mutations, or
     /// an operator accepted the risk. `503`.
     pub const RESTORE_NOT_RECONCILED: &str = "restore_not_reconciled";
+    /// Why `/token` refused a JWT of an `oidc` source, as the trail and the log record it; the wire
+    /// answers `invalid_client`, naming no source (`req1-iam-community.md` Present the JWT at
+    /// `/token`, SEC-063). Its `iss` is the issuer of no `active` `oidc` source.
+    pub const ISSUER_UNKNOWN: &str = "issuer_unknown";
+    /// The JWT is no compact JWS of an admitted algorithm naming a `kid`, or lacks `iss`, `aud`,
+    /// `exp`, `jti` or its source's claim as a string.
+    pub const ASSERTION_MALFORMED: &str = "assertion_malformed";
+    /// The JWT's `aud` is not its source's `audience` alone.
+    pub const ASSERTION_AUDIENCE: &str = "assertion_audience";
+    /// The JWT's `exp` has passed, or lies past its source's `max_lifetime`; or its `nbf` or `iat`
+    /// lies ahead.
+    pub const ASSERTION_EXPIRED: &str = "assertion_expired";
+    /// The JWT's `jti` was admitted before for its source.
+    pub const ASSERTION_REPLAYED: &str = "assertion_replayed";
+    /// The JWT's `kid` names no key of its source's JWKS in force of a type its algorithm needs, or
+    /// its signature does not verify by it.
+    pub const ASSERTION_SIGNATURE: &str = "assertion_signature";
+    /// The JWT's source holds no JWKS read within its `jwks.max_age` (SEC-065).
+    pub const JWKS_STALE: &str = "jwks_stale";
 }
 
 /// Codes in use that no contract document names yet.
@@ -937,6 +972,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         client::TLS_CLIENT_IDENTITY_REJECTED,
         client::TLS_CLIENT_IDENTITY_INCOMPLETE,
         client::TLS_CLIENT_CERTIFICATE_REQUIRED,
+        client::MANAGEMENT_EXTERNAL,
         client::DECISION_EXPORT_MALFORMED,
         client::DECISION_EXPORT_TRUNCATED,
         client::DECISION_EXPORT_TYPE_UNSUPPORTED,
@@ -1056,16 +1092,17 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::SESSION_REFUSED,
         iam::TENANT_FORBIDDEN,
         iam::TENANT_UNKNOWN,
-        iam::ROLE_UNKNOWN,
-        iam::ROLE_FORBIDDEN,
-        iam::RIGHTS_LOCKOUT,
-        iam::RIGHTS_WIDENING,
-        iam::RIGHTS_CEILING,
+        iam::PERMISSION_UNKNOWN,
+        iam::PERMISSION_FORBIDDEN,
+        iam::ADMIN_LOCKOUT,
+        iam::ASSIGNMENT_WIDENING,
+        iam::ASSIGNMENT_CEILING,
         iam::OWNER_FORBIDDEN,
         iam::CLUSTER_CONFLICT,
         iam::BARRIER_UNMET,
-        iam::AUTHORITY_FORBIDDEN,
+        iam::IDENTITY_SOURCE_FORBIDDEN,
         iam::TRUST_WIDENING,
+        iam::SUBJECT_OUTSIDE_SOURCE,
         iam::INFRASTRUCTURE_MISMATCH,
         iam::INVALID_TARGET,
         iam::INVALID_AUTHORIZATION_DETAILS,
@@ -1086,6 +1123,13 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         iam::REGISTRATION_STALE,
         iam::GRANT_OUTSIDE_LINEAGE,
         iam::RESTORE_NOT_RECONCILED,
+        iam::ISSUER_UNKNOWN,
+        iam::ASSERTION_MALFORMED,
+        iam::ASSERTION_AUDIENCE,
+        iam::ASSERTION_EXPIRED,
+        iam::ASSERTION_REPLAYED,
+        iam::ASSERTION_SIGNATURE,
+        iam::JWKS_STALE,
         legacy::REJECTED,
     ]
 }

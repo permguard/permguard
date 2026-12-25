@@ -243,7 +243,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_core::authz::{ActorContext, Credential, Principal, Selector};
+    use permguard_core::authz::{ActorContext, Authentication, Principal, Selector};
     use permguard_host::authz::PublicGrant;
 
     use super::*;
@@ -252,10 +252,10 @@ mod tests {
         Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/auditor",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/auditor",
             )
             .expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ))
     }
@@ -443,7 +443,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: Confirmation::Bearer,
+                confirmation: Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once(operations::EVIDENCE_READ.to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),

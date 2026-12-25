@@ -13,12 +13,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::published::{
+    IdentityState, PublishedIdentity, PublishedIdentitySource, SourceKind, SourceState,
+};
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 use super::access_tokens::{TokenAuthenticator, Trust};
 use super::authority::AuthorityTrust;
-use super::published::{self, Authorities, PublishedAuthority};
+use super::published;
 use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
@@ -32,10 +35,22 @@ pub fn audience() -> permguard_core::identifier::Identifier {
     permguard_core::identifier::Identifier::parse(AUDIENCE).expect("the test audience")
 }
 
-/// The subject of the test tokens of `account`: a service account of the tenant `administration`.
-pub fn subject(account: &str) -> String {
+/// The certificate the test tokens of [`TestAuthority::token`] are bound to (`cnf.x5t#S256`), as
+/// the acceptor of an mTLS connection attaches it: a caller presents it on a listener that proves
+/// keys by certificate, since no token is issued without `cnf`.
+pub fn certificate() -> permguard_core::PeerIdentity {
+    permguard_core::PeerIdentity::new("CN=test", Some("test".to_owned()), "ab".repeat(32), "01")
+}
+
+/// The `x5t#S256` of [`certificate`].
+pub fn certificate_thumbprint() -> String {
+    URL_SAFE_NO_PAD.encode([0xab_u8; 32])
+}
+
+/// The subject of the test tokens of `workload`, of the tenant `administration`.
+pub fn subject(workload: &str) -> String {
     format!(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/{account}"
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/{workload}"
     )
 }
 
@@ -181,50 +196,54 @@ pub fn jwk_of(ring: &str, pair: &Ed25519KeyPair) -> serde_json::Value {
     })
 }
 
-/// The authorities' document of `authorities` at `revision`, issued at `issued_at`, signed with
-/// `pair` as a key of `ring`: `authority.trust`, or another to see it refused.
-pub fn signed_authorities(
+/// The Identity Sources' document of `identity_sources` at `revision`, issued at `issued_at`,
+/// signed with `pair` as a key of `ring`: `authority.trust`, or another to see it refused.
+pub fn signed_identity_sources(
     pair: &Ed25519KeyPair,
     ring: &str,
     revision: u64,
     issued_at: u64,
-    authorities: Vec<PublishedAuthority>,
+    identity_sources: Vec<PublishedIdentitySource>,
 ) -> String {
-    let document = Authorities::new(
+    let document = published::document(
         &permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
         revision,
         issued_at,
-        authorities,
+        identity_sources,
     )
     .expect("a document");
     let header = URL_SAFE_NO_PAD.encode(
         serde_json::json!({
             "alg": "EdDSA", "kid": kid_of(ring, pair),
-            "typ": permguard_core::domains::jwt::AUTHORITIES,
+            "typ": permguard_core::domains::jwt::IDENTITY_SOURCES,
         })
         .to_string(),
     );
     let input = format!(
         "{header}.{}",
-        URL_SAFE_NO_PAD.encode(document.payload().expect("a payload"))
+        URL_SAFE_NO_PAD.encode(published::payload(&document).expect("a payload"))
     );
     let signature = URL_SAFE_NO_PAD.encode(pair.sign(input.as_bytes()));
     format!("{input}.{signature}")
 }
 
-/// One authority of the platform, `id`, attesting under `prefix`.
-pub fn authority(id: &str, prefix: &str) -> PublishedAuthority {
-    PublishedAuthority {
-        owner: "platform".to_owned(),
-        id: id.to_owned(),
-        state: "active".to_owned(),
-        format: "x509".to_owned(),
+/// One `x509` source of `administration`, `id`, admitted by the identity `prefix`.
+pub fn identity_source(id: &str, prefix: &str) -> PublishedIdentitySource {
+    PublishedIdentitySource {
+        tenant: "administration".to_owned(),
+        name: id.to_owned(),
+        kind: SourceKind::X509,
+        state: SourceState::Active,
         anchors: vec!["-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_owned()],
-        crl: None,
-        prefixes: vec![prefix.to_owned()],
+        crls: Vec::new(),
         trust_domain: None,
         bundle: None,
         map: Vec::new(),
+        identities: vec![PublishedIdentity {
+            identifier: prefix.to_owned(),
+            subject: None,
+            state: IdentityState::Active,
+        }],
     }
 }
 
@@ -369,8 +388,8 @@ pub struct TestAuthority {
     list: std::sync::Mutex<StatusList>,
     /// The list token last published, as the Authority Plane serves it.
     published: std::sync::Mutex<String>,
-    /// The authorities' document last published.
-    authorities_published: std::sync::Mutex<String>,
+    /// The Identity Sources' document last published.
+    identity_sources_published: std::sync::Mutex<String>,
     next: AtomicU64,
     iat: AtomicU64,
     /// How many times the key was rotated.
@@ -395,7 +414,7 @@ impl TestAuthority {
             trust,
             list: std::sync::Mutex::new(StatusList::new(2, ENTRIES).expect("a list")),
             published: std::sync::Mutex::new(String::new()),
-            authorities_published: std::sync::Mutex::new(String::new()),
+            identity_sources_published: std::sync::Mutex::new(String::new()),
             next: AtomicU64::new(0),
             iat: AtomicU64::new(permguard_core::time::unix_now().saturating_sub(10)),
             rotations: AtomicU64::new(0),
@@ -409,7 +428,7 @@ impl TestAuthority {
             )
             .expect("the key set is held");
         authority.publish();
-        authority.publish_authorities(1, permguard_core::time::unix_now(), Vec::new());
+        authority.publish_identity_sources(1, permguard_core::time::unix_now(), Vec::new());
         authority
     }
 
@@ -446,44 +465,56 @@ impl TestAuthority {
             .key_sets((key.0, &[&key.1]), (1, &[&self.trust_key]))
     }
 
-    /// The authorities' document of `authorities` at `revision`, issued at `issued_at`, signed
-    /// with the `trust` key, as `GET /authority/v1/authorities` answers it.
-    pub fn authorities(
+    /// The Identity Sources' document of `identity_sources` at `revision`, issued at
+    /// `issued_at`, signed with the `trust` key, as `GET /authority/v1/identity-sources` answers it.
+    pub fn identity_sources(
         &self,
         revision: u64,
         issued_at: u64,
-        authorities: Vec<PublishedAuthority>,
+        identity_sources: Vec<PublishedIdentitySource>,
     ) -> String {
-        signed_authorities(
+        signed_identity_sources(
             &self.trust_key,
             trust_ring(),
             revision,
             issued_at,
-            authorities,
+            identity_sources,
         )
     }
 
-    /// Publishes `authorities` at `revision`, issued at `issued_at`: what
-    /// [`Self::published_authorities`] answers from now on, handed to its own trust.
-    pub fn publish_authorities(
+    /// Publishes `identity_sources` at `revision`, issued at `issued_at`: what
+    /// [`Self::published_identity_sources`] answers from now on, handed to its own trust with
+    /// the platform record a Host would hold beside it: every source of `administration`'s
+    /// among the infrastructure's.
+    pub fn publish_identity_sources(
         &self,
         revision: u64,
         issued_at: u64,
-        authorities: Vec<PublishedAuthority>,
+        identity_sources: Vec<PublishedIdentitySource>,
     ) {
-        let document = self.authorities(revision, issued_at, authorities);
+        let infrastructure: Vec<permguard_core::platform::InfrastructureSource> = identity_sources
+            .iter()
+            .filter(|source| source.tenant == "administration")
+            .map(|source| permguard_core::platform::InfrastructureSource {
+                name: source.name.clone(),
+                kind: source.kind,
+            })
+            .collect();
+        self.trust.hold_infrastructure(&infrastructure);
+        let document = self.identity_sources(revision, issued_at, identity_sources);
         let _ = self
             .trust
-            .accept_authorities(&document, permguard_core::time::unix_now());
+            .accept_identity_sources(&document, permguard_core::time::unix_now());
         *self
-            .authorities_published
+            .identity_sources_published
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = document;
     }
 
-    /// The authorities' document last published, as `GET /authority/v1/authorities` answers it.
-    pub fn published_authorities(&self) -> String {
-        self.authorities_published
+    /// The Identity Sources' document last published, as `GET /authority/v1/identity-sources`
+    /// answers it.
+    pub fn published_identity_sources(&self) -> String {
+        self.identity_sources_published
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -572,25 +603,30 @@ impl TestAuthority {
         }
     }
 
-    /// A token for the service account `account` of the tenant `administration` ([`subject`]),
-    /// for [`AUDIENCE`], a bearer, holding `scopes`, each operations on a selector, as one element
-    /// each; its list index beside it, for [`Self::revoke`].
-    pub fn token_with_index(&self, account: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
-        self.minted(account, scopes, None)
+    /// A token for `workload` of the tenant `administration` ([`subject`]), for
+    /// [`AUDIENCE`], bound to [`certificate`] (`cnf.x5t#S256`), holding `scopes`, each operations
+    /// on a selector, as one element each; its list index beside it, for [`Self::revoke`].
+    pub fn token_with_index(&self, workload: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
+        self.minted(
+            workload,
+            scopes,
+            serde_json::json!({ "x5t#S256": certificate_thumbprint() }),
+        )
     }
 
-    /// A token for the service account `account` holding `scopes`, bound to the key whose RFC 7638
+    /// A token for `workload` holding `scopes`, bound to the key whose RFC 7638
     /// thumbprint is `jkt` (`cnf.jkt`): accepted only with a DPoP proof that key signed, on a TLS
     /// listener.
-    pub fn bound_token(&self, account: &str, jkt: &str, scopes: &[(&[&str], &str)]) -> String {
-        self.minted(account, scopes, Some(jkt)).0
+    pub fn bound_token(&self, workload: &str, jkt: &str, scopes: &[(&[&str], &str)]) -> String {
+        self.minted(workload, scopes, serde_json::json!({ "jkt": jkt }))
+            .0
     }
 
     fn minted(
         &self,
-        account: &str,
+        workload: &str,
         scopes: &[(&[&str], &str)],
-        jkt: Option<&str>,
+        cnf: serde_json::Value,
     ) -> (String, u64) {
         let index = self.next.fetch_add(1, Ordering::SeqCst);
         let issued = permguard_core::time::unix_now();
@@ -598,32 +634,30 @@ impl TestAuthority {
             .iter()
             .map(|(operations, selector)| {
                 serde_json::json!({
-                    "type": permguard_core::authz::SCOPE_TYPE,
+                    "type": permguard_authority_contract::claims::SCOPE_TYPE,
                     "selector": selector,
                     "actions": operations,
                 })
             })
             .collect();
-        let mut claims = serde_json::json!({
-            "iss": ISSUER, "sub": subject(account), "client_id": "pgak_TESTTESTTESTTESTTEST",
+        let claims = serde_json::json!({
+            "iss": ISSUER, "sub": subject(workload), "client_id": subject(workload),
             "aud": AUDIENCE, "scope": "", "authorization_details": details,
             "permguard_tenant": {"id": "administration", "type": "administration"},
             "iat": issued, "nbf": issued, "exp": issued + 3_600,
             "jti": format!("test-{index}"),
             "status": {"status_list": {"idx": index, "uri": Self::uri()}},
+            "cnf": cnf,
         });
-        if let Some(jkt) = jkt {
-            claims["cnf"] = serde_json::json!({ "jkt": jkt });
-        }
         (
             self.sign(permguard_core::domains::jwt::ACCESS_TOKEN, &claims),
             index,
         )
     }
 
-    /// A token for the service account `account` holding `scopes`.
-    pub fn token(&self, account: &str, scopes: &[(&[&str], &str)]) -> String {
-        self.token_with_index(account, scopes).0
+    /// A token for `workload` holding `scopes`, bound to [`certificate`].
+    pub fn token(&self, workload: &str, scopes: &[(&[&str], &str)]) -> String {
+        self.token_with_index(workload, scopes).0
     }
 
     /// A workload's token, as the Authority Plane issues a Host, a Plane or an application: for
@@ -643,7 +677,7 @@ impl TestAuthority {
             .iter()
             .map(|(operations, selector)| {
                 serde_json::json!({
-                    "type": permguard_core::authz::SCOPE_TYPE,
+                    "type": permguard_authority_contract::claims::SCOPE_TYPE,
                     "selector": selector,
                     "actions": operations,
                 })
@@ -696,7 +730,9 @@ mod tests {
         let (token, index) =
             authority.token_with_index("billing", &[(&["decision.evaluate"], "plane/data/*")]);
         let audiences = [audience()];
-        let presented = Presented::new(None, Some(&token)).on(ListenerProfile::Tls, &audiences);
+        let shown = certificate();
+        let presented =
+            Presented::new(Some(&shown), Some(&token)).on(ListenerProfile::Credential, &audiences);
         let Actor::Authenticated(context) =
             authenticator.authenticate(&presented).expect("verified")
         else {
@@ -736,8 +772,8 @@ mod tests {
             )
             .expect("the key set is held");
         remote
-            .accept_authorities(&authority.published_authorities(), now())
-            .expect("the authorities, naming the Authority Plane, are held");
+            .accept_identity_sources(&authority.published_identity_sources(), now())
+            .expect("the Identity Sources, naming the Authority Plane, are held");
         remote
             .accept_list(&authority.list_token(), now())
             .expect("the list is held");
@@ -754,10 +790,12 @@ mod tests {
             )),
         };
         let audiences = [audience()];
+        let shown = certificate();
         let scopes: &[(&[&str], &str)] = &[(&["decision.evaluate"], "plane/data/*")];
         let judged = |token: &str| {
             authenticator.authenticate(
-                &Presented::new(None, Some(token)).on(ListenerProfile::Tls, &audiences),
+                &Presented::new(Some(&shown), Some(token))
+                    .on(ListenerProfile::Credential, &audiences),
             )
         };
         // A token signed with `key` in place of the Authority Plane's.

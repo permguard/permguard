@@ -86,19 +86,53 @@ impl tower::Service<http::Request<tonic::body::Body>> for Workload {
 
 /// Serves the SVID of `id`, signed by `ca`, on a loopback port: the `tcp://` address of the
 /// Workload API, and how many times it was asked.
+#[allow(dead_code)]
 pub fn workload_api(
     ca: &permguard_host::x509::testing::Ca,
     id: &str,
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
-    let (der, key) = ca.attest(id);
+    let (der, key) = ca.issue(id);
+    serve(ca, vec![(id.to_owned(), der, key)])
+}
+
+/// Serves the SVIDs of `svids`, each a SPIFFE ID and the DNS names a listener picks it by,
+/// signed by `ca`, for client and server authentication, as a Host's spaces take them: the
+/// `tcp://` address of the Workload API, and how many times it was asked.
+#[allow(dead_code)]
+pub fn workload_api_of(
+    ca: &permguard_host::x509::testing::Ca,
+    svids: &[(&str, &[&str])],
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    serve(
+        ca,
+        svids
+            .iter()
+            .map(|(id, dns)| {
+                let (der, key) = ca.issue_server(id, dns);
+                ((*id).to_owned(), der, key)
+            })
+            .collect(),
+    )
+}
+
+/// Serves `svids`, each a SPIFFE ID, its certificate and its key, under `ca`'s bundle.
+fn serve(
+    ca: &permguard_host::x509::testing::Ca,
+    svids: Vec<(String, Vec<u8>, rcgen::KeyPair)>,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     let service = Workload {
-        svids: vec![permguard_client::workload_api::X509Svid {
-            spiffe_id: id.to_owned(),
-            x509_svid: [der, ca.der()].concat(),
-            x509_svid_key: key.serialize_der(),
-            bundle: ca.der(),
-            hint: String::new(),
-        }],
+        svids: svids
+            .into_iter()
+            .map(
+                |(spiffe_id, der, key)| permguard_client::workload_api::X509Svid {
+                    spiffe_id,
+                    x509_svid: [der, ca.der()].concat(),
+                    x509_svid_key: key.serialize_der(),
+                    bundle: ca.der(),
+                    hint: String::new(),
+                },
+            )
+            .collect(),
         asked: Arc::default(),
     };
     let asked = Arc::clone(&service.asked);

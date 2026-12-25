@@ -10,14 +10,23 @@
 //! Control Plane. Its first call on a connection is refused `use_dpop_nonce` with the replica's
 //! `DPoP-Nonce`, signed again and retried once on the same connection, and served; a gRPC channel's
 //! next call is served without a refusal. The same token sent as `Bearer` is refused, and so is a
-//! `jkt` token on an `attestation` listener, where the certificate-bound token of the same workload
+//! `jkt` token on a `credential` listener, where the certificate-bound token of the same workload
 //! is admitted; a proof sent twice is refused `dpop_proof_replayed`. A rotated certificate gives a
-//! token of the new key's thumbprint on a new connection. An access key's client that binds a key
-//! of its own gets a `DPoP` token bound to it and is served the same way.
+//! token of the new key's thumbprint on a new connection. A workload whose credential is a JWT of
+//! an `oidc` source binds a key of its own, gets a `DPoP` token bound to it and is served the same
+//! way.
 
 #![allow(clippy::expect_used)]
 
 mod support;
+
+/// The test the offline command lines run in.
+const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";
+
+#[test]
+fn an_offline_command_line_in_a_process_of_its_own() {
+    support::hosts::offline_entry();
+}
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -25,26 +34,30 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use permguard_authority_plane::rights::{self, Entry, Rights};
 use permguard_authority_plane::state::files::FileTable;
-use permguard_client::authority::{Anchor, AuthorityTerms, TokenAsk, TrustedAuthority};
-use permguard_client::credentials::{AttestationFiles, Attested, Authorizer, Listener};
+use permguard_client::authority::{Attach, NewIdentity, TokenAsk};
+use permguard_client::credentials::{Authorizer, Certificate, CertificateCredential, Listener};
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;
-use permguard_client::tls::{Credential, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Profile, Renewal, TokenSource};
-use permguard_core::identifier::Identifier;
+use permguard_client::tls::{Secret, TlsOptions};
+use permguard_client::token_source::{self, AuthorityPlane, Jwt, Profile, Renewal, TokenSource};
 
-/// The development Authority Plane's identifier, as its attestation names it.
+/// The development Authority Plane's identifier, as its credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
 /// The Control Plane, on a TLS listener: DPoP.
 const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
-/// The Data Plane, on an `attestation` listener: mTLS.
+/// The Data Plane, on a `credential` listener: mTLS.
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 /// The workloads the test's authority attests.
 const ATTESTED: &str = "permguard://localhost/global/local/application/";
-/// The service account whose access key binds a key of its own.
-const ACCOUNT: &str = "dpop-client";
+/// The workload of `administration` a JWT of the `oidc` source [`IDP`] proves.
+const JWT_WORKLOAD: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/pipeline";
+/// The `oidc` source of `administration` that proves [`JWT_WORKLOAD`].
+const IDP: &str = "corp-idp";
+/// Its issuer, and the audience its JWTs name.
+const ISSUER: &str = "https://idp.acme.com";
+const AUDIENCE: &str = "permguard";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -82,7 +95,7 @@ impl Drop for Running {
 /// A certificate's files and its DER.
 type Issued = (PathBuf, PathBuf, Vec<u8>);
 
-/// An authority, the listeners' certificates, the Planes' attestations and the workload's two
+/// An authority, the listeners' certificates, the Planes' credentials and the workload's two
 /// certificates, the first and the one it rotates to, each on a key of its own.
 struct Pki {
     ca: PathBuf,
@@ -106,8 +119,8 @@ fn pki(dir: &Path) -> Pki {
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let ca = write("ca.pem", &authority.pem());
-    // Its key too: provisioning signs the Host's own attestation with it once the Host's
-    // identity is open, every space starting with its attestation.
+    // Its key too: provisioning signs the Host's own credential with it once the Host's
+    // identity is open, every space starting with its credential.
     write("ca.key", &authority_key.serialize_pem());
     let issue = |stem: &str, names: Vec<String>, uri: Option<String>| {
         let mut asked = rcgen::CertificateParams::new(names).expect("parameters");
@@ -132,6 +145,17 @@ fn pki(dir: &Path) -> Pki {
         )
     };
     let _ = issue("server", vec!["localhost".to_owned()], None);
+    // The development administrator's, under the volume's local authority, which this test's is:
+    // the Authority Plane's first start makes its identity, never its certificate.
+    let _ = issue(
+        "administrator",
+        Vec::new(),
+        Some(
+            permguard_host::credential::DEVELOPMENT_PEOPLE[0]
+                .identifier
+                .to_owned(),
+        ),
+    );
     let _ = issue(
         "authority-plane",
         Vec::new(),
@@ -163,7 +187,7 @@ fn pki(dir: &Path) -> Pki {
     }
 }
 
-/// Puts `issued` in place of the workload's attestation, as a renewal does.
+/// Puts `issued` in place of the workload's credential, as a renewal does.
 fn rotate(pki: &Pki, issued: &Issued) {
     std::fs::copy(&issued.0, &pki.workload.0).expect("the certificate replaced");
     std::fs::copy(&issued.1, &pki.workload.1).expect("the key replaced");
@@ -210,20 +234,20 @@ fn configure(dir: &Path) -> Ports {
              runtime:\n  planes: [platform, authority, control, data]\n\
              {}\
              authorityPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
+             \x20 credential: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
+             \x20 credential: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
              dataPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
+             \x20 credential: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none", Some(ports.authority)),
             public(ports.control, "none", Some(ports.front)),
-            public(ports.data, "attestation", None),
+            public(ports.data, "credential", None),
         ),
     )
     .expect("the config writes");
@@ -291,21 +315,14 @@ fn counting(front: u16, target: u16) -> Arc<AtomicUsize> {
     connections
 }
 
-/// The administrator's key the Authority Plane wrote on its first start.
-fn admin_key(dir: &Path) -> (String, String) {
-    let text = std::fs::read_to_string(
-        permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
-            .expect("the space registry")
-            .expect("the Authority Plane's space")
-            .join("admin.key"),
-    )
-    .expect("the administrator's key is written");
-    let field = |name: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
-            .unwrap_or_else(|| panic!("no {name} in the key file"))
-    };
-    (field("access_key:"), field("secret_key:"))
+/// The development administrator's certificate and key, as provisioning wrote them, under the
+/// test's authority `pki`.
+fn administrator(dir: &Path, pki: &Pki) -> TlsOptions {
+    TlsOptions {
+        cert_file: Some(dir.join("tls").join("administrator.pem")),
+        key_file: Some(dir.join("tls").join("administrator.key")),
+        ..anchors(pki)
+    }
 }
 
 fn anchors(pki: &Pki) -> TlsOptions {
@@ -315,102 +332,83 @@ fn anchors(pki: &Pki) -> TlsOptions {
     }
 }
 
-/// Starts the runtime once, trusts the test's authority for the workloads under [`ATTESTED`], makes
-/// the service account [`ACCOUNT`] and its key, and stops: the account's access key and secret.
-fn first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, String) {
+/// Starts the runtime once, bootstraps its administrator offline, proved by the test's authority
+/// as the Identity Source `test-ca`, then as that administrator, by its certificate, registers the
+/// identity of the workload `orders` admitting it, which reads the Control Plane's catalogue and
+/// evaluates on the Data Plane; then stops.
+fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
+    // The first start makes the Authority Plane's space and no identity: its first
+    // administrator comes from `authority bootstrap`, offline, proved by the test's authority.
+    drop(start(dir));
+    support::hosts::authority_bootstrap(
+        OFFLINE,
+        dir,
+        &support::hosts::administrator_bundle("test-ca", &pki.ca),
+    );
     let running = start(dir);
-    let admin = admin_key(dir);
     let endpoint = format!("https://localhost:{}", ports.authority);
-    let none = anchors(pki);
-    let token = permguard_client::authority::client(&endpoint, &none, Box::new(Silent))
-        .expect("the Authority Plane's client")
-        .issue_token(&TokenAsk {
-            client_id: admin.0,
-            secret_key: zeroize::Zeroizing::new(admin.1),
-            ..TokenAsk::default()
-        })
-        .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
-        .access_token;
-    let client = permguard_client::authority::client(
+    let token =
+        permguard_client::authority::client(&endpoint, &administrator(dir, pki), Box::new(Silent))
+            .expect("the Authority Plane's client")
+            .issue_token(&TokenAsk {
+                client_id: permguard_host::credential::DEVELOPMENT_PEOPLE[0]
+                    .identifier
+                    .to_owned(),
+                ..TokenAsk::default()
+            })
+            .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
+            .access_token;
+    let client = permguard_client::authority::management(
         &endpoint,
         &TlsOptions {
-            token: Some(Credential::new(token.into_bytes())),
-            ..none
+            token: Some(Secret::new(token.into_bytes())),
+            // Bound to the certificate, the token travels beside it.
+            ..administrator(dir, pki)
         },
         Box::new(Silent),
     )
     .expect("the Authority Plane's client");
     client
-        .set_authority(
+        .create_identity(
             "",
-            &TrustedAuthority {
-                id: "test-ca".to_owned(),
-                owner: None,
-                state: None,
-                format: "x509".to_owned(),
-                anchor: Some(Anchor {
-                    pem: std::fs::read_to_string(&pki.ca).expect("the CA reads"),
-                }),
-                crl: None,
-                prefixes: vec![ATTESTED.to_owned()],
-                trust_domain: None,
-                bundle: None,
-                map: Vec::new(),
+            "administration",
+            &NewIdentity {
+                name: "orders".to_owned(),
+                sources: vec!["test-ca".to_owned()],
+                subject: Some(format!("{ATTESTED}orders")),
+                ..NewIdentity::default()
             },
-            &AuthorityTerms::default(),
         )
-        .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
+        .unwrap_or_else(|failure| panic!("orders's identity: {}", failure.detail));
     client
-        .create_service_account("e2e-account", "administration", ACCOUNT, "binds a key")
-        .unwrap_or_else(|failure| panic!("the account: {}", failure.detail));
-    let key = client
-        .create_access_key("e2e-key", "administration", ACCOUNT, None)
-        .unwrap_or_else(|failure| panic!("its key: {}", failure.detail));
+        .attach_permission(
+            "",
+            "administration",
+            "orders",
+            &Attach {
+                resource: CONTROL_PLANE.to_owned(),
+                assignments: vec![
+                    "ledger-reader@plane/control/tenant/application/profile/native/*".to_owned(),
+                ],
+                ..Attach::default()
+            },
+        )
+        .unwrap_or_else(|failure| panic!("orders's permission: {}", failure.detail));
+    client
+        .attach_permission(
+            "",
+            "administration",
+            "orders",
+            &Attach {
+                resource: DATA_PLANE.to_owned(),
+                assignments: vec![
+                    "evaluator@plane/data/tenant/application/profile/native/*".to_owned(),
+                ],
+                ..Attach::default()
+            },
+        )
+        .unwrap_or_else(|failure| panic!("orders's permission: {}", failure.detail));
     drop(running);
-    (key.key.access_key, key.secret_key)
-}
-
-/// Gives the workload `zone-manager` on the Control Plane and `evaluator` on the Data Plane, and
-/// the account `zone-manager` on the Control Plane, as `authority rights bootstrap` writes
-/// entries: offline, the runtime stopped.
-fn seed_rights(dir: &Path) {
-    let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
-    let plane = permguard_host::storage::Dir::open(
-        &permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
-            .expect("the space registry")
-            .expect("the Authority Plane's space"),
-    )
-    .expect("the Authority Plane's directory");
-    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
-    let (table, _) =
-        FileTable::<Entry>::open(&plane, rights::DIRECTORY, options).expect("the rights open");
-    let rights = Rights::new(
-        table as Arc<_>,
-        Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
-    );
-    let now = permguard_core::time::unix_now();
-    let entries = [
-        serde_json::json!({
-            "identifier": format!("{ATTESTED}orders"),
-            "grants": [
-                { "resource": CONTROL_PLANE, "scopes": ["zone-manager@plane/control/*"] },
-                {
-                    "resource": DATA_PLANE,
-                    "scopes": ["evaluator@plane/data/tenant/application/profile/native/*"],
-                },
-            ],
-        }),
-        serde_json::json!({
-            "identifier": format!(
-                "{AUTHORITY_PLANE}/tenants/administration/service-account/{ACCOUNT}"
-            ),
-            "grants": [{ "resource": CONTROL_PLANE, "scopes": ["zone-manager@plane/control/*"] }],
-        }),
-    ];
-    for entry in entries {
-        let entry: Entry = serde_json::from_value(entry).expect("an entry");
-        rights.seed(entry, "test", now).expect("seeded");
-    }
 }
 
 /// A source's requests toward one destination, recording the nonce each request was signed with:
@@ -428,18 +426,22 @@ impl Recorded {
 }
 
 impl Authorizer for Recorded {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
-        self.inner.attested()
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
+        self.inner.certificate()
     }
 
-    fn prepare(&self, listener: Listener, attested: Option<&Arc<Attested>>) -> Result<(), Failure> {
-        self.inner.prepare(listener, attested)
+    fn prepare(
+        &self,
+        listener: Listener,
+        certificate: Option<&Arc<Certificate>>,
+    ) -> Result<(), Failure> {
+        self.inner.prepare(listener, certificate)
     }
 
     fn headers(
         &self,
         listener: Listener,
-        attested: Option<&Arc<Attested>>,
+        certificate: Option<&Arc<Certificate>>,
         method: &str,
         url: &str,
         nonce: Option<&str>,
@@ -448,7 +450,8 @@ impl Authorizer for Recorded {
             .lock()
             .expect("the record")
             .push(nonce.map(str::to_owned));
-        self.inner.headers(listener, attested, method, url, nonce)
+        self.inner
+            .headers(listener, certificate, method, url, nonce)
     }
 
     fn refused(&self) {
@@ -461,18 +464,18 @@ impl Authorizer for Recorded {
 struct Fixed(Vec<(&'static str, String)>);
 
 impl Authorizer for Fixed {
-    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+    fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
         Ok(None)
     }
 
-    fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+    fn prepare(&self, _: Listener, _: Option<&Arc<Certificate>>) -> Result<(), Failure> {
         Ok(())
     }
 
     fn headers(
         &self,
         _: Listener,
-        _: Option<&Arc<Attested>>,
+        _: Option<&Arc<Certificate>>,
         _: &str,
         _: &str,
         _: Option<&str>,
@@ -482,7 +485,7 @@ impl Authorizer for Fixed {
 }
 
 /// A token's claims.
-fn claims_of(token: &Credential) -> serde_json::Value {
+fn claims_of(token: &Secret) -> serde_json::Value {
     permguard_host::authz::access_tokens::claims_of(
         std::str::from_utf8(token.expose()).expect("text"),
     )
@@ -503,8 +506,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
     let scratch = Scratch(dir);
     let pki = pki(&scratch.0);
     let ports = configure(&scratch.0);
-    let (access_key, secret_key) = first_start(&scratch.0, &pki, ports);
-    seed_rights(&scratch.0);
+    first_start(&scratch.0, &pki, ports);
     let _running = start(&scratch.0);
     let connections = counting(ports.front, ports.control);
 
@@ -513,7 +515,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                Credentials::Attestation(AttestationFiles::new(
+                token_source::Credential::Certificate(CertificateCredential::new(
                     pki.workload.0.clone(),
                     pki.workload.1.clone(),
                 )),
@@ -525,9 +527,9 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         );
         let jkt = |source: &TokenSource| {
             source
-                .attested()
+                .certificate()
                 .expect("read")
-                .expect("an attestation")
+                .expect("a credential")
                 .proof_key
                 .jkt()
                 .to_owned()
@@ -630,9 +632,9 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
             ),
         };
         let proof = source
-            .attested()
+            .certificate()
             .expect("read")
-            .expect("an attestation")
+            .expect("a credential")
             .proof_key
             .proof(
                 method,
@@ -665,10 +667,10 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
             again.detail
         );
 
-        // On the Data Plane's `attestation` listener, with the workload's certificate: its
+        // On the Data Plane's `credential` listener, with the workload's certificate: its
         // certificate-bound token is admitted, its `jkt` token refused.
         let data = format!("{scheme}://localhost:{}", ports.data);
-        let with_certificate = |token: Credential| {
+        let with_certificate = |token: Secret| {
             permguard_client::pdp::client(
                 &data,
                 &TlsOptions {
@@ -725,43 +727,294 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         );
         assert_ne!(jkt(&source), first_jkt, "{transport}: another key");
         let _ = recorded.taken();
+    }
+}
 
-        // An access key's client that binds a key of its own: a `DPoP` token bound to it, served.
-        let bound_key = Arc::new(
+/// A local issuer of JWTs: one ES256 key, its JWK, and the JWTs it signs, each with a `jti` of its
+/// own.
+struct Issuer {
+    key: ring::signature::EcdsaKeyPair,
+    signed: AtomicUsize,
+}
+
+impl Issuer {
+    fn new() -> Self {
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+        let random = ring::rand::SystemRandom::new();
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).expect("a key");
+        Self {
+            key: EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                pkcs8.as_ref(),
+                &random,
+            )
+            .expect("a key"),
+            signed: AtomicUsize::new(0),
+        }
+    }
+
+    fn jwk(&self) -> serde_json::Value {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+        let point = self.key.public_key().as_ref();
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        serde_json::json!({
+            "kty": "EC", "crv": "P-256", "use": "sig", "kid": "k-1",
+            "x": encode(&point[1..33]), "y": encode(&point[33..]),
+        })
+    }
+
+    /// A new JWT of `subject`, for five minutes.
+    fn jwt(&self, subject: &str) -> String {
+        use base64::Engine as _;
+        let encode = |text: String| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        let now = permguard_core::time::unix_now();
+        let jti = format!("jti-{}", self.signed.fetch_add(1, Ordering::SeqCst));
+        let signing = format!(
+            "{}.{}",
+            encode(serde_json::json!({ "alg": "ES256", "kid": "k-1" }).to_string()),
+            encode(
+                serde_json::json!({
+                    "iss": ISSUER, "aud": AUDIENCE, "sub": subject, "jti": jti,
+                    "iat": now, "exp": now + 300,
+                })
+                .to_string()
+            )
+        );
+        let signature = self
+            .key
+            .sign(&ring::rand::SystemRandom::new(), signing.as_bytes())
+            .expect("signed");
+        format!(
+            "{signing}.{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature.as_ref())
+        )
+    }
+}
+
+/// Writes, as `authority bootstrap` writes a source, offline, the runtime stopped, the `oidc`
+/// source [`IDP`] of `administration`, its JWKS `issuer`'s key as fetched now, its rule mapping
+/// `pipeline/{name}` to a workload of `administration`.
+fn seed_oidc_source(
+    plane: &permguard_host::storage::Dir,
+    options: permguard_host::storage::journal::Options,
+    issuer: &Issuer,
+) {
+    use permguard_authority_plane::identity_sources::{self, IdentitySource, SourceState};
+    use permguard_authority_plane::ports::{IdentitySourceRegistry as _, IdentitySourcesChange};
+
+    let (table, _) =
+        FileTable::<IdentitySource>::of_tenants(plane, identity_sources::STORE, options)
+            .expect("the sources open");
+    let sources = identity_sources::local::LocalSources::new(table);
+    let serde_json::Value::Object(settings) = serde_json::json!({
+        "issuer": ISSUER,
+        "audience": AUDIENCE,
+        "algorithms": ["ES256"],
+        "map": [{
+            "subject": "pipeline/{name}",
+            "permguard": "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{name}",
+        }],
+    }) else {
+        unreachable!("an object")
+    };
+    let now = permguard_core::time::unix_now();
+    sources
+        .change(
+            None,
+            IdentitySourcesChange {
+                written: vec![IdentitySource {
+                    tenant: permguard_core::identifier::Tenant::Administration,
+                    name: IDP.to_owned(),
+                    kind: identity_sources::OIDC.to_owned(),
+                    state: SourceState::Active,
+                    settings,
+                    material: Some(serde_json::json!({
+                        "jwks_at": now,
+                        "keys": [issuer.jwk()],
+                    })),
+                }],
+                removed: Vec::new(),
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+}
+
+/// SEC-017, SEC-063, Who can use mTLS ("a token got with a JWT is always bound to the caller's
+/// key"): a workload whose credential is a JWT of an `oidc` source shows no certificate, binds a
+/// key of its own and presents the JWT at the real `/token` with a proof of that key, over REST and
+/// over gRPC; it is given a `DPoP` token bound to that key, `private_key_jwt`, and the Control
+/// Plane's TLS listener serves it with that key's proofs. A JWT is spent once: each token asks
+/// another.
+#[test]
+fn sec_017_a_jwt_s_token_is_bound_to_its_own_key_end_to_end_on_both_protocols() {
+    let dir = std::env::temp_dir().join(format!("permguard-dpop-jwt-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let scratch = Scratch(dir);
+    let pki = pki(&scratch.0);
+    let ports = configure(&scratch.0);
+    drop(start(&scratch.0));
+    let issuer = Arc::new(Issuer::new());
+    {
+        let volume = permguard_host::storage::volume::hold(&scratch.0).expect("the volume is held");
+        let plane = permguard_host::storage::Dir::open(
+            &permguard_host::spaces::state_at(
+                &scratch.0,
+                permguard_core::identifier::Kind::AuthorityPlane,
+            )
+            .expect("the space registry")
+            .expect("the Authority Plane's space"),
+        )
+        .expect("the Authority Plane's directory");
+        let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+        seed_oidc_source(&plane, options, &issuer);
+        seed_identity(
+            &plane,
+            options,
+            JWT_WORKLOAD,
+            Some((IDP, "pipeline/pipeline")),
+            &[(CONTROL_PLANE, "zone-manager@plane/control/*")],
+        );
+    }
+    let _running = start(&scratch.0);
+    let _connections = counting(ports.front, ports.control);
+
+    for (scheme, transport) in [("https", "REST"), ("grpcs", "gRPC")] {
+        let signer = Arc::clone(&issuer);
+        let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                Credentials::AccessKey {
-                    access_key: access_key.clone(),
-                    secret_key: zeroize::Zeroizing::new(secret_key.clone()),
-                },
+                token_source::Credential::Jwt(Jwt::provider(move || {
+                    Ok(zeroize::Zeroizing::new(signer.jwt("pipeline/pipeline")))
+                })),
                 None,
                 Renewal::Workload,
                 anchors(&pki),
             )
-            .expect("a source")
-            .binding_access_key()
-            .expect("a key of its own"),
+            .expect("a source"),
         );
+        let front = format!("{scheme}://localhost:{}", ports.front);
         catalog(
             &front,
             &TlsOptions {
-                authorizer: Some(bound_key.toward(Some(CONTROL_PLANE))),
+                authorizer: Some(source.toward(Some(CONTROL_PLANE))),
                 ..anchors(&pki)
             },
         )
         .list_zones(None, None)
-        .unwrap_or_else(|failure| panic!("{transport}: the access key: {}", failure.detail));
-        let held = bound_key
+        .unwrap_or_else(|failure| panic!("{transport}: the JWT: {}", failure.detail));
+        let held = source
             .token(Some(CONTROL_PLANE), Listener::Tls, None)
             .expect("the token held");
         assert_eq!(held.profile, Profile::Dpop, "{transport}");
         let claims = claims_of(&held.token);
-        assert!(claims["cnf"]["jkt"].is_string(), "{transport}");
-        assert!(
-            claims["sub"]
-                .as_str()
-                .is_some_and(|sub| sub.ends_with(&format!("/service-account/{ACCOUNT}"))),
+        assert_eq!(
+            claims["cnf"],
+            serde_json::json!({ "jkt": source.bound_jkt().expect("a key bound") }),
+            "{transport}: bound to the workload's own key"
+        );
+        assert_eq!(claims["sub"], JWT_WORKLOAD, "{transport}");
+        assert_eq!(claims["aud"], CONTROL_PLANE, "{transport}");
+        assert_eq!(
+            claims["permguard_identity_source"]["method"], "private_key_jwt",
+            "{transport}"
+        );
+        assert_eq!(
+            claims["permguard_identity_source"]["name"], IDP,
             "{transport}"
         );
     }
+}
+
+/// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
+/// assignments `(destination, <permission>@<selector>)` of the identity of `identifier`: one held
+/// keeps its name and its sources; a new one admits the development's `local` source, its subject
+/// its identifier, or, with `oidc`, that source of `administration` and the subject its JWTs name.
+fn seed_identity(
+    plane: &permguard_host::storage::Dir,
+    options: permguard_host::storage::journal::Options,
+    identifier: &str,
+    oidc: Option<(&str, &str)>,
+    assignments: &[(&str, &str)],
+) {
+    use permguard_authority_plane::identities::{self, Assignment, Identity, IdentityState};
+    use permguard_authority_plane::identity_sources::SourceRef;
+    use permguard_authority_plane::key::Key;
+    use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
+
+    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::STORE, options)
+        .expect("the identities open");
+    let directory = identities::local::LocalDirectory::new(table);
+    let key = Key::parse(identifier).expect("a key");
+    let now = permguard_core::time::unix_now();
+    let assignments: Vec<Assignment> = assignments
+        .iter()
+        .enumerate()
+        .map(|(at, (resource, written))| {
+            let (permission, selector) = written.split_once('@').expect("an assignment");
+            Assignment {
+                id: format!("0198f2b1-0000-7000-8000-{:012}", at + 1),
+                resource: Key::parse(resource).expect("a destination"),
+                permission: permission.to_owned(),
+                selector: selector.to_owned(),
+            }
+        })
+        .collect();
+    let held = directory
+        .all()
+        .expect("the identities read")
+        .into_iter()
+        .find(|held| held.identifier == key);
+    let written = match held {
+        Some(held) => Identity {
+            assignments,
+            ..held
+        },
+        None => {
+            let tenant = identities::owner_of(&key);
+            let name = identifier
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            let (source, subject) = match oidc {
+                Some((source, subject)) => (source, Some(subject.to_owned())),
+                None => (
+                    "local",
+                    (!identifier.ends_with('/')).then(|| identifier.to_owned()),
+                ),
+            };
+            Identity {
+                tenant,
+                name,
+                subject,
+                sources: vec![SourceRef {
+                    tenant: permguard_core::identifier::Tenant::Administration,
+                    name: source.to_owned(),
+                }],
+                identifier: key,
+                state: IdentityState::Active,
+                description: String::new(),
+                assignments,
+                created_at: now,
+                updated_at: now,
+            }
+        }
+    };
+    directory
+        .change(
+            None,
+            IdentitiesChange {
+                written: vec![written],
+                removed: Vec::new(),
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
 }

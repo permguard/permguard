@@ -10,10 +10,10 @@ const PLANES: &str = "permguard://acme.com/global/eu-west-1";
 /// A `platformPlane` section: `edit` replaces one line of the valid one, or adds lines.
 fn section(edit: impl Fn(String) -> String) -> crate::Value {
     let text = format!(
-        "attestation:
-  cert: /etc/permguard/attestation/platform-plane.pem
-  key: /etc/permguard/attestation/platform-plane.key
-  chain: /etc/permguard/attestation/chain.pem
+        "credential:
+  cert: /etc/permguard/credentials/platform-plane.pem
+  key: /etc/permguard/credentials/platform-plane.key
+  chain: /etc/permguard/credentials/chain.pem
 authority:
   identifier: {PLANES}/authority-plane
   url: https://ap.acme.com:8443
@@ -70,11 +70,11 @@ fn audit(active: &str, history: &[&str]) -> impl Fn(String) -> String {
 }
 
 #[test]
-fn the_platform_plane_reads_its_attestation_its_listener_and_the_planes_it_names() {
+fn the_platform_plane_reads_its_credential_its_listener_and_the_planes_it_names() {
     let config = parsed(|text| text);
     assert!(matches!(
-        config.attestation(),
-        Some(Attestation::Files { chain: Some(_), .. })
+        config.credential(),
+        Some(Credential::Files { chain: Some(_), .. })
     ));
     assert_eq!(config.addr(), "0.0.0.0:11443", "the port the kind owns");
     assert_eq!(config.public_url(), "https://0.0.0.0:11443");
@@ -101,22 +101,19 @@ fn the_platform_plane_reads_its_attestation_its_listener_and_the_planes_it_names
 }
 
 #[test]
-fn an_svid_attests_the_platform_plane_and_no_attestation_is_left_to_the_start() {
+fn an_svid_attests_the_platform_plane_and_no_credential_is_left_to_the_start() {
     let svid = parsed(|text| {
         let at = text.find("authority:").expect("an authority block");
         format!(
-            "attestation:\n  spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\", id: \"spiffe://acme.com/eu-west-1/platform-plane\" }}\n{}",
+            "credential:\n  spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\", id: \"spiffe://acme.com/eu-west-1/platform-plane\" }}\n{}",
             &text[at..]
         )
     });
-    assert!(matches!(
-        svid.attestation(),
-        Some(Attestation::Spiffe { .. })
-    ));
+    assert!(matches!(svid.credential(), Some(Credential::Spiffe { .. })));
 
     // None stated: the start refuses it, unless `autogenerate` writes the development one.
     let none = parsed(|text| text[text.find("authority:").expect("authority")..].to_owned());
-    assert!(none.attestation().is_none());
+    assert!(none.credential().is_none());
 }
 
 #[test]
@@ -301,13 +298,13 @@ fn a_host_reads_a_platform_plane_of_its_own_partition_only() {
     let platform = Platform::new(
         "https://platform.acme.com:11443",
         &format!("{PLANES}/platform-plane"),
-        "/etc/permguard/attestation/chain.pem",
+        "/etc/permguard/credentials/chain.pem",
     )
     .expect("a platform block");
     assert_eq!(platform.url(), "https://platform.acme.com:11443");
     assert_eq!(
         platform.anchor(),
-        Path::new("/etc/permguard/attestation/chain.pem")
+        Path::new("/etc/permguard/credentials/chain.pem")
     );
     platform
         .check_host(&identifier(
@@ -326,4 +323,93 @@ fn a_host_reads_a_platform_plane_of_its_own_partition_only() {
         said.contains("PERMGUARD_PLATFORM_IDENTIFIER") && said.contains("another org or partition"),
         "{said}"
     );
+}
+
+/// The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Required):
+/// one or more, each with a name and a kind, `x509` or `spiffe`, no name twice, each refusal
+/// naming the setting; absent, required but under `autogenerate`, where it is the development
+/// CA's, `[{ name: local, kind: x509 }]`.
+#[test]
+fn the_infrastructure_s_sources_are_named_once_each_of_kind_x509_or_spiffe() {
+    let both = parsed(|text| {
+        format!(
+            "{text}infrastructure:\n  sources:\n    - {{ name: acme-ca, kind: x509 }}\n    - {{ name: acme-spire, kind: spiffe }}\n"
+        )
+    });
+    assert_eq!(
+        both.infrastructure(),
+        Some(
+            [
+                InfrastructureSource {
+                    name: "acme-ca".to_owned(),
+                    kind: SourceKind::X509,
+                },
+                InfrastructureSource {
+                    name: "acme-spire".to_owned(),
+                    kind: SourceKind::Spiffe,
+                },
+            ]
+            .as_slice()
+        )
+    );
+    assert_eq!(
+        both.infrastructure_or_development(false)
+            .expect("stated")
+            .len(),
+        2
+    );
+
+    let absent = parsed(|text| text);
+    assert_eq!(absent.infrastructure(), None);
+    let said = format!(
+        "{:#}",
+        absent
+            .infrastructure_or_development(false)
+            .expect_err("required")
+    );
+    assert!(
+        said.starts_with("platformPlane.infrastructure.sources is required"),
+        "{said}"
+    );
+    assert_eq!(
+        absent
+            .infrastructure_or_development(true)
+            .expect("autogenerate"),
+        vec![InfrastructureSource {
+            name: "local".to_owned(),
+            kind: SourceKind::X509,
+        }]
+    );
+
+    for (sources, why) in [
+        (
+            " []",
+            "platformPlane.infrastructure.sources names no source",
+        ),
+        (
+            "\n    - { kind: x509 }",
+            "platformPlane.infrastructure.sources[0].name is required",
+        ),
+        (
+            "\n    - { name: acme-ca }",
+            "platformPlane.infrastructure.sources[0].kind is required",
+        ),
+        (
+            "\n    - { name: corp-idp, kind: oidc }",
+            "platformPlane.infrastructure.sources[0].kind is `oidc`",
+        ),
+        (
+            "\n    - { name: acme-ca, kind: x509 }\n    - { name: acme-ca, kind: spiffe }",
+            "platformPlane.infrastructure.sources[1].name names `acme-ca` again",
+        ),
+    ] {
+        let said = refused(|text| format!("{text}infrastructure:\n  sources:{sources}\n"));
+        assert!(said.contains(why), "{said}");
+    }
+    let said = refused(|text| {
+        format!(
+            "{text}infrastructure:\n  sources:\n    - {{ name: acme-ca, kind: x509, anchor: ca.pem }}\n"
+        )
+    });
+    assert!(said.contains("unknown field `anchor`"), "{said}");
 }

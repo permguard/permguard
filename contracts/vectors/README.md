@@ -80,7 +80,7 @@ It also checks that a text accepted as one form is refused as the other two.
 `selectors.json` freezes the resources and selectors of the Planes in the native form (iteration 1, SEC-048): every row of the selector table of Partitions and tenants, and every rule of Resource profile.
 Each accepted resource carries its type and parts, and each accepted selector its form, `exactly`, `under`, `native` or `every_tenant`, its parts, and the resources it covers and does not cover, compared segment by segment, so `…/zone/app/*` never covers `…/zone/application2`.
 Each refused text carries its code, `invalid_argument` for a resource and `invalid_selector` for a selector, and the reason in prose: another profile, none where a zone follows, `profile/*`, a profile or a zone below the Authority, Audit or Inventory Plane, `plane/authority/tenant/<tenant>/*`, a wildcard before the end, and a zone without the tenant and the profile, `plane/<plane>/zone/…`.
-A selector of every tenant, `plane/<plane>/tenant/*`, reads here; which rights entry may hold one is the Authority Plane's check, not the grammar's.
+A selector of every tenant, `plane/<plane>/tenant/*`, reads here; which assignment may hold one is the Authority Plane's check, not the grammar's.
 `selectors.py` reads every input with a parser of its own, written from the specification with Python's standard library alone, and stops when it disagrees with the outcome written by hand beside the input.
 `crates/permguard-conformance/tests/selector_vectors.rs` reads them with `permguard_core::authz::Resource` and `Selector` and writes every accepted text back unchanged; the SDKs read the same file.
 
@@ -111,8 +111,8 @@ Signatures use the RFC 8032 section 7.1 test 1 key, so they are deterministic, a
 ## Rules
 
 A vector changes only with a protocol version: a codec that stops reproducing one is a codec that changed a format.
-Running a generator again must print its file unchanged, and no file is ever edited to make a test pass: `task check:vectors` (or `make check-vectors`) compares each file with its generator, from `generate.py` and `evidence.json` to `selectors.py` and `selectors.json`.
-The generator needs Python 3 and the `cryptography` package (`pip install cryptography`; the vectors were computed with version 50).
+Running a generator again must print its file unchanged, and no file is ever edited to make a test pass: `task check:vectors` (or `make check-vectors`) compares each file with its generator, from `generate.py` and `evidence.json` to `status_list.py` and `status-list.json`.
+The generator needs Python 3 and the `cryptography` package (`pip install cryptography`, in a virtual environment; the vectors were computed with version 50, and version 51 prints them unchanged).
 A format joins this directory with the package that designs it, in the same change, never before.
 
 `stream.json` freezes the Host stream engine's records (WP-5.1).

@@ -1,13 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! An X.509 attestation checked against the anchors of an authority (`req1-iam-community.md`
-//! Attestation, Exchange it for a token, Who the server is): the certificate chains to an anchor,
-//! within every validity, its name constraints holding, not revoked by the authority's CRL, and its
-//! one URI SAN the workload's identifier. The Authority Plane checks a client's at `/token`
-//! ([`verify`]); a Host checks a server's, the Platform Plane's and the Authority Plane's under
-//! `platform.anchor` and a peer's under the authorities the Authority Plane publishes
-//! ([`verify_server`]).
+//! An X.509 credential checked against the anchors of an Identity Source (`req1-iam-community.md`
+//! Credential, Exchange it for a token, Who the server is): the certificate chains to an anchor,
+//! within every validity, its name constraints holding, not revoked by the source's CRLs, and its
+//! one URI SAN the workload's identifier, or its names mapped by the source's rules. The Authority
+//! Plane checks a client's at `/token` ([`verify`], [`verify_named`]); a Host checks a server's,
+//! the Platform Plane's and the Authority Plane's under `platform.anchor` ([`verify_server`]) and
+//! a peer's under the Identity Sources the Authority Plane publishes ([`verify_server_named`]).
 //!
 //! | Check                     | Rule                                                              |
 //! | ------------------------- | ----------------------------------------------------------------- |
@@ -16,16 +16,16 @@
 //! | name constraints          | URI and DNS subtrees, as RFC 5280 4.2.1.10 reads them; any other form refuses the chain |
 //! | critical extensions       | one this verifier does not read refuses the chain                 |
 //! | the CRL                   | signed by the anchor, its `nextUpdate` not passed, the serial not in it |
-//! | the identity              | exactly one URI SAN, an identifier in its canonical form; for an X.509-SVID ([`verify_svid`]), a SPIFFE ID, which its authority's mapping turns into the identifier |
+//! | the identity              | exactly one URI SAN, an identifier in its canonical form; for an X.509-SVID ([`verify_svid`]), a SPIFFE ID, which its source's rules map to the identifier |
 //!
 //! The verifier is Permguard's own, not `webpki`'s: it reads the chain a client presents at `/token`
-//! and the attestation a server shows, and names the identifier it proves. A CA configured as an
+//! and the credential a server shows, and names the identifier it proves. A CA configured as an
 //! anchor states no URI subtree ([`check_anchor`]): `rustls-webpki`, which every TLS client built on
 //! rustls verifies a server with, implements none and refuses every certificate with a URI SAN
-//! under one, so a listener serving an attestation under such a CA could be reached by no such
-//! client (`req1-iam-community.md` Attestation, 1. Create the CA). The domain's CA is limited to
-//! the organisation's domain by a DNS subtree, and the identifiers it attests by its authority's
-//! prefixes.
+//! under one, so a listener serving a credential under such a CA could be reached by no such
+//! client (`req1-iam-community.md` Credentials, 1. Create the CA). The domain's CA is limited to
+//! the organisation's domain by a DNS subtree, and the identifiers it proves by the identities
+//! that admit its source.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -80,7 +80,7 @@ fn refused(why: impl Into<String>) -> Refused {
 }
 
 // conformance: boundary
-/// The CRL `bytes` hold, as the trust fetcher reads it from an authority's `url`: DER, or one
+/// The CRL `bytes` hold, as the trust fetcher reads it from a source's `url`: DER, or one
 /// `X509 CRL` PEM block, which reads as a CRL; answered as DER.
 pub fn crl_of(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.starts_with(b"-----BEGIN ") {
@@ -139,15 +139,15 @@ pub fn pem_crl(pem: &str) -> Result<Vec<u8>, String> {
     Ok(block.contents)
 }
 
-/// Checks that `der` is a CA certificate an authority may hold as its anchor: a CA, constraining
+/// Checks that `der` is a CA certificate an Identity Source may hold as its anchor: a CA, constraining
 /// no URI names ([`check_no_uri_subtree`]).
 pub fn check_anchor(der: &[u8]) -> Result<(), String> {
     let (_, certificate) = X509Certificate::from_der(der)
         .map_err(|error| format!("an anchor does not read: {error}"))?;
     if !is_ca(&certificate) {
         return Err(format!(
-            "`{}` is not a CA certificate: an anchor is the certificate of the authority that \
-             signs the attestations",
+            "`{}` is not a CA certificate: an anchor is the certificate of the CA that \
+             signs the credentials",
             certificate.subject()
         ));
     }
@@ -155,9 +155,9 @@ pub fn check_anchor(der: &[u8]) -> Result<(), String> {
 }
 
 /// Checks that the certificate `der` states no URI subtree in its name constraints, permitted or
-/// excluded (`req1-iam-community.md` Attestation, 1. Create the CA): every TLS client that verifies
+/// excluded (`req1-iam-community.md` Credentials, 1. Create the CA): every TLS client that verifies
 /// a server with `rustls-webpki`, the CLI among them, refuses each certificate with a URI SAN under
-/// one (`NameConstraintViolation`), so no listener serving an attestation under that CA could be
+/// one (`NameConstraintViolation`), so no listener serving a credential under that CA could be
 /// reached. Refused where a CA is configured, naming the DNS form to use; never stripped.
 pub fn check_no_uri_subtree(der: &[u8]) -> Result<(), String> {
     let (_, certificate) = X509Certificate::from_der(der)
@@ -181,10 +181,10 @@ pub fn check_no_uri_subtree(der: &[u8]) -> Result<(), String> {
         return Err(format!(
             "`{}` constrains URI names: TLS clients that verify with rustls-webpki, the CLI \
              among them, refuse every certificate with a URI SAN under it \
-             (NameConstraintViolation), so no listener serving an attestation could be reached; \
+             (NameConstraintViolation), so no listener serving a credential could be reached; \
              limit the CA to the organisation's domain with a DNS subtree, \
-             `nameConstraints=critical,permitted;DNS:<domain>`, and the identifiers it attests \
-             with its authority's prefixes",
+             `nameConstraints=critical,permitted;DNS:<domain>`, and the identifiers it proves \
+             with the identities that admit its source",
             certificate.subject()
         ));
     }
@@ -220,7 +220,7 @@ pub fn revoked_serials(crl: &[u8], anchor: &[u8]) -> Option<std::collections::BT
 }
 
 /// The URI SAN a certificate names, when it names exactly one: what the Authority Plane's own
-/// attestation says it is.
+/// credential says it is.
 pub fn uri_of(der: &[u8]) -> Result<String, String> {
     let (_, certificate) = X509Certificate::from_der(der)
         .map_err(|error| format!("the certificate does not read: {error}"))?;
@@ -228,7 +228,7 @@ pub fn uri_of(der: &[u8]) -> Result<String, String> {
     match uris.as_slice() {
         [one] => Ok(one.clone()),
         _ => Err(format!(
-            "the certificate holds {} URI SANs: an attestation holds exactly one, the workload's \
+            "the certificate holds {} URI SANs: a credential holds exactly one, the workload's \
              identifier",
             uris.len()
         )),
@@ -244,27 +244,27 @@ enum End {
 }
 
 /// Verifies `chain`, the end entity first and the intermediates the client sent after it,
-/// against `anchors`, at `now`; `crl`, when the authority holds one, revokes by serial.
+/// against `anchors`, at `now`; `crl`, when the source holds one, revokes by serial.
 pub fn verify(
     chain: &[Vec<u8>],
     anchors: &[Vec<u8>],
     crl: Option<&[u8]>,
     now: u64,
 ) -> Result<Proved, Refused> {
-    verify_end(End::Client, chain, anchors, crl, now)?.identified()
+    verify_end(End::Client, chain, anchors, Revocation::of(crl), now)?.identified()
 }
 
 // conformance: boundary
 /// Verifies `chain`, a server's, as [`verify`] does a client's: its end entity's extended key
 /// usage, when it states one, allows server authentication (`req1-iam-community.md` Who the
-/// server is: a Peer API listener serves the space's attestation with `serverAuth`).
+/// server is: a Peer API listener serves the space's credential with `serverAuth`).
 pub fn verify_server(
     chain: &[Vec<u8>],
     anchors: &[Vec<u8>],
     crl: Option<&[u8]>,
     now: u64,
 ) -> Result<Proved, Refused> {
-    verify_end(End::Server, chain, anchors, crl, now)?.identified()
+    verify_end(End::Server, chain, anchors, Revocation::of(crl), now)?.identified()
 }
 
 /// What an X.509-SVID's chain proved: its SPIFFE ID, and what a [`Proved`] keeps beside it.
@@ -276,38 +276,158 @@ pub struct Svid {
 }
 
 impl Svid {
-    /// What the chain proved, for the identifier the SPIFFE ID's authority maps it to.
+    /// What the chain proved, for the identifier the SPIFFE ID's source maps it to.
     pub fn proved(&self, identifier: Identifier) -> Proved {
         self.chain.clone().proved(identifier)
+    }
+
+    /// What the chain proved of its holder, whatever its SPIFFE ID maps to.
+    pub fn proof(&self) -> Proof {
+        self.chain.proof()
     }
 }
 
 // conformance: boundary
 /// Verifies `chain`, an X.509-SVID the end entity first, against `roots`, the bundle of the trust
-/// domain the authority holds, at `now` (`req1-iam-community.md` Authority Plane and SPIFFE): the
+/// domain the source holds, at `now` (`req1-iam-community.md` Authority Plane and SPIFFE): the
 /// path and dates as [`verify`] checks them, no CRL, the one URI SAN a SPIFFE ID of that trust
-/// domain. The mapping that turns it into an identifier is its authority's.
+/// domain. The rules that map it to an identifier are its source's.
 pub fn verify_svid(chain: &[Vec<u8>], roots: &[Vec<u8>], now: u64) -> Result<Svid, Refused> {
-    svid_of(verify_end(End::Client, chain, roots, None, now)?)
+    svid_of(verify_end(
+        End::Client,
+        chain,
+        roots,
+        Revocation::None,
+        now,
+    )?)
 }
 
 // conformance: boundary
 /// Verifies `chain`, a server's X.509-SVID, as [`verify_svid`] does a client's: its end entity's
 /// extended key usage, when it states one, allows server authentication.
 pub fn verify_svid_server(chain: &[Vec<u8>], roots: &[Vec<u8>], now: u64) -> Result<Svid, Refused> {
-    svid_of(verify_end(End::Server, chain, roots, None, now)?)
+    svid_of(verify_end(
+        End::Server,
+        chain,
+        roots,
+        Revocation::None,
+        now,
+    )?)
 }
 
 fn svid_of(chain: Chained) -> Result<Svid, Refused> {
-    let spiffe_id = SpiffeId::parse(&chain.uri)
+    let spiffe_id = SpiffeId::parse(chain.one_uri()?)
         .map_err(|error| refused(format!("its URI SAN is not a SPIFFE ID: {error}")))?;
     Ok(Svid { spiffe_id, chain })
+}
+
+// conformance: boundary
+/// Verifies `chain`, a client's, the end entity first and the intermediates it sent after it,
+/// against `anchors`, at `now`, its SAN names answered unread (`req1-iam-community.md` An external
+/// PKI): what an `x509` Identity Source maps by its rules. With `crls`, every certificate of the
+/// chain is checked against the CRL of the CA that issued it, a full CRL signed by that CA, fresh,
+/// neither a delta nor an indirect one; a chain through a CA of which `crls` holds no CRL is
+/// refused.
+pub fn verify_named(
+    chain: &[Vec<u8>],
+    anchors: &[Vec<u8>],
+    crls: Option<&[Vec<u8>]>,
+    now: u64,
+) -> Result<Named, Refused> {
+    let revocation = match crls {
+        None => Revocation::None,
+        Some(crls) => Revocation::Chain(crls),
+    };
+    let chained = verify_end(End::Client, chain, anchors, revocation, now)?;
+    Ok(Named {
+        uris: chained.uris.clone(),
+        dns: chained.dns.clone(),
+        chain: chained,
+    })
+}
+
+// conformance: boundary
+/// Verifies `chain`, a server's, as [`verify_named`] does a client's: its end entity's extended
+/// key usage, when it states one, allows server authentication; its SAN names answered unread,
+/// for an `x509` Identity Source whose rules map a peer's SAN URI or DNS name (`req1-iam-community.md`
+/// Who the server is).
+pub fn verify_server_named(
+    chain: &[Vec<u8>],
+    anchors: &[Vec<u8>],
+    crls: Option<&[Vec<u8>]>,
+    now: u64,
+) -> Result<Named, Refused> {
+    let revocation = match crls {
+        None => Revocation::None,
+        Some(crls) => Revocation::Chain(crls),
+    };
+    let chained = verify_end(End::Server, chain, anchors, revocation, now)?;
+    Ok(Named {
+        uris: chained.uris.clone(),
+        dns: chained.dns.clone(),
+        chain: chained,
+    })
+}
+
+/// What a client's chain proved with its SAN names unread: the URIs and the DNS names its end
+/// entity holds, and what a [`Proved`] keeps beside them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub uris: Vec<String>,
+    pub dns: Vec<String>,
+    chain: Chained,
+}
+
+impl Named {
+    /// What the chain proved of its holder, whatever its names map to.
+    pub fn proof(&self) -> Proof {
+        self.chain.proof()
+    }
+
+    /// What the chain proved, for the identifier its source maps one of its names to.
+    pub fn proved(&self, identifier: Identifier) -> Proved {
+        self.chain.clone().proved(identifier)
+    }
+}
+
+/// What a verified chain proves of its holder, as a token issued on it keeps it: the certificate,
+/// its key, the anchor it ends at, its serial and when it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proof {
+    /// `x5t#S256`: the SHA-256 of the end entity's DER, unpadded base64url (RFC 8705).
+    pub certificate: String,
+    /// The RFC 7638 thumbprint of its public key, unpadded base64url.
+    pub key: Option<String>,
+    /// The SHA-256 of the anchor the chain ends at, lower-case hex.
+    pub anchor: String,
+    /// The end entity's serial number, lower-case hex.
+    pub serial: String,
+    /// The end entity's `notAfter`, seconds since the epoch.
+    pub not_after: u64,
+}
+
+/// How a chain's certificates are checked for revocation.
+#[derive(Debug, Clone, Copy)]
+enum Revocation<'a> {
+    /// Not checked: a bundle drops a root, never lists certificates.
+    None,
+    /// The end entity against one CRL, signed by the anchor the chain ends at.
+    Anchor(&'a [u8]),
+    /// Every certificate of the chain against the CRL of the CA that issued it, among these.
+    Chain(&'a [Vec<u8>]),
+}
+
+impl<'a> Revocation<'a> {
+    fn of(crl: Option<&'a [u8]>) -> Self {
+        crl.map_or(Self::None, Self::Anchor)
+    }
 }
 
 /// A chain verified up to its anchor, its one URI SAN not yet read as anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Chained {
-    uri: String,
+    uris: Vec<String>,
+    dns: Vec<String>,
     certificate: String,
     key: Option<String>,
     anchor: String,
@@ -316,6 +436,16 @@ struct Chained {
 }
 
 impl Chained {
+    fn proof(&self) -> Proof {
+        Proof {
+            certificate: self.certificate.clone(),
+            key: self.key.clone(),
+            anchor: self.anchor.clone(),
+            serial: self.serial.clone(),
+            not_after: self.not_after,
+        }
+    }
+
     fn proved(self, identifier: Identifier) -> Proved {
         Proved {
             identifier,
@@ -327,9 +457,20 @@ impl Chained {
         }
     }
 
+    /// Its one URI SAN: a credential that names a workload by URI holds exactly one.
+    fn one_uri(&self) -> Result<&str, Refused> {
+        match self.uris.as_slice() {
+            [uri] => Ok(uri),
+            uris => Err(refused(format!(
+                "{} URI SANs: a credential holds exactly one",
+                uris.len()
+            ))),
+        }
+    }
+
     /// What it proved, its one URI SAN an identifier.
     fn identified(self) -> Result<Proved, Refused> {
-        let identifier = Identifier::parse(&self.uri)
+        let identifier = Identifier::parse(self.one_uri()?)
             .map_err(|error| refused(format!("its URI SAN is not an identifier: {error}")))?;
         Ok(self.proved(identifier))
     }
@@ -339,7 +480,7 @@ fn verify_end(
     end: End,
     chain: &[Vec<u8>],
     anchors: &[Vec<u8>],
-    crl: Option<&[u8]>,
+    revocation: Revocation<'_>,
     now: u64,
 ) -> Result<Chained, Refused> {
     let (leaf_der, rest) = chain
@@ -375,13 +516,7 @@ fn verify_end(
         }
     }
     let uris = uris(&leaf)?;
-    let [uri] = uris.as_slice() else {
-        return Err(refused(format!(
-            "{} URI SANs: an attestation holds exactly one",
-            uris.len()
-        )));
-    };
-    let uri = uri.clone();
+    let dns = dns_names(&leaf)?;
     let intermediates = rest
         .iter()
         .map(|der| parse(der))
@@ -401,11 +536,14 @@ fn verify_end(
                 && current.verify_signature(Some(anchor.public_key())).is_ok()
         }) {
             issuer_holds(anchor, depth, &below, now)?;
-            if let Some(crl) = crl {
-                not_revoked(crl, anchor, &leaf, now)?;
+            match revocation {
+                Revocation::None => {}
+                Revocation::Anchor(crl) => not_revoked(crl, anchor, &leaf, now)?,
+                Revocation::Chain(crls) => issuer_not_revoked(crls, anchor, current, now)?,
             }
             return Ok(Chained {
-                uri,
+                uris,
+                dns,
                 certificate: URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(leaf_der)),
                 key: key_thumbprint(&leaf),
                 anchor: sha256_hex(anchor_der),
@@ -417,9 +555,12 @@ fn verify_end(
             issuer.subject().as_raw() == current.issuer().as_raw()
                 && current.verify_signature(Some(issuer.public_key())).is_ok()
         }) else {
-            return Err(refused("it chains to no anchor of the authority"));
+            return Err(refused("it chains to no anchor of the source"));
         };
         issuer_holds(issuer, depth, &below, now)?;
+        if let Revocation::Chain(crls) = revocation {
+            issuer_not_revoked(crls, issuer, current, now)?;
+        }
         below.push(issuer);
         current = issuer;
     }
@@ -568,6 +709,16 @@ fn uris(certificate: &X509Certificate<'_>) -> Result<Vec<String>, Refused> {
         .collect())
 }
 
+fn dns_names(certificate: &X509Certificate<'_>) -> Result<Vec<String>, Refused> {
+    Ok(san_names(certificate)?
+        .into_iter()
+        .filter_map(|name| match name {
+            GeneralName::DNSName(dns) => Some((*dns).to_owned()),
+            _ => None,
+        })
+        .collect())
+}
+
 fn names(certificate: &X509Certificate<'_>) -> Result<Vec<Name>, Refused> {
     san_names(certificate)?
         .into_iter()
@@ -630,6 +781,224 @@ fn known_critical(certificate: &X509Certificate<'_>) -> Result<(), Refused> {
     Ok(())
 }
 
+/// The OID of a delta CRL's indicator (RFC 5280, 5.2.4).
+const DELTA_CRL_INDICATOR: &str = "2.5.29.27";
+/// The OID of a CRL entry's certificate issuer, which only an indirect CRL names (RFC 5280, 5.3.3).
+const CERTIFICATE_ISSUER: &str = "2.5.29.29";
+
+/// Whether `list` is a delta CRL, or an indirect one, which names certificates of other issuers.
+fn delta_or_indirect(list: &CertificateRevocationList<'_>) -> bool {
+    list.extensions().iter().any(|extension| {
+        extension.oid.to_id_string() == DELTA_CRL_INDICATOR
+            || matches!(
+                extension.parsed_extension(),
+                ParsedExtension::IssuingDistributionPoint(point) if point.indirect_crl
+            )
+    }) || list.iter_revoked_certificates().any(|revoked| {
+        revoked
+            .extensions()
+            .iter()
+            .any(|extension| extension.oid.to_id_string() == CERTIFICATE_ISSUER)
+    })
+}
+
+// conformance: boundary
+/// Checks the CRL `der` as an `x509` Identity Source holds it (`req1-iam-community.md` An external
+/// PKI, The CRLs): it reads, and it is a full CRL of its one issuer, neither a delta nor an
+/// indirect one.
+pub fn check_full_crl(der: &[u8]) -> Result<(), String> {
+    let (_, list) = CertificateRevocationList::from_der(der)
+        .map_err(|error| format!("the CRL does not read: {error}"))?;
+    if delta_or_indirect(&list) {
+        return Err(
+            "a delta or an indirect CRL: a source reads the full CRL of each CA".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+// conformance: boundary
+/// Checks that `chain`, CA certificates, each signed by the next and the last by one of
+/// `anchors`, through at most four, chains to an anchor of an Identity Source: the intermediate
+/// whose CRL the source verifies when it reads it (`req1-iam-community.md` An external PKI, The
+/// CRLs).
+pub fn check_issuer_chain(chain: &[Vec<u8>], anchors: &[Vec<u8>]) -> Result<(), String> {
+    if chain.is_empty() || chain.len() > MAX_INTERMEDIATES {
+        return Err(format!(
+            "a CRL's issuer is 1 to {MAX_INTERMEDIATES} CA certificates, the issuing CA first"
+        ));
+    }
+    fn parsed(der: &[u8]) -> Result<X509Certificate<'_>, String> {
+        X509Certificate::from_der(der)
+            .map(|(_, certificate)| certificate)
+            .map_err(|error| format!("a CRL's issuer does not read: {error}"))
+    }
+    let chain = chain
+        .iter()
+        .map(|der| parsed(der))
+        .collect::<Result<Vec<_>, _>>()?;
+    let anchors = anchors
+        .iter()
+        .map(|der| parsed(der))
+        .collect::<Result<Vec<_>, _>>()?;
+    let signs = |issuer: &X509Certificate<'_>, below: &X509Certificate<'_>| {
+        issuer.subject().as_raw() == below.issuer().as_raw()
+            && below.verify_signature(Some(issuer.public_key())).is_ok()
+    };
+    for (at, certificate) in chain.iter().enumerate() {
+        if !is_ca(certificate) {
+            return Err(format!(
+                "`{}`, in a CRL's issuer, is not a CA certificate",
+                certificate.subject()
+            ));
+        }
+        let signed = match chain.get(at + 1) {
+            Some(above) => signs(above, certificate),
+            None => anchors.iter().any(|anchor| signs(anchor, certificate)),
+        };
+        if !signed {
+            return Err(format!(
+                "`{}`, in a CRL's issuer, chains to no anchor of the source",
+                certificate.subject()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The subject and the issuer of the certificate `der`, each its name's raw DER: what [`chained`]
+/// compares first, so many certificates are paired by name before a signature is verified. `None`
+/// for one that does not read.
+pub fn subject_and_issuer(der: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (_, certificate) = X509Certificate::from_der(der).ok()?;
+    Some((
+        certificate.subject().as_raw().to_vec(),
+        certificate.issuer().as_raw().to_vec(),
+    ))
+}
+
+/// Whether a CA certificate of `one` issued a certificate of `other`, or one of `other` a
+/// certificate of `one`, each DER: what two Identity Sources share when one is anchored at a CA and
+/// the other at a CA it issued, a certificate under the lower verifying under both
+/// (`req1-iam-community.md` Register the CA as an Identity Source, One CA, one source). One issued
+/// another when its issuer is the other's subject, its authority key identifier the other's
+/// subject key identifier when both state one, and its signature verifies by the other's key. A
+/// certificate that does not read issues nothing, and is issued by nothing.
+pub fn chained(one: &[Vec<u8>], other: &[Vec<u8>]) -> bool {
+    fn read(der: &[Vec<u8>]) -> Vec<(&[u8], X509Certificate<'_>)> {
+        der.iter()
+            .filter_map(|der| {
+                X509Certificate::from_der(der)
+                    .ok()
+                    .map(|(_, certificate)| (der.as_slice(), certificate))
+            })
+            .collect()
+    }
+    fn key_identifiers<'a>(
+        certificate: &'a X509Certificate<'_>,
+    ) -> (Option<&'a [u8]>, Option<&'a [u8]>) {
+        let mut subject = None;
+        let mut authority = None;
+        for extension in certificate.extensions() {
+            match extension.parsed_extension() {
+                ParsedExtension::SubjectKeyIdentifier(id) => subject = Some(id.0),
+                ParsedExtension::AuthorityKeyIdentifier(id) => {
+                    authority = id.key_identifier.as_ref().map(|id| id.0);
+                }
+                _ => {}
+            }
+        }
+        (subject, authority)
+    }
+    fn issued(issuer: &X509Certificate<'_>, below: &X509Certificate<'_>) -> bool {
+        let named = issuer.subject().as_raw() == below.issuer().as_raw();
+        let identified = match (key_identifiers(issuer).0, key_identifiers(below).1) {
+            (Some(subject), Some(authority)) => subject == authority,
+            _ => true,
+        };
+        named && identified && below.verify_signature(Some(issuer.public_key())).is_ok()
+    }
+    let (one, other) = (read(one), read(other));
+    one.iter().any(|(a_der, a)| {
+        other
+            .iter()
+            .any(|(b_der, b)| a_der != b_der && (issued(a, b) || issued(b, a)))
+    })
+}
+
+/// Whether the CRL `crl` names the certificate `ca` as its issuer.
+pub fn crl_names_issuer(crl: &[u8], ca: &[u8]) -> bool {
+    let (Ok((_, list)), Ok((_, ca))) = (
+        CertificateRevocationList::from_der(crl),
+        X509Certificate::from_der(ca),
+    ) else {
+        return false;
+    };
+    list.issuer().as_raw() == ca.subject().as_raw()
+}
+
+/// The serials the CRL `crl` revokes, lower-case hex, whatever signed it: what a source's CRL of
+/// an intermediate it does not hold revokes of the tokens issued under it, read as the fetcher
+/// read it from the source's own address; `None` for one that does not read.
+pub fn listed_serials(crl: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    let (_, list) = CertificateRevocationList::from_der(crl).ok()?;
+    Some(
+        list.iter_revoked_certificates()
+            .map(|revoked| permguard_core::encoding::hex(revoked.raw_serial()))
+            .collect(),
+    )
+}
+
+/// Checks `subject`, a certificate of a chain, against the CRL of `issuer`, the CA that signed it,
+/// among `crls`: the one whose issuer is that CA and whose signature its key verifies, a full and
+/// direct CRL, its `nextUpdate` not passed, the serial not in it.
+fn issuer_not_revoked(
+    crls: &[Vec<u8>],
+    issuer: &X509Certificate<'_>,
+    subject: &X509Certificate<'_>,
+    now: u64,
+) -> Result<(), Refused> {
+    let list = crls
+        .iter()
+        .filter_map(|der| CertificateRevocationList::from_der(der).ok())
+        .map(|(_, list)| list)
+        .find(|list| {
+            list.issuer().as_raw() == issuer.subject().as_raw()
+                && list.verify_signature(issuer.public_key()).is_ok()
+        })
+        .ok_or_else(|| {
+            refused(format!(
+                "no CRL of the CA `{}` is held: a chain through it is refused",
+                issuer.subject()
+            ))
+        })?;
+    if delta_or_indirect(&list) {
+        return Err(refused(format!(
+            "the CRL of `{}` is a delta or an indirect CRL: only a full CRL of the CA is read",
+            issuer.subject()
+        )));
+    }
+    let fresh = list
+        .next_update()
+        .is_some_and(|next| i64::try_from(now).unwrap_or(i64::MAX) < next.timestamp());
+    if !fresh {
+        return Err(refused(format!(
+            "the CRL of `{}` is past its nextUpdate",
+            issuer.subject()
+        )));
+    }
+    if list
+        .iter_revoked_certificates()
+        .any(|revoked| revoked.raw_serial() == subject.raw_serial())
+    {
+        return Err(refused(format!(
+            "a certificate of the chain is revoked by the CRL of `{}`",
+            issuer.subject()
+        )));
+    }
+    Ok(())
+}
+
 fn not_revoked(
     crl: &[u8],
     anchor: &X509Certificate<'_>,
@@ -637,21 +1006,20 @@ fn not_revoked(
     now: u64,
 ) -> Result<(), Refused> {
     let (_, list) = CertificateRevocationList::from_der(crl)
-        .map_err(|error| refused(format!("the authority's CRL does not read: {error}")))?;
-    list.verify_signature(anchor.public_key()).map_err(|_| {
-        refused("the authority's CRL is not signed by the anchor the chain ends at")
-    })?;
+        .map_err(|error| refused(format!("the source's CRL does not read: {error}")))?;
+    list.verify_signature(anchor.public_key())
+        .map_err(|_| refused("the source's CRL is not signed by the anchor the chain ends at"))?;
     let fresh = list
         .next_update()
         .is_some_and(|next| i64::try_from(now).unwrap_or(i64::MAX) < next.timestamp());
     if !fresh {
-        return Err(refused("the authority's CRL is past its nextUpdate"));
+        return Err(refused("the source's CRL is past its nextUpdate"));
     }
     if list
         .iter_revoked_certificates()
         .any(|revoked| revoked.raw_serial() == leaf.raw_serial())
     {
-        return Err(refused("the certificate is revoked by the authority's CRL"));
+        return Err(refused("the certificate is revoked by the source's CRL"));
     }
     Ok(())
 }
@@ -727,7 +1095,7 @@ fn jwk_members(certificate: &X509Certificate<'_>) -> Option<String> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
-    //! Certificates made for the tests: a CA, and attestations it signs.
+    //! Certificates made for the tests: a CA, and credentials it signs.
     #![allow(clippy::expect_used)]
 
     /// A CA, its key and its certificate.
@@ -739,7 +1107,7 @@ pub mod testing {
 
     impl Ca {
         /// A CA named `name`, constrained to the DNS subtree `permitted` when given: the domain's
-        /// CA of `req1-iam-community.md` Attestation, 1. Create the CA.
+        /// CA of `req1-iam-community.md` Credentials, 1. Create the CA.
         pub fn new(name: &str, permitted: Option<&str>) -> Self {
             let mut params = Self::params(name);
             if let Some(host) = permitted {
@@ -769,6 +1137,39 @@ pub mod testing {
             let mut params = Self::params(name);
             params.custom_extensions.push(extension);
             Self::signed(params)
+        }
+
+        /// A root that issues through intermediates: its path length unconstrained.
+        pub fn root(name: &str) -> Self {
+            let mut params = Self::params(name);
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            Self::signed(params)
+        }
+
+        /// An issuing CA below this one, which signs workload certificates and none of its own.
+        pub fn intermediate(&self, name: &str) -> Self {
+            let params = Self::params(name);
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+            let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
+            let certificate = params.signed_by(&key, &issuer).expect("an intermediate");
+            Self {
+                key,
+                certificate,
+                params,
+            }
+        }
+
+        /// A client certificate that names the workload by `dns` names alone, as an external PKI
+        /// does.
+        pub fn issue_dns(&self, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+            let certificate = self.certify_names(
+                &[],
+                dns,
+                &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+                &key,
+            );
+            (certificate, key)
         }
 
         fn params(name: &str) -> rcgen::CertificateParams {
@@ -805,6 +1206,32 @@ pub mod testing {
         /// A CRL of this CA revoking `revoked`, each a certificate it signed, as DER, in PEM.
         pub fn crl_pem(&self, revoked: &[&[u8]]) -> String {
             self.crl_pem_until(revoked, 9999)
+        }
+
+        /// A CRL of this CA listing `count` serials of its own making, in PEM: one as large as a
+        /// test needs.
+        pub fn crl_pem_listing(&self, count: u64) -> String {
+            let params = rcgen::CertificateRevocationListParams {
+                this_update: rcgen::date_time_ymd(2020, 1, 1),
+                next_update: rcgen::date_time_ymd(9999, 1, 1),
+                crl_number: rcgen::SerialNumber::from(1_u64),
+                issuing_distribution_point: None,
+                revoked_certs: (1..=count)
+                    .map(|serial| rcgen::RevokedCertParams {
+                        serial_number: rcgen::SerialNumber::from(serial),
+                        revocation_time: rcgen::date_time_ymd(2020, 1, 1),
+                        reason_code: None,
+                        invalidity_date: None,
+                    })
+                    .collect(),
+                key_identifier_method: rcgen::KeyIdMethod::Sha256,
+            };
+            let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
+            params
+                .signed_by(&issuer)
+                .expect("signed")
+                .pem()
+                .expect("PEM")
         }
 
         /// [`Ca::crl_pem`], its `nextUpdate` the first day of `year`.
@@ -845,21 +1272,49 @@ pub mod testing {
                 .expect("PEM")
         }
 
-        /// An attestation for `uri`, signed by this CA, for client authentication.
-        pub fn attest(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
-            self.attest_for(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth])
+        /// A credential for `uri`, signed by this CA, for client authentication.
+        pub fn issue(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
+            self.issue_for(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth])
         }
 
-        /// An attestation for `uri` of `key`, signed by this CA, for client authentication: a new
+        /// A credential for `uri` of `key`, signed by this CA, for client authentication: a new
         /// certificate for a key.
-        pub fn attest_key(&self, uri: &str, key: &rcgen::KeyPair) -> Vec<u8> {
+        pub fn issue_key(&self, uri: &str, key: &rcgen::KeyPair) -> Vec<u8> {
             self.certify(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth], key)
         }
 
-        /// An attestation a server shows: `uri` and the DNS names `dns`, for client and server
+        /// A credential a server shows: `uri` and the DNS names `dns`, for client and server
         /// authentication, as a space that serves with it holds.
-        pub fn attest_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
-            self.attest_for(
+        /// A server's certificate holding only DNS names, as an external PKI issues it.
+        pub fn issue_server_dns(&self, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+            let certificate = self.certify_names(
+                &[],
+                dns,
+                &[rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+                &key,
+            );
+            (certificate, key)
+        }
+        /// A credential an external PKI issues a workload, named by its own names alone, the URIs
+        /// `uris` and the DNS names `dns`, for client and server authentication, as a space that
+        /// serves with it holds.
+        pub fn issue_named(&self, uris: &[&str], dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+            let certificate = self.certify_names(
+                uris,
+                dns,
+                &[
+                    rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+                    rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+                ],
+                &key,
+            );
+            (certificate, key)
+        }
+
+        pub fn issue_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            self.issue_for(
                 uri,
                 dns,
                 &[
@@ -869,9 +1324,9 @@ pub mod testing {
             )
         }
 
-        /// An attestation for `uri` and `dns` of a new key, signed by this CA, its extended key
+        /// A credential for `uri` and `dns` of a new key, signed by this CA, its extended key
         /// usage `usage`.
-        pub fn attest_for(
+        pub fn issue_for(
             &self,
             uri: &str,
             dns: &[&str],
@@ -890,17 +1345,31 @@ pub mod testing {
             usage: &[rcgen::ExtendedKeyUsagePurpose],
             key: &rcgen::KeyPair,
         ) -> Vec<u8> {
+            self.certify_names(&[uri], dns, usage, key)
+        }
+
+        fn certify_names(
+            &self,
+            uris: &[&str],
+            dns: &[&str],
+            usage: &[rcgen::ExtendedKeyUsagePurpose],
+            key: &rcgen::KeyPair,
+        ) -> Vec<u8> {
             let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
             params
                 .distinguished_name
                 .push(rcgen::DnType::CommonName, "workload");
-            params.subject_alt_names = std::iter::once(rcgen::SanType::URI(
-                rcgen::string::Ia5String::try_from(uri).expect("a URI"),
-            ))
-            .chain(dns.iter().map(|name| {
-                rcgen::SanType::DnsName(rcgen::string::Ia5String::try_from(*name).expect("a name"))
-            }))
-            .collect();
+            params.subject_alt_names = uris
+                .iter()
+                .map(|uri| {
+                    rcgen::SanType::URI(rcgen::string::Ia5String::try_from(*uri).expect("a URI"))
+                })
+                .chain(dns.iter().map(|name| {
+                    rcgen::SanType::DnsName(
+                        rcgen::string::Ia5String::try_from(*name).expect("a name"),
+                    )
+                }))
+                .collect();
             params.extended_key_usages = usage.to_vec();
             params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
             let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
@@ -926,7 +1395,7 @@ mod tests {
     #[test]
     fn a_chain_to_an_anchor_proves_its_one_uri_san() {
         let ca = Ca::new("acme CA", None);
-        let (leaf, _) = ca.attest(DP);
+        let (leaf, _) = ca.issue(DP);
         let proved = verify(std::slice::from_ref(&leaf), &[ca.der()], None, now()).expect("proved");
         assert_eq!(proved.identifier.to_string(), DP);
         assert_eq!(
@@ -939,15 +1408,15 @@ mod tests {
     }
 
     /// A server's chain proves its identifier as a client's does, and its extended key usage
-    /// allows server authentication: a client-only attestation serves nobody.
+    /// allows server authentication: a client-only credential serves nobody.
     #[test]
     fn a_server_s_chain_allows_server_authentication() {
         let ca = Ca::new("acme CA", None);
-        let (server, _) = ca.attest_server(DP, &["dp-01.billing.acme.internal"]);
+        let (server, _) = ca.issue_server(DP, &["dp-01.billing.acme.internal"]);
         let proved =
             verify_server(std::slice::from_ref(&server), &[ca.der()], None, now()).expect("proved");
         assert_eq!(proved.identifier.to_string(), DP);
-        let (client_only, _) = ca.attest(DP);
+        let (client_only, _) = ca.issue(DP);
         assert_eq!(
             verify_server(&[client_only], &[ca.der()], None, now()),
             Err(Refused(
@@ -956,18 +1425,72 @@ mod tests {
         );
     }
 
+    /// `req1-iam-community.md` An external PKI (The chain, The CRLs): a certificate named by DNS
+    /// alone chains to the offline root through the issuing CA it sends, its names answered
+    /// unread; with CRLs, every certificate of the chain is checked against its issuer's, a chain
+    /// through a CA whose CRL is not held is refused, and a CRL past its `nextUpdate` closes the
+    /// chain through the CA that signed it.
+    #[test]
+    fn an_external_pkis_chain_is_checked_against_the_crl_of_each_of_its_cas() {
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing 1");
+        let (leaf, _) = issuing.issue_dns(&["billing-dp-01.dp.eu-west-1.acme.internal"]);
+        let chain = [leaf.clone(), issuing.der()];
+        let named = verify_named(&chain, &[root.der()], None, now()).expect("chained");
+        assert_eq!(named.dns, ["billing-dp-01.dp.eu-west-1.acme.internal"]);
+        assert!(named.uris.is_empty(), "no URI SAN, and none required");
+        assert_eq!(named.proof().anchor, sha256_hex(&root.der()));
+        assert!(
+            verify_named(std::slice::from_ref(&leaf), &[root.der()], None, now()).is_err(),
+            "the issuing CA comes in the chain, or it chains to nothing"
+        );
+        let crl = |ca: &Ca, revoked: &[&[u8]]| pem_crl(&ca.crl_pem(revoked)).expect("a CRL");
+        let both = [crl(&root, &[]), crl(&issuing, &[])];
+        verify_named(&chain, &[root.der()], Some(&both), now()).expect("neither CRL revokes it");
+        assert!(
+            verify_named(&chain, &[root.der()], Some(&both[..1]), now())
+                .expect_err("no CRL of the issuing CA")
+                .0
+                .contains("no CRL of the CA"),
+        );
+        let revoking = [crl(&root, &[]), crl(&issuing, &[&leaf])];
+        assert!(
+            verify_named(&chain, &[root.der()], Some(&revoking), now())
+                .expect_err("its issuer's CRL revokes it")
+                .0
+                .contains("revoked"),
+        );
+        let issuing_revoked = [crl(&root, &[&issuing.der()]), crl(&issuing, &[])];
+        assert!(
+            verify_named(&chain, &[root.der()], Some(&issuing_revoked), now())
+                .expect_err("the root's CRL revokes the issuing CA")
+                .0
+                .contains("revoked"),
+        );
+        let stale = [
+            crl(&root, &[]),
+            pem_crl(&issuing.crl_pem_until(&[], 2021)).expect("a CRL"),
+        ];
+        assert!(
+            verify_named(&chain, &[root.der()], Some(&stale), now())
+                .expect_err("past its nextUpdate")
+                .0
+                .contains("nextUpdate"),
+        );
+    }
+
     #[test]
     fn a_chain_to_another_ca_is_refused() {
         let ca = Ca::new("acme CA", None);
         let other = Ca::new("other CA", None);
-        let (leaf, _) = other.attest(DP);
+        let (leaf, _) = other.issue(DP);
         assert!(verify(&[leaf], &[ca.der()], None, now()).is_err());
     }
 
     #[test]
     fn a_name_constraint_holds_for_the_uri_san_host() {
         let ca = Ca::new("acme CA", Some("acme.com"));
-        let (inside, _) = ca.attest(DP);
+        let (inside, _) = ca.issue(DP);
         // rcgen writes a DNS constraint: it constrains DNS names, never the URI.
         verify(&[inside], &[ca.der()], None, now()).expect("a DNS constraint leaves URIs alone");
         assert!(host_within("acme.com", "acme.com", true));
@@ -983,10 +1506,10 @@ mod tests {
     #[test]
     fn a_uri_name_constraint_holds_for_the_uri_san_host_in_permguard_s_verifier() {
         let ca = Ca::uri_constrained("acme CA", "acme.com");
-        let (inside, _) = ca.attest(DP);
+        let (inside, _) = ca.issue(DP);
         let proved = verify(&[inside], &[ca.der()], None, now()).expect("inside the subtree");
         assert_eq!(proved.identifier.to_string(), DP);
-        let (outside, _) = ca.attest("permguard://pluto.com/global/eu-west-1/data-plane/dp-01");
+        let (outside, _) = ca.issue("permguard://pluto.com/global/eu-west-1/data-plane/dp-01");
         assert_eq!(
             verify(&[outside], &[ca.der()], None, now()),
             Err(Refused(
@@ -1021,7 +1544,7 @@ mod tests {
     #[test]
     fn the_end_entity_proves_exactly_one_identifier() {
         let ca = Ca::new("acme CA", None);
-        let (leaf, _) = ca.attest("spiffe://acme.com/ns/x/sa/y");
+        let (leaf, _) = ca.issue("spiffe://acme.com/ns/x/sa/y");
         assert!(
             verify(&[leaf], &[ca.der()], None, now()).is_err(),
             "a URI SAN that is no identifier"
@@ -1036,7 +1559,7 @@ mod tests {
     #[test]
     fn a_certificate_outside_its_dates_is_refused() {
         let ca = Ca::new("acme CA", None);
-        let (leaf, _) = ca.attest(DP);
+        let (leaf, _) = ca.issue(DP);
         let after = verify(std::slice::from_ref(&leaf), &[ca.der()], None, now())
             .expect("proved")
             .not_after;
@@ -1049,9 +1572,46 @@ mod tests {
         let anchors = pem_certificates(&ca.pem()).expect("read");
         assert_eq!(anchors, vec![ca.der()]);
         check_anchor(&anchors[0]).expect("a CA");
-        let (leaf, _) = ca.attest(DP);
-        assert!(check_anchor(&leaf).is_err(), "an attestation is no anchor");
+        let (leaf, _) = ca.issue(DP);
+        assert!(check_anchor(&leaf).is_err(), "a credential is no anchor");
         assert!(pem_certificates("nothing").is_err());
         assert_eq!(uri_of(&leaf).expect("one URI"), DP);
+    }
+
+    /// `req1-iam-community.md` One CA, one source: a root and the intermediate it issued are
+    /// chained, whichever side holds which; a root of the same name and another key, a CA of
+    /// another chain and the same certificate on both sides are not.
+    #[test]
+    fn a_ca_and_the_ca_it_issued_are_chained() {
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing");
+        let below = issuing.intermediate("corp team");
+        assert!(chained(&[root.der()], &[issuing.der()]));
+        assert!(chained(&[issuing.der()], &[root.der()]));
+        assert!(chained(
+            &[Ca::new("other", None).der(), below.der()],
+            &[issuing.der()]
+        ));
+        assert!(
+            !chained(&[root.der()], &[below.der()]),
+            "two levels apart, with nothing between them held"
+        );
+        assert!(!chained(&[Ca::root("corp root").der()], &[issuing.der()]));
+        assert!(!chained(&[root.der()], &[Ca::root("another root").der()]));
+        assert!(!chained(&[root.der()], &[root.der()]));
+        assert!(!chained(&[b"not a certificate".to_vec()], &[issuing.der()]));
+    }
+
+    #[test]
+    fn a_certificate_names_its_subject_and_its_issuer() {
+        let root = Ca::root("corp root");
+        let issuing = root.intermediate("corp issuing");
+        let (root_subject, root_issuer) = subject_and_issuer(&root.der()).expect("the root reads");
+        let (issuing_subject, issuing_issuer) =
+            subject_and_issuer(&issuing.der()).expect("it reads");
+        assert_eq!(root_subject, root_issuer, "a root issued itself");
+        assert_eq!(issuing_issuer, root_subject, "the root issued it");
+        assert_ne!(issuing_subject, root_subject);
+        assert_eq!(subject_and_issuer(b"not a certificate"), None);
     }
 }

@@ -22,6 +22,7 @@ permguard-notp = { path = "../crates/permguard-notp" }
 permguard-objects = { path = "../crates/permguard-objects" }
 permguard-host = { path = "../crates/permguard-host" }
 permguard-authority-plane = { path = "../crates/permguard-authority-plane" }
+permguard-authority-contract = { path = "../crates/permguard-authority-contract" }
 permguard-events = { path = "../crates/permguard-events" }
 permguard-canonical = { path = "../crates/permguard-canonical" }
 permguard-stream = { path = "../crates/permguard-stream" }
@@ -133,8 +134,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "account_record"
-path = "fuzz_targets/account_record.rs"
+name = "authority_record"
+path = "fuzz_targets/authority_record.rs"
 test = false
 doc = false
 bench = false
@@ -259,13 +260,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "access_key_verify"
-path = "fuzz_targets/access_key_verify.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "platform_document"
 path = "fuzz_targets/platform_document.rs"
 test = false
@@ -275,6 +269,13 @@ bench = false
 [[bin]]
 name = "inventory_report"
 path = "fuzz_targets/inventory_report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_assertion"
+path = "fuzz_targets/oidc_assertion.rs"
 test = false
 doc = false
 bench = false

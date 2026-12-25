@@ -94,14 +94,14 @@ pub struct Listener<'a> {
     client_trust: Option<Arc<dyn permguard_core::tls::ClientTrust>>,
     /// Where callers reach this listener (`public_url`), when the configuration says.
     public_url: Option<String>,
-    /// The spaces' attestations it serves, picked by server name, in place of one certificate.
-    attestations: Option<Arc<crate::attestations::Attestations>>,
+    /// The spaces' credentials it serves, picked by server name, in place of one certificate.
+    credentials: Option<Arc<crate::credentials::Credentials>>,
     /// The key the Host's custody holds, when the TLS settings name one by its reference.
     held_key: Option<crate::material::HeldKey>,
 }
 
 impl<'a> Listener<'a> {
-    /// The identifiers this listener answers as, each from its attestation: the Plane it serves,
+    /// The identifiers this listener answers as, each from its credential: the Plane it serves,
     /// or on the Host's Operations API the Host and its spaces. A token whose `aud` is none of
     /// them is refused (`req1-iam-community.md` One audience a Plane); none, every token.
     pub fn serving(mut self, identifiers: Vec<permguard_core::identifier::Identifier>) -> Self {
@@ -110,12 +110,12 @@ impl<'a> Listener<'a> {
         self
     }
 
-    /// Serves `attestations`, each space's picked by the server name its caller asks, in place
+    /// Serves `credentials`, each space's picked by the server name its caller asks, in place
     /// of one certificate (`req1-iam-community.md` APIs, the Peer API): mutual TLS 1.3, a client
-    /// certificate's key proved on every connection with no authority, as an `attestation`
+    /// certificate's key proved on every connection with no authority, as a `credential`
     /// listener; a token's `aud` must name the space the connection was shown, and nothing else.
-    pub fn attestations(mut self, attestations: Arc<crate::attestations::Attestations>) -> Self {
-        self.attestations = Some(attestations);
+    pub fn credentials(mut self, credentials: Arc<crate::credentials::Credentials>) -> Self {
+        self.credentials = Some(credentials);
 
         self
     }
@@ -138,8 +138,8 @@ impl<'a> Listener<'a> {
         self
     }
 
-    /// Paths where `Authorization: Basic` is the route's own client credential, an OAuth token
-    /// endpoint's `client_secret_basic`: the boundary passes it unread there and only there.
+    /// Paths where `Authorization: Basic` is the route's to answer, an OAuth token endpoint's:
+    /// the boundary passes it unread there and only there.
     pub fn client_authentication(mut self, paths: impl IntoIterator<Item = String>) -> Self {
         self.client_authentication = paths.into_iter().collect();
 
@@ -167,7 +167,7 @@ impl<'a> Listener<'a> {
 
     /// Asks a client certificate on this TLS listener without requiring one, and verifies one
     /// presented against `trust`, as it stands at each handshake (`req1-iam-community.md` Who can
-    /// use mTLS): the Authority Plane's own listener. A listener with `client_auth: attestation`
+    /// use mTLS): the Authority Plane's own listener. A listener with `client_auth: credential`
     /// requires a certificate and checks no authority, whatever is given here.
     pub fn client_trust(
         mut self,
@@ -179,7 +179,7 @@ impl<'a> Listener<'a> {
     }
 
     /// Signs this listener's handshakes with `held`, the key the Host's custody holds, which its
-    /// TLS settings name by its reference: a Plane's listener serving its own attestation, its
+    /// TLS settings name by its reference: a Plane's listener serving its own credential, its
     /// key in custody (D-961).
     pub fn held_key(mut self, held: Option<crate::material::HeldKey>) -> Self {
         self.held_key = held;
@@ -258,7 +258,7 @@ impl<'a> Listener<'a> {
             serving: audiences,
             client_trust,
             public_url,
-            attestations,
+            credentials,
             held_key,
         } = self;
 
@@ -291,11 +291,11 @@ impl<'a> Listener<'a> {
             )),
             None => None,
         };
-        // The spaces' attestations, each picked by its server name: the listener's own TLS.
-        let picked = attestations
+        // The spaces' credentials, each picked by its server name: the listener's own TLS.
+        let picked = credentials
             .as_ref()
-            .map(|attestations| {
-                crate::material::attestations_config(Arc::clone(attestations))
+            .map(|credentials| {
+                crate::material::credentials_config(Arc::clone(credentials))
                     .map(RustlsConfig::from_config)
             })
             .transpose()?;
@@ -499,7 +499,7 @@ impl<'a> Listener<'a> {
                                         RustlsAcceptor::new(config)
                                             .handshake_timeout(limits.handshake_timeout()),
                                     )
-                                    .showing(attestations),
+                                    .showing(credentials),
                                     limits.clone(),
                                 )
                                 .measured(surface, measuring.clone()),
@@ -595,7 +595,7 @@ impl Surface {
             serving: Vec::new(),
             client_trust: None,
             public_url: None,
-            attestations: None,
+            credentials: None,
             held_key: None,
         }
     }

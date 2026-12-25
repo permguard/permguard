@@ -134,7 +134,7 @@ pub mod protected {
     /// A Host's enrollment at a coordinator: its identity key, bound to its `host_id`, and the
     /// coordinator's challenge, signed by that key (`req1-iam-community.md` Key registration).
     pub const HOST_ENROLLMENT: &str = "permguard.host.enrollment.v1";
-    /// A space's key registration: one COSE_Sign by the Host's identity key, the attestation key
+    /// A space's key registration: one COSE_Sign by the Host's identity key, the credential key
     /// and every key it registers (`req1-iam-community.md` Key registration).
     pub const HOST_KEY_REGISTRATION: &str = "permguard.host.key-registration.v1";
     /// The manifest of a verification bundle, under `host.operations` (WP-3.4).
@@ -258,9 +258,9 @@ pub mod jwt {
     pub const ACCESS_TOKEN: &str = "at+jwt";
     /// A token status list, `draft-ietf-oauth-status-list-21` (iteration 02, WP-11.5).
     pub const STATUS_LIST_TOKEN: &str = "statuslist+jwt";
-    /// The authorities the Authority Plane publishes, one document signed with its `trust` key
-    /// set (`req1-iam-community.md` Who the server is): Permguard's own profile of a JWS.
-    pub const AUTHORITIES: &str = "authorities+jwt";
+    /// The Identity Sources the Authority Plane publishes, one document signed with its `trust`
+    /// key set (`req1-iam-community.md` Who the server is): Permguard's own profile of a JWS.
+    pub const IDENTITY_SOURCES: &str = "identity-sources+jwt";
 }
 
 /// Capability URNs listed by discovery documents.
@@ -380,16 +380,17 @@ pub mod grpc {
     pub const POLICY_DECISION_POINT: &str = "permguard.data.v1.PolicyDecisionPoint";
     pub const TEMPORAL_POLICY_DECISION_POINT: &str =
         "permguard.data.v1.TemporalPolicyDecisionPoint";
-    /// The Host API services the Host listener serves (WP-2.5); membership and evidence arrive
-    /// with their packages.
+    /// The services the Operations API serves (WP-2.5); membership and evidence
+    /// arrive with their packages.
     pub const HOST_IDENTITY_SERVICE: &str = "permguard.host.v1.IdentityService";
     pub const HOST_KEY_SERVICE: &str = "permguard.host.v1.KeyService";
     pub const HOST_OPERATIONS_SERVICE: &str = "permguard.host.v1.OperationsService";
     /// The Authority Plane's services (`2-security/8`).
     pub const AUTHORITY_PLANE: &str = "permguard.authority.v1.AuthorityPlane";
     pub const AUTHORITY_TOKEN_SERVICE: &str = "permguard.authority.v1.TokenService";
-    pub const AUTHORITY_SERVICE_ACCOUNT_SERVICE: &str =
-        "permguard.authority.v1.ServiceAccountService";
+    /// The Identity Sources' service, whose published document every Host reads before Ready.
+    pub const AUTHORITY_IDENTITY_SOURCE_SERVICE: &str =
+        "permguard.authority.v1.IdentitySourceService";
     /// The Audit and Inventory Planes' own services: their info, health and discovery document.
     pub const AUDIT_PLANE: &str = "permguard.audit.v1.AuditPlane";
     pub const INVENTORY_PLANE: &str = "permguard.inventory.v1.InventoryPlane";
@@ -605,7 +606,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("subject.HOST_V1_PREFIX", subject::HOST_V1_PREFIX),
         ("jwt.ACCESS_TOKEN", jwt::ACCESS_TOKEN),
         ("jwt.STATUS_LIST_TOKEN", jwt::STATUS_LIST_TOKEN),
-        ("jwt.AUTHORITIES", jwt::AUTHORITIES),
+        ("jwt.IDENTITY_SOURCES", jwt::IDENTITY_SOURCES),
         ("capability.PDP_V1_PREFIX", capability::PDP_V1_PREFIX),
         (
             "capability.PDP_V1_STORE_IN_PAYLOAD",
@@ -777,8 +778,8 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
             grpc::AUTHORITY_TOKEN_SERVICE,
         ),
         (
-            "grpc.AUTHORITY_SERVICE_ACCOUNT_SERVICE",
-            grpc::AUTHORITY_SERVICE_ACCOUNT_SERVICE,
+            "grpc.AUTHORITY_IDENTITY_SOURCE_SERVICE",
+            grpc::AUTHORITY_IDENTITY_SOURCE_SERVICE,
         ),
         ("grpc.AUDIT_PLANE", grpc::AUDIT_PLANE),
         ("grpc.INVENTORY_PLANE", grpc::INVENTORY_PLANE),

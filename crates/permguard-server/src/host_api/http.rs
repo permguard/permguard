@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The REST binding of the Host API: `/host/v1/…`, each route one call into the facade.
+//! The REST binding of the Operations API: `/host/v1/…`, each route one call into the facade.
 
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ impl Served {
     }
 }
 
-/// The routes of the Host API.
+/// The routes of the Operations API.
 pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     host_routes().with_state(Served { api, disclosure })
 }
@@ -77,7 +77,7 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
         .with_state(Served { api, disclosure })
 }
 
-/// The certificate the connection showed, whose key a registration names as its attestation.
+/// The certificate the connection showed, whose key a registration names as its credential.
 type Shown = Option<axum::Extension<Arc<permguard_core::PeerIdentity>>>;
 
 /// `POST /host/v1/registrations/challenge`, on the Peer API: each call writes the registry
@@ -177,7 +177,7 @@ fn host_routes() -> Router<Served> {
         .route("/host/v1/authority/trust/plan", post(plan_authority_trust))
         .route("/host/v1/authority/trust/run", post(run_authority_trust))
         .route("/host/v1/ring-bindings", get(ring_bindings))
-        .route("/host/v1/attestations", get(attestations))
+        .route("/host/v1/credentials", get(credentials))
         .route("/host/v1/sessions/hello", post(session_over_rest))
         .route("/host/v1/sessions/prove", post(session_over_rest))
         .route("/host/v1/keys", get(list_rings))
@@ -413,8 +413,8 @@ async fn run_authority_trust(
     )
 }
 
-async fn attestations(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.attestations(&actor))
+async fn credentials(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    answer(&served, StatusCode::OK, served.api.credentials(&actor))
 }
 
 async fn ring_bindings(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {

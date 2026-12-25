@@ -158,14 +158,14 @@ import { withBase } from 'vitepress'
 <!--@include: ./snippets/sdk-check.md-->
 
 </div>
-    <p class="pgx-anatomy__note">The same check in every SDK language, against the development all-in-one, whose Data Plane answers in the clear and lets anyone ask. The whole round, from an empty folder to this answer, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
+    <p class="pgx-anatomy__note">The same check in every SDK language, against the development all-in-one, whose Data Plane answers over TLS under its local authority and lets anyone ask. The whole round, from an empty folder to this answer, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
   </section>
 
   <section class="pgx-section" id="credentials">
     <div class="pgx-section-head"><div><div class="pgx-kicker">With a credential</div><h2>Name the Data Plane, and its tenant.</h2></div><p>In production a Data Plane answers only a token issued for it. The SDK reads its credential from the environment, gets that token itself and renews it.</p></div>
     <div class="pgx-discovery pgx-discovery--decision" role="img" aria-label="The application names the Data Plane by its identifier and takes its credential from the environment. The SDK gets a token for that Data Plane from the Authority Plane the Platform Plane names, bound to its key. The application asks, naming the tenant beside the zone, and the Data Plane checks the token before it decides.">
       <article><small>APPLICATION · NAME</small><strong>The Data Plane, by identifier</strong><span>its <code>resource</code>, never taken from the server</span></article><i>→</i>
-      <article class="pgx-discovery__accent"><small>SDK · TOKEN</small><strong>Got and renewed for it</strong><span>from a certificate, an SVID or a key file</span></article><i>→</i>
+      <article class="pgx-discovery__accent"><small>SDK · TOKEN</small><strong>Got and renewed for it</strong><span>from a certificate, an SVID or a JWT</span></article><i>→</i>
       <article><small>DATA PLANE · DECIDE</small><strong>In the tenant's zone</strong><span><code>tenant</code> beside <code>zone</code></span></article>
     </div>
     <div class="vp-doc pgx-sdk-ask">
@@ -173,13 +173,13 @@ import { withBase } from 'vitepress'
 <!--@include: ./snippets/sdk-credentials.md-->
 
 </div>
-    <p class="pgx-anatomy__note">The environment names one credential: <code>PERMGUARD_TLS_CERT_FILE</code> and <code>PERMGUARD_TLS_KEY_FILE</code>, <code>SPIFFE_ENDPOINT_SOCKET</code>, or <code>PERMGUARD_SECRET_KEY_FILE</code>, with <code>PERMGUARD_PLATFORM_ENDPOINT</code> beside it. <code>tenant</code> is <code>application</code> when left out. Every option, and every refusal, is on the <a :href="withBase('/data-plane/sdks')">SDKs</a> page.</p>
+    <p class="pgx-anatomy__note">The environment names one credential: <code>PERMGUARD_CREDENTIAL_CERT</code> and <code>PERMGUARD_CREDENTIAL_KEY</code>, <code>PERMGUARD_CREDENTIAL_SPIFFE_SOCKET</code>, or <code>PERMGUARD_CREDENTIAL_JWT_FILE</code>, with <code>PERMGUARD_PLATFORM_ENDPOINT</code> beside it. <code>tenant</code> is <code>application</code> when left out. Every option, and every refusal, is on the <a :href="withBase('/data-plane/sdks')">SDKs</a> page.</p>
   </section>
 
   <section class="pgx-section pgx-section--tint" id="control-plane">
     <div class="pgx-section-head"><div><div class="pgx-kicker">Its Control Plane</div><h2>One cluster, joined at start.</h2></div><p>A Data Plane follows one Control Plane, the one its configuration names, of its own org and partition, in any region. That is its cluster.</p></div>
     <div class="vp-doc pgx-anatomy">
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Name it twice</b><span>The URL says where to connect; the identifier says who must answer there, proved by its attestation.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Name it twice</b><span>The URL says where to connect; the identifier says who must answer there, proved by its credential.</span></div>
 
 ```yaml
 dataPlane:
@@ -195,7 +195,7 @@ dataPlane:
       <article><span>Work</span><h3>Tasks are operations.</h3><p>It pulls policies with <code>policy.mirror</code> and ships its decision logs with <code>decisions.ship</code>: a task runs only when its token holds that operation on the task's selector.</p></article>
       <article><span>Bound</span><h3>Old mirrors are refused.</h3><p>Past <code>dataPlane.mirrors.expire_after</code> without a mirror round, it refuses every call on the zone, <code>ledger_expired</code>, until a round succeeds again. <code>regulated</code> requires the bound.</p></article>
     </div>
-    <p class="pgx-anatomy__note">A tenant fenced on its Control Plane reaches the Data Plane with the mirrors, and is acknowledged replica by replica; a Data Plane back from an absence serves none of a tenant's zones until it holds the fence. Moving a Data Plane to another cluster keeps its identifier: its rights, its memberships and its mirrors move, in the order the <a :href="withBase('/control-plane#moving')">Control Plane</a> gives.</p>
+    <p class="pgx-anatomy__note">A tenant fenced on its Control Plane reaches the Data Plane with the mirrors, and is acknowledged replica by replica; a Data Plane back from an absence serves none of a tenant's zones until it holds the fence. Moving a Data Plane to another cluster keeps its identifier: its permissions toward a Control Plane, its memberships and its mirrors move, in the order the <a :href="withBase('/control-plane#moving')">Control Plane</a> gives.</p>
   </section>
 
   <section class="pgx-section">

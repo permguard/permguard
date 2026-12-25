@@ -62,6 +62,12 @@ permguard discover http://127.0.0.1:5443
 permguard discover https://control.example:6443 -o json
 ```
 
+Every link is followed over HTTP or HTTPS, or over gRPC for a Plane served over gRPC alone, under the same TLS flags as `inspect`, and no token is ever sent.
+The credential, `--credential-cert` and `--credential-key` or `PERMGUARD_CREDENTIAL_CERT` and `PERMGUARD_CREDENTIAL_KEY`, is shown to every listener that asks for a client certificate, `client_auth: credential`, whichever host a document names it on.
+A Plane or an interface whose listener asks for a client certificate, when none is given, answered: it is reported as asking for one, `asks_client_certificate`, never as unreachable.
+
+`discover` exits 0 when every link was read, 64 when the address is not one it walks or a listener asks for a client certificate and none is given, and 69 when a link did not answer.
+
 ## inspect
 
 Reports what each Permguard Plane is, and whether it is willing to be sent work.
@@ -80,12 +86,14 @@ permguard inspect [OPTIONS]
 permguard inspect
 ```
 
+The credential is shown to every Plane whose listener asks for a client certificate; one that asks and is shown none answered, and is reported `refused`, `tls_client_certificate_required`.
+
 `inspect` exits 0 when every Plane is ready, 2 when a Plane answered and is not ready, 64 when one refused this client or proved another identifier, and 69 when none answered.
 
 ## platform
 
 Reads the Platform Plane's document: the Authority, Audit and Inventory Plane the partition uses, each with its identifier and address.
-Every Host and every client starts there; the document is served without a token, and the Platform Plane proves its identifier, `…/platform-plane`, by its attestation.
+Every Host and every client starts there; the document is served without a token, and the Platform Plane proves its identifier, `…/platform-plane`, by its credential.
 
 ```sh
 permguard platform show [OPTIONS]
@@ -213,7 +221,7 @@ Most subcommands reach the Host's Operations API at `--host-endpoint`; the ones 
 | `host backup`                          | Operations API | `--host`  | application-consistent backups                                     |
 | `host holds`                           | volume         |           | legal and incident holds that keep ledgers from garbage collection |
 | `host authority trust`                 | Operations API | `--host`  | the Authority Plane's Host identity this Host trusts               |
-| `host attestation show`                | Operations API | `--host`  | each space's attestation                                           |
+| `host credential show`                 | Operations API | `--host`  | each space's credential                                            |
 | `host spaces remove`                   | volume         |           | a space removed, every instance of the Host stopped                |
 
 Each section below names the operation its commands ask, on the Host or on the space the token is for.
@@ -223,13 +231,13 @@ Without it they are the `development` custody's plaintext files.
 
 A call through the Operations API carries a token for what it is about, named by an option of `host` given anywhere after it, one at most:
 
-| Option                 | Names                                                                    | Taken by                                                                                                    |
-| ---------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `attestation` |
-| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                      |
+| Option                 | Names                                                                    | Taken by                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential` |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                     |
 
-The token is asked for that destination, and the operation's right is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
-A credential that obtains its tokens, an access key or an SVID, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
+The token is asked for that destination, and the operation is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
+A credential that obtains its tokens, an SVID or a JWT, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
 `keys list` and `streams list` list everything the Host keeps, its own: `--host`.
 A command about a space refuses `--host`, one about the Host refuses `--space`, and the offline subcommands refuse both; `host spaces remove` alone takes `--space` as a plane id.
 
@@ -365,12 +373,12 @@ permguard host identity provision --if-missing --server-config /etc/permguard/se
 ```
 
 `provision` prints the witness to keep outside the volume and give the server as `host.identity.witness`.
-`verify` opens a `prove` session to the address with this Host's own token: the server's attestation and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes, and nothing is pinned.
+`verify` opens a `prove` session to the address with this Host's own token: the server's credential and its first-contact proof must name the identifier, under the Identity Sources the Authority Plane publishes, and nothing is pinned.
 
 ## host grants
 
 Commits the Host's one recovery principal, offline, by the SHA-256 fingerprint of its certificate.
-That certificate holds the per-Host operations on its own Host API.
+That certificate holds the per-Host operations on its own Operations API.
 
 ```sh
 permguard host grants bootstrap [OPTIONS] --fingerprint <FINGERPRINT>
@@ -420,12 +428,12 @@ Removes a space of the Host by its plane id, with its files or rows: the only st
 permguard host --space <PLANE_ID> spaces remove [OPTIONS] [--confirm <IDENTIFIER>]
 ```
 
-| Flag                     | Meaning                                                                 |
-| ------------------------ | ----------------------------------------------------------------------- |
-| `--space <PLANE_ID>`     | the space removed, by its plane id, as `host attestation show` lists it |
-| `--confirm <IDENTIFIER>` | the space's identifier, the confirmation a terminal would ask for       |
-| `--volume <DIR>`         | the stopped Host's volume, held under its lock                          |
-| `--server-config <FILE>` | on `postgresql-s3`: the backend, held under the Host's lease            |
+| Flag                     | Meaning                                                                |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `--space <PLANE_ID>`     | the space removed, by its plane id, as `host credential show` lists it |
+| `--confirm <IDENTIFIER>` | the space's identifier, the confirmation a terminal would ask for      |
+| `--volume <DIR>`         | the stopped Host's volume, held under its lock                         |
+| `--server-config <FILE>` | on `postgresql-s3`: the backend, held under the Host's lease           |
 
 ```sh
 permguard host spaces remove --volume /var/lib/permguard --space 0198f2aa-0000-7000-8000-000000000002
@@ -452,27 +460,27 @@ What it answers under `-o json`, from a captured run, and the refusal of a secon
 {"class":"validation","code":"usage","message":"the Host's registry holds no space 01a28323-9d18-7d1f-81a6-dd825575e0d1"}
 ```
 
-## host attestation show
+## host credential show
 
-Lists each space's attestation, the credential the Host and each Plane it runs prove who they are with: the Host's first, then each space by its plane id.
+Lists each space's credential, the credential the Host and each Plane it runs prove who they are with: the Host's first, then each space by its plane id.
 
 ```sh
-permguard host --host <IDENTIFIER> attestation show [OPTIONS]
+permguard host --host <IDENTIFIER> credential show [OPTIONS]
 ```
 
-For each it prints the identifier, the source, the authority, the expiry and the certificate's `x5t#S256`; the source is `files`, with the custody that holds the key when it is no file, or `svid`.
+For each it prints the identifier, the kind, the issuer, the expiry and the certificate's `x5t#S256`: the kind is `files`, with the custody that holds the key when it is no file, or `svid`, with its SPIFFE ID, and the issuer is its certificate's issuer.
 It asks `identity.read` on the Host.
 
 ```sh
-permguard --host-endpoint https://localhost:5444 host attestation show -o json
+permguard --host-endpoint https://localhost:5444 host credential show -o json
 ```
 
 ## host members
 
 Grants and the memberships' lifecycle on the Operations API: a Control Plane's operator grants an identifier prefix, each Data Plane under it joins by itself, and the coordinator approves.
-A Data Plane's Host joins at start the Control Plane its `dataPlane.control` names: the session shows the Data Plane's attestation and carries its token, the Control Plane proves its identifier by its attestation and first-contact proof, and the space gets one membership under each grant there that admits it.
+A Data Plane's Host joins at start the Control Plane its `dataPlane.control` names: the session shows the Data Plane's credential and carries its token, the Control Plane proves its identifier by its credential and first-contact proof, and the space gets one membership under each grant there that admits it.
 There is nothing to run on the member: the join is asked again every minute, so a grant made after the start is joined without a restart.
-Who may join is the Authority Plane's: the role `data-plane-member` in the Data Plane's own entry, toward that Control Plane (see [Authority](./authority#rights)); a grant narrows it, never widens it.
+Who may join is the Authority Plane's: the permission `data-plane-member` attached to the Data Plane's own identity, toward that Control Plane (see [Authority](./authority#identities-permissions)); a grant narrows it, never widens it.
 
 ```sh
 permguard host --space <IDENTIFIER> members grants create [OPTIONS] --prefix <PREFIX> --selector <SELECTOR> --tasks <FILE> --approval <APPROVAL>
@@ -516,7 +524,7 @@ permguard host --space <IDENTIFIER> members control release [OPTIONS] --reason <
 | `control replace`                    | on the member: moves to the Control Plane its configuration names now, once its streams shipped | `membership.admin` |
 | `control release`                    | on the member: ends every `control` membership it holds, its coordinator asked                  | `membership.admin` |
 
-Each operation is asked on the space's selector, and the role `membership-manager` gives `members.grant`, `members.approve` and `members.revoke`.
+Each operation is asked on the space's selector, and the permission `membership-manager` gives `members.grant`, `members.approve` and `members.revoke`.
 
 | Flag                               | Meaning                                                                                                   |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -609,7 +617,7 @@ permguard host keys bundle export [OPTIONS] --resource <RESOURCE> --out <FILE>
 | `--expected-epoch <N>`       | `rotate`, `revoke plan`: the ring's epoch the operator read; a ring that moved is refused |
 | `--reason <REASON>`          | `revoke plan`: why the key is revoked                                                     |
 | `--compromised-at <INSTANT>` | `revoke plan`: since when the key is held compromised, RFC 3339                           |
-| `--resource <RESOURCE>`      | `bundle export`: the resource, in the Host API's grammar                                  |
+| `--resource <RESOURCE>`      | `bundle export`: the resource, in the Operations API's grammar                            |
 
 ```sh
 permguard host keys list
@@ -650,7 +658,7 @@ permguard host audit copy [OPTIONS] --out <DIRECTORY>
 | Flag                    | Meaning                                                                                              |
 | ----------------------- | ---------------------------------------------------------------------------------------------------- |
 | `--class <CLASS>`       | the trail's class: `security`, `operations` or `access`                                              |
-| `--resource <RESOURCE>` | the trail's resource, in the Host API's grammar, such as `host`                                      |
+| `--resource <RESOURCE>` | the trail's resource, in the Operations API's grammar, such as `host`                                |
 | `--from`, `--to`        | `query`: the earliest and latest record time, RFC 3339, inclusive                                    |
 | `--cursor`, `--limit`   | `query`: where the page starts; how many records, 1 to 1000                                          |
 | `--period <YYYY-MM-DD>` | `checkpoints`: one UTC day; every day when left out                                                  |
@@ -673,6 +681,7 @@ The partition's Audit Plane holds the same trails as shipped; [`audit`](#audit) 
 ## host streams
 
 The streams the Host produces and consumes, read through the Operations API, the token asked for the space `--space` names, under `streams.read`.
+`frontier` and `runs` are also read under `frontier.read`, which reads where each run stands and no record.
 
 ```sh
 permguard host --space <IDENTIFIER> streams list [OPTIONS]
@@ -694,7 +703,7 @@ permguard host --space <IDENTIFIER> streams anchors [OPTIONS] --resource <RESOUR
 | `gaps`          | the durable gaps: each run whose prefix retention deleted                                |
 | `anchors`       | the retained prefix anchors of one stream                                                |
 
-`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Host API's grammar, such as `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
+`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Operations API's grammar, such as `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
 
 ```sh
 permguard host streams list
@@ -770,9 +779,9 @@ permguard host backup prepare --token-out backup.token
 permguard host backup finalize --backup-token-file backup.token --snapshot-id snap-2026-10-25
 ```
 
-`--backup-token-file` is the file `prepare` wrote, not `--token-file`, the bearer the command line authenticates with.
+`--backup-token-file` is the file `prepare` wrote, not `--token-file`, the token given the command line authenticates with.
 
-A prepared backup never holds a credential's cut-off: revoking a token, deleting an access key, and suspending or deleting an account still apply.
+A prepared backup never holds a credential's cut-off: revoking a token, suspending or deleting an identity, and disabling or retiring an Identity Source still apply.
 One that does makes `finalize` refuse the backup and abort it, since its snapshot may not hold the cut-off: prepare it again.
 
 ## host holds
@@ -862,7 +871,7 @@ A `clone` restore removes every row of the snapshot's spaces and their objects i
 
 ### restore reconcile
 
-After a `dr` restore, `reconcile` replays, for each space left awaiting it, the security mutations made past the snapshot, such as a rights change at the Authority Plane or a zone created at a Control Plane.
+After a `dr` restore, `reconcile` replays, for each space left awaiting it, the security mutations made past the snapshot, such as a permission attached at the Authority Plane or a zone created at a Control Plane.
 It reads them, in order, from the space's trails at the Audit Plane the Platform Plane names, and at each one in its history, verified by their seals with the Host's keys, and applies each once.
 It runs with the server stopped, on the volume or, with `--server-config`, on the database and the bucket, where it holds the Host's lease as the fence while it runs.
 
@@ -1036,7 +1045,7 @@ A participant is every replica that has mirrored a zone of the tenant, or held a
 An exclusion revokes no membership.
 Under `operations.dual_control` (`regulated`) a `stopped` exclusion asked without `--plan` is planned and refused `plan_approvals_missing`, naming the plan; another principal holding `tenants.fence` approves it with `tenants fence approve`, and the same exclusion runs again with `--plan`.
 
-Deleting a tenant runs in this order: fence it `deleting`, remove the rights that name it but the member scopes of the Data Planes' entries, release its holds, delete its ledgers and zones, wait until `status` shows every replica cleaned or excluded, revoke the grants and memberships that name it, then `gc tenant` on each Control Plane and, last, on the Authority Plane.
+Deleting a tenant runs in this order: fence it `deleting`, detach the assignments that name it but the member assignments of the Data Planes' identities, retire its Identity Sources, release its holds, delete its ledgers and zones, wait until `status` shows every replica cleaned or excluded, revoke the grants and memberships that name it, then `gc tenant` on each Control Plane and, last, on the Authority Plane.
 
 ## gc
 
@@ -1082,11 +1091,11 @@ The fixed tenants `administration` and `application` are never deleted.
 {"class":"conflict","code":"tenant_deleted","message":"the tenant `c959b9fc-f91c-485f-a277-870d80bb7c7f` was deleted on this Control Plane: no zone is created under it again"}
 ```
 
-Toward the Authority Plane's space, `--space <authority-plane>` on both, under `gc.manage` on `plane/authority/tenant/<tenant>`, the same commands revoke every token of the tenant and delete its service accounts.
-They are refused `deletion_incomplete` while a rights entry still names the tenant, so they run last, once its grants and memberships are revoked and the member scopes that name it removed:
+Toward the Authority Plane's space, `--space <authority-plane>` on both, under `gc.manage` on `plane/authority/tenant/<tenant>`, the same commands revoke every token of the tenant and delete its identities and its retired Identity Sources.
+They are refused `deletion_incomplete` while an assignment still names the tenant or one of its Identity Sources is not retired, so they run last, once its grants and memberships are revoked and the member assignments that name it detached:
 
 ```json
-{"class":"conflict","code":"deletion_incomplete","message":"the gc job `tenant` planned nothing: rights entries still name the tenant: permguard://localhost/global/local/data-plane/local; remove them, and the member scopes of the Data Planes' entries, first"}
+{"class":"conflict","code":"deletion_incomplete","message":"the gc job `tenant` planned nothing: assignments still name the tenant: permguard://localhost/global/local/data-plane/local; detach them, and the member assignments of the Data Planes' identities, first"}
 ```
 
 ```sh
@@ -1109,19 +1118,19 @@ permguard reclaim [--space <IDENTIFIER>] run [OPTIONS] --selector <SELECTOR> --j
 | `--job-template <FILE>`    | the drain Job manifest, JSON, with `__CLAIM__`, `__JOB__` and `__ORDINAL__` to fill in  |
 | `--namespace <NAMESPACE>`  | the namespace; the ServiceAccount's own when absent                                     |
 | `--kube-api <URL>`         | the Kubernetes API, when not the cluster this runs in                                   |
-| `--kube-token-file <FILE>` | the bearer token for `--kube-api`                                                       |
+| `--kube-token-file <FILE>` | the token for `--kube-api`                                                              |
 | `--kube-ca <FILE>`         | the CA `--kube-api` is verified against                                                 |
 
 ```sh
 permguard --host-endpoint https://pg-permguard-control-plane-host:5444 \
-  --tls-cert-file reclaim.crt --tls-key-file reclaim.key \
+  --credential-cert reclaim.crt --credential-key reclaim.key \
   reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run \
   --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing \
   --job-template /etc/permguard-reclaim/job.json
 ```
 
-The controller is an automated operator: a service account of `administration` proved by its certificate, never an access key.
-Its token is asked for the Control Plane the group follows, `--space`: it reads the group's memberships there under `membership.read`, and the frontier of their streams under `streams.read`, the operations its own rights entry names.
+The controller is an automated operator: a workload of `administration`, `…/tenants/administration/workload/reclaim`, proved by its certificate, never by a JWT.
+Its token is asked for the Control Plane the group follows, `--space`: it reads the group's memberships there under `membership.read`, and the frontier of their streams under `frontier.read`, which reads no record, the operations its own identity's assignments name.
 
 Each removed replica's storage is drained first, and deleted only on proof.
 

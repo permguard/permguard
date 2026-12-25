@@ -12,9 +12,9 @@ use permguard_core::Config;
 
 pub use permguard_core::planes::discovery::*;
 
-/// Where the operations ring's public set lives once the Host listener serves it to everybody:
+/// Where the operations ring's public set lives once the Operations API serves it to everybody:
 /// the `Location` the telemetry listener's `/server-host/v1/keys` redirects to, and the `jwks_uri`
-/// the registry publishes. `None` without a Host listener, and `None` when the Host listener
+/// the registry publishes. `None` without an Operations API, and `None` when the Operations API
 /// demands a client certificate (owner decision, 2026-10-06, after the review): a verifier
 /// following `jwks_uri` holds no operator certificate, so the ring stays published where it
 /// was and the registry names it as before.
@@ -22,7 +22,7 @@ pub fn host_keys_location(config: &Config) -> Option<String> {
     if config.admin_tls().is_none_or(|tls| tls.is_mutual()) {
         return None;
     }
-    host_api_base(config).map(|base| {
+    operations_api_base(config).map(|base| {
         format!(
             "{base}/host/v1/keys/{}",
             permguard_host::composition::HOST_OPERATIONS.as_str()
@@ -236,7 +236,7 @@ pub fn server_configuration_document(
         // The Host's own keys, when the deployment publishes any: the one field of this document
         // that is the process's rather than a plane's, because the operations ring seals what the
         // whole process did.
-        // Behind the Host listener when the deployment has one (WP-2.5), on the telemetry
+        // Behind the Operations API when the deployment has one (WP-2.5), on the telemetry
         // listener's legacy route otherwise.
         jwks_uri: config
             .keys_enabled()
@@ -776,7 +776,7 @@ mod document_tests {
         ];
         let mutual = [
             plain.as_slice(),
-            &[(SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation")],
+            &[(SETTING_ADMIN_TLS_CLIENT_AUTH, "credential")],
         ]
         .concat();
         let peer = (SETTING_PEER_ADDR, "0.0.0.0:5445");
@@ -796,7 +796,7 @@ mod document_tests {
 
     #[test]
     fn the_registry_names_the_host_listener_for_the_keys_once_one_is_configured() {
-        // WP-2.5: the operations ring is served by the Host listener, and the legacy route on
+        // WP-2.5: the operations ring is served by the Operations API, and the legacy route on
         // the telemetry listener redirects there; the registry names the new place.
         let config = config_with(&[
             (
@@ -850,7 +850,7 @@ mod document_tests {
             (permguard_core::config::SETTING_KEYS_ENABLED, "true"),
         ]);
         assert_eq!(
-            host_api_base(&advertised).as_deref(),
+            operations_api_base(&advertised).as_deref(),
             Some("https://ops.example.com:5444")
         );
         assert_eq!(
@@ -858,7 +858,7 @@ mod document_tests {
             Some("https://ops.example.com:5444/host/v1/keys/host.operations")
         );
 
-        // A Host listener that demands a client certificate is no place for a verifier: the
+        // An Operations API that demands a client certificate is no place for a verifier: the
         // ring stays where it was, and the registry names it there (owner decision after the
         // review).
         let mutual = config_with(&[
@@ -877,7 +877,7 @@ mod document_tests {
             ),
             (
                 permguard_core::config::SETTING_ADMIN_TLS_CLIENT_AUTH,
-                "attestation",
+                "credential",
             ),
             (permguard_core::config::SETTING_KEYS_ENABLED, "true"),
         ]);

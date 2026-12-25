@@ -67,7 +67,7 @@ fn now() -> u64 {
 
 /// The coordinator `c`'s responder for a session opened with `actor` on a connection proving
 /// `key`.
-fn responder(c: &Side, actor: Actor, key: AttestationKey) -> Responder {
+fn responder(c: &Side, actor: Actor, key: CredentialKey) -> Responder {
     Responder::new(
         c.context.clone(),
         c.coordinating().clone(),
@@ -117,7 +117,7 @@ fn trust(c: &Side) -> UnderCa {
 /// Memberships, Who the server is: a `prove` session is answered by the Control Plane's proof,
 /// which the member checks as the one its configuration names, bound to the Host identity it
 /// presents; a session of any other operation acts for the space the token's `sub` and the
-/// connection's attestation key name, its registration here.
+/// connection's credential key name, its registration here.
 #[test]
 fn a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token() {
     let (c, m) = (
@@ -125,7 +125,7 @@ fn a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token
         Side::new("session-open-m", false),
     );
     registered(&m, &c);
-    let (_, key) = m.host.attestation("data");
+    let (_, key) = m.host.credential("data");
 
     let mut proving = responder(&c, token_of(&c, &m, now() + 600), key.clone());
     let (challenge, proved) = open(&mut proving, Operation::Prove, None, None).expect("proved");
@@ -196,7 +196,7 @@ fn sec_002_a_space_without_a_registration_here_opens_no_session_but_prove() {
         Side::new("session-unregistered-c", true),
         Side::new("session-unregistered-m", false),
     );
-    let (_, key) = m.host.attestation("data");
+    let (_, key) = m.host.credential("data");
     let mut unregistered = responder(&c, token_of(&c, &m, now() + 600), key.clone());
     let refused = open(
         &mut unregistered,
@@ -213,13 +213,13 @@ fn sec_002_a_space_without_a_registration_here_opens_no_session_but_prove() {
     // Registered, but the connection proves another key than the registration names.
     registered(&m, &c);
     let other = Host::new("session-unregistered-other");
-    let (_, other_key) = other.attestation("data");
+    let (_, other_key) = other.credential("data");
     let mut another_key = responder(&c, token_of(&c, &m, now() + 600), other_key);
     let refused = open(&mut another_key, Operation::Enroll, None, None).expect_err("another key");
     assert_eq!(refused.code, codes::common::FORBIDDEN);
 
     // A token holding no `members.join`.
-    let (_, key) = m.host.attestation("data");
+    let (_, key) = m.host.credential("data");
     let without = testing::token(
         m.host.data_space().identifier(),
         &c.coordinating().identifier,
@@ -239,15 +239,15 @@ fn sec_002_a_space_without_a_registration_here_opens_no_session_but_prove() {
 
 /// SEC-047, Who the server is: the member refuses a proof of another identifier than the
 /// Control Plane its configuration names, one for another challenge than its own, one whose
-/// attestation does not chain to the authority of that identifier, one signed under another
-/// attestation than the server's, and one binding another key ring than the statement presented.
+/// credential does not chain to the authority of that identifier, one signed under another
+/// credential than the server's, and one binding another key ring than the statement presented.
 #[test]
 fn sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier() {
     let (c, m) = (
         Side::new("session-proof-c", true),
         Side::new("session-proof-m", false),
     );
-    let (_, key) = m.host.attestation("data");
+    let (_, key) = m.host.credential("data");
     let mut proving = responder(&c, token_of(&c, &m, now() + 600), key);
     let (challenge, proved) = open(&mut proving, Operation::Prove, None, None).expect("proved");
     let expected = &c.coordinating().identifier;
@@ -298,7 +298,7 @@ fn sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier() {
             expected: expected.clone(),
         },
     )
-    .expect_err("an attestation of another authority");
+    .expect_err("a credential of another authority");
     assert!(refused.reason.contains("does not prove"), "{refused}");
 
     let refused = checked(
@@ -309,7 +309,7 @@ fn sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier() {
         &trust(&c),
     )
     .expect_err("another server");
-    assert!(refused.reason.contains("another attestation"), "{refused}");
+    assert!(refused.reason.contains("another credential"), "{refused}");
 
     let mut forged = record::Proved::decode(&proved).expect("decodes");
     forged.statement.push(0);
@@ -349,7 +349,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
         Arc::clone(&clock.time),
     );
     let id = active(&c, &m, None).await;
-    let (_, key) = m.host.attestation("data");
+    let (_, key) = m.host.credential("data");
     let start = clock.time.now_secs();
     let reading = |responder: &mut Responder| {
         let request = MembershipRequest {
@@ -453,7 +453,7 @@ async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_ope
         Side::new("session-task-m", false),
     );
     let id = active(&c, &m, None).await;
-    let (_, key) = m.host.attestation("data");
+    let (_, key) = m.host.credential("data");
     let space = m.host.data_space().identifier().clone();
     let task = || (Some(uuid_text(&id)), Some("decisions".to_owned()));
     let lease = || {
@@ -526,7 +526,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
         Side::new("session-spaces-m", false),
     );
     let id = active(&c, &m, None).await;
-    // A second Data Plane on the member's Host: its own identifier, plane id and attestation.
+    // A second Data Plane on the member's Host: its own identifier, plane id and credential.
     let second = crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes([0x26; 16]),
         permguard_core::identifier::Identifier::parse(
@@ -536,7 +536,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     )
     .expect("a space");
     let ca = crate::x509::testing::Ca::new("second-ca", None);
-    let (der, private) = ca.attest(&second.identifier().to_string());
+    let (der, private) = ca.issue(&second.identifier().to_string());
     let root = std::env::temp_dir().join(format!(
         "permguard-host-session-second-{}-{:?}",
         std::process::id(),
@@ -549,9 +549,11 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     )
     .expect("written");
     std::fs::write(root.join("second.key"), private.serialize_pem()).expect("written");
-    let attesting =
-        crate::first_contact::Attesting::at(root.join("second.pem"), root.join("second.key"));
-    let second_key = AttestationKey::of_certificate(&der).expect("its key");
+    let credential = crate::first_contact::SigningCredential::at(
+        root.join("second.pem"),
+        root.join("second.key"),
+    );
+    let second_key = CredentialKey::of_certificate(&der).expect("its key");
     let data = RingKey(
         m.host
             .rings
@@ -566,7 +568,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
         &registrations,
         &m.host.identity,
         &second,
-        &attesting,
+        &credential,
         &second_key,
         &[&data],
         Generation::Claim(0),
@@ -575,7 +577,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     )
     .expect("the second space registers");
 
-    let (_, first_key) = m.host.attestation("data");
+    let (_, first_key) = m.host.credential("data");
     let second_token = || {
         space_token(
             second.identifier(),
@@ -656,7 +658,7 @@ fn a_frame_out_of_order_or_beyond_its_bound_ends_the_channel() {
         Side::new("session-order-c", true),
         Side::new("session-order-m", false),
     );
-    let (_, key) = m.host.attestation("data");
+    let (_, key) = m.host.credential("data");
     let refused = responder(&c, token_of(&c, &m, now() + 600), key.clone())
         .receive(Frame::Task(b"before open".to_vec()))
         .expect_err("a task before the open");

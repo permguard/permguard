@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Per-principal rate and concurrency (the envelope's *bounds*): one principal cannot hold the
-//! Host listener for everybody else. The transport bounds the body, the request count and the
+//! Operations API for everybody else. The transport bounds the body, the request count and the
 //! time per surface; this bounds each principal, after it is authenticated, so an anonymous
 //! flood is the transport's problem and never fills these tables.
 //!
@@ -146,7 +146,7 @@ mod tests {
     fn alice() -> Principal {
         Principal::of_subject(
             "https://authority.test",
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/alice",
         )
         .expect("a principal")
     }
@@ -170,7 +170,7 @@ mod tests {
             .admit_at(
                 &Principal::of_subject(
                     "https://authority.test",
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/bob",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/bob",
                 )
                 .expect("p"),
                 now,
@@ -187,7 +187,7 @@ mod tests {
         for index in 0..REMEMBERED {
             let name = Principal::of_subject(
                 "https://authority.test",
-                &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/p{index}"),
+                &format!("permguard://localhost/global/local/authority-plane/tenants/administration/workload/p{index}"),
             )
             .expect("a principal");
             drop(bounds.admit_at(&name, start).expect("admitted"));
@@ -200,7 +200,7 @@ mod tests {
                 .admit_at(
                     &Principal::of_subject(
                         "https://authority.test",
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/newcomer",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/newcomer",
                     )
                     .expect("p"),
                     later,

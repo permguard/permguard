@@ -7,8 +7,8 @@
 //! TLS 1.3 connection.
 //!
 //! ```text
-//! member ── TLS 1.3, the space's attestation shown ── the server proved `control.identifier`
-//!           under the authorities the Authority Plane publishes, before any byte is sent
+//! member ── TLS 1.3, the space's credential shown ── the server proved `control.identifier`
+//!           under the Identity Sources the Authority Plane publishes, before any byte is sent
 //!        ── authorization: Bearer <the space's token toward that Control Plane>
 //!        ── open { operation, membership, task, challenge, declared profile } ──────────▶
 //!        ◀── proved { first-contact proof, Host identity, key ring } ── checked
@@ -17,8 +17,8 @@
 //!
 //! | Rule              | Here                                                                   |
 //! | ----------------- | ---------------------------------------------------------------------- |
-//! | who answers       | the server's attestation and its first-contact proof name the identifier the space's configuration names, never the name it was dialled by |
-//! | one token         | the space's own, from its attestation, its `aud` the Control Plane, bound to the certificate the connection shows (`cnf.x5t#S256`); the Host's own for `prove` |
+//! | who answers       | the server's credential and its first-contact proof name the identifier the space's configuration names, never the name it was dialled by |
+//! | one token         | the space's own, from its credential, its `aud` the Control Plane, bound to the certificate the connection shows (`cnf.x5t#S256`); the Host's own for `prove` |
 //! | the coordinator   | the Host identity the proof binds to that identifier, handed to what builds the request before anything else is sent |
 //!
 //! [`Connection`] is one TCP connection and one TLS handshake, handed to the gRPC client by a
@@ -188,7 +188,7 @@ impl Connection {
             .connect(server_name.clone(), tcp)
             .await
             .map_err(|error| {
-                // A server whose attestation does not prove who was asked answered, and is
+                // A server whose credential does not prove who was asked answered, and is
                 // refused: never a connection that could not be opened.
                 match error
                     .get_ref()
@@ -196,7 +196,7 @@ impl Connection {
                 {
                     Some(rustls::Error::InvalidCertificate(_)) => PeerError::Refused(Refusal {
                         code: codes::host::SESSION_REFUSED,
-                        reason: format!("the server's attestation is refused: {error}"),
+                        reason: format!("the server's credential is refused: {error}"),
                     }),
                     _ => transport(error),
                 }
@@ -314,7 +314,7 @@ struct Presenting {
 
 /// How a member reaches the Control Plane its space follows: one connection, one session and one
 /// request per exchange, each with the token of the space it acts for, the server proved by its
-/// attestation and its first-contact proof as the identifier the space's configuration names.
+/// credential and its first-contact proof as the identifier the space's configuration names.
 pub struct PeerConnector {
     sources: Sources,
     trust: Arc<AuthorityTrust>,
@@ -332,7 +332,7 @@ struct Endpoints {
 
 impl PeerConnector {
     /// A connector whose sessions carry the tokens of `sources`, each server proved under the
-    /// authorities `trust` holds, the member declaring `declared_assurance`.
+    /// Identity Sources `trust` holds, the member declaring `declared_assurance`.
     pub fn new(
         sources: Sources,
         trust: Arc<AuthorityTrust>,
@@ -408,7 +408,7 @@ impl PeerConnector {
         HANDSHAKE.saturating_mul(attempts.saturating_add(2))
     }
 
-    /// What a session with `target` shows and sends, read off the async runtime: the attestation
+    /// What a session with `target` shows and sends, read off the async runtime: the credential
     /// of the space it acts for, as its files hold it now, and that space's token toward
     /// `target.identifier`, bound to its certificate. Material this Host cannot read is its own
     /// fault, never the coordinator's: `peer_client_unconfigured` (WP-2.11).
@@ -700,9 +700,9 @@ impl PeerConnector {
     }
 }
 
-/// What a session with `target` shows and sends: the attestation of `target.space`, the Host's
+/// What a session with `target` shows and sends: the credential of `target.space`, the Host's
 /// own under `None`, its token toward `target.identifier` from `sources`, and a TLS 1.3 client
-/// that shows the attestation and proves the server under `trust` as `target.identifier`.
+/// that shows the credential and proves the server under `trust` as `target.identifier`.
 fn presenting(
     sources: &Sources,
     trust: Arc<AuthorityTrust>,
@@ -713,27 +713,29 @@ fn presenting(
         reason,
     };
     let source = sources(target.space).map_err(unreachable_peer)?;
-    let attested = source
-        .attested()
+    let certificate = source
+        .certificate()
         .map_err(|failure| {
             unconfigured(format!(
-                "the attestation the session shows cannot be used: {}",
+                "the credential the session shows cannot be used: {}",
                 failure.detail
             ))
         })?
-        .ok_or_else(|| unconfigured("the session's credential is not an attestation".to_owned()))?;
+        .ok_or_else(|| unconfigured("the session's credential is not a credential".to_owned()))?;
     let issued = source
         .token(
             Some(&target.identifier.to_string()),
             Listener::Mtls,
-            Some(&attested),
+            Some(&certificate),
         )
         .map_err(|failure| {
             let reason = format!(
                 "no token toward `{}` for `{}`: {}",
-                target.identifier, attested.identifier, failure.detail
+                target.identifier,
+                certificate.named(),
+                failure.detail
             );
-            // An attestation past its dates asks no token: this Host's own to renew.
+            // A credential past its dates asks no token: this Host's own to renew.
             if failure.usage {
                 unconfigured(reason)
             } else {
@@ -749,12 +751,12 @@ fn presenting(
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| unconfigured(format!("the TLS versions of the session: {error}")))?
         .dangerous()
-        .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+        .with_custom_certificate_verifier(permguard_tls::TrustedServer::new(Arc::new(
             UnderPublished::new(trust, target.identifier.clone()),
         )))
         .with_no_client_auth();
-    let (tls, _) = crate::credentials::showing(&Arc::new(base), Some(&attested))
-        .map_err(|error| unconfigured(format!("the attestation the session shows: {error}")))?;
+    let (tls, _) = crate::credentials::showing(&Arc::new(base), Some(&certificate))
+        .map_err(|error| unconfigured(format!("the credential the session shows: {error}")))?;
     Ok(Presenting {
         tls,
         bearer,
@@ -925,9 +927,10 @@ async fn endpoint(address: &str) -> Result<(Vec<SocketAddr>, ServerName<'static>
     // Never from a decision (TS-4): refused before the name leaves the process.
     permguard_core::egress::check(permguard_core::egress::Target::Resolve)
         .map_err(|error| unreachable_peer(format!("resolving `{address}`: {error}")))?;
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+    let resolved: Vec<SocketAddr> = crate::resolve::addresses(&host, port)
         .await
         .map_err(|error| unreachable_peer(format!("resolving `{address}`: {error}")))?
+        .into_iter()
         .take(ADDRESSES_TRIED)
         .collect();
     if resolved.is_empty() {
@@ -939,8 +942,8 @@ async fn endpoint(address: &str) -> Result<(Vec<SocketAddr>, ServerName<'static>
 /// How the Host composed under `context` reaches the Control Planes its spaces follow: each
 /// session with the token of the space it acts for, the Host's own for `prove`, at the Authority
 /// Plane its platform record names, proved under `platform.anchor`; each server proved under the
-/// authorities that Authority Plane publishes; at the endpoints `host.coordinators` names besides
-/// the address of the Control Plane (WP-28.7). What a composition hands the membership side.
+/// Identity Sources that Authority Plane publishes; at the endpoints `host.coordinators` names
+/// besides the address of the Control Plane (WP-28.7). What a composition hands the membership side.
 pub fn connector(
     config: &permguard_core::Config,
     context: &permguard_core::ServerContext<'_>,
@@ -948,7 +951,7 @@ pub fn connector(
     let sources = Arc::new(SpaceSources::of(config, context).map_err(anyhow::Error::msg)?);
     let trust = context
         .extension::<AuthorityTrust>()
-        .context("the Host holds no published authorities")?;
+        .context("the Host holds no published Identity Sources")?;
     Ok(Arc::new(
         PeerConnector::new(
             Arc::new(move |space| sources.source(space)),
@@ -1042,6 +1045,19 @@ mod tests {
             .await
             .expect("an IPv6 address");
         assert!(addresses.iter().all(SocketAddr::is_ipv6));
+        // A name under `localhost` is the loopback, and the server is still proved by that name.
+        let (addresses, name) = endpoint("https://audit-plane.localhost:7443")
+            .await
+            .expect("the loopback");
+        assert_eq!(
+            addresses,
+            ["127.0.0.1:7443", "[::1]:7443"]
+                .map(|address| address.parse::<SocketAddr>().expect("an address"))
+        );
+        assert_eq!(
+            name,
+            ServerName::try_from("audit-plane.localhost").expect("a name")
+        );
         for refused in [
             "http://127.0.0.1:7443",
             "https://127.0.0.1",

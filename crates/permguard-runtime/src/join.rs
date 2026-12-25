@@ -225,7 +225,7 @@ async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &
                     "the Control Plane the space follows did not take its join: asking again"
                 );
                 report(health, joined, space, Err(reason));
-                // A refusal is asked again too, at the round's pace: rights and grants change at
+                // A refusal is asked again too, at the round's pace: permissions and grants change at
                 // the Authority Plane and the Control Plane, never here.
                 if !retryable {
                     wait = ROUND;
@@ -275,7 +275,7 @@ fn trust_hint(detail: &str) -> Option<&'static str> {
             "the coordinator closed the connection during the join, as it does when it refuses \
              this Host's certificate: check that admin.tls.cert is within its dates and allows \
              client authentication, and that the coordinator's listener is `client_auth: \
-             attestation`",
+             credential`",
         );
     }
     None
@@ -299,7 +299,7 @@ mod trust {
         );
         assert!(
             trust_hint("the peer channel never reconnects")
-                .is_some_and(|hint| hint.contains("client_auth: attestation"))
+                .is_some_and(|hint| hint.contains("client_auth: credential"))
         );
         // The detail the I-49 retest logged with no hint.
         assert!(

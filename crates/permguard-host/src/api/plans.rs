@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Plan receipts and dual control on the Host API (WP-3.9, owner decisions of 2026-10-11).
+//! Plan receipts and dual control on the Operations API (WP-3.9, owner decisions of 2026-10-11).
 //!
 //! | Route                               | What                                                         |
 //! | ----------------------------------- | ------------------------------------------------------------ |
@@ -346,8 +346,8 @@ fn unknown() -> Refusal {
 }
 
 /// Signs the receipt of `issue` with `signer`, the `host.operations` ring, and answers the plan
-/// the plans store keeps: what every plan step of the Host API and the offline reset write. No
-/// signer refuses `unavailable`.
+/// the plans store keeps: what every plan step of the Operations API and the offline reset write.
+/// No signer refuses `unavailable`.
 pub fn sign_plan(
     signer: Option<&dyn PlanSigner>,
     issue: Issue<'_>,

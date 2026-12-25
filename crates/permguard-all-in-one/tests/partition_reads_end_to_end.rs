@@ -28,11 +28,11 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
-use permguard_client::credentials::AttestationFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::grpc::GrpcChannel;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_contracts::audit::v1 as audit_pb;
 use permguard_contracts::inventory::v1 as inventory_pb;
 use permguard_core::identifier::Identifier;
@@ -67,7 +67,7 @@ const PACE: &str = "audit:\n  ship_interval: 1s\n  checkpoint_interval: 2s\n  ho
                     inventory:\n  report_interval: 1s\n  host_dead_after: 6s\n\
                     revocation:\n  refresh: 2s\n";
 
-/// One listener over HTTP and gRPC on `port`, served by the attestation `tls/<cert>.pem`, reached
+/// One listener over HTTP and gRPC on `port`, served by the credential `tls/<cert>.pem`, reached
 /// as `host`.
 fn listener(port: u16, cert: &str, host: &str) -> String {
     let tls = format!("tls: {{ cert: tls/{cert}.pem, key: tls/{cert}.key }}");
@@ -90,7 +90,7 @@ fn first_config(ports: Ports, control: bool) -> String {
          log:\n  level: info\n  format: json\n\
          host:\n  addr: 127.0.0.1:{host}\n\
          admin:\n  addr: 127.0.0.1:{operations}\n  \
-         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
          peer:\n  addr: 127.0.0.1:{peer}\n\
          public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
          runtime:\n  planes: {planes}\n\
@@ -111,7 +111,7 @@ fn first_config(ports: Ports, control: bool) -> String {
             ports.platform,
             &format!("https://localhost:{}", ports.authority),
             &support::Shared {
-                // The Audit Plane at the DNS name its attestation serves, on a port of its own.
+                // The Audit Plane at the DNS name its credential serves, on a port of its own.
                 audit: (support::SHARED.audit.0, ports.audit),
                 inventory: ("inventory-plane.localhost", ports.inventory),
                 peer: ports.peer,
@@ -143,7 +143,7 @@ fn second_config(platform: u16) -> String {
          log:\n  level: info\n  format: json\n\
          host:\n  addr: 127.0.0.1:{host}\n\
          admin:\n  addr: 127.0.0.1:{operations}\n  \
-         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
          public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
          runtime:\n  planes: [control]\n\
          {PACE}\
@@ -159,13 +159,13 @@ fn second_config(platform: u16) -> String {
     )
 }
 
-/// The tokens of the attestation `tls/<stem>.pem` of the first Host, asked of its Authority
+/// The tokens of the credential `tls/<stem>.pem` of the first Host, asked of its Authority
 /// Plane, proved under the volume's anchor.
 fn source(first: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Attestation(AttestationFiles::new(
+            Credential::Certificate(CertificateCredential::new(
                 first.join(format!("tls/{stem}.pem")),
                 first.join(format!("tls/{stem}.key")),
             )),
@@ -183,7 +183,7 @@ fn source(first: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     )
 }
 
-/// The Plane `identifier` at `url` over gRPC, the attestation `stem`'s token asked for it.
+/// The Plane `identifier` at `url` over gRPC, the credential `stem`'s token asked for it.
 fn grpc(first: &Path, ports: Ports, stem: &str, url: &str, identifier: &str) -> GrpcChannel {
     GrpcChannel::connect(
         url,
@@ -275,13 +275,13 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         peer: hosts::free_port(),
         operations: hosts::free_port(),
     };
-    // The first start provisions the local authority; then the Control Planes' attestations, and
+    // The first start provisions the local authority; then the Control Planes' credentials, and
     // the development identity of `application`, under it.
     std::fs::write(first.join("config.yml"), first_config(ports, false)).expect("written");
     hosts::start(&first).stop();
-    hosts::attest(&first, &first, "billing", BILLING);
-    hosts::attest(&first, &first, "billing-dp-01", DATA_PLANE);
-    hosts::attest(&first, &first, "developer", DEVELOPER);
+    hosts::issue_credential(&first, &first, "billing", BILLING);
+    hosts::issue_credential(&first, &first, "billing-dp-01", DATA_PLANE);
+    hosts::issue_credential(&first, &first, "developer", DEVELOPER);
     std::fs::write(first.join("config.yml"), first_config(ports, true)).expect("written");
     let running = hosts::start(&first);
     let cli = Cli {
@@ -290,32 +290,33 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     };
 
     // The administrator's reads of the shared Planes, and its operations on the first Host and on
-    // its spaces, each on the Plane of its destination (Rights, Effective details); the members'
-    // rows are the development Authority Plane's own.
-    cli.rights(ADMINISTRATOR, AUDIT_PLANE, &["auditor@plane/audit/*"]);
-    cli.rights(
+    // its spaces, each on the Plane of its destination (Identities and permissions, Effective
+    // details); the members' identities are the development Authority Plane's own.
+    cli.attach(ADMINISTRATOR, AUDIT_PLANE, &["auditor@plane/audit/*"]);
+    cli.attach(
         ADMINISTRATOR,
         INVENTORY_PLANE,
         &["inventory-reader@plane/inventory/*"],
     );
-    cli.rights(
+    cli.attach(
         ADMINISTRATOR,
         &format!("{PREFIX}/host/"),
         &["operator@host"],
     );
-    cli.rights(ADMINISTRATOR, DATA_PLANE, &["operator@plane/data/*"]);
-    cli.rights(
+    cli.attach(ADMINISTRATOR, DATA_PLANE, &["operator@plane/data/*"]);
+    cli.attach(
         ADMINISTRATOR,
         BILLING,
         &[
             "zone-manager@plane/control/*",
-            "membership-manager,operator@plane/control/*",
+            "membership-manager@plane/control/*",
+            "operator@plane/control/*",
             "operator@plane/control",
         ],
     );
 
     hosts::share_authority(&first, &second);
-    hosts::attest(&first, &second, "payments", PAYMENTS);
+    hosts::issue_credential(&first, &second, "payments", PAYMENTS);
     std::fs::write(second.join("config.yml"), second_config(ports.platform)).expect("written");
     let leaving = hosts::start(&second);
     let (first_host, first_id) = hosts::host_of(&first);

@@ -58,7 +58,7 @@ fn shipped() -> Vec<PathBuf> {
     }
     files.sort();
     assert!(
-        files.len() >= 30,
+        files.len() >= 28,
         "the crates ship every environment, plus the Dogwood variant: {files:?}"
     );
 
@@ -77,25 +77,169 @@ fn every_shipped_configuration_parses() {
     }
 }
 
+/// The Host port of each Plane's own local files, `config.local*.yml`, which run side by side on
+/// one machine: the Server Host's, 5443, moved by ten for each row of the README's ports table. An
+/// Operations or Peer API such a Host binds takes the next two.
+const STANDALONE_HOSTS: [(&str, u16); 6] = [
+    ("permguard-platform-plane", 5443),
+    ("permguard-authority-plane", 5453),
+    ("permguard-audit-plane", 5463),
+    ("permguard-inventory-plane", 5473),
+    ("permguard-control-plane", 5483),
+    ("permguard-data-plane", 5493),
+];
+
+/// The Host port `path` binds: its Plane's when it is a Plane's own local file, the canonical
+/// 5443 otherwise, the all-in-one's, the Docker templates' and every `config.template.yml`'s.
+fn host_port(path: &Path) -> u16 {
+    let local = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("config.local"));
+    let crate_name = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    STANDALONE_HOSTS
+        .iter()
+        .find(|(name, _)| local && *name == crate_name)
+        .map_or(5443, |(_, port)| *port)
+}
+
 #[test]
 fn every_shipped_configuration_uses_the_canonical_role_ports() {
-    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_TELEMETRY_ADDR};
+    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_PEER_ADDR, SETTING_TELEMETRY_ADDR};
 
     for path in shipped() {
+        let host = host_port(&path);
         for (setting_name, role, expected) in [
-            (SETTING_TELEMETRY_ADDR, "Server Host", "5443"),
-            (SETTING_ADMIN_ADDR, "Host listener", "5444"),
-            (SETTING_CONTROL_HTTP_ADDR, "Control Plane", "6443"),
-            (SETTING_DATA_HTTP_ADDR, "Data Plane", "7443"),
+            (SETTING_TELEMETRY_ADDR, "Server Host", host.to_string()),
+            (SETTING_ADMIN_ADDR, "Operations API", (host + 1).to_string()),
+            (SETTING_PEER_ADDR, "Peer API", (host + 2).to_string()),
+            (
+                SETTING_CONTROL_HTTP_ADDR,
+                "Control Plane",
+                "6443".to_owned(),
+            ),
+            (SETTING_DATA_HTTP_ADDR, "Data Plane", "7443".to_owned()),
         ] {
             let Some(address) = setting(&path, setting_name) else {
                 continue;
             };
             assert_eq!(
                 address.rsplit_once(':').map(|(_, port)| port),
-                Some(expected),
+                Some(expected.as_str()),
                 "{} does not follow the {role} port convention",
                 path.display()
+            );
+        }
+    }
+}
+
+/// Every port `path` binds: its Host's listeners, `host`, `admin` and `peer`, and each Plane's
+/// public listeners, `public.http.addr` and `public.grpc.addr`.
+fn bound_ports(path: &Path) -> Vec<u16> {
+    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_PEER_ADDR, SETTING_TELEMETRY_ADDR};
+
+    let file = ConfigFile::load(path).expect("the file parses");
+    let mut addresses: Vec<String> = file
+        .settings()
+        .into_iter()
+        .filter(|(key, _)| {
+            [
+                SETTING_TELEMETRY_ADDR,
+                SETTING_ADMIN_ADDR,
+                SETTING_PEER_ADDR,
+            ]
+            .contains(&key.as_str())
+        })
+        .map(|(_, value)| value)
+        .collect();
+    for section in [
+        "platformPlane",
+        "authorityPlane",
+        "auditPlane",
+        "inventoryPlane",
+        "controlPlane",
+        "dataPlane",
+    ] {
+        let Some(public) = file.section(section).and_then(|value| value.get("public")) else {
+            continue;
+        };
+        addresses.extend(
+            ["http", "grpc"]
+                .into_iter()
+                .filter_map(|transport| public.get(transport)?.get("addr")?.as_str())
+                .map(str::to_owned),
+        );
+    }
+    let mut ports: Vec<u16> = addresses
+        .iter()
+        .map(|address| {
+            address
+                .rsplit_once(':')
+                .and_then(|(_, port)| port.parse().ok())
+                .unwrap_or_else(|| panic!("{}: {address} names no port", path.display()))
+        })
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+
+    ports
+}
+
+/// Each Plane's own local files run side by side on one machine, as `task run:<plane>` and the
+/// README's `cargo run` lines start them, a Data Plane beside the Control Plane it follows and
+/// every Plane beside the Platform Plane it reads: whichever variant of each runs, no two files of
+/// different Planes bind one port, loopback or not: the second to start would stop with its
+/// address in use. The variants of one Plane, `-tls`, `-mtls` and `-experimental`, are alternatives
+/// and share that Plane's ports.
+#[test]
+fn the_local_files_of_planes_run_side_by_side_never_share_a_bind_address() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory is above this one")
+        .to_path_buf();
+    let mut files = Vec::new();
+    for (crate_name, host) in STANDALONE_HOSTS {
+        let mut variants = 0;
+        for entry in std::fs::read_dir(crates.join(crate_name)).expect("the crate is readable") {
+            let path = entry.expect("the entry is readable").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !(name.starts_with("config.local") && name.ends_with(".yml")) {
+                continue;
+            }
+            let ports = bound_ports(&path);
+            assert!(
+                ports.contains(&host),
+                "{} binds its Host on {host}: {ports:?}",
+                path.display()
+            );
+            files.push((crate_name, path, ports));
+            variants += 1;
+        }
+        assert!(variants > 0, "{crate_name} ships a local file");
+    }
+    assert!(files.len() >= 13, "every local file: {}", files.len());
+    for (at, (one, one_path, one_ports)) in files.iter().enumerate() {
+        for (other, other_path, other_ports) in &files[at + 1..] {
+            if one == other {
+                continue;
+            }
+            let shared: Vec<&u16> = one_ports
+                .iter()
+                .filter(|port| other_ports.contains(port))
+                .collect();
+            assert!(
+                shared.is_empty(),
+                "{} and {} both bind {shared:?}",
+                one_path.display(),
+                other_path.display()
             );
         }
     }
@@ -178,10 +322,7 @@ fn the_all_in_one_image_exposes_every_port_its_docker_templates_bind() {
             );
         }
     }
-    assert_eq!(
-        templates, 3,
-        "the plain, TLS and mutual-TLS Docker templates"
-    );
+    assert_eq!(templates, 2, "the TLS and mutual-TLS Docker templates");
 }
 
 #[test]
@@ -310,7 +451,7 @@ fn a_data_plane_configuration_says_where_its_policies_come_from() {
         mirror_local(value).expect("the sync block starts");
         examined += 1;
     }
-    assert_eq!(examined, 8, "every environment beside the template");
+    assert_eq!(examined, 6, "every environment beside the template");
 }
 
 /// One commented example, uncommented: the lines it would contribute if an operator used it.
@@ -561,7 +702,7 @@ fn the_dogwood_variants_are_the_only_shipped_configurations_that_turn_it_on() {
 }
 
 /// D-1076: the experimental flow runs on TLS. The all-in-one's experimental template serves the
-/// Control and Data Planes with their attestations, as `config.local-tls.yml` does, so the CLI proves
+/// Control and Data Planes with their credentials, as `config.local-tls.yml` does, so the CLI proves
 /// each one and acts with a certificate; and what it grants a caller without a credential is no
 /// wider than the TLS template's but for the temporal submissions, never a zone or any other
 /// change: `host.authz.public` is not widened.
@@ -578,7 +719,7 @@ fn the_experimental_all_in_one_serves_its_planes_over_tls_and_grants_nobody_a_zo
             .exists(),
         "the clear experimental template is gone"
     );
-    for (section, keys, attestation) in [
+    for (section, keys, credential) in [
         (
             "controlPlane",
             PlaneSettingKeys::CONTROL,
@@ -593,8 +734,8 @@ fn the_experimental_all_in_one_serves_its_planes_over_tls_and_grants_nobody_a_zo
             assert!(
                 settings
                     .iter()
-                    .any(|(key, value)| key == endpoint.tls.cert && value == attestation),
-                "{section} serves {attestation}: {settings:?}"
+                    .any(|(key, value)| key == endpoint.tls.cert && value == credential),
+                "{section} serves {credential}: {settings:?}"
             );
         }
     }
@@ -860,4 +1001,246 @@ fn a_configuration_that_serves_dogwood_openly_also_takes_its_submissions() {
         "the experimental development configuration serves Dogwood openly: {opened}"
     );
     assert!(missing.is_empty(), "no event.submit: {missing:?}");
+}
+
+/// A listener as a client reaches it: its section, address, whether it serves TLS, and the
+/// `public_url` it names. HTTP and gRPC on one address are one listener, whose `public_url` is the
+/// HTTP block's; gRPC on an address of its own is a listener of its own.
+struct Reached {
+    section: &'static str,
+    addr: String,
+    tls: bool,
+    public_url: Option<String>,
+}
+
+/// The listeners of every Plane a shipped file configures. The Platform, Authority, Audit and
+/// Inventory Planes serve their credential whatever the block says; the Control and Data Planes
+/// serve TLS when their block has one, a certificate or `terminated_upstream`.
+fn plane_listeners(file: &ConfigFile) -> Vec<Reached> {
+    let mut listeners = Vec::new();
+    for section in [
+        "platformPlane",
+        "authorityPlane",
+        "auditPlane",
+        "inventoryPlane",
+        "controlPlane",
+        "dataPlane",
+    ] {
+        let Some(public) = file.section(section).and_then(|value| value.get("public")) else {
+            continue;
+        };
+        let always_tls = !matches!(section, "controlPlane" | "dataPlane");
+        let block = |transport: &str| {
+            let block = public.get(transport)?;
+            let addr = block.get("addr")?.as_str()?.to_owned();
+            Some(Reached {
+                section,
+                addr,
+                tls: always_tls || block.get("tls").is_some(),
+                public_url: block
+                    .get("public_url")
+                    .and_then(|url| url.as_str())
+                    .map(str::to_owned),
+            })
+        };
+        let http = block("http");
+        let grpc = block("grpc");
+        let shared = matches!((&http, &grpc), (Some(http), Some(grpc)) if http.addr == grpc.addr);
+        listeners.extend(http);
+        if !shared {
+            listeners.extend(grpc);
+        }
+    }
+
+    listeners
+}
+
+/// `req1-iam-community.md` What a Plane checks: a DPoP proof's `htu` is compared with the
+/// listener's `public_url`, `https://` and its address when the file names none. A client reaches
+/// a development Host at `localhost`, the one name its certificates carry, and a container through
+/// the port it publishes, so a listener bound to `127.0.0.1` or to every interface refuses every
+/// token-bound call unless it names where it is reached, and one bound to every interface publishes
+/// in its discovery documents an address nothing dials. Every such listener of every shipped file
+/// names it, on its own port, over the scheme it serves.
+#[test]
+fn every_plane_listener_a_client_reaches_names_where_it_is_reached() {
+    let mut examined = 0;
+    let mut missing = Vec::new();
+    for path in shipped() {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        let development =
+            setting(&path, permguard_core::config::SETTING_AUTOGENERATE).as_deref() == Some("true");
+        for listener in plane_listeners(&file) {
+            let (_, port) = listener
+                .addr
+                .rsplit_once(':')
+                .expect("an address names its port");
+            examined += 1;
+            let Some(url) = listener.public_url else {
+                missing.push(format!(
+                    "{} {} at {}",
+                    path.display(),
+                    listener.section,
+                    listener.addr
+                ));
+                continue;
+            };
+            let scheme = if listener.tls { "https" } else { "http" };
+            let authority = url
+                .strip_prefix(&format!("{scheme}://"))
+                .unwrap_or_else(|| panic!("{}: {url} is not {scheme}://", path.display()));
+            let (name, named_port) = authority
+                .rsplit_once(':')
+                .unwrap_or_else(|| panic!("{}: {url} names no port", path.display()));
+            assert_eq!(
+                named_port,
+                port,
+                "{}: {url} at {}",
+                path.display(),
+                listener.addr
+            );
+            if development {
+                assert!(
+                    name == "localhost" || name.ends_with(".localhost"),
+                    "{}: {url} is not a name the development certificates carry",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "no `public_url`:\n{}",
+        missing.join("\n")
+    );
+    assert!(examined > 60, "the shipped listeners: {examined}");
+}
+
+/// A served Host is a member through its Operations API or its Peer API (`1-architecture/3`, A
+/// member with no listener): a Host running both the Control Plane and the Data Plane ships its
+/// decisions and events to its own Control Plane only through that membership side, so without
+/// either `permguard decisions list` reads nothing and its registrations are unserved. Every
+/// shipped all-in-one file binds one.
+#[test]
+fn every_all_in_one_serves_the_listener_its_membership_side_needs() {
+    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_PEER_ADDR};
+
+    let mut hosts = 0;
+    for path in shipped() {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        if file.section("controlPlane").is_none() || file.section("dataPlane").is_none() {
+            continue;
+        }
+        hosts += 1;
+        assert!(
+            setting(&path, SETTING_ADMIN_ADDR).is_some()
+                || setting(&path, SETTING_PEER_ADDR).is_some(),
+            "{} binds neither `admin` nor `peer`",
+            path.display()
+        );
+    }
+    assert_eq!(hosts, 7, "every all-in-one file");
+}
+
+/// `req1-iam-community.md` Transport: TLS on every listener. Every call to a Control or Data Plane
+/// but the public grants carries a token, which a listener in the clear refuses unless it is on a
+/// loopback address (`2-security/1` Methods and profiles), and the CLI resolves every Plane to
+/// `https://` (Workspace remotes, Resolution): a shipped Plane listener in the clear is one whose
+/// documented route cannot work. Every Plane listener of every shipped file serves TLS, or declares
+/// that an ingress or a sidecar terminates it in front (`tls.terminated_upstream`), and names an
+/// `https://` URL.
+#[test]
+fn every_plane_listener_of_every_shipped_file_serves_tls() {
+    let mut examined = 0;
+    let mut clear = Vec::new();
+    for path in shipped() {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        for listener in plane_listeners(&file) {
+            examined += 1;
+            let https = listener
+                .public_url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://"));
+            if !listener.tls || !https {
+                clear.push(format!(
+                    "{} {} at {} ({:?})",
+                    path.display(),
+                    listener.section,
+                    listener.addr,
+                    listener.public_url
+                ));
+            }
+        }
+    }
+    assert!(clear.is_empty(), "in the clear:\n{}", clear.join("\n"));
+    assert!(examined > 60, "the shipped listeners: {examined}");
+}
+
+/// `req1-iam-community.md` Audit Plane, Inventory Plane, Key registration: every Host of the
+/// partition enrolls, registers its keys, ships its trails and reports at the Audit and Inventory
+/// Planes on their Peer API, where the Platform Plane publishes it. A shipped file that runs either
+/// Plane on a Host of its own, with no Platform Plane in its process, binds the Peer API two ports
+/// above its Host and names an `https://` URL for it; and the Platform Plane's local file publishes
+/// each one where that Plane's local file binds it. Without it a standalone Host's registration
+/// there was refused `connection_refused`.
+#[test]
+fn every_plane_other_hosts_reach_binds_the_peer_api_the_platform_plane_publishes() {
+    use permguard_core::config::{SETTING_PEER_ADDR, SETTING_PEER_PUBLIC_URL};
+
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory is above this one")
+        .to_path_buf();
+    let port_of = |address: &str| -> u16 {
+        address
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.trim_end_matches('/').parse().ok())
+            .unwrap_or_else(|| panic!("{address} names no port"))
+    };
+    let mut files = shipped();
+    for plane in ["audit", "inventory"] {
+        files.push(crates.join(format!("permguard-{plane}-plane/config.local.yml")));
+    }
+    let mut serving = Vec::new();
+    for path in files {
+        let file = ConfigFile::load(&path).expect("the file parses");
+        let receives =
+            file.section("auditPlane").is_some() || file.section("inventoryPlane").is_some();
+        if !receives || file.section("platformPlane").is_some() {
+            continue;
+        }
+        let address = setting(&path, SETTING_PEER_ADDR)
+            .unwrap_or_else(|| panic!("{} binds no Peer API", path.display()));
+        assert_eq!(
+            port_of(&address),
+            host_port(&path) + 2,
+            "{}",
+            path.display()
+        );
+        let url = setting(&path, SETTING_PEER_PUBLIC_URL)
+            .unwrap_or_else(|| panic!("{} names no Peer API URL", path.display()));
+        assert!(url.starts_with("https://"), "{}: {url}", path.display());
+        serving.push(path);
+    }
+    assert_eq!(
+        serving.len(),
+        4,
+        "two templates and two local files: {serving:?}"
+    );
+
+    let platform = ConfigFile::load(&crates.join("permguard-platform-plane/config.local.yml"))
+        .expect("the Platform Plane's local file parses");
+    let record = platform.section("platformPlane").expect("its record");
+    for plane in ["audit", "inventory"] {
+        let published = record[plane]["peer"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the record publishes no Peer API for {plane}"));
+        let local = crates.join(format!("permguard-{plane}-plane/config.local.yml"));
+        let bound = setting(&local, SETTING_PEER_ADDR).expect("bound above");
+        assert_eq!(
+            port_of(published),
+            port_of(&bound),
+            "{plane}: {published}, bound {bound}"
+        );
+    }
 }

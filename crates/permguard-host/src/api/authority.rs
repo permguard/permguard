@@ -1,11 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Authority Plane's Host identity this Host trusts, on the Host API (`req1-iam-community.md`
-//! Who the server is, Another Host identity of the Authority Plane): `permguard host authority
-//! trust`, two steps under `identity.admin` on the Host, the plan approved by another principal
-//! while `operations.dual_control` is in force (`regulated`), each a security mutation of the
-//! domain `authority` recorded in the Host's trail.
+//! The Authority Plane's Host identity this Host trusts, on the Operations API
+//! (`req1-iam-community.md` Who the server is, Another Host identity of the Authority Plane):
+//! `permguard host authority trust`, two steps under `identity.admin` on the Host, the plan
+//! approved by another principal while `operations.dual_control` is in force (`regulated`), each a
+//! security mutation of the domain `authority` recorded in the Host's trail.
 //!
 //! | Route                                 | Answer                                                    |
 //! | ------------------------------------- | --------------------------------------------------------- |

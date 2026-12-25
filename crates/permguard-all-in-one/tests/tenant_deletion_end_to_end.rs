@@ -11,8 +11,8 @@
 //! acknowledges while in its membership, the other is stopped and excluded on its own barrier,
 //! `stopped`, which revokes no membership; it comes back, cleans up and is listed cleaned. Only
 //! then are the grant and its memberships revoked, and no participant leaves the list for it; the
-//! Control Plane's `gc tenant` leaves the tombstone; once no rights entry names the tenant, the
-//! Authority Plane's `gc tenant` revokes its tokens and removes its service accounts.
+//! Control Plane's `gc tenant` leaves the tombstone; once no assignment names the tenant, the
+//! Authority Plane's `gc tenant` revokes its tokens and removes its identities.
 
 #![allow(clippy::expect_used)]
 
@@ -90,7 +90,7 @@ impl Deletion {
         self.cli.toward(BILLING, self.billing, args)
     }
 
-    /// The same, as the identity whose attestation is `tls/<stem>.pem` of the first volume.
+    /// The same, as the identity whose credential is `tls/<stem>.pem` of the first volume.
     fn toward_as(&self, stem: &str, args: &[&str]) -> hosts::Answered {
         let endpoint = format!("https://localhost:{}", self.billing);
         let mut line = vec!["--control-plane", BILLING, "--control-endpoint", &endpoint];
@@ -104,6 +104,16 @@ impl Deletion {
         assert_eq!(status.status, 0, "{}", status.said);
         status.report["fence"].clone()
     }
+}
+
+/// The assignments that name the tenant toward its Control Plane: the Data Plane's member
+/// permission, and the administrator's of its memberships.
+fn naming_the_tenant() -> [String; 3] {
+    [
+        format!("data-plane-member@plane/control/tenant/{TENANT}/profile/native/*"),
+        format!("membership-manager@plane/control/tenant/{TENANT}/*"),
+        format!("membership.read@plane/control/tenant/{TENANT}/*"),
+    ]
 }
 
 /// The deletion of the module's documentation up to step 4, in `tag`'s scratch directory: the
@@ -163,7 +173,7 @@ fn deleting(tag: &str, dual_control: bool) -> Deletion {
     .expect("written");
     hosts::start(&first).stop();
     hosts::bootstrap(OFFLINE, &first, &first.join("tls/administrator.pem"));
-    hosts::attest(&first, &first, "billing", BILLING);
+    hosts::issue_credential(&first, &first, "billing", BILLING);
     std::fs::write(
         first.join("config.yml"),
         control_config("[platform, authority, control]", true),
@@ -175,24 +185,23 @@ fn deleting(tag: &str, dual_control: bool) -> Deletion {
         platform,
     };
 
-    // The rights of the specification's table: every Host enrolls at the Control Plane, the Data
+    // The permissions of the specification's table: every Host enrolls at the Control Plane, the Data
     // Plane joins it on the tenant's native resources, and the administrator manages its zones,
     // fences, grants and memberships, and deletes the tenant at the Authority Plane.
-    let member = format!("data-plane-member@plane/control/tenant/{TENANT}/profile/native/*");
-    let manager = format!("membership-manager,membership.read@plane/control/tenant/{TENANT}/*");
+    let [member, manager, reader] = naming_the_tenant();
     let delete_here = format!("gc.manage@plane/authority/tenant/{TENANT}");
-    cli.rights(
+    cli.attach(
         &format!("{PREFIX}/host/"),
         BILLING,
         &["hosts.enroll@plane/control/*"],
     );
-    cli.rights(DATA_PLANE, BILLING, &[&member]);
-    cli.rights(
+    cli.attach(DATA_PLANE, BILLING, &[&member]);
+    cli.attach(
         ADMINISTRATOR,
         BILLING,
-        &["zone-manager@plane/control/*", &manager],
+        &["zone-manager@plane/control/*", &manager, &reader],
     );
-    cli.rights(
+    cli.attach(
         ADMINISTRATOR,
         AUTHORITY,
         &["authority-admin@plane/authority", &delete_here],
@@ -251,7 +260,7 @@ fn deleting(tag: &str, dual_control: bool) -> Deletion {
     // Two replicas of the Data Plane, each a Host of its own under the same authority.
     let replica = |dir: &Path, operations: u16| {
         hosts::share_authority(&first, dir);
-        hosts::attest(&first, dir, "billing-dp-01", DATA_PLANE);
+        hosts::issue_credential(&first, dir, "billing-dp-01", DATA_PLANE);
         std::fs::write(
             dir.join("config.yml"),
             format!(
@@ -449,9 +458,9 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
     let refused = toward(&["zones", "create", "again", "--tenant", TENANT]);
     assert_eq!(refused.code, "tenant_deleted", "{}", refused.said);
 
-    // The tenant's credentials at the Authority Plane (D-885), under the deletion's right on that
-    // tenant alone, which reaches no fixed one: refused while a rights entry names it, the Data
-    // Plane's member scope and the administrator's own grants on the tenant.
+    // The tenant's identities and tokens at the Authority Plane (D-885), under the deletion's
+    // permission on that tenant alone, which reaches no fixed one: refused while an assignment
+    // names it, the Data Plane's member permission and the administrator's own on the tenant.
     let refused = plan(Some(AUTHORITY));
     assert_eq!(refused.code, "deletion_incomplete", "{}", refused.said);
     for fixed in ["application", "administration"] {
@@ -472,14 +481,18 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
         );
         assert_eq!(refused.code, "forbidden", "{fixed}: {}", refused.said);
     }
-    // Step 5's member scopes removed: the Data Plane keeps its member role on the tenants it
-    // still serves, the administrator its rights on every tenant's zones.
-    cli.rights(
+    // Step 5's assignments that name the tenant detached: the Data Plane keeps its member
+    // permission on the tenants it still serves, the administrator its permission on every
+    // tenant's zones.
+    cli.attach(
         DATA_PLANE,
         BILLING,
         &["data-plane-member@plane/control/tenant/application/profile/native/*"],
     );
-    cli.rights(ADMINISTRATOR, BILLING, &["zone-manager@plane/control/*"]);
+    let [member, manager, reader] = naming_the_tenant();
+    cli.detach_assignment(DATA_PLANE, BILLING, &member);
+    cli.detach_assignment(ADMINISTRATOR, BILLING, &manager);
+    cli.detach_assignment(ADMINISTRATOR, BILLING, &reader);
     let planned = plan(Some(AUTHORITY));
     assert_eq!(planned.status, 0, "{}", planned.said);
     let ran = cli.host(
@@ -505,7 +518,7 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
             .join("data/tenants")
             .join(TENANT)
             .exists(),
-        "no account or token of the tenant is kept"
+        "no identity or token of the tenant is kept"
     );
     staying.stop();
     leaving.stop();
@@ -524,10 +537,10 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
 fn sec_038_sec_039_a_stopped_exclusion_under_dual_control_takes_a_second_principal_end_to_end() {
     let world = deleting("tenant-deletion-dual-control", true);
     let lucia = format!("{PREFIX}/authority-plane/tenants/administration/identity/lucia");
-    hosts::attest(&world.first, &world.first, "lucia", &lucia);
+    hosts::issue_credential(&world.first, &world.first, "lucia", &lucia);
     world
         .cli
-        .rights(&lucia, BILLING, &["zone-manager@plane/control/*"]);
+        .attach(&lucia, BILLING, &["zone-manager@plane/control/*"]);
     let exclude = |plan: Option<&str>| -> Vec<String> {
         let mut line = vec![
             "tenants",

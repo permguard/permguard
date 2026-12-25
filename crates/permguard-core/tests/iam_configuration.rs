@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The settings the IAM target adds (`req1-iam-community.md`, Configure, Platform Plane, Run a
-//! Plane with its attestation, Revocation bounds, and the Change list's defaults): each read from
+//! Plane with its credential, Revocation bounds, and the Change list's defaults): each read from
 //! the file as the operator writes it and from the environment, typed, defaulted, and refused at
 //! start with the setting it is about.
 
@@ -11,8 +11,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use permguard_core::attestation::Attestation;
 use permguard_core::config::*;
+use permguard_core::credential::Credential;
 use permguard_core::{BuildSettings, Config, ConfigFile};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -48,7 +48,7 @@ fn refused(file: &str, environment: &[(&str, &str)]) -> String {
 const PLATFORM_BLOCK: &str = "platform:
   url: https://platform.acme.com:11443
   identifier: permguard://acme.com/global/eu-west-1/platform-plane
-  anchor: /etc/permguard/attestation/chain.pem
+  anchor: /etc/permguard/credentials/chain.pem
 ";
 
 #[test]
@@ -56,7 +56,7 @@ fn the_defaults_are_the_specifications() {
     let config = read("");
     assert_eq!(config.platform(), None, "no Platform Plane named");
     assert_eq!(config.platform_refresh(), 5 * MINUTE);
-    assert_eq!(config.attestation(), None);
+    assert_eq!(config.credential(), None);
     // No Peer API unless stated (a Data Plane's Host needs none); stated, port 5445 by default.
     assert_eq!((config.peer_addr(), config.peer_public_url()), (None, None));
     assert_eq!(permguard_core::config::DEFAULT_PEER_PORT, 5445);
@@ -80,10 +80,10 @@ fn the_defaults_are_the_specifications() {
 fn every_setting_is_read_from_the_file_as_the_operator_writes_it() {
     let config = read(&format!(
         "{PLATFORM_BLOCK}  refresh: 2m
-attestation:
-  cert: attestation/host.pem
-  key: attestation/host.key
-  chain: attestation/chain.pem
+credential:
+  cert: credential/host.pem
+  key: credential/host.key
+  chain: credential/chain.pem
 peer:
   addr: 0.0.0.0:5445
   public_url: https://h-01a26437.acme.internal:5445/
@@ -115,15 +115,15 @@ inventory:
     assert_eq!(platform.identifier().to_string(), PLATFORM);
     assert_eq!(
         platform.anchor(),
-        PathBuf::from("/etc/permguard/attestation/chain.pem")
+        PathBuf::from("/etc/permguard/credentials/chain.pem")
     );
     assert_eq!(config.platform_refresh(), 2 * MINUTE);
     assert_eq!(
-        config.attestation(),
-        Some(&Attestation::Files {
-            cert: "attestation/host.pem".into(),
-            key: permguard_core::attestation::AttestationKey::File("attestation/host.key".into()),
-            chain: Some("attestation/chain.pem".into()),
+        config.credential(),
+        Some(&Credential::Files {
+            cert: "credential/host.pem".into(),
+            key: permguard_core::credential::CredentialKey::File("credential/host.key".into()),
+            chain: Some("credential/chain.pem".into()),
         })
     );
     assert_eq!(config.peer_addr(), Some("0.0.0.0:5445"));
@@ -154,11 +154,11 @@ fn the_environment_overrides_the_file_and_states_an_svid() {
         &[
             (SETTING_PLATFORM_URL, "https://platform.acme.internal:11443"),
             (
-                SETTING_ATTESTATION_SPIFFE_SOCKET,
+                SETTING_CREDENTIAL_SPIFFE_SOCKET,
                 "unix:///run/spire/sockets/agent.sock",
             ),
             (
-                SETTING_ATTESTATION_SPIFFE_ID,
+                SETTING_CREDENTIAL_SPIFFE_ID,
                 "spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             ),
             (SETTING_DPOP_JTI_CACHE, "2000"),
@@ -170,8 +170,8 @@ fn the_environment_overrides_the_file_and_states_an_svid() {
         "https://platform.acme.internal:11443"
     );
     assert!(matches!(
-        config.attestation(),
-        Some(Attestation::Spiffe { .. })
+        config.credential(),
+        Some(Credential::Spiffe { .. })
     ));
     assert_eq!(config.dpop_jti_cache(), 2_000);
 }
@@ -302,23 +302,23 @@ fn bounds_that_contradict_each_other_are_refused_naming_both() {
 }
 
 #[test]
-fn the_host_attestation_is_files_or_an_svid_never_both() {
-    let said = refused("attestation:\n  cert: host.pem\n", &[]);
+fn the_host_credential_is_files_or_an_svid_never_both() {
+    let said = refused("credential:\n  cert: host.pem\n", &[]);
     assert!(
-        said.contains("PERMGUARD_ATTESTATION_CERT and PERMGUARD_ATTESTATION_KEY"),
+        said.contains("PERMGUARD_CREDENTIAL_CERT and PERMGUARD_CREDENTIAL_KEY"),
         "{said}"
     );
     let said = refused(
-        "attestation:\n  cert: host.pem\n  key: host.key\n  spiffe:\n    socket: unix:///agent.sock\n    id: spiffe://acme.com/host\n",
+        "credential:\n  cert: host.pem\n  key: host.key\n  spiffe:\n    socket: unix:///agent.sock\n    id: spiffe://acme.com/host\n",
         &[],
     );
     assert!(said.contains("one of the two"), "{said}");
     let said = refused(
-        "attestation:\n  spiffe:\n    socket: unix:///agent.sock\n    id: acme.com/host\n",
+        "credential:\n  spiffe:\n    socket: unix:///agent.sock\n    id: acme.com/host\n",
         &[],
     );
-    assert!(said.contains("PERMGUARD_ATTESTATION_SPIFFE_ID"), "{said}");
-    let said = refused("attestation:\n  authorities: []\n", &[]);
+    assert!(said.contains("PERMGUARD_CREDENTIAL_SPIFFE_ID"), "{said}");
+    let said = refused("credential:\n  authorities: []\n", &[]);
     assert!(said.contains("unknown field `authorities`"), "{said}");
 }
 
@@ -453,11 +453,11 @@ fn every_new_setting_is_listed_in_force_with_its_class() {
         ),
         (
             SETTING_PLATFORM_ANCHOR,
-            Some("/etc/permguard/attestation/chain.pem"),
+            Some("/etc/permguard/credentials/chain.pem"),
             SettingClass::Startup,
         ),
         (SETTING_PLATFORM_REFRESH, Some("300s"), SettingClass::Static),
-        (SETTING_ATTESTATION_CERT, None, SettingClass::Startup),
+        (SETTING_CREDENTIAL_CERT, None, SettingClass::Startup),
         (
             SETTING_PEER_ADDR,
             Some("0.0.0.0:5445"),

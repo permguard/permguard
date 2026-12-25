@@ -1,7 +1,7 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# Mutual TLS on the Control Plane role port, in a container. HTTP and gRPC share one listener and
+# Mutual TLS on the Control Plane's port, in a container. HTTP and gRPC share one listener and
 # one client-authentication policy.
 development_mode: true
 autogenerate: true
@@ -49,9 +49,9 @@ host:
     cert: tls/server.pem
     key: tls/server.key
 
-# The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts and
+# The Authority Plane beside the control plane (`2-security/8`): the cluster's identities and
 # the token endpoint, uncommented to issue the tokens every Plane verifies. Its first start makes
-# `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on the volume.
+# no identity: the offline `bootstrap` gives the first administrator.
 # runtime:
 #   planes: [authority, control]
 # authorityPlane:
@@ -61,7 +61,7 @@ host:
 
 # The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
 # Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
-# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# file. Whoever answers at `url` must prove `identifier` by its credential under `anchor`; a Host
 # that has never read its document is not ready, and one that holds it keeps working while the
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
@@ -74,23 +74,25 @@ controlPlane:
     http:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: tls/control-plane.pem
         key: tls/control-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
-        client_auth: attestation
+        client_auth: credential
     grpc:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: tls/control-plane.pem
         key: tls/control-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
-        client_auth: attestation
+        client_auth: credential
 
   # Reclaiming what nothing references, on a cadence a demo can watch.
   storage:

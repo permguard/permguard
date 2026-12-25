@@ -6,7 +6,7 @@
 //! Instances: replicas on volumes of their own are distinct Hosts).
 //!
 //! The first Host runs the Platform and Authority Planes and a Control Plane; every other Host
-//! takes the first one's local authority before its first start, so its own attestation, and
+//! takes the first one's local authority before its first start, so its own credential, and
 //! every space's, chain to the authority the Authority Plane trusts, as an operator gives every
 //! Host a certificate of the domain's CA. Each Host is driven through the CLI as the development
 //! administrator, its certificate the first Host's.
@@ -148,7 +148,7 @@ pub fn logged(dir: &Path) -> String {
 }
 
 /// Gives the volume `to` the local authority of the volume `from`, before its first start: its
-/// provisioning then signs every attestation it makes under it.
+/// provisioning then signs every credential it makes under it.
 pub fn share_authority(from: &Path, to: &Path) {
     for file in ["ca.pem", "ca.key", "ca.crl", "server.pem", "server.key"] {
         let source = from.join("tls").join(file);
@@ -158,9 +158,9 @@ pub fn share_authority(from: &Path, to: &Path) {
     }
 }
 
-/// Issues the attestation of `identifier` under the local authority of the volume `authority`,
+/// Issues the credential of `identifier` under the local authority of the volume `authority`,
 /// to `<into>/tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API.
-pub fn attest(authority: &Path, into: &Path, stem: &str, identifier: &str) {
+pub fn issue_credential(authority: &Path, into: &Path, stem: &str, identifier: &str) {
     let tls = authority.join("tls");
     let authority_key = rcgen::KeyPair::from_pem(
         &std::fs::read_to_string(tls.join("ca.key")).expect("the local authority's key"),
@@ -237,7 +237,7 @@ pub fn host_config(operations: u16, peer: Option<u16>, planes: &str, platform: &
          log:\n  level: info\n  format: json\n\
          host:\n  addr: 127.0.0.1:{host}\n\
          admin:\n  addr: 127.0.0.1:{operations}\n  \
-         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
          {peer}\
          public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
          runtime:\n  planes: {planes}\n\
@@ -266,9 +266,9 @@ pub fn platform_reader(port: u16) -> String {
 /// One Control Plane of a Host's `controlPlane` list.
 pub fn control_plane(stem: &str, port: u16) -> String {
     format!(
-        "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+        "\x20 - credential: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
          \x20   public:\n      {}\n",
-        public(port, stem, "attestation", "      "),
+        public(port, stem, "credential", "      "),
     )
 }
 
@@ -276,12 +276,12 @@ pub fn control_plane(stem: &str, port: u16) -> String {
 /// API `peer`, its mirrors read every second.
 pub fn data_plane(stem: &str, port: u16, peer: u16, control: &str) -> String {
     format!(
-        "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+        "\x20 - credential: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
          \x20   public:\n      {}\n\
          \x20   control: {{ url: \"https://localhost:{peer}\", identifier: \"{control}\" }}\n\
          \x20   mirrors: {{ enabled: \"true\", interval: 1s }}\n\
          \x20   decisions: {{ log: {{ enabled: \"true\" }} }}\n",
-        public(port, stem, "attestation", "      "),
+        public(port, stem, "credential", "      "),
     )
 }
 
@@ -292,6 +292,15 @@ pub struct Answered {
     pub report: serde_json::Value,
     pub code: String,
     pub said: String,
+    /// What it printed on stdout, as the terminal shows it.
+    pub printed: String,
+}
+
+/// A certificate, its key and the file of its intermediates, as the CLI is given them.
+pub struct Credential {
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+    pub chain: Option<PathBuf>,
 }
 
 /// The CLI as the development administrator of the first Host `first`, finding the Authority
@@ -303,7 +312,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Runs `args` under `-o json`; the first call after a change of rights may meet the token it
+    /// Runs `args` under `-o json`; the first call after a change of permissions may meet the token it
     /// revoked, dropped, and the next asks a new one.
     pub fn run(&self, args: &[&str]) -> Answered {
         let first = self.once(args);
@@ -317,41 +326,57 @@ impl Cli {
         self.as_identity("administrator", args)
     }
 
-    /// Runs `args` under `-o json` with the attestation `tls/<stem>.pem` of the first Host's
+    /// Runs `args` under `-o json` with the credential `tls/<stem>.pem` of the first Host's
     /// volume as the credential, its tokens kept beside the administrator's.
     pub fn as_identity(&self, stem: &str, args: &[&str]) -> Answered {
+        let tls = self.first.join("tls");
+        let credential = Credential {
+            certificate: tls.join(format!("{stem}.pem")),
+            key: tls.join(format!("{stem}.key")),
+            chain: None,
+        };
+        self.with(&credential, true, args)
+    }
+
+    /// Runs `args` with `credential`, under `-o json` when `json`, else as the terminal prints
+    /// it, its tokens kept beside the administrator's.
+    pub fn with(&self, credential: &Credential, json: bool, args: &[&str]) -> Answered {
         let tls = self.first.join("tls");
         let path = |name: &str| tls.join(name).display().to_string();
         let platform = format!("https://localhost:{}", self.platform);
         let config = self.first.join("cli/config.yml").display().to_string();
-        let mut line: Vec<String> = [
-            "permguard",
-            "--config",
-            &config,
-            "-o",
-            "json",
-            "--tls-ca-file",
-            &path("ca.pem"),
-            "--tls-cert-file",
-            &path(&format!("{stem}.pem")),
-            "--tls-key-file",
-            &path(&format!("{stem}.key")),
-            "--platform-endpoint",
-            &platform,
-            "--platform-anchor",
-            &path("ca.pem"),
-            "--platform",
-            super::PLATFORM_PLANE,
-        ]
-        .iter()
-        .map(|arg| (*arg).to_owned())
-        .collect();
+        let mut line: Vec<String> = vec!["permguard".to_owned(), "--config".to_owned(), config];
+        if json {
+            line.extend(["-o".to_owned(), "json".to_owned()]);
+        }
+        line.extend(
+            [
+                "--tls-ca-file",
+                &path("ca.pem"),
+                "--credential-cert",
+                &credential.certificate.display().to_string(),
+                "--credential-key",
+                &credential.key.display().to_string(),
+                "--platform-endpoint",
+                &platform,
+                "--platform-anchor",
+                &path("ca.pem"),
+                "--platform",
+                super::PLATFORM_PLANE,
+            ]
+            .iter()
+            .map(|arg| (*arg).to_owned()),
+        );
+        if let Some(chain) = &credential.chain {
+            line.extend(["--credential-chain".to_owned(), chain.display().to_string()]);
+        }
         line.extend(args.iter().map(|arg| (*arg).to_owned()));
         let captured = permguard_cli::shell::run_captured(line, false);
         let said = String::from_utf8_lossy(&captured.stderr).into_owned();
         Answered {
             status: captured.status,
             report: serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null),
+            printed: String::from_utf8_lossy(&captured.stdout).into_owned(),
             code: serde_json::from_str::<serde_json::Value>(&said)
                 .ok()
                 .and_then(|refusal| refusal["code"].as_str().map(str::to_owned))
@@ -388,20 +413,26 @@ impl Cli {
         self.run(&line)
     }
 
-    /// `rights set`, the destination `resource` of the entry `identifier` given `scopes`.
-    pub fn rights(&self, identifier: &str, resource: &str, scopes: &[&str]) {
-        let mut line = vec![
-            "authority",
-            "rights",
-            "set",
+    /// Attaches `permissions` toward `resource` to the identity of `identifier`, made first when
+    /// the Authority Plane holds none ([`super::identities::attach`]).
+    pub fn attach(&self, identifier: &str, resource: &str, permissions: &[&str]) {
+        super::identities::attach(&|args| self.ok(args), identifier, resource, permissions);
+    }
+
+    /// Detaches every assignment toward `resource` of the identity of `identifier`.
+    pub fn detach(&self, identifier: &str, resource: &str) {
+        super::identities::detach(&|args| self.ok(args), identifier, resource, &[]);
+    }
+
+    /// Detaches the one assignment `assignment` toward `resource` of the identity of
+    /// `identifier`.
+    pub fn detach_assignment(&self, identifier: &str, resource: &str, assignment: &str) {
+        super::identities::detach_assignment(
+            &|args| self.ok(args),
             identifier,
-            "--resource",
             resource,
-        ];
-        for scope in scopes {
-            line.extend(["--scope", scope]);
-        }
-        self.ok(&line);
+            assignment,
+        );
     }
 }
 
@@ -431,6 +462,9 @@ pub fn wait_until(dirs: &[&Path], what: &str, mut done: impl FnMut() -> bool) {
 /// The test an offline command line runs in, when the test binary is started for it.
 pub const OFFLINE_LINE: &str = "PERMGUARD_HOSTS_OFFLINE_LINE";
 
+/// Where the offline command line writes what it printed, when its caller reads it.
+pub const OFFLINE_OUT: &str = "PERMGUARD_HOSTS_OFFLINE_OUT";
+
 /// Runs the command line [`OFFLINE_LINE`] names, and exits with its status; nothing when it names
 /// none. Called from a test of its own in each binary.
 pub fn offline_entry() {
@@ -439,33 +473,126 @@ pub fn offline_entry() {
     };
     let line: Vec<String> = serde_json::from_str(&line).expect("a JSON array");
     let captured = permguard_cli::shell::run_captured(line, false);
+    if let Ok(out) = std::env::var(OFFLINE_OUT) {
+        std::fs::write(out, &captured.stdout).expect("what it printed is written");
+    }
     eprint!("{}", String::from_utf8_lossy(&captured.stderr));
     std::process::exit(i32::from(captured.status));
 }
 
-/// Commits the recovery principal of the stopped Host on `dir`, the administrator's certificate,
-/// in a process of its own, `test` being the binary's test that calls [`offline_entry`]: an
-/// offline command claims the volume, and its claim ends with its process.
-pub fn bootstrap(test: &str, dir: &Path, administrator: &Path) {
-    let line = serde_json::json!([
-        "permguard",
-        "host",
-        "grants",
-        "bootstrap",
-        "--volume",
-        dir.display().to_string(),
-        "--fingerprint",
-        fingerprint(administrator)
-    ]);
+/// Runs the command line `line` on the volume `dir` in a process of its own, `test` being the
+/// binary's test that calls [`offline_entry`]: an offline command claims the volume, and its claim
+/// ends with its process. It runs in the server's environment, its working directory the volume,
+/// as an operator runs it beside the stopped server.
+pub fn offline(test: &str, dir: &Path, line: &serde_json::Value) {
     let output = Command::new(std::env::current_exe().expect("this test binary"))
         .args([test, "--exact", "--nocapture"])
         .env(OFFLINE_LINE, line.to_string())
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .output()
+        .expect("the offline command runs");
+    assert!(
+        output.status.success(),
+        "{line}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The `host_id` of the Host identity provisioned offline on the volume `dir`, before its first
+/// start ([`offline`]), as an operator reads it to issue the Host's credential.
+pub fn provisioned_host_id(test: &str, dir: &Path) -> String {
+    let out = dir.join("provisioned.json");
+    let output = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([test, "--exact", "--nocapture"])
+        .env(
+            OFFLINE_LINE,
+            serde_json::json!([
+                "permguard",
+                "-o",
+                "json",
+                "host",
+                "identity",
+                "provision",
+                "--if-missing",
+                "--volume",
+                dir.display().to_string()
+            ])
+            .to_string(),
+        )
+        .env(OFFLINE_OUT, &out)
+        .env("PERMGUARD_WORKING_DIR", dir)
         .output()
         .expect("the offline command runs");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    let provisioned: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out).expect("what it printed"))
+            .expect("a JSON report");
+    provisioned["host_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a host_id: {provisioned}"))
+        .to_owned()
+}
+
+/// Commits the recovery principal of the stopped Host on `dir`, the administrator's certificate,
+/// offline ([`offline`]).
+pub fn bootstrap(test: &str, dir: &Path, administrator: &Path) {
+    offline(
+        test,
+        dir,
+        &serde_json::json!([
+            "permguard",
+            "host",
+            "grants",
+            "bootstrap",
+            "--volume",
+            dir.display().to_string(),
+            "--fingerprint",
+            fingerprint(administrator)
+        ]),
+    );
+}
+
+/// The bootstrap bundle that gives the development administrator `authority-admin` toward the
+/// Authority Plane, proved by the `x509` Identity Source `source` whose CA is the PEM file `ca`
+/// (`req1-iam-community.md` Manage identities and permissions, `bootstrap`).
+pub fn administrator_bundle(source: &str, ca: &Path) -> String {
+    let pem = serde_json::to_string(&std::fs::read_to_string(ca).expect("the CA reads"))
+        .expect("a JSON string");
+    format!(
+        "version: 1\ntenant: administration\nidentity_sources:\n  - name: {source}\n    kind: x509\n    \
+         anchor: {{ pem: {pem} }}\nidentities:\n  - name: administrator\n    identifier: \
+         {ADMINISTRATOR}\n    subject: {ADMINISTRATOR}\n    sources: [ {source} ]\n    \
+         permissions:\n      - resource: {AUTHORITY}\n        assignments: [ \
+         \"authority-admin@plane/authority\" ]\n"
+    )
+}
+
+/// Applies `bundle`, the bootstrap bundle, to the stopped Authority Plane of the volume `dir`,
+/// read through its configuration `config.yml` there, offline ([`offline`]), as an operator does
+/// with `permguard authority bootstrap` before the Authority Plane serves anybody (SEC-061).
+pub fn authority_bootstrap(test: &str, dir: &Path, bundle: &str) {
+    let file = dir.join("bootstrap.yaml");
+    std::fs::write(&file, bundle).expect("the bundle is written");
+    offline(
+        test,
+        dir,
+        &serde_json::json!([
+            "permguard",
+            "-o",
+            "json",
+            "authority",
+            "bootstrap",
+            "--volume",
+            dir.display().to_string(),
+            "--server-config",
+            dir.join("config.yml").display().to_string(),
+            "--file",
+            file.display().to_string()
+        ]),
     );
 }
 
@@ -537,8 +664,8 @@ pub fn identity_of(dir: &Path) -> String {
 
 /// The Host identifier the volume `dir` attests, `…/host/<host_id>`, and its `host_id`.
 pub fn host_of(dir: &Path) -> (String, String) {
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = host.name().expect("a Host's name").as_str().to_owned();
     (host.to_string(), host_id)
 }

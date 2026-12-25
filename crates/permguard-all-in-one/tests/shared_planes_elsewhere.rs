@@ -9,7 +9,7 @@
 //! Three processes on one development authority: the Platform Plane alone; the shared Planes,
 //! the Authority, Audit and Inventory Plane, their Peer API on a port of the test's own, which the
 //! Platform Plane's document names as their `peer`; and a Host running a Control Plane, which
-//! names only the Platform Plane. With the rights of the specification's table given, and nothing
+//! names only the Platform Plane. With the permissions of the specification's table attached, and nothing
 //! done on the Control Plane's Host:
 //!
 //! 1. it enrolls at the Audit and Inventory Plane the record names, on their Peer API, and
@@ -34,6 +34,8 @@ use permguard_audit_plane::store::Store as _;
 use permguard_core::identifier::Kind;
 use permguard_inventory_plane::hosts::HostStore as _;
 
+#[path = "support/identities.rs"]
+mod identities;
 #[path = "support/ports.rs"]
 mod ports;
 
@@ -232,7 +234,7 @@ fn logged(dir: &Path) -> String {
 }
 
 /// The CLI as the development administrator, through the Platform Plane; a refusal fails the test.
-fn cli(dir: &Path, ports: Ports, args: &[&str]) {
+fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{}", ports.platform);
@@ -245,9 +247,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -268,10 +270,11 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         String::from_utf8_lossy(&captured.stderr),
         logged(dir)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
-/// The rights of the specification's table the test needs.
-fn give_rights(dir: &Path, ports: Ports) {
+/// The permissions of the specification's table the test needs.
+fn attach_permissions(dir: &Path, ports: Ports) {
     let host_prefix = format!("{PREFIX}/host/");
     let control_prefix = format!("{PREFIX}/control-plane/");
     for (identifier, resource, scope) in [
@@ -304,19 +307,11 @@ fn give_rights(dir: &Path, ports: Ports) {
             "key-reporter@plane/authority",
         ),
     ] {
-        cli(
-            dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        identities::attach(
+            &|args| cli(dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 }
@@ -396,12 +391,12 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
     share_authority(&platform_dir, &control_dir);
     configure_shared(&shared_dir, ports);
     let _shared = start(&shared_dir, true);
-    give_rights(&shared_dir, ports);
+    attach_permissions(&shared_dir, ports);
     configure_control(&control_dir, ports);
     let control = start(&control_dir, true);
 
-    let host = permguard_host::attestation::identifier_of(&control_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id_text = host.name().expect("a Host's name").as_str().to_owned();
     let host_id = permguard_host::secrets::parse_uuid(&host_id_text).expect("a host_id");
     let dirs = [&platform_dir as &Path, &shared_dir, &control_dir];

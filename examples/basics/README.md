@@ -81,27 +81,30 @@ permguard config set auth.client.platform permguard://localhost/global/local/pla
 permguard config set auth.client.platform_endpoint https://localhost:11443
 permguard config set auth.client.platform_anchor $TLS/ca.pem
 permguard config set tls.ca_file $TLS/ca.pem
-permguard config set tls.cert_file $TLS/administrator.pem
-permguard config set tls.key_file $TLS/administrator.key
+permguard config set credential.cert $TLS/administrator.pem
+permguard config set credential.key $TLS/administrator.key
 permguard config set control-plane.identifier permguard://localhost/global/local/control-plane/local
 permguard config set data-plane.identifier permguard://localhost/global/local/data-plane/local
 
 permguard platform show       # the Authority, Audit and Inventory Plane the Platform Plane names
-permguard authority whoami    # the administrator, attested by the `local` authority
+permguard authority whoami    # the administrator, proved by the Identity Source `local`
 ```
 
 No address is needed for the Control and Data Planes: an identifier resolves to `https://{org}` and the port of its kind, `https://localhost:6443` and `https://localhost:7443` here, and every Plane proves its identifier by its certificate before the CLI sends anything.
 
-The administrator starts with the Authority Plane's rights only (`authority-admin@plane/authority`).
-Give it what this walkthrough does on the Control Plane and the Data Plane, inside the tenant `application`:
+The administrator starts with the Authority Plane's permission only (`authority-admin@plane/authority`).
+Attach to it what this walkthrough does on the Control Plane and the Data Plane, inside the tenant `application`:
 
 ```bash
-ADMIN=permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator
-permguard authority rights set $ADMIN --resource permguard://localhost/global/local/control-plane/local \
-  --scope "zone-manager@plane/control/*" \
-  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
-permguard authority rights set $ADMIN --resource permguard://localhost/global/local/data-plane/local \
-  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/control-plane/local \
+  --permission "zone-manager@plane/control/*" \
+  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" \
+  --permission "evidence-reader@plane/control/tenant/application/profile/native/*"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/data-plane/local \
+  --permission "evaluator@plane/data/tenant/application/profile/native/*"
 ```
 
 Then the zone and its ledger; a zone created without `--tenant` is the tenant `application`'s:
@@ -120,17 +123,20 @@ task cli -- config set auth.client.platform permguard://localhost/global/local/p
 task cli -- config set auth.client.platform_endpoint https://localhost:11443
 task cli -- config set auth.client.platform_anchor $TLS/ca.pem
 task cli -- config set tls.ca_file $TLS/ca.pem
-task cli -- config set tls.cert_file $TLS/administrator.pem
-task cli -- config set tls.key_file $TLS/administrator.key
+task cli -- config set credential.cert $TLS/administrator.pem
+task cli -- config set credential.key $TLS/administrator.key
 task cli -- config set control-plane.identifier permguard://localhost/global/local/control-plane/local
 task cli -- config set data-plane.identifier permguard://localhost/global/local/data-plane/local
 
-ADMIN=permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator
-task cli -- authority rights set $ADMIN --resource permguard://localhost/global/local/control-plane/local \
-  --scope "zone-manager@plane/control/*" \
-  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
-task cli -- authority rights set $ADMIN --resource permguard://localhost/global/local/data-plane/local \
-  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+task cli -- authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/control-plane/local \
+  --permission "zone-manager@plane/control/*" \
+  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" \
+  --permission "evidence-reader@plane/control/tenant/application/profile/native/*"
+task cli -- authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/data-plane/local \
+  --permission "evaluator@plane/data/tenant/application/profile/native/*"
 
 task cli -- zones create acme
 task cli -- ledgers create main-ledger --zone acme
@@ -677,15 +683,14 @@ task lab:observability   # Prometheus, Grafana, Loki
 task lab:where           # the URLs
 ```
 
-| Dashboard | Answers |
-| --- | --- |
-| **Permguard · Data plane** | decisions by outcome, latency, cache hits against compilations, mirror freshness, **what the log is holding and shipping** |
-| **Permguard · Control plane** | zones and ledgers, pushes and pulls, disk per zone, **decisions received per tenant and how far each producer has got** |
-| **Permguard · Decision log** | the log end to end: written against shipped against accepted, the unshipped backlog, refusals by reason |
+| Dashboard                     | Answers                                                                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Permguard · Data plane**    | decisions by outcome, latency, cache hits against compilations, mirror freshness, **what the log records and whether its shipping keeps up** |
+| **Permguard · Control plane** | zones and ledgers, pushes and pulls, disk per zone, **how fresh the evidence reaching it is, and the runs it refused**                       |
+| **Permguard · Decision log**  | the log end to end: records written and sampled out, shipping rounds by outcome, the longest stall, evidence freshness, pages read           |
 
-The one number to watch is `permguard_decisions_unshipped_records`. It climbing
-and not coming back is a shipper that is not shipping, and it is visible long
-before the spool fills and the stream has to end.
+The one number to watch is `permguard_stream_shipping_stalled_seconds`: how long the longest stream behind its Control Plane has gone with no acknowledgement.
+It climbing is a shipper that is not shipping, visible long before the spool fills; past five minutes the Host is `degraded: shipping` and `PermguardEvidenceShippingStalled` fires.
 
 ## Check what it decides, without a plane
 

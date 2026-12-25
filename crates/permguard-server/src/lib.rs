@@ -39,7 +39,7 @@ pub mod plane;
 pub mod prestop;
 #[cfg(feature = "signals")]
 pub mod signal;
-/// A space's X.509-SVID and the published authorities that name it, read by the client library.
+/// A space's X.509-SVID and the published Identity Sources that name it, read by the client library.
 #[cfg(feature = "authority-refresh")]
 pub mod svid;
 
@@ -48,5 +48,5 @@ pub use banner::Banner;
 #[cfg(feature = "cli")]
 pub use command::{Action, AuditCommand, Cli, Command, KeysCommand, ServeArgs, VolumeCommand};
 pub use host::{DefaultServerHost, LAST_START_KEY};
-pub use host_api::{HostApiService, PeerApiService};
+pub use host_api::{OperationsApiService, PeerApiService};
 pub use plane::{PlaneModule, PlaneServer, addresses_for_plane, build_settings};

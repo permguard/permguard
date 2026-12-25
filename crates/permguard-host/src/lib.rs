@@ -15,11 +15,11 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
-pub mod attestation;
 pub mod audit;
 pub mod authz;
 pub mod backend;
 pub mod composition;
+pub mod credential;
 pub mod exports;
 pub mod first_contact;
 pub mod gc;
@@ -34,6 +34,7 @@ pub mod operations;
 pub mod platform;
 pub mod process;
 pub mod restore;
+pub mod rules;
 pub mod secrets;
 pub mod session;
 pub mod spaces;

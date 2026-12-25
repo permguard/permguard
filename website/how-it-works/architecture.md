@@ -41,7 +41,7 @@ Every Plane has an identifier, the name it proves with its certificate, and its 
 | Plane           |    Port | Its job                                                    | Identifier                                                       |
 | --------------- | ------: | ---------------------------------------------------------- | ---------------------------------------------------------------- |
 | Platform Plane  | `11443` | names the partition's Authority, Audit and Inventory Plane | `permguard://acme.com/global/eu-west-1/platform-plane`           |
-| Authority Plane |  `8443` | turns a credential into a token; keeps the rights          | `permguard://acme.com/global/eu-west-1/authority-plane`          |
+| Authority Plane |  `8443` | turns a credential into a token; keeps the identities      | `permguard://acme.com/global/eu-west-1/authority-plane`          |
 | Audit Plane     |  `9443` | keeps the audit trails of every Host and space             | `permguard://acme.com/global/eu-west-1/audit-plane`              |
 | Inventory Plane | `10443` | shows what every Host runs                                 | `permguard://acme.com/global/eu-west-1/inventory-plane`          |
 | Control Plane   |  `6443` | policies, decision logs, events, memberships               | `permguard://acme.com/global/eu-west-1/control-plane/billing`    |

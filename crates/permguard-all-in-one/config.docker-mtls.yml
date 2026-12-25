@@ -1,7 +1,7 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# The all-in-one runtime with mutual TLS, in a container. Each plane keeps its role port; HTTP and
+# The all-in-one runtime with mutual TLS, in a container. Each plane keeps its own port; HTTP and
 # gRPC share one listener and one client-authentication policy on that port.
 development_mode: true
 autogenerate: true
@@ -66,8 +66,8 @@ host:
 # The Host's Operations API (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS,
 # where operators administer the key rings, the memberships and the lifecycle. Every route decides
 # by the caller's access token; the recovery principal proves a certificate's key on a listener
-# with `client_auth: attestation`, which checks no authority. A loopback bind in development may
-# serve plain TLS; anywhere else `client_auth: attestation` is required. Peer Hosts reach the Peer
+# with `client_auth: credential`, which checks no authority. A loopback bind in development may
+# serve plain TLS; anywhere else `client_auth: credential` is required. Peer Hosts reach the Peer
 # API, `peer`, never this listener.
 admin:
   addr: 0.0.0.0:5444
@@ -78,7 +78,7 @@ admin:
   tls:
     cert: tls/server.pem
     key: tls/server.key
-    client_auth: attestation
+    client_auth: credential
 
 runtime:
   planes:
@@ -95,7 +95,7 @@ runtime:
 
 # The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
 # Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
-# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# file. Whoever answers at `url` must prove `identifier` by its credential under `anchor`; a Host
 # that has never read its document is not ready, and one that holds it keeps working while the
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
@@ -105,7 +105,7 @@ platform:
 
 # The Platform Plane, first of this process's Planes: it names the partition's Authority, Audit and
 # Inventory Plane, publishes them read only at `/.well-known/permguard-platform` and `/platform/v1`,
-# needs no other Plane to start, and serves its listener with its own attestation (the development
+# needs no other Plane to start, and serves its listener with its own credential (the development
 # one under `autogenerate`). The Audit and Inventory Planes run below, where it names them.
 platformPlane:
   public:
@@ -129,7 +129,7 @@ platformPlane:
 # The Audit Plane: where every Host of the partition ships its trails, its own and each space's, by
 # `audit.ship`, and registers its keys, and where a tenant's trails are read under `audit.read`. Not
 # ready unless the Platform Plane names it; one in the record's `history` serves reads only. Its
-# listener serves its attestation, `…/audit-plane`, the identifier every batch and registration
+# listener serves its credential, `…/audit-plane`, the identifier every batch and registration
 # names.
 auditPlane:
   public:
@@ -150,7 +150,7 @@ auditPlane:
 # The Inventory Plane: where every Host of the partition reports what it runs, by `inventory.report`
 # with its own token, and where administrators read the partition under `inventory.read`, a platform
 # operation. Not ready unless the Platform Plane names it; one in the record's `history` serves reads
-# only. Advisory: nothing reads it to authorize. Its listener serves its attestation,
+# only. Advisory: nothing reads it to authorize. Its listener serves its credential,
 # `…/inventory-plane`, which a reader proves under the platform anchor before it sends anything.
 inventoryPlane:
   public:
@@ -168,11 +168,11 @@ inventoryPlane:
         cert: tls/inventory-plane.pem
         key: tls/inventory-plane.key
 
-# The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
-# Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on
-# the volume, readable by the volume's owner alone: move them somewhere safe and delete the file.
+# The Authority Plane: identities, their permissions and the token endpoint. Its first start makes
+# no identity: the offline `bootstrap` gives the first administrator, a person proved by an `x509`
+# source, and gives one again when every administrator is lost.
 authorityPlane:
-  # Its listener serves its attestation, `…/authority-plane`, which a Host and the CLI prove under
+  # Its listener serves its credential, `…/authority-plane`, which a Host and the CLI prove under
   # the platform anchor; `public_url` is the issuer it signs as, the `url` the Platform Plane
   # publishes.
   public:
@@ -195,23 +195,25 @@ controlPlane:
     http:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: tls/control-plane.pem
         key: tls/control-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
-        client_auth: attestation
+        client_auth: credential
     grpc:
       enabled: true
       addr: 0.0.0.0:6443
+      public_url: "https://localhost:6443"
       tls:
         cert: tls/control-plane.pem
         key: tls/control-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
-        client_auth: attestation
+        client_auth: credential
 
   # Reclaiming what nothing references, on a cadence a demo can watch.
   storage:
@@ -243,23 +245,25 @@ dataPlane:
     http:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "https://localhost:7443"
       tls:
         cert: tls/data-plane.pem
         key: tls/data-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
-        client_auth: attestation
+        client_auth: credential
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
+      public_url: "https://localhost:7443"
       tls:
         cert: tls/data-plane.pem
         key: tls/data-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
-        client_auth: attestation
+        client_auth: credential
 
   # Mirroring, in one process and over TLS. The control plane in this very binary is where the
   # ledgers are; this data plane keeps its own verified copy of them, reaching it the way any client

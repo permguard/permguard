@@ -11,14 +11,16 @@
 
 use std::collections::BTreeSet;
 
+use permguard_authority_contract::claims::{CritError, check_crit};
+use permguard_authority_contract::permissions::catalog;
 use permguard_core::authz::{
-    ActorContext, AuthorizationDetail, Confirmation, CritError, Principal, Resource, Scope,
-    Selector, TokenGrant, check_crit, contained, operations, resolve,
+    ActorContext, Assignment, AuthorizationDetail, Confirmation, Principal, Resource, Selector,
+    TokenGrant, contained, operations, resolve,
 };
 use permguard_core::codes;
 use permguard_core::extension::{
-    Admission, AdmissionRequest, AdmitAll, FixedTenants, RolePolicy, TenantBound, TenantDirectory,
-    TenantEntry, TenantState,
+    Admission, AdmissionRequest, AdmitAll, FixedTenants, PermissionPolicy, TenantBound,
+    TenantDirectory, TenantEntry, TenantState,
 };
 use permguard_core::identifier::{Identifier, Tenant, TenantType};
 use permguard_core::security::{MutationRegistry, MutationType, SecuritySeq};
@@ -31,8 +33,8 @@ fn selector(text: &str) -> Selector {
     Selector::parse(text).expect("a selector")
 }
 
-fn scope(text: &str) -> Scope {
-    Scope::parse(text).expect("a scope")
+fn assignment(text: &str) -> Assignment {
+    Assignment::parse(text, &catalog().permissions).expect("an assignment")
 }
 
 fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
@@ -42,7 +44,7 @@ fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
         degraded: false,
         details,
         audience: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
-        confirmation: Confirmation::Bearer,
+        confirmation: Confirmation::Key("jkt".to_owned()),
         jti: "0198f2aa-0000-7000-8000-000000000020".to_owned(),
         list_uri: "https://ap.acme.com:8443/authority/v1/status-lists/1".to_owned(),
         list_iat: 1,
@@ -56,15 +58,15 @@ fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
 /// element signed lies inside the tenant unless its type is `administration`.
 fn effective(
     directory: &dyn TenantDirectory,
-    policy: &dyn RolePolicy,
+    policy: &dyn PermissionPolicy,
     tenant: Tenant,
-    scopes: &[Scope],
+    assignments: &[Assignment],
 ) -> Result<Vec<AuthorizationDetail>, &'static str> {
     let entry = directory.tenant(tenant).ok_or(codes::iam::TENANT_UNKNOWN)?;
     if entry.state != TenantState::Active {
         return Err(codes::iam::TENANT_FENCED);
     }
-    let elements = resolve(scopes, |selector, operation| {
+    let elements = resolve(assignments, |selector, operation| {
         policy.admits(tenant, entry.tenant_type, operation, selector)
     });
     let outside = elements
@@ -104,7 +106,7 @@ fn sec_022_a_tenant_of_type_application_holds_only_zone_operations_inside_its_ow
             "plane/control/tenant/application/profile/native/*",
         ),
         (
-            operations::RIGHTS_WRITE,
+            operations::IDENTITIES_WRITE,
             "plane/authority/tenant/application",
         ),
         (
@@ -135,11 +137,14 @@ fn sec_022_a_tenant_of_type_application_holds_only_zone_operations_inside_its_ow
     );
 
     let lucia = [
-        scope(&format!(
-            "ledger-manager,zone-manager@plane/control/tenant/application/profile/native/zone/{ZONE}/*"
+        assignment(&format!(
+            "ledger-manager@plane/control/tenant/application/profile/native/zone/{ZONE}/*"
         )),
-        scope("ledger-reader@plane/control/*"),
-        scope("membership-manager@plane/data/tenant/application/*"),
+        assignment(&format!(
+            "zone-manager@plane/control/tenant/application/profile/native/zone/{ZONE}/*"
+        )),
+        assignment("ledger-reader@plane/control/*"),
+        assignment("membership-manager@plane/data/tenant/application/*"),
     ];
     let elements = effective(&FixedTenants, &TenantBound, Tenant::Application, &lucia)
         .expect("issued, narrowed");
@@ -188,11 +193,11 @@ fn sec_022_the_tenant_directory_holds_the_two_fixed_tenants_and_no_other() {
 }
 
 /// SEC-025: a Plane decides from an element's operations and selector only, so a person, a
-/// service account, an application and a member with the same elements get the same answer; a
+/// workload, an application and a member with the same elements get the same answer; a
 /// role never reaches the token, and a member runs no task its token does not hold.
 #[test]
 fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
-    let member = [scope(&format!(
+    let member = [assignment(&format!(
         "data-plane-member@plane/control/tenant/application/profile/native/zone/{ZONE}/*"
     ))];
     let elements = resolve(&member, |_, _| true);
@@ -225,7 +230,7 @@ fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
         ),
         Principal::of_subject(
             ISSUER,
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
         )
         .expect("a principal"),
         Principal::identified(
@@ -370,9 +375,12 @@ fn sec_048_another_profile_none_or_a_wildcard_is_refused_and_never_read_as_nativ
         !selector("plane/audit/tenant/application/*").is_administrative(),
         "no profile there"
     );
-    let scope = Scope::parse("ledger-reader@plane/control/tenant/application/profile/other/*")
-        .expect_err("another profile");
-    assert_eq!(scope.code(), codes::host::INVALID_SELECTOR);
+    let refused = Assignment::parse(
+        "ledger-reader@plane/control/tenant/application/profile/other/*",
+        &catalog().permissions,
+    )
+    .expect_err("another profile");
+    assert_eq!(refused.code(), codes::host::INVALID_SELECTOR);
 }
 
 /// ARCH-010, the core: the resource profile is a namespace only. A resource keeps its tenant, zone
@@ -442,7 +450,7 @@ fn arch_001_community_s_extension_points_decide_with_nothing_outside_community()
             .admit(&AdmissionRequest {
                 principal: &root,
                 tenant: Some(Tenant::Application),
-                operation: Some(operations::RIGHTS_WRITE),
+                operation: Some(operations::IDENTITIES_WRITE),
             })
             .is_ok()
     );
@@ -450,7 +458,7 @@ fn arch_001_community_s_extension_points_decide_with_nothing_outside_community()
     assert!(TenantBound.admits(
         Tenant::Administration,
         TenantType::Administration,
-        operations::RIGHTS_WRITE,
+        operations::IDENTITIES_WRITE,
         &selector("plane/authority"),
     ));
     let mut registry = MutationRegistry::<u8>::default();
@@ -477,7 +485,14 @@ fn arch_001_community_s_extension_points_decide_with_nothing_outside_community()
     {
         let name = line.split('.').next().unwrap_or_default().trim();
         assert!(
-            ["anyhow", "serde", "serde_norway", "zeroize"].contains(&name),
+            [
+                "anyhow",
+                "permguard-authority-contract",
+                "serde",
+                "serde_norway",
+                "zeroize"
+            ]
+            .contains(&name),
             "the core depends on `{name}`"
         );
     }
@@ -513,7 +528,7 @@ impl TenantDirectory for EnterpriseTenants {
 /// operations inside its tenant only, on the native profile.
 struct SelfManaged;
 
-impl RolePolicy for SelfManaged {
+impl PermissionPolicy for SelfManaged {
     fn admits(
         &self,
         tenant: Tenant,
@@ -576,17 +591,17 @@ fn arch_002_enterprise_implementations_compose_in_place_of_community_s() {
     .tenant()
     .expect("a tenant");
     let enterprise = EnterpriseTenants { own, suspended };
-    let scopes = [scope(&format!(
+    let assignments = [assignment(&format!(
         "zone-manager@plane/control/tenant/{own}/profile/native/*"
     ))];
 
-    let community = effective(&FixedTenants, &TenantBound, own, &scopes);
+    let community = effective(&FixedTenants, &TenantBound, own, &assignments);
     assert_eq!(
         community.expect_err("unknown in Community"),
         codes::iam::TENANT_UNKNOWN
     );
 
-    let elements = effective(&enterprise, &SelfManaged, own, &scopes).expect("issued");
+    let elements = effective(&enterprise, &SelfManaged, own, &assignments).expect("issued");
     assert_eq!(
         elements[0].actions,
         BTreeSet::from([operations::ZONES_WRITE, operations::CATALOG_READ].map(str::to_owned)),
@@ -598,10 +613,10 @@ fn arch_002_enterprise_implementations_compose_in_place_of_community_s() {
             .all(|element| contained(own, &element.selector))
     );
     assert_eq!(
-        effective(&enterprise, &SelfManaged, suspended, &scopes).expect_err("suspended"),
+        effective(&enterprise, &SelfManaged, suspended, &assignments).expect_err("suspended"),
         codes::iam::TENANT_FENCED
     );
-    let outside = [scope("zone-manager@plane/control/*")];
+    let outside = [assignment("zone-manager@plane/control/*")];
     assert!(
         effective(&enterprise, &SelfManaged, own, &outside)
             .expect("narrowed")

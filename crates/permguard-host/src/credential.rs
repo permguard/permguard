@@ -1,0 +1,1454 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Who the Host and each Plane it runs are: the one URI SAN of the certificate of their own
+//! credential, or, for an SVID or a certificate an external PKI names by its own names, what the
+//! published Identity Sources map it to (`req1-iam-community.md` Run a Plane with its credential,
+//! An external PKI). It is what a token's `aud` must name for a listener to admit it, and, for the
+//! Authority Plane, everything it governs.
+//!
+//! | Space           | Credential                  | In development, with none configured                                |
+//! | --------------- | --------------------------- | ------------------------------------------------------------------- |
+//! | Host            | `credential`                | `tls/host.pem`, `permguard://localhost/global/local/host/<host_id>` |
+//! | Authority Plane | `authorityPlane.credential` | `tls/authority-plane.pem`, `…/local/authority-plane`                |
+//! | Control Plane   | `controlPlane.credential`   | `tls/control-plane.pem`, `…/local/control-plane/local`              |
+//! | Data Plane      | `dataPlane.credential`      | `tls/data-plane.pem`, `…/local/data-plane/local`                    |
+//! | Platform Plane  | `platformPlane.credential`  | `tls/platform-plane.pem`, `…/local/platform-plane`                  |
+//!
+//! The development credential is written by provisioning (`permguard-std` `provision.rs`), signed
+//! by the volume's local authority, only under `autogenerate` and only when none is configured.
+//!
+//! Beside the development Authority Plane, the same authority issues the credentials of two
+//! people (`req1-iam-community.md` What goes away), [`DEVELOPMENT_PEOPLE`]: identities, never
+//! spaces, so their certificates authenticate a client only.
+//!
+//! | Person        | In development                                                                                  |
+//! | ------------- | ----------------------------------------------------------------------------------------------- |
+//! | Administrator | `tls/administrator.pem`, `…/local/authority-plane/tenants/administration/identity/administrator` |
+//! | Developer     | `tls/developer.pem`, `…/local/authority-plane/tenants/application/identity/developer`            |
+
+use std::path::{Path, PathBuf};
+
+use permguard_core::Config;
+use permguard_core::credential::{Credential, CredentialKeys};
+use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::planes::settings::{AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL};
+use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
+
+/// A space's credential warned of before it expires, a third of its validity left: recorded in
+/// the Host's trail (`req1-iam-community.md` Run a Plane with its credential, near expiry).
+pub const AUDIT_CREDENTIAL_EXPIRING: &str = "host.credential_expiring";
+/// A space's credential past its `notAfter`: no new token is asked with it, and the space stops
+/// once its last token has expired.
+pub const AUDIT_CREDENTIAL_EXPIRED: &str = "host.credential_expired";
+
+/// The trust domain, partition and region of every identifier provisioning gives in development.
+pub const DEVELOPMENT_PREFIX: &str = "permguard://localhost/global/local";
+
+/// One space whose identifier its credential gives: the Host's, or a Plane's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    /// What it is, as a message names it.
+    pub what: &'static str,
+    /// The section of the configuration its credential is stated in.
+    pub section: &'static str,
+    /// The settings of that credential.
+    pub keys: CredentialKeys,
+    /// The kind its identifier is of.
+    pub kind: Kind,
+    /// Where provisioning writes its credential in development, below the working directory: the
+    /// certificate and the key.
+    pub development: (&'static str, &'static str),
+    /// Its identifier in development; `None` for the Host, whose name is its `host_id`.
+    pub development_identifier: Option<&'static str>,
+}
+
+/// The Host's own space.
+pub const HOST: Space = Space {
+    what: "the Host",
+    section: "credential",
+    keys: permguard_core::config::HOST_CREDENTIAL,
+    kind: Kind::Host,
+    development: ("tls/host.pem", "tls/host.key"),
+    development_identifier: None,
+};
+
+/// The Authority Plane's space.
+pub const AUTHORITY_PLANE: Space = Space {
+    what: "the Authority Plane",
+    section: "authorityPlane.credential",
+    keys: AUTHORITY_CREDENTIAL,
+    kind: Kind::AuthorityPlane,
+    development: ("tls/authority-plane.pem", "tls/authority-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/authority-plane"),
+};
+
+/// The Control Plane's space.
+pub const CONTROL_PLANE: Space = Space {
+    what: "the Control Plane",
+    section: "controlPlane.credential",
+    keys: CONTROL_CREDENTIAL,
+    kind: Kind::ControlPlane,
+    development: ("tls/control-plane.pem", "tls/control-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/control-plane/local"),
+};
+
+/// The Data Plane's space.
+pub const DATA_PLANE: Space = Space {
+    what: "the Data Plane",
+    section: "dataPlane.credential",
+    keys: DATA_CREDENTIAL,
+    kind: Kind::DataPlane,
+    development: ("tls/data-plane.pem", "tls/data-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/data-plane/local"),
+};
+
+/// The Platform Plane's space: its credential is also the certificate its one listener serves,
+/// which every Host proves under `platform.anchor`.
+pub const PLATFORM_PLANE: Space = Space {
+    what: "the Platform Plane",
+    section: "platformPlane.credential",
+    keys: permguard_core::planes::settings::PlaneSettingKeys::PLATFORM.credential(),
+    kind: Kind::PlatformPlane,
+    development: ("tls/platform-plane.pem", "tls/platform-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/platform-plane"),
+};
+
+/// The Audit Plane's space: its credential is the certificate its public listener serves, and
+/// the identifier every Host's batches and registrations name.
+pub const AUDIT_PLANE: Space = Space {
+    what: "the Audit Plane",
+    section: "auditPlane.credential",
+    keys: permguard_core::planes::settings::PlaneSettingKeys::AUDIT.credential(),
+    kind: Kind::AuditPlane,
+    development: ("tls/audit-plane.pem", "tls/audit-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/audit-plane"),
+};
+
+/// The Inventory Plane's space: the partition's Inventory Plane, where every Host reports what it
+/// runs.
+pub const INVENTORY_PLANE: Space = Space {
+    what: "the Inventory Plane",
+    section: "inventoryPlane.credential",
+    keys: permguard_core::planes::settings::PlaneSettingKeys::INVENTORY.credential(),
+    kind: Kind::InventoryPlane,
+    development: ("tls/inventory-plane.pem", "tls/inventory-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/inventory-plane"),
+};
+
+/// A person the local authority issues a credential to beside the development Authority Plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Person {
+    /// Where provisioning writes its credential, below the working directory: the certificate and
+    /// the key.
+    pub development: (&'static str, &'static str),
+    /// Its identifier: an identity of a tenant of the development Authority Plane.
+    pub identifier: &'static str,
+}
+
+/// The two people of development: the administrator of `administration`, given at the Authority
+/// Plane's first start what `authority bootstrap` gives one, then the developer of
+/// `application`, given every zone permission of its tenant.
+pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
+    Person {
+        development: ("tls/administrator.pem", "tls/administrator.key"),
+        identifier: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator",
+    },
+    Person {
+        development: ("tls/developer.pem", "tls/developer.key"),
+        identifier: "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer",
+    },
+];
+
+impl Space {
+    /// The space of the Plane `plane` (`platform`, `authority`, `audit`, `control`, `data`,
+    /// `inventory`); `None` for another, which this release gives no identifier.
+    pub fn of_plane(plane: &str) -> Option<Self> {
+        match plane {
+            "platform" => Some(PLATFORM_PLANE),
+            "authority" => Some(AUTHORITY_PLANE),
+            "audit" => Some(AUDIT_PLANE),
+            "control" => Some(CONTROL_PLANE),
+            "data" => Some(DATA_PLANE),
+            "inventory" => Some(INVENTORY_PLANE),
+            _ => None,
+        }
+    }
+}
+
+/// The credential `space` states: the Host's own is one of the configuration's typed settings, a
+/// Plane's is read from its section.
+fn stated(config: &Config, space: &Space) -> Result<Option<Credential>, String> {
+    if space.kind == Kind::Host {
+        return Ok(config.credential().cloned());
+    }
+    Credential::stated(space.keys, |key| config.setting(key)).map_err(|error| format!("{error:#}"))
+}
+
+/// The identifier of `space`: the one URI SAN of its credential's certificate, of its kind and
+/// with no tenant. Without a credential, under `autogenerate`, the one provisioning wrote; else
+/// refused, naming the setting. An SVID, and a certificate that names no Permguard ID, are refused
+/// too: their identifier is what the published Identity Sources map them to, which a starting Host
+/// reads from the Authority Plane ([`svid_of`], [`unnamed_chain`]), never a file.
+pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, String> {
+    let certificate = match stated(config, space)? {
+        Some(Credential::Files { cert, .. }) => config.resolve(&cert),
+        Some(Credential::Spiffe { .. }) => {
+            return Err(format!(
+                "{}'s credential is an SVID: its identifier is what the published Identity \
+                 Sources map it to, which only a starting Host reads, from the Authority Plane; \
+                 give it a certificate ({}.cert and .key)",
+                space.what, space.section
+            ));
+        }
+        None if config.autogenerate() => config.working_dir().join(space.development.0),
+        None => {
+            return Err(format!(
+                "{} has no credential: give it a certificate whose one URI SAN is its \
+                 identifier, of the kind `{}` ({}.cert and .key)",
+                space.what,
+                space.kind.as_str(),
+                space.section
+            ));
+        }
+    };
+    if !names_identifier(&certificate_der(&certificate)?, &certificate)? {
+        return Err(format!(
+            "{}'s certificate names no Permguard ID: its identifier is what the published Identity \
+             Sources map its names to, which only a starting Host reads, from the Authority Plane; \
+             give it a certificate whose URI SAN is its identifier ({}.cert and .key)",
+            space.what, space.section
+        ));
+    }
+    let identifier = identifier_of(&certificate)?;
+    if identifier.kind() != space.kind || identifier.tenant().is_some() {
+        return Err(format!(
+            "{}: its URI SAN `{identifier}` is not the identifier of {}",
+            certificate.display(),
+            space.what
+        ));
+    }
+    Ok(identifier)
+}
+
+/// [`own_identifier`] of a space that has a credential, configured or, under `autogenerate`,
+/// written by provisioning; `None` for one that has none, which answers as no identifier.
+pub fn own_identifier_if_any(config: &Config, space: &Space) -> Result<Option<Identifier>, String> {
+    let configured = stated(config, space)?.is_some();
+    let provisioned = config.autogenerate()
+        && development_files(config.working_dir(), space.development)
+            .0
+            .exists();
+    if configured || provisioned {
+        own_identifier(config, space).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether `space`'s credential can prove it, checked before the process starts. An SVID, and a
+/// certificate an external PKI names by its own names, are admitted: its Host maps them to the
+/// space's identifier at start, from the published Identity Sources. A certificate naming a
+/// Permguard ID must name one of the space's kind, with no tenant ([`own_identifier`]). Nothing
+/// is checked under `autogenerate`, which writes the development credential.
+pub fn check_at_start(config: &Config, space: &Space) -> Result<(), String> {
+    if config.autogenerate()
+        || svid_of(config, space)?.is_some()
+        || unnamed_chain(config, space)?.is_some()
+    {
+        return Ok(());
+    }
+    own_identifier(config, space).map(|_| ())
+}
+
+/// The Workload API socket and the SPIFFE ID `space`'s credential names, when it is an X.509-SVID:
+/// the one SVID the space takes (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
+/// space).
+pub fn svid_of(config: &Config, space: &Space) -> Result<Option<(String, String)>, String> {
+    Ok(match stated(config, space)? {
+        Some(Credential::Spiffe { socket, id }) => Some((socket, id)),
+        _ => None,
+    })
+}
+
+/// Where `space`'s credential certificate is: the configured one, or, under `autogenerate`, the
+/// one provisioning wrote; `None` for a space without one, or whose credential is an SVID, which
+/// its Host reads from the Workload API.
+pub fn certificate_of(config: &Config, space: &Space) -> Result<Option<PathBuf>, String> {
+    match stated(config, space)? {
+        Some(Credential::Files { cert, .. }) => Ok(Some(config.resolve(&cert))),
+        Some(Credential::Spiffe { .. }) => Ok(None),
+        None => {
+            let provisioned = development_files(config.working_dir(), space.development).0;
+            Ok((config.autogenerate() && provisioned.exists()).then_some(provisioned))
+        }
+    }
+}
+
+/// Where `space`'s credential key file is: the configured file, or, under `autogenerate`, the one
+/// provisioning wrote; `None` for a space whose credential is an SVID, whose key the Workload API
+/// holds, whose key the Host's custody holds, or that has none.
+pub fn key_of(config: &Config, space: &Space) -> Result<Option<PathBuf>, String> {
+    match stated(config, space)? {
+        Some(Credential::Files { key, .. }) => Ok(key.file().map(|file| config.resolve(file))),
+        Some(Credential::Spiffe { .. }) => Ok(None),
+        None => {
+            let provisioned = development_files(config.working_dir(), space.development).1;
+            Ok((config.autogenerate() && provisioned.exists()).then_some(provisioned))
+        }
+    }
+}
+
+/// Where the intermediates of `space`'s credential certificate are, when its `chain` names a
+/// file; `None` for a credential without one, an SVID, or none.
+pub fn chain_of(config: &Config, space: &Space) -> Result<Option<PathBuf>, String> {
+    Ok(match stated(config, space)? {
+        Some(Credential::Files {
+            chain: Some(chain), ..
+        }) => Some(config.resolve(&chain)),
+        _ => None,
+    })
+}
+
+/// The chain of `space`'s credential certificate, DER, the certificate first and then the
+/// intermediates its `chain` names, when the certificate names no Permguard ID: an external PKI's
+/// own names alone, a SAN URI or a DNS name, which the published Identity Sources' rules map to the
+/// space's identifier (`req1-iam-community.md` An external PKI; The infrastructure's sources,
+/// Mapping). `None` for a certificate with a `permguard://` URI SAN, an SVID, or no credential.
+pub fn unnamed_chain(config: &Config, space: &Space) -> Result<Option<Vec<Vec<u8>>>, String> {
+    let Some(certificate) = certificate_of(config, space)? else {
+        return Ok(None);
+    };
+    let der = certificate_der(&certificate)?;
+    if names_identifier(&der, &certificate)? {
+        return Ok(None);
+    }
+    let mut chain = vec![der];
+    if let Some(intermediates) = chain_of(config, space)? {
+        let pem = std::fs::read_to_string(&intermediates)
+            .map_err(|error| format!("reading {}: {error}", intermediates.display()))?;
+        chain.extend(
+            crate::x509::pem_certificates(&pem)
+                .map_err(|error| format!("{}: {error}", intermediates.display()))?,
+        );
+    }
+    Ok(Some(chain))
+}
+
+/// Whether the certificate `der`, read from `path`, names a Permguard ID: a `permguard://` URI
+/// SAN.
+fn names_identifier(der: &[u8], path: &Path) -> Result<bool, String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
+    Ok(certificate
+        .subject_alternative_name()
+        .map_err(|error| {
+            format!(
+                "{}: the subject alternative names do not read: {error}",
+                path.display()
+            )
+        })?
+        .is_some_and(|extension| {
+            extension.value.general_names.iter().any(|name| {
+                matches!(name, GeneralName::URI(uri)
+                    if uri.starts_with(permguard_core::identifier::SCHEME))
+            })
+        }))
+}
+
+/// The key `space`'s credential names in the Host's custody, `pkcs11` or `kms`: `None` for a key
+/// file, an SVID or no credential.
+pub fn held_key_of(
+    config: &Config,
+    space: &Space,
+) -> Result<Option<(permguard_core::credential::KeyCustodian, String)>, String> {
+    use permguard_core::credential::CredentialKey;
+    Ok(match stated(config, space)? {
+        Some(Credential::Files {
+            key: CredentialKey::Held { custody, reference },
+            ..
+        }) => Some((custody, reference)),
+        _ => None,
+    })
+}
+
+/// The custody "ring" a credential's held key is named under: the token's label
+/// `credential:<thumbprint>`, the KMS key's name `pg-credential-<random>`, the reference a ring's
+/// key is kept under in the same custody.
+pub const HELD: &str = "credential";
+
+/// A credential's private key held by the Host's key custody, `pkcs11` or `kms`, so it is never
+/// a file (`req1-iam-community.md` The key is the identity): every TLS handshake and DPoP proof of
+/// the space signs through it, and its bytes never reach this process.
+pub struct HeldKey {
+    custody: permguard_core::credential::KeyCustodian,
+    provider: std::sync::Arc<dyn crate::keys::KeyProvider>,
+    slot: String,
+    suite: crate::identity::Suite,
+    public: Vec<u8>,
+    reference: String,
+}
+
+impl std::fmt::Debug for HeldKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldKey")
+            .field("custody", &self.custody.as_str())
+            .field("reference", &self.reference)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HeldKey {
+    /// The key `custody` holds under `reference`, the key of the certificate at `certificate`:
+    /// refused when the custody holds no such key, or holds another key under it.
+    pub fn in_custody(
+        custodian: &crate::keys::custody::Custodian,
+        custody: permguard_core::credential::KeyCustodian,
+        reference: &str,
+        certificate: &Path,
+    ) -> Result<Self, String> {
+        use permguard_core::config::KeyCustody;
+        use permguard_core::credential::KeyCustodian;
+
+        let (suite, public) = public_key_of(certificate)?;
+        // A slot is the key's thumbprint, so a reference names the certificate's key or nothing.
+        let slot = permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public)
+            .map_err(|error| format!("{}: {error}", certificate.display()))?;
+        let slots = std::sync::Arc::new(OneReference {
+            slot: slot.clone(),
+            reference: reference.to_owned(),
+        });
+        let held = match custody {
+            KeyCustodian::Pkcs11 => KeyCustody::Pkcs11,
+            KeyCustodian::Kms => KeyCustody::Kms,
+        };
+        let refused = |error: crate::keys::KeyError| {
+            format!(
+                "the credential key `{}:{reference}`: {error}",
+                custody.as_str()
+            )
+        };
+        let provider = custodian.held(held, HELD, slots).map_err(refused)?;
+        let found = provider.public(&slot, suite).map_err(refused)?;
+        if found.bytes != public {
+            return Err(format!(
+                "the credential key `{}:{reference}` is not the key of {}",
+                custody.as_str(),
+                certificate.display()
+            ));
+        }
+        Ok(Self {
+            custody,
+            provider,
+            slot,
+            suite,
+            public,
+            reference: reference.to_owned(),
+        })
+    }
+
+    /// The custody that holds it: `pkcs11` or `kms`.
+    pub fn custody(&self) -> &'static str {
+        self.custody.as_str()
+    }
+
+    /// Its suite: Ed25519, or ECDSA P-256.
+    pub fn suite(&self) -> crate::identity::Suite {
+        self.suite
+    }
+
+    /// Its public half: Ed25519's 32 bytes, P-256's uncompressed point.
+    pub fn public(&self) -> &[u8] {
+        &self.public
+    }
+
+    /// Signs `message` in the custody: `R ‖ S` for Ed25519, `r ‖ s` for P-256.
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        self.provider
+            .sign(&self.slot, self.suite, message)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// The one reference of a credential's held key, in the slot its thumbprint names: the custody
+/// reads it, and the Host never writes it, since the workload made the key.
+struct OneReference {
+    slot: String,
+    reference: String,
+}
+
+impl crate::keys::slots::SlotStore for OneReference {
+    fn read(
+        &self,
+        kind: crate::keys::slots::Kind,
+        slot: &str,
+    ) -> Result<Option<Vec<u8>>, crate::keys::KeyError> {
+        Ok(
+            (kind == crate::keys::slots::Kind::Reference && slot == self.slot)
+                .then(|| self.reference.as_bytes().to_vec()),
+        )
+    }
+
+    fn fill(
+        &self,
+        _: crate::keys::slots::Kind,
+        slot: &str,
+        _: &[u8],
+    ) -> Result<(), crate::keys::KeyError> {
+        Err(not_written(slot))
+    }
+
+    fn replace(
+        &self,
+        _: crate::keys::slots::Kind,
+        slot: &str,
+        _: &[u8],
+    ) -> Result<(), crate::keys::KeyError> {
+        Err(not_written(slot))
+    }
+
+    fn slots(&self, kind: crate::keys::slots::Kind) -> Result<Vec<String>, crate::keys::KeyError> {
+        Ok(if kind == crate::keys::slots::Kind::Reference {
+            vec![self.slot.clone()]
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn empty(&self, _: crate::keys::slots::Kind, slot: &str) -> Result<(), crate::keys::KeyError> {
+        Err(not_written(slot))
+    }
+
+    fn place(&self, _: crate::keys::slots::Kind, slot: &str) -> String {
+        format!("the credential key `{slot}`")
+    }
+}
+
+fn not_written(slot: &str) -> crate::keys::KeyError {
+    crate::keys::KeyError::Malformed(format!(
+        "the credential key `{slot}` is its workload's: the Host neither makes nor removes it"
+    ))
+}
+
+/// The suite and public half of the key the certificate at `path` names: Ed25519's 32 bytes, or
+/// P-256's uncompressed point. Any other key is refused: a held key signs in one of the suites the
+/// Host's custodies hold.
+pub fn public_key_of(path: &Path) -> Result<(crate::identity::Suite, Vec<u8>), String> {
+    use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_SIG_ED25519};
+
+    let der = certificate_der(path)?;
+    let (_, certificate) = X509Certificate::from_der(&der)
+        .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
+    let spki = certificate.public_key();
+    let public = spki.subject_public_key.data.to_vec();
+    let algorithm = &spki.algorithm;
+    if algorithm.algorithm == OID_SIG_ED25519 && public.len() == 32 {
+        return Ok((crate::identity::Suite::Ed25519Sha256V1, public));
+    }
+    let curve = algorithm
+        .parameters
+        .as_ref()
+        .and_then(|parameters| parameters.as_oid().ok());
+    if algorithm.algorithm == OID_KEY_TYPE_EC_PUBLIC_KEY
+        && curve.as_ref() == Some(&OID_EC_P256)
+        && public.len() == 65
+    {
+        return Ok((crate::identity::Suite::P256Sha256V1, public));
+    }
+    Err(format!(
+        "{}: a key held by the custody is Ed25519 or ECDSA P-256",
+        path.display()
+    ))
+}
+
+/// One space's credential as the Host read it at start: what the Peer API serves of it, and what
+/// `permguard host credential show` lists (`req1-iam-community.md` Run a Plane with its
+/// credential).
+#[derive(Debug, Clone)]
+pub struct SpaceCredential {
+    /// The space: `None` for the Host's own, `host`, else the plane id of the Plane's.
+    pub space: Option<crate::spaces::PlaneId>,
+    /// The identifier it proves, for the life of the space: the one URI SAN of its certificate, or
+    /// what the published Identity Sources map an SVID's SPIFFE ID, or the names of a certificate
+    /// an external PKI issued, to.
+    pub identifier: Identifier,
+    /// Where it comes from.
+    pub source: Source,
+}
+
+/// Where a space's credential comes from.
+#[derive(Debug, Clone)]
+pub enum Source {
+    /// A certificate file, the file of the intermediates between it and its source's CA when it
+    /// names one, sent after it on every handshake and at `/token` (`req1-iam-community.md` An
+    /// external PKI, The chain), and its key: a file, or held by the Host's custody.
+    Files {
+        certificate: PathBuf,
+        chain: Option<PathBuf>,
+        key: KeyAt,
+    },
+    /// The X.509-SVID whose SPIFFE ID the space names, from the Workload API at `socket`.
+    Svid { socket: String, id: String },
+}
+
+/// Where a credential's key is.
+#[derive(Debug, Clone)]
+pub enum KeyAt {
+    File(PathBuf),
+    Held(std::sync::Arc<HeldKey>),
+}
+
+impl SpaceCredential {
+    /// `space`'s credential, proving `identifier`, in the space `plane_id`: its certificate
+    /// and key, configured or provisioned in development, a held key opened in `custodian` and
+    /// matched to the certificate, so a key the custody does not hold stops the start.
+    pub fn read(
+        config: &Config,
+        space: &Space,
+        plane_id: Option<crate::spaces::PlaneId>,
+        identifier: Identifier,
+        custodian: &crate::keys::custody::Custodian,
+    ) -> Result<Self, String> {
+        let source = match stated(config, space)? {
+            Some(Credential::Spiffe { socket, id }) => Source::Svid { socket, id },
+            _ => {
+                let certificate = certificate_of(config, space)?
+                    .ok_or_else(|| format!("{} has no credential certificate", space.what))?;
+                let key = match held_key_of(config, space)? {
+                    Some((custody, reference)) => KeyAt::Held(std::sync::Arc::new(
+                        HeldKey::in_custody(custodian, custody, &reference, &certificate)?,
+                    )),
+                    None => KeyAt::File(
+                        key_of(config, space)?
+                            .ok_or_else(|| format!("{} has no credential key", space.what))?,
+                    ),
+                };
+                Source::Files {
+                    certificate,
+                    chain: chain_of(config, space)?,
+                    key,
+                }
+            }
+        };
+        Ok(Self {
+            space: plane_id,
+            identifier,
+            source,
+        })
+    }
+
+    /// What its certificate says now, read again so a replaced certificate is what is shown:
+    /// `None` for an SVID, which the Workload API holds.
+    pub fn certificate(&self) -> Result<Option<Certificate>, String> {
+        let Source::Files { certificate, .. } = &self.source else {
+            return Ok(None);
+        };
+        let der = certificate_der(certificate)?;
+        let (_, parsed) = X509Certificate::from_der(&der).map_err(|error| {
+            format!(
+                "{}: the certificate does not read: {error}",
+                certificate.display()
+            )
+        })?;
+        let issuer = parsed
+            .issuer()
+            .iter_common_name()
+            .next()
+            .and_then(|name| name.as_str().ok().map(str::to_owned))
+            .unwrap_or_else(|| parsed.issuer().to_string());
+        let not_after = u64::try_from(parsed.validity().not_after.timestamp()).unwrap_or(0);
+        let x5t = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(ring::digest::digest(&ring::digest::SHA256, &der))
+        };
+        Ok(Some(Certificate {
+            issuer,
+            not_after,
+            x5t,
+        }))
+    }
+}
+
+/// The spaces the Host's Peer API serves, each by its credential (`req1-iam-community.md` APIs):
+/// the Control Planes, whose members reach them over it, and the Audit and Inventory Plane every
+/// Host ships and reports to over it. A Data Plane's Host opens every connection itself and serves
+/// no Peer API from outside, and the Authority Plane serves its own listener.
+#[derive(Debug, Clone, Default)]
+pub struct PeerApiSpaces(pub Vec<SpaceCredential>);
+
+impl PeerApiSpaces {
+    /// The spaces of `credentials` the Peer API serves: each Control Plane, which coordinates
+    /// memberships and Key registration, and the Audit and the Inventory Plane, where every Host
+    /// registers, ships and reports (`req1-iam-community.md` APIs).
+    pub fn of(credentials: &[SpaceCredential]) -> Self {
+        Self(
+            credentials
+                .iter()
+                .filter(|held| {
+                    held.space.is_some()
+                        && matches!(
+                            held.identifier.kind(),
+                            Kind::ControlPlane | Kind::AuditPlane | Kind::InventoryPlane
+                        )
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+}
+
+/// Every space's credential the Host read at start, the Host's first, its key file or the key its
+/// custody opened: what a Plane proves who it is with, as the Control Plane's first-contact proof
+/// does (`req1-iam-community.md` Workspace remotes).
+#[derive(Debug, Clone, Default)]
+pub struct SpaceCredentials(pub Vec<SpaceCredential>);
+
+impl SpaceCredentials {
+    /// The credential of the space that proves `identifier`.
+    pub fn of(&self, identifier: &Identifier) -> Option<&SpaceCredential> {
+        self.0.iter().find(|held| &held.identifier == identifier)
+    }
+}
+
+/// What a credential certificate says, as `host credential show` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificate {
+    /// The authority that issued it: its issuer's common name, else its issuer's name whole.
+    pub issuer: String,
+    /// When it stops being valid, in seconds since the epoch.
+    pub not_after: u64,
+    /// The SHA-256 of its DER, base64url: what a token bound to it names as `cnf.x5t#S256`.
+    pub x5t: String,
+}
+
+/// Who besides its owner may read the key file at `path` (`req1-iam-community.md` The key is the
+/// identity, SEC-015): on Unix the group or others in its mode, on Windows every principal its
+/// access list grants anything to besides the current user, `SYSTEM` and the Administrators;
+/// `None` when the file is its owner's alone.
+pub fn readable_beyond_owner(path: &Path) -> Result<Option<String>, String> {
+    let reading = |error: std::io::Error| format!("reading {}: {error}", path.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(path)
+            .map_err(reading)?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Ok(Some(format!("its mode is {:04o}, not 0600", mode & 0o777)));
+        }
+    }
+    let beyond = permguard_owner_only::access_beyond_owner(path).map_err(reading)?;
+    Ok((!beyond.is_empty()).then(|| format!("its access list grants {}", beyond.join(", "))))
+}
+
+/// Judges `space`'s credential key at start, as the volume's files are judged (TS-5): a key file
+/// others may read is `storage_mode`, refused from `production` upward and answered as a report in
+/// `development`, so a development start shows what `production` would refuse.
+pub fn check_key(
+    config: &Config,
+    space: &Space,
+    profile: permguard_core::assurance::AssuranceProfile,
+) -> Result<Option<String>, String> {
+    let Some(key) = key_of(config, space)? else {
+        return Ok(None);
+    };
+    let Some(beyond) = readable_beyond_owner(&key)? else {
+        return Ok(None);
+    };
+    let detail = format!(
+        "{}: {}'s credential key may be read by others than its owner: {beyond}; mount it 0600, \
+         owner-only on Windows too ({}.key)",
+        permguard_core::codes::storage::MODE,
+        space.what,
+        space.section
+    );
+    if profile.at_least(permguard_core::assurance::AssuranceProfile::Production) {
+        return Err(detail);
+    }
+    Ok(Some(detail))
+}
+
+/// When the certificate at `path` starts and stops being valid, in seconds since the epoch.
+pub fn validity_of(path: &Path) -> Result<(u64, u64), String> {
+    validity_of_der(&certificate_der(path)?).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// When the certificate `der` starts and stops being valid, in seconds since the epoch: an
+/// X.509-SVID's, read from the Workload API.
+pub fn validity_of_der(der: &[u8]) -> Result<(u64, u64), String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("the certificate does not read: {error}"))?;
+    let seconds = |time: &x509_parser::time::ASN1Time| u64::try_from(time.timestamp()).unwrap_or(0);
+    Ok((
+        seconds(&certificate.validity().not_before),
+        seconds(&certificate.validity().not_after),
+    ))
+}
+
+/// The first certificate of the PEM file at `path`, in DER.
+fn certificate_der(path: &Path) -> Result<Vec<u8>, String> {
+    let pem = std::fs::read_to_string(path)
+        .map_err(|error| format!("reading {}: {error}", path.display()))?;
+    let block = x509_parser::pem::Pem::iter_from_buffer(pem.as_bytes())
+        .next()
+        .ok_or_else(|| format!("{}: the PEM holds no certificate", path.display()))?
+        .map_err(|error| format!("{}: the PEM does not read: {error}", path.display()))?;
+    if block.label != "CERTIFICATE" {
+        return Err(format!(
+            "{}: a `{}` block where a certificate is expected",
+            path.display(),
+            block.label
+        ));
+    }
+    Ok(block.contents)
+}
+
+/// Where a development credential is, below `working_dir`: the certificate and the key a
+/// space's or a person's `development` names.
+pub fn development_files(
+    working_dir: &Path,
+    (certificate, key): (&str, &str),
+) -> (PathBuf, PathBuf) {
+    (working_dir.join(certificate), working_dir.join(key))
+}
+
+/// The identifier the certificate at `path` names: its one URI SAN, in canonical form.
+pub fn identifier_of(path: &Path) -> Result<Identifier, String> {
+    let der = certificate_der(path)?;
+    let (_, certificate) = X509Certificate::from_der(&der)
+        .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
+    let uris: Vec<&str> = certificate
+        .subject_alternative_name()
+        .map_err(|error| {
+            format!(
+                "{}: the subject alternative names do not read: {error}",
+                path.display()
+            )
+        })?
+        .map(|extension| {
+            extension
+                .value
+                .general_names
+                .iter()
+                .filter_map(|name| match name {
+                    GeneralName::URI(uri) => Some(*uri),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let [uri] = uris.as_slice() else {
+        return Err(format!(
+            "{}: the certificate holds {} URI SANs: a credential holds exactly one, the \
+             workload's identifier",
+            path.display(),
+            uris.len()
+        ));
+    };
+    Identifier::parse(uri).map_err(|error| format!("{}: its URI SAN {error}", path.display()))
+}
+
+/// The Host's own credential for a test of a whole start, made once its identity is open: a
+/// self-signed certificate whose URI SAN is `…/host/<host_id>`, written where the configuration
+/// names it, its key owner-only. What a deployment's CA issues in production, and provisioning's
+/// local authority under `autogenerate`.
+#[cfg(feature = "test-support")]
+pub mod testing {
+    use super::*;
+
+    /// Writes the Host's credential at the configured `credential.cert` and `.key` when the
+    /// certificate is not there yet: the step a test composition registers to run once the Host
+    /// identity is open.
+    pub fn provision_host(config: &Config, host_id: &str) -> Result<(), String> {
+        let Some(Credential::Files { cert, key, .. }) = stated(config, &HOST)? else {
+            return Ok(());
+        };
+        let Some(key) = key.file() else {
+            return Ok(());
+        };
+        let (cert, key) = (config.resolve(&cert), config.resolve(key));
+        if cert.exists() {
+            return Ok(());
+        }
+        write_credential(&cert, &key, &format!("{DEVELOPMENT_PREFIX}/host/{host_id}"))
+    }
+
+    /// Writes a self-signed credential of `identifier` at `cert` and `key`, the key owner-only,
+    /// for a test that brings its own spaces' credentials.
+    pub fn write_credential(cert: &Path, key: &Path, identifier: &str) -> Result<(), String> {
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .map_err(|e| e.to_string())?;
+        params.subject_alt_names.push(rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(identifier).map_err(|e| e.to_string())?,
+        ));
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(|e| e.to_string())?;
+        let signed = params.self_signed(&pair).map_err(|e| e.to_string())?;
+        if let Some(parent) = cert.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(key, pair.serialize_pem()).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+        }
+        permguard_owner_only::restrict_to_owner(key).map_err(|e| e.to_string())?;
+        std::fs::write(cert, signed.pem()).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// A scratch directory of its own for `tag`.
+    fn scratch(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("pg-host-credential-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    fn certificate(dir: &Path, sans: &[&str]) -> PathBuf {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+        params.subject_alt_names = sans
+            .iter()
+            .map(|uri| {
+                rcgen::SanType::URI(rcgen::string::Ia5String::try_from(*uri).expect("a URI"))
+            })
+            .collect();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        let pem = params.self_signed(&key).expect("signed").pem();
+        let path = dir.join(format!("{}.pem", sans.len()));
+        std::fs::write(&path, pem).expect("written");
+        path
+    }
+
+    fn config_with(keys: CredentialKeys, cert: &Path) -> Config {
+        Config::from_layers(
+            permguard_core::BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+            keys.settings().to_vec(),
+            permguard_core::config::Layers {
+                file: vec![
+                    (keys.cert.to_owned(), cert.display().to_string()),
+                    (keys.key.to_owned(), cert.display().to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+        )
+        .expect("the test configuration builds")
+    }
+
+    /// Before the start, a certificate an external PKI names by its own names is admitted, its
+    /// identifier mapped later by its Host; one naming a Permguard ID must name the space's kind.
+    #[test]
+    fn a_credential_proves_its_space_s_kind_or_is_mapped_at_start() {
+        let unnamed = certificate(&scratch("start-unnamed"), &[]);
+        check_at_start(
+            &config_with(INVENTORY_PLANE.keys, &unnamed),
+            &INVENTORY_PLANE,
+        )
+        .expect("an external PKI's certificate is mapped at start");
+
+        let own = certificate(
+            &scratch("start-own"),
+            &["permguard://acme.com/global/eu-west-1/inventory-plane"],
+        );
+        check_at_start(&config_with(INVENTORY_PLANE.keys, &own), &INVENTORY_PLANE)
+            .expect("its own kind's");
+
+        let other = certificate(
+            &scratch("start-other"),
+            &["permguard://acme.com/global/eu-west-1/audit-plane"],
+        );
+        let refused = check_at_start(&config_with(INVENTORY_PLANE.keys, &other), &INVENTORY_PLANE)
+            .expect_err("another kind's");
+        assert_eq!(
+            refused,
+            format!(
+                "{}: its URI SAN `permguard://acme.com/global/eu-west-1/audit-plane` is not the \
+                 identifier of the Inventory Plane",
+                other.display()
+            )
+        );
+    }
+
+    #[test]
+    fn sec_015_a_credential_key_others_may_read_is_refused_from_production() {
+        use permguard_core::assurance::AssuranceProfile;
+
+        let dir = scratch("key-mode");
+        let key = dir.join("data-plane.key");
+        std::fs::write(&key, b"a private key").expect("written");
+        let config = config_with(DATA_PLANE.keys, &key);
+        let open_to_others = || {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644))
+                    .expect("opened to others");
+            }
+        };
+        open_to_others();
+        #[cfg(unix)]
+        {
+            let refused = check_key(&config, &DATA_PLANE, AssuranceProfile::Production)
+                .expect_err("refused from production");
+            assert!(
+                refused.starts_with("storage_mode: the Data Plane's credential key may be read"),
+                "{refused}"
+            );
+            assert!(refused.contains("0644"), "{refused}");
+            let reported = check_key(&config, &DATA_PLANE, AssuranceProfile::Development)
+                .expect("reported in development")
+                .expect("a report");
+            assert_eq!(
+                reported, refused,
+                "development sees what production refuses"
+            );
+        }
+
+        // Owner-only: by its mode on Unix, by a protected access list on Windows.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
+                .expect("narrowed");
+        }
+        permguard_owner_only::restrict_to_owner(&key).expect("owner-only");
+        for profile in [AssuranceProfile::Development, AssuranceProfile::Production] {
+            assert_eq!(
+                check_key(&config, &DATA_PLANE, profile).expect("its owner's alone"),
+                None
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stand-in for the token the `pkcs11` custody reaches: it holds one P-256 key, made by the
+    /// workload, labelled as a ring's key is, `<ring>:<thumbprint>`, and answers a slot only
+    /// through the reference the slot store keeps.
+    struct Token {
+        pkcs8: Vec<u8>,
+    }
+
+    struct TokenKeys {
+        pkcs8: Vec<u8>,
+        ring: &'static str,
+        slots: std::sync::Arc<dyn crate::keys::slots::SlotStore>,
+    }
+
+    impl TokenKeys {
+        fn label_of(&self, slot: &str) -> Result<(), crate::keys::KeyError> {
+            let held = self
+                .slots
+                .read(crate::keys::slots::Kind::Reference, slot)?
+                .ok_or_else(|| crate::keys::KeyError::Absent(slot.to_owned()))?;
+            let key = crate::identity::Suite::P256Sha256V1;
+            let pair = permguard_objects::crypto::suite::SigningKey::from_pkcs8(key, &self.pkcs8)
+                .expect("the token's key");
+            let label = format!(
+                "{}:{}",
+                self.ring,
+                permguard_objects::crypto::thumbprint::jwk_thumbprint(key, pair.public_key())
+                    .expect("its thumbprint")
+            );
+            // The token holds one object, under its label: another label finds nothing.
+            if held != label.as_bytes() || !label.ends_with(slot) {
+                return Err(crate::keys::KeyError::Absent(
+                    String::from_utf8_lossy(&held).into_owned(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    impl crate::keys::KeyProvider for TokenKeys {
+        fn name(&self) -> &'static str {
+            "pkcs11"
+        }
+        fn custody(&self) -> crate::keys::Custody {
+            crate::keys::Custody::Hsm
+        }
+        fn generate(
+            &self,
+            _: &str,
+            _: crate::identity::Suite,
+        ) -> Result<crate::keys::PublicKey, crate::keys::KeyError> {
+            unreachable!("a credential's key is never generated by the Host")
+        }
+        fn generate_addressed(
+            &self,
+            _: crate::identity::Suite,
+        ) -> Result<(String, crate::keys::PublicKey), crate::keys::KeyError> {
+            unreachable!("a credential's key is never generated by the Host")
+        }
+        fn slots(&self) -> Result<Vec<String>, crate::keys::KeyError> {
+            self.slots.slots(crate::keys::slots::Kind::Reference)
+        }
+        fn public(
+            &self,
+            slot: &str,
+            suite: crate::identity::Suite,
+        ) -> Result<crate::keys::PublicKey, crate::keys::KeyError> {
+            self.label_of(slot)?;
+            let pair = permguard_objects::crypto::suite::SigningKey::from_pkcs8(suite, &self.pkcs8)
+                .map_err(|_| crate::keys::KeyError::Malformed("not of the suite".to_owned()))?;
+            Ok(crate::keys::PublicKey {
+                suite,
+                bytes: pair.public_key().to_vec(),
+            })
+        }
+        fn sign(
+            &self,
+            slot: &str,
+            suite: crate::identity::Suite,
+            message: &[u8],
+        ) -> Result<Vec<u8>, crate::keys::KeyError> {
+            self.label_of(slot)?;
+            let pair = permguard_objects::crypto::suite::SigningKey::from_pkcs8(suite, &self.pkcs8)
+                .map_err(|_| crate::keys::KeyError::Malformed("not of the suite".to_owned()))?;
+            Ok(pair.sign(message).expect("signs").to_vec())
+        }
+        fn destroy(&self, _: &str) -> Result<(), crate::keys::KeyError> {
+            unreachable!("a credential's key is never removed by the Host")
+        }
+    }
+
+    impl crate::keys::custody::Remote for Token {
+        fn provider(
+            &self,
+            ring: &'static str,
+            slots: std::sync::Arc<dyn crate::keys::slots::SlotStore>,
+        ) -> Result<std::sync::Arc<dyn crate::keys::KeyProvider>, crate::keys::KeyError> {
+            Ok(std::sync::Arc::new(TokenKeys {
+                pkcs8: self.pkcs8.clone(),
+                ring,
+                slots,
+            }))
+        }
+    }
+
+    /// The certificate of `pkcs8`'s key, naming `identifier`, written below `dir`.
+    fn certificate_of_key(dir: &Path, stem: &str, pkcs8: &[u8], identifier: &str) -> PathBuf {
+        let key = rcgen::KeyPair::try_from(pkcs8).expect("the key reads");
+        let mut params = rcgen::CertificateParams::new(vec!["cp.billing.acme.internal".to_owned()])
+            .expect("params");
+        params.subject_alt_names.push(rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+        ));
+        let path = dir.join(format!("{stem}.pem"));
+        std::fs::write(&path, params.self_signed(&key).expect("signed").pem()).expect("written");
+        path
+    }
+
+    /// The credential key held by the Host's custody (`req1-iam-community.md` The key is the
+    /// identity): opened only as the certificate's key under its reference, and every signature
+    /// made there verifies under the certificate's public key; no key file is read.
+    #[test]
+    fn sec_015_a_held_credential_key_signs_in_the_custody_never_as_a_file() {
+        use permguard_core::credential::KeyCustodian;
+
+        let dir = scratch("held");
+        let suite = crate::identity::Suite::P256Sha256V1;
+        let pkcs8 = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
+            .expect("the workload's key");
+        let custodian =
+            crate::keys::custody::Custodian::development().with_hsm(std::sync::Arc::new(Token {
+                pkcs8: pkcs8.to_vec(),
+            }));
+        let certificate = certificate_of_key(
+            &dir,
+            "billing",
+            &pkcs8,
+            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        );
+        let (_, public) = public_key_of(&certificate).expect("a P-256 certificate");
+        let thumbprint =
+            permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public).expect("a jkt");
+        let reference = format!("{HELD}:{thumbprint}");
+
+        let key = HeldKey::in_custody(&custodian, KeyCustodian::Pkcs11, &reference, &certificate)
+            .expect("the custody holds the certificate's key");
+        assert_eq!(
+            (key.suite(), key.public(), key.custody()),
+            (suite, &public[..], "pkcs11")
+        );
+        let signature = key.sign(b"the handshake").expect("signed in the custody");
+        suite
+            .verify(&public, b"the handshake", &signature)
+            .expect("verifies under the certificate's key");
+
+        // A reference naming another key, a certificate of another key, a custody this process
+        // has no provider for: each refused, so the start stops.
+        let refused = HeldKey::in_custody(
+            &custodian,
+            KeyCustodian::Pkcs11,
+            &format!("{HELD}:another"),
+            &certificate,
+        )
+        .expect_err("another label");
+        assert!(refused.contains("no key is held"), "{refused}");
+        let other = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
+            .expect("another key");
+        let stranger = certificate_of_key(
+            &dir,
+            "stranger",
+            &other,
+            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        );
+        assert!(
+            HeldKey::in_custody(&custodian, KeyCustodian::Pkcs11, &reference, &stranger).is_err(),
+            "the custody holds another key than the certificate's"
+        );
+        let refused = HeldKey::in_custody(&custodian, KeyCustodian::Kms, &reference, &certificate)
+            .expect_err("no KMS here");
+        assert!(
+            refused.contains("has no provider in this process"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Control Plane whose credential key the Host's custody holds proves its identifier at a
+    /// workspace's first contact through the custody: the proof verifies under the certificate it
+    /// carries, and a certificate of another key is refused before anything is signed.
+    #[test]
+    fn sec_015_a_held_credential_key_signs_the_first_contact_proof_in_the_custody() {
+        use crate::first_contact::{self, Claims, SigningCredential};
+        use permguard_core::credential::KeyCustodian;
+
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        let dir = scratch("held-first-contact");
+        let suite = crate::identity::Suite::P256Sha256V1;
+        let pkcs8 = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
+            .expect("the workload's key");
+        let custodian =
+            crate::keys::custody::Custodian::development().with_hsm(std::sync::Arc::new(Token {
+                pkcs8: pkcs8.to_vec(),
+            }));
+        let certificate = certificate_of_key(&dir, "billing", &pkcs8, BILLING);
+        let (_, public) = public_key_of(&certificate).expect("a P-256 certificate");
+        let thumbprint =
+            permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public).expect("a jkt");
+        let key = std::sync::Arc::new(
+            HeldKey::in_custody(
+                &custodian,
+                KeyCustodian::Pkcs11,
+                &format!("{HELD}:{thumbprint}"),
+                &certificate,
+            )
+            .expect("the custody holds the certificate's key"),
+        );
+        let billing = |certificate: PathBuf| SpaceCredential {
+            space: None,
+            identifier: Identifier::parse(BILLING).expect("an identifier"),
+            source: Source::Files {
+                certificate,
+                chain: None,
+                key: KeyAt::Held(std::sync::Arc::clone(&key)),
+            },
+        };
+        let claims = Claims {
+            challenge: first_contact::challenge().expect("a challenge"),
+            identifier: BILLING.to_owned(),
+            host_identity: "sha256:21fe".to_owned(),
+            key_ring: first_contact::ring_digest(b"statement"),
+        };
+
+        let credential =
+            SigningCredential::of(&billing(certificate), None).expect("a certificate's credential");
+        let proof = credential.sign(&claims).expect("signed in the custody");
+        let (verified, chain) = first_contact::verify(&proof).expect("the proof verifies");
+        assert_eq!(verified, claims);
+        assert_eq!(chain.len(), 1);
+
+        let other = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
+            .expect("another key");
+        let stranger = certificate_of_key(&dir, "stranger", &other, BILLING);
+        let refused = SigningCredential::of(&billing(stranger), None)
+            .expect("a certificate's credential")
+            .sign(&claims)
+            .expect_err("a certificate of another key");
+        assert!(
+            refused.contains("not of the key the custody holds"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_credential_names_exactly_one_identifier() {
+        let dir = scratch("one");
+        let one = certificate(
+            &dir,
+            &["permguard://acme.com/global/eu-west-1/control-plane/billing"],
+        );
+        assert_eq!(
+            identifier_of(&one).expect("one").to_string(),
+            "permguard://acme.com/global/eu-west-1/control-plane/billing"
+        );
+        for sans in [
+            vec![],
+            vec![
+                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                "permguard://acme.com/global/eu-west-1/control-plane/payments",
+            ],
+        ] {
+            let path = certificate(&dir, &sans);
+            assert!(identifier_of(&path).is_err(), "{sans:?}");
+        }
+        let foreign = scratch("foreign");
+        let path = certificate(&foreign, &["spiffe://acme.com/ns/billing"]);
+        assert!(identifier_of(&path).is_err(), "a SPIFFE ID");
+    }
+
+    /// An external PKI: a certificate that names its space's identifier as a `permguard://` URI
+    /// SAN gives it; one named by the PKI's own names alone, a URI of its own or no URI, gives its
+    /// chain for the published Identity Sources to map at start, and no identifier from the file.
+    #[test]
+    fn a_certificate_of_an_external_pki_s_own_names_leaves_its_identifier_to_the_published_rules() {
+        let dir = scratch("unnamed");
+        let named = certificate(
+            &dir,
+            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+        );
+        let config = config_with(DATA_PLANE.keys, &named);
+        assert_eq!(unnamed_chain(&config, &DATA_PLANE).expect("read"), None);
+        assert_eq!(
+            own_identifier(&config, &DATA_PLANE)
+                .expect("its URI SAN")
+                .to_string(),
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+        );
+        for sans in [vec![], vec!["https://id.acme.internal/dp/billing-dp-01"]] {
+            let unnamed = certificate(&scratch(&format!("unnamed-{}", sans.len())), &sans);
+            let config = config_with(DATA_PLANE.keys, &unnamed);
+            let chain = unnamed_chain(&config, &DATA_PLANE)
+                .expect("read")
+                .expect("its chain, for the published rules");
+            assert_eq!(chain.len(), 1, "{sans:?}");
+            let refused = own_identifier(&config, &DATA_PLANE).expect_err("no file names it");
+            assert!(
+                refused.contains("names no Permguard ID")
+                    && refused.contains("dataPlane.credential.cert"),
+                "{refused}"
+            );
+        }
+    }
+
+    /// Each person of development is an identity of its tenant under the development Authority
+    /// Plane, in canonical form: the administrator's tenant `administration`, the developer's
+    /// `application`.
+    #[test]
+    fn the_development_people_are_identities_of_the_development_authority_plane() {
+        let authority_plane = AUTHORITY_PLANE
+            .development_identifier
+            .expect("the Authority Plane's development identifier");
+        let tenants: Vec<String> = DEVELOPMENT_PEOPLE
+            .iter()
+            .map(|person| {
+                let identifier = Identifier::parse(person.identifier).expect("canonical");
+                assert_eq!(identifier.to_string(), person.identifier);
+                assert_eq!(identifier.kind(), Kind::AuthorityPlane, "{identifier}");
+                assert_eq!(
+                    identifier.principal(),
+                    Some(permguard_core::identifier::Principal::Identity),
+                    "{identifier}"
+                );
+                assert!(
+                    person
+                        .identifier
+                        .starts_with(&format!("{authority_plane}/tenants/")),
+                    "{identifier}"
+                );
+                identifier.tenant().expect("a person's tenant").to_string()
+            })
+            .collect();
+        assert_eq!(tenants, ["administration", "application"]);
+    }
+
+    /// An external PKI, The chain: a space's credential keeps the chain file its `chain` names,
+    /// which every handshake and `/token` send after the certificate; one without names none.
+    #[test]
+    fn a_spaces_credential_keeps_the_chain_its_setting_names() {
+        let dir = scratch("chain");
+        let path = certificate(
+            &dir,
+            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+        );
+        let chain = dir.join("chain.pem");
+        let with_chain = |chain: Option<&Path>| {
+            let mut file = vec![
+                (DATA_CREDENTIAL.cert.to_owned(), path.display().to_string()),
+                (DATA_CREDENTIAL.key.to_owned(), path.display().to_string()),
+            ];
+            file.extend(chain.map(|chain| {
+                (
+                    DATA_CREDENTIAL.chain.to_owned(),
+                    chain.display().to_string(),
+                )
+            }));
+            Config::from_layers(
+                permguard_core::BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+                DATA_CREDENTIAL.settings().to_vec(),
+                permguard_core::config::Layers {
+                    file: file.into_iter().collect(),
+                    ..Default::default()
+                },
+            )
+            .expect("the test configuration builds")
+        };
+        let read = |config: &Config| {
+            let identifier = own_identifier(config, &DATA_PLANE).expect("its identifier");
+            let credential = SpaceCredential::read(
+                config,
+                &DATA_PLANE,
+                None,
+                identifier,
+                &crate::keys::custody::Custodian::development(),
+            )
+            .expect("read");
+            match credential.source {
+                Source::Files { chain, .. } => chain,
+                Source::Svid { .. } => panic!("a certificate"),
+            }
+        };
+        assert_eq!(read(&with_chain(Some(&chain))), Some(chain.clone()));
+        assert_eq!(
+            chain_of(&with_chain(Some(&chain)), &DATA_PLANE).expect("read"),
+            Some(chain)
+        );
+        assert_eq!(read(&with_chain(None)), None);
+    }
+
+    #[test]
+    fn a_space_takes_only_an_identifier_of_its_kind() {
+        let dir = scratch("kind");
+        let path = certificate(
+            &dir,
+            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+        );
+        let refused = own_identifier(&config_with(CONTROL_CREDENTIAL, &path), &CONTROL_PLANE)
+            .expect_err("another kind");
+        assert!(
+            refused.contains("not the identifier of the Control Plane"),
+            "{refused}"
+        );
+        assert_eq!(
+            own_identifier(&config_with(DATA_CREDENTIAL, &path), &DATA_PLANE)
+                .expect("its own kind")
+                .to_string(),
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+        );
+    }
+}

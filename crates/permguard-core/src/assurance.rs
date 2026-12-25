@@ -216,7 +216,7 @@ impl Control {
             }
             Self::AuditExternalCheckpoints => "the audit trail (WP-3.5)",
             Self::IdentityWitness => "the Host identity (WP-2.2)",
-            Self::OperationsDualControl => "the plan receipts of the Host API (WP-3.9)",
+            Self::OperationsDualControl => "the plan receipts of the Operations API (WP-3.9)",
             Self::Tls13Only => "Bootstrap (`Config::validate`) over every listener's TLS settings",
             Self::DecisionsIncludeNamed => {
                 "Bootstrap (`Config::validate`) over the decision log's `include` and the decision \

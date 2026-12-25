@@ -814,6 +814,14 @@ fn a_verified_connection_is_encrypted_and_an_unknown_authority_is_refused() {
         .expect("read");
     assert!(encrypted, "the session is encrypted");
 
+    // Named `localhost`, the server is dialled on the loopback without the system's resolver, and
+    // its certificate is still checked against that name, which it carries.
+    let by_name = Config {
+        host: "localhost".to_owned(),
+        ..verified.clone()
+    };
+    Database::connect(by_name).expect("connected over TLS to `localhost`");
+
     // Roots that do not hold the server's authority: no session, never one in the clear.
     let stranger = Config {
         tls: Tls::Verified(Arc::new(rustls::RootCertStore::empty())),

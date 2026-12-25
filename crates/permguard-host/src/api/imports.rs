@@ -342,12 +342,12 @@ mod tests {
             .expect_err("no reason");
         assert!(matches!(refused, Refusal::Api(_)), "{refused:?}");
         grant_to(
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/reader",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/reader",
             &[operations::LIFECYCLE_READ],
             "host/*",
         );
         let refused = api
-            .accept_import_gaps(&actor("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/reader"), accept("a4", 5, "mine"))
+            .accept_import_gaps(&actor("permguard://localhost/global/local/authority-plane/tenants/administration/workload/reader"), accept("a4", 5, "mine"))
             .await
             .expect_err("no grant");
         assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");

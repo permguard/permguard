@@ -4,11 +4,11 @@
 # Verify Released Container Images
 
 Permguard publishes the same release images to GitHub Container Registry (GHCR) and Docker Hub.
-The release workflow records their digests in a cryptographically signed GitHub Artifact
-Attestation. Verification proves that the selected registry object is the object produced by the
+The release workflow records their digests in a cryptographically signed GitHub
+Artifact Attestation. Verification proves that the selected registry object is the object produced by the
 Permguard release workflow for the expected Git tag.
 
-The signing workflow is `release-build.yml`, the reusable workflow that builds every release after `0.1.6` and attests the images of every release from `0.1.10` on: the images of `0.1.7` and `0.1.8` were published without attestation.
+The signing workflow is `release-build.yml`, the reusable workflow that builds every release after `0.1.6` and attests the images of every release from `0.1.10` on: the images of `0.1.7` and `0.1.8` were published without build attestation.
 Releases up to and including `0.1.6` were attested by `release-pipeline.yml`: verify those with `--signer-workflow permguard/permguard/.github/workflows/release-pipeline.yml`.
 
 ## Published images
@@ -147,7 +147,7 @@ Behind a default-deny egress policy, or during a GitHub outage, new Pods do not 
 
 Confirm that the release builder completed its `Attest the container images` step and that `--repo`
 names `permguard/permguard`. A tag pushed before the release completed may exist before its
-attestation does.
+build attestation does.
 
 ### The OCI image cannot be loaded
 

@@ -964,7 +964,7 @@ fn recovery_planes(
     globals: &Globals,
     trace: &Trace,
 ) -> Result<Vec<(String, permguard_client::audit::AuditClient)>, Failure> {
-    use permguard_client::tls::{Credential, ServerTrusted};
+    use permguard_client::tls::ServerTrusted;
     let store = crate::session::open_store(globals, trace)?;
     let (record, anchor) = crate::platform::read(globals, &store, trace)?.ok_or_else(|| {
         Failure::usage(
@@ -972,13 +972,12 @@ fn recovery_planes(
              --platform-endpoint or auth.client.platform_endpoint",
         )
     })?;
-    let (certificate, key) =
-        crate::target::attestation_files(globals, &store, trace)?.ok_or_else(|| {
-            Failure::usage(
-                "a restored Authority Plane is reconciled with the recovery principal's \
-                 certificate: --tls-cert-file and --tls-key-file",
-            )
-        })?;
+    let files = crate::target::credential_files(globals, &store, trace)?.ok_or_else(|| {
+        Failure::usage(
+            "a restored Authority Plane is reconciled with the recovery principal's \
+                 certificate: --credential-cert and --credential-key",
+        )
+    })?;
     let audit = record.audit();
     let mut planes = vec![(audit.identifier.clone(), audit.url.clone())];
     for before in &audit.history {
@@ -996,13 +995,7 @@ fn recovery_planes(
                 ),
             )));
         }
-        tls.cert_file = Some(certificate.clone());
-        match &key {
-            crate::client_token::KeyOf::File(file) => tls.key_file = Some(file.clone()),
-            crate::client_token::KeyOf::Pem(pem) => {
-                tls.key_pem = Some(Credential::new(pem.to_vec()));
-            }
-        }
+        files.shown_on(&mut tls);
         trace.say(format!(
             "the Audit Plane {identifier} at {url}, read by the recovery principal's certificate"
         ));
@@ -1364,11 +1357,18 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
             let stores = (opened.space)(plane).map_err(Failure::unavailable)?;
             Ok(Stores::Authority(
                 permguard_authority_plane::replay::State {
-                    rights: stores.rights,
+                    identities: Arc::new(
+                        permguard_authority_plane::identities::local::LocalDirectory::new(
+                            stores.identities,
+                        ),
+                    ),
                     moves: stores.moves,
-                    authorities: stores.authorities,
+                    identity_sources: std::sync::Arc::new(
+                        permguard_authority_plane::identity_sources::local::LocalSources::new(
+                            stores.identity_sources,
+                        ),
+                    ),
                     revocations: stores.revocations,
-                    accounts: stores.accounts,
                     successions: stores.successions,
                 },
             ))
@@ -1393,15 +1393,23 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
     }
 }
 
-/// The Authority Plane's state in its space on the volume, opened as `authority rights
-/// bootstrap` opens it.
+/// The Authority Plane's state in its space on the volume, opened as `authority bootstrap` opens
+/// it.
 fn authority_state(
     held: &Volume,
     space: &Space,
 ) -> Result<permguard_authority_plane::replay::State, Failure> {
-    use permguard_authority_plane::state::files::FileTable;
     use permguard_host::storage::Dir;
 
+    // A store of another layout is never read, offline as at a start (SEC-055).
+    let manifest = permguard_host::storage::layout::Layout::open(
+        held,
+        permguard_authority_plane::layout::SUBSYSTEM,
+    )
+    .and_then(|layout| layout.manifest())
+    .map_err(|error| Failure::unavailable(format!("{}: {error}", held.root().display())))?;
+    permguard_authority_plane::layout::judge(manifest.map(|manifest| manifest.version), true)
+        .map_err(|refused| Failure::usage(refused.to_string()))?;
     let dir = held
         .root()
         .join(space.directory())
@@ -1409,44 +1417,20 @@ fn authority_state(
     let dir = Dir::open(&dir)
         .map_err(|error| Failure::unavailable(format!("{}: {error}", dir.display())))?;
     let options = held.journal_options(permguard_host::storage::journal::Options::default());
-    let opened = |what: &str, error: &dyn std::fmt::Display| {
-        Failure::unavailable(format!("opening the {what}: {error}"))
-    };
+    let stores = permguard_authority_plane::plane::open_on_volume(&dir, options)
+        .map_err(|error| Failure::unavailable(format!("the Authority Plane: {error}")))?;
     Ok(permguard_authority_plane::replay::State {
-        accounts: permguard_authority_plane::accounts::files::FileAccounts::open(&dir, options)
-            .map_err(|error| opened("accounts", &error))?
-            .0,
-        rights: FileTable::open(&dir, permguard_authority_plane::rights::DIRECTORY, options)
-            .map_err(|error| opened("rights", &error))?
-            .0,
-        moves: FileTable::open(
-            &dir,
-            permguard_authority_plane::rights::MOVES_DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("moves", &error))?
-        .0,
-        authorities: FileTable::open(
-            &dir,
-            permguard_authority_plane::authorities::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("authorities", &error))?
-        .0,
-        revocations: FileTable::open(
-            &dir,
-            permguard_authority_plane::revocations::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("revocations", &error))?
-        .0,
-        successions: FileTable::open(
-            &dir,
-            permguard_authority_plane::successions::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("successions", &error))?
-        .0,
+        identities: Arc::new(
+            permguard_authority_plane::identities::local::LocalDirectory::new(stores.identities),
+        ),
+        moves: stores.moves,
+        identity_sources: Arc::new(
+            permguard_authority_plane::identity_sources::local::LocalSources::new(
+                stores.identity_sources,
+            ),
+        ),
+        revocations: stores.revocations,
+        successions: stores.successions,
     })
 }
 

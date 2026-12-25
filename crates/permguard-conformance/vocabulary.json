@@ -1,0 +1,551 @@
+{
+  "note": "The names replaced, as the CHANGELOG lists them (`req1-iam-community.md` The old vocabulary, checked; D25): every tracked file is read line by line, and a line that names an entry of `names` fails `task check:vocabulary` unless an entry of `allowed` names it, by the files it is in and, where given, by what else the line says. Each allowed entry carries its reason, and one that allows nothing fails the check too. `paths` are files, or directories when they end in `/`; `names` and `line` are regular expressions.",
+  "skipped": [
+    {
+      "path": "CHANGELOG.md",
+      "reason": "the one place that names what was renamed and removed, for whoever reads a store or a script of before (D7, D25)"
+    }
+  ],
+  "names": [
+    {
+      "name": "attestation",
+      "pattern": "(?i)attestations?",
+      "now": "a Host's, a Plane's or a client's credential (D30); an Identity Source and `IdentitySourceService` for the attestation resource"
+    },
+    {
+      "name": "authorities",
+      "pattern": "ListAuthorities|GetAuthorities|/authorities\\b|authorities\\+jwt|(?i:authorit(y|ies) that attests?|published authorities|authorities the Authority Plane)",
+      "now": "the published Identity Sources, the `identity-sources` document, `GetPublished`; an Identity Source"
+    },
+    {
+      "name": "service account",
+      "pattern": "(?i)service[ _-]?accounts?",
+      "now": "an identity; a tenant's automation is a workload (D33, D35)"
+    },
+    {
+      "name": "account",
+      "pattern": "(?i)(\\b|_)accounts?(\\b|_)",
+      "now": "an identity, a workload (D33, D35)"
+    },
+    {
+      "name": "rights",
+      "pattern": "(?i)(\\b|_)rights(\\b|_)|RightsService|ListRights|SetGrant|DeleteGrant",
+      "now": "an identity's permissions, an assignment; `AttachPermission`, `DetachPermission`; `admin_lockout`, `assignment_widening`, `assignment_ceiling`"
+    },
+    {
+      "name": "roles",
+      "pattern": "RolesService|ListRoles|RolePolicy|\\brole_(unknown|forbidden)\\b|authority roles|built-in roles",
+      "now": "a permission, the catalogue; `PermissionService`, `PermissionPolicy`, `permission_unknown`, `permission_forbidden`"
+    },
+    {
+      "name": "access key",
+      "pattern": "(?i)access[ _-]?keys?|\\bpgak_|\\bpgsk_|secret[_-]key[_-]file|auth\\.client\\.secret_file",
+      "now": "nothing: Permguard keeps no secret of any identity (D33)"
+    },
+    {
+      "name": "admin key",
+      "pattern": "admin\\.key|admin-key|authority recover",
+      "now": "`permguard authority bootstrap`, with a certificate (D33)"
+    },
+    {
+      "name": "client secret",
+      "pattern": "client_secret",
+      "now": "`tls_client_auth`, or `private_key_jwt` with a JWT of an `oidc` source (D34)"
+    },
+    {
+      "name": "identity credentials",
+      "pattern": "identities credentials|\\b(Create|Revoke)Credential\\b",
+      "now": "nothing: Permguard makes no credential (D33)"
+    },
+    {
+      "name": "SDK TLS variables",
+      "pattern": "PERMGUARD_TLS_(CERT|KEY)_FILE",
+      "now": "`PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY` (D30)"
+    },
+    {
+      "name": "authority_forbidden",
+      "pattern": "\\bauthority_forbidden\\b",
+      "now": "`identity_source_forbidden`"
+    },
+    {
+      "name": "attested credential",
+      "pattern": "\\bAttest(ed|ing)\\b|(?i:unattested)|\\battested_|\\battest_(dns|server|named|for|own|key\\b)",
+      "now": "a credential, which proves, or which a CA issues: `permguard_client::credentials::CertificateCredential`, a client's; `permguard_host::first_contact::SigningCredential`, the one a space signs its proofs with (D30)"
+    },
+    {
+      "name": "Host API",
+      "pattern": "\\bHost APIs?\\b",
+      "now": "the Operations API, `admin`, `/host/v1` and `permguard.host.v1`; the Peer API, `peer`, for what other Hosts reach (`req1-iam-community.md` APIs)"
+    }
+  ],
+  "allowed": [
+    {
+      "names": [
+        "attestation",
+        "authorities",
+        "service account",
+        "account",
+        "rights",
+        "roles",
+        "access key",
+        "admin key",
+        "client secret",
+        "identity credentials",
+        "SDK TLS variables",
+        "authority_forbidden",
+        "attested credential",
+        "Host API"
+      ],
+      "paths": [
+        "crates/permguard-conformance/vocabulary.json",
+        "crates/permguard-conformance/src/vocabulary.rs",
+        "crates/permguard-conformance/tests/vocabulary.rs"
+      ],
+      "reason": "the check's own list and its tests name what they look for"
+    },
+    {
+      "names": [
+        "attestation"
+      ],
+      "paths": [
+        "crates/permguard-client/src/attestation.rs",
+        "crates/permguard-client/src/attestation/",
+        "crates/permguard-language-core/src/attestation.rs",
+        "crates/permguard-language-core/src/attestation/",
+        "contracts/openapi/pdp-native-v1.json",
+        "contracts/proto/permguard/data/v1/pdp.proto",
+        "contracts/vectors/signed-response.json",
+        "contracts/vectors/signed_response.py"
+      ],
+      "reason": "the signed `attestation` of a decision response, which PEPs and SDKs verify, in the modules, the contract and the vectors that are that and nothing else: a signed statement, which is what the word means (D30, D-155)"
+    },
+    {
+      "names": [
+        "attestation"
+      ],
+      "paths": [
+        "crates/permguard-client/src/lib.rs",
+        "crates/permguard-client/src/grpc.rs",
+        "crates/permguard-client/Cargo.toml",
+        "crates/permguard-language-core/src/lib.rs",
+        "crates/permguard-language-core/src/request.rs",
+        "crates/permguard-language-core/Cargo.toml",
+        "crates/permguard-languages/src/lib.rs",
+        "crates/permguard-canonical/src/lib.rs",
+        "crates/permguard-data-plane/src/authz/",
+        "crates/permguard-data-plane/src/decisions/",
+        "crates/permguard-data-plane/tests/openapi_pdp.rs",
+        "crates/permguard-data-plane-server/src/authz/translate.rs",
+        "crates/permguard-data-plane-server/tests/authz_decision.rs",
+        "crates/permguard-data-plane-server/tests/recorder/mod.rs",
+        "contracts/vectors/README.md"
+      ],
+      "line": "attestation::|mod attestation|[.&(]attestation\\b|\\battestation([.:,`/)]| =| aside)|\"attestation\"|\\bAttestation\\b|(?i:signed|\\bPEP\\b|decision|descriptors and attestations|request model, its attestation)",
+      "reason": "the signed `attestation` of a decision response, which PEPs and SDKs verify, where a file names it beside other things: by the module, the member or the type it is (D30, D-155)"
+    },
+    {
+      "names": [
+        "attestation",
+        "attested credential"
+      ],
+      "paths": [
+        ".github/workflows/",
+        ".goreleaser-pro.yaml",
+        "README.md",
+        "docker/verifier/Dockerfile",
+        "ops/container-verification.md",
+        "scripts/chart-supply-chain.sh",
+        "scripts/evidence-manifest.sh",
+        "scripts/image-digests.sh",
+        "scripts/verify-evidence.sh",
+        "scripts/verify-provenance.sh",
+        "website/how-it-works/container-images.md",
+        "charts/permguard/values.yaml",
+        "charts/permguard/templates/_helpers.tpl",
+        "charts/permguard/templates/checks.yaml",
+        "crates/permguard-conformance/tests/release_scripts.rs",
+        "crates/permguard-conformance/tests/exit_gate_evidence.rs"
+      ],
+      "line": "(?i:gh attestation|attestation verify|\"?attestations\"?[:,]? \"?(read|write)|attestation API|artifact attestations?|build[ _]attestations?|provenance|sigstore|slsa|evidence manifest|goreleaser|unattested[ _](image|manifest)|no attestations (found|matched))",
+      "reason": "the build attestations of the supply chain: the provenance a release is signed with and an image verified by, and an image without one (D25, D30)"
+    },
+    {
+      "names": [
+        "attestation",
+        "attested credential"
+      ],
+      "paths": [
+        "crates/permguard-host/src/api/members/tests.rs",
+        "crates/permguard-conformance/traceability/map.yaml",
+        "crates/permguard-host/src/membership/appraisal.rs",
+        "crates/permguard-host/src/membership/appraisal/",
+        "crates/permguard-host/src/membership/tests.rs",
+        "crates/permguard-host/src/membership/record.rs",
+        "crates/permguard-host/src/session/record.rs",
+        "crates/permguard-core/src/assurance.rs",
+        "crates/permguard-core/src/domains.rs",
+        "crates/permguard-server/src/host_api/grpc/members.rs",
+        "crates/permguard-server/tests/operations_api.rs",
+        "crates/permguard-client/src/host.rs",
+        "crates/permguard-cli/tests/host_membership_lifecycle.rs",
+        "crates/permguard-conformance/tests/operations_api_stub.rs",
+        "contracts/proto/permguard/host/v1/host.proto",
+        "contracts/openapi/host.json",
+        "contracts/cbor/session.json"
+      ],
+      "line": "(?i:evidence|verifier|control|approv|attestation\\(|_attestation|golden-attestation|(not|never) attestation|attestation (of|satisfies|stands)|accepted attestation)",
+      "reason": "a membership's remote attestation: the evidence a verifier appraises for a control, and a Host's signed statement of an approval (D-155)"
+    },
+    {
+      "names": [
+        "attestation"
+      ],
+      "paths": [
+        "crates/permguard-conformance/traceability/map.yaml"
+      ],
+      "line": "attestation(/tests)?\\.rs|_attestation_|the_attestation_",
+      "reason": "the traceability map names the files and tests of the meanings above as they are named"
+    },
+    {
+      "names": [
+        "attestation",
+        "SDK TLS variables"
+      ],
+      "paths": [
+        "crates/permguard-core/tests/refusals.rs",
+        "crates/permguard-core/src/planes/settings.rs",
+        "crates/permguard-cli/tests/cli.rs"
+      ],
+      "line": "(?i)attestation|PERMGUARD_TLS_CERT_FILE",
+      "reason": "SEC-058: the tests that prove a key or a variable named attestation, and an SDK's variable of before, is refused at start as unknown, naming it, ask exactly that name"
+    },
+    {
+      "names": [
+        "attestation",
+        "authorities",
+        "service account",
+        "account",
+        "rights",
+        "roles"
+      ],
+      "paths": [
+        "crates/permguard-all-in-one/tests/authority_api.rs"
+      ],
+      "line": "\"/authority/v1/|\"/permguard\\.authority\\.v1\\.",
+      "reason": "`every_route_of_before_is_gone` asks each removed route and service, the proof that it answers `404` or `UNIMPLEMENTED` as the CHANGELOG says (D-499)"
+    },
+    {
+      "names": [
+        "attestation",
+        "rights",
+        "service account",
+        "account",
+        "admin key",
+        "access key"
+      ],
+      "paths": [
+        "crates/permguard-cli/tests/first_administrator.rs",
+        "crates/permguard-cli/tests/stub_server.rs"
+      ],
+      "line": "&\\[\"authority\"|\"rights\",|--access-key|--secret-key-file|auth\\.client\\.(access_key|secret_file)|fn no_flag_or_setting_names_an_access_key|`authority admin-key`|names an access key|^\\s*\"service-accounts\",$|The service accounts are gone with their commands",
+      "reason": "the tests that prove no command, flag or setting of before remains: each asks the old one and is refused as unknown (D33, D-499)"
+    },
+    {
+      "names": [
+        "access key"
+      ],
+      "paths": [
+        "crates/permguard-authority-plane/src/bench/identities_api.rs"
+      ],
+      "line": "^\\s*\"(access_key|pgsk_|pgak_)\",$",
+      "reason": "SEC-059: the test that no answer about an identity names a secret looks for the words a secret of before was written with"
+    },
+    {
+      "names": [
+        "authorities"
+      ],
+      "paths": [
+        "crates/permguard-conformance/tests/management_apis.rs"
+      ],
+      "line": "contains\\(\"GetAuthorities\"\\)",
+      "reason": "the test that proves `TokenService` serves no `GetAuthorities`, its document now `IdentitySourceService.GetPublished`"
+    },
+    {
+      "names": [
+        "service account",
+        "account"
+      ],
+      "paths": [
+        "contracts/vectors/identifiers.py",
+        "contracts/vectors/identifiers.json",
+        "crates/permguard-core/src/identifier/tests.rs"
+      ],
+      "line": "/service-account/billing|`service-account` is not a principal",
+      "reason": "SEC-066: the identifier vectors and the parser's test refuse the principal segment `service-account`, so they name it"
+    },
+    {
+      "names": [
+        "rights",
+        "account"
+      ],
+      "paths": [
+        "crates/permguard-authority-plane/src/layout.rs"
+      ],
+      "line": "\"rights|\"accounts\"|accounts/journal|rights/journal",
+      "reason": "SEC-055: the test that a store another release laid out is refused at start writes that store's directories, as a store of before held them"
+    },
+    {
+      "names": [
+        "rights"
+      ],
+      "paths": [
+        "crates/permguard-core/src/platform/tests.rs",
+        "crates/permguard-core/src/planes/settings.rs"
+      ],
+      "line": "rights: \\[\\]|unknown field `rights`",
+      "reason": "the tests that a configuration naming `rights` is refused as an unknown key ask that key"
+    },
+    {
+      "names": [
+        "access key",
+        "rights"
+      ],
+      "paths": [
+        "crates/permguard-conformance/tests/chart.rs"
+      ],
+      "line": "--secret-key-file|no access key:|\"permguard-member-rights\"",
+      "reason": "the chart's tests that no automated operator is given a secret key file, and that no ConfigMap of members' permissions of before is rendered, name what they prove absent (D33)"
+    },
+    {
+      "names": [
+        "client secret"
+      ],
+      "paths": [
+        "crates/permguard-authority-plane-server/src/http.rs",
+        "crates/permguard-all-in-one/tests/first_administrator.rs",
+        "crates/permguard-conformance/traceability/map.yaml",
+        "contracts/openapi/authority.json",
+        "crates/permguard-conformance/src/authority_plane.rs"
+      ],
+      "reason": "SEC-059: `/token` refuses `client_secret_basic` and `client_secret_post`, `invalid_client`; the refusal, its tests, its contract and the external profile's admission check name what they refuse"
+    },
+    {
+      "names": [
+        "client secret",
+        "access key",
+        "account"
+      ],
+      "paths": [
+        "contracts/proto/"
+      ],
+      "line": "^\\s*reserved \"",
+      "reason": "protobuf reserves a removed field's name beside its number, so no later field reuses either on the wire (D-345)"
+    },
+    {
+      "names": [
+        "service account",
+        "account"
+      ],
+      "paths": [
+        "charts/permguard/templates/",
+        "charts/permguard/values.yaml",
+        "crates/permguard-cli/src/commands/reclaim.rs",
+        "crates/permguard-conformance/tests/chart.rs"
+      ],
+      "line": "(?i)serviceaccount|\\$account|\\baccount\\.join|let account|kubernetes",
+      "reason": "Kubernetes' `ServiceAccount`: the identity of a Pod in its cluster, a concept of Kubernetes (D25)"
+    },
+    {
+      "names": [
+        "service account"
+      ],
+      "paths": [
+        "crates/permguard-cli/src/args.rs",
+        "website/command-line/operations.md"
+      ],
+      "line": "the ServiceAccount's own",
+      "reason": "Kubernetes' `ServiceAccount`: the namespace of the Pod `reclaim` runs in (D25)"
+    },
+    {
+      "names": [
+        "access key"
+      ],
+      "line": "(?i)s3|bucket|AKIA|ROOT_(ACCESS|SECRET)_KEY|secret_ref|access key id|secret access key|accessKey",
+      "reason": "S3's access key: the object store's own credential on `postgresql-s3`, a concept of S3 (D25, D-449)"
+    },
+    {
+      "names": [
+        "access key"
+      ],
+      "paths": [
+        "crates/permguard-core/src/config_file.rs",
+        "crates/permguard-core/src/volume.rs"
+      ],
+      "line": "^\\s*(pub )?(s3_)?access_key: Option<String>,",
+      "reason": "S3's access key: the members of the `storage.s3` section and of the connection it names (D25)"
+    },
+    {
+      "names": [
+        "admin key"
+      ],
+      "line": "(tls|credentials)/admin\\.(key|pem|crt)|SETTING_ADMIN_TLS_KEY",
+      "reason": "the key file of the Host's `admin` listener's TLS, beside its certificate: a listener's key, not an administrator's"
+    },
+    {
+      "names": [
+        "rights"
+      ],
+      "paths": [
+        "LICENSE",
+        "NOTICE.md",
+        "TRADEMARKS.md",
+        "CONTRIBUTING.md",
+        "GOVERNANCE.md",
+        "CODE_OF_CONDUCT.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "crates/permguard-languages/tests/corpus/cedar/LICENSE",
+        "crates/permguard-languages/tests/corpus/opa/LICENSE"
+      ],
+      "reason": "legal rights: the licence, the trademarks and the contribution terms"
+    },
+    {
+      "names": [
+        "rights"
+      ],
+      "line": "All rights reserved|without administrator rights",
+      "reason": "legal rights in the site's footer, and an operating system user's rights to install"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "paths": [
+        "CODE_OF_CONDUCT.md",
+        "GOVERNANCE.md",
+        "TRADEMARKS.md"
+      ],
+      "reason": "a person's account on a social network or an email service"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "line": "(?i)into account|accounts?[ _]for|accounted|on (its|anybody's) account",
+      "reason": "the verb and the idiom: to account for, to take into account, nothing removed on its account"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "paths": [
+        "crates/permguard-host/src/storage/quota.rs",
+        "crates/permguard-host/tests/startup_bounded.rs",
+        "crates/permguard-runtime/src/storage_quota.rs"
+      ],
+      "reason": "a quota's account: the bytes and files a scope of the volume holds, counted against its limit"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "paths": [
+        "crates/permguard-languages/tests/corpus/",
+        "crates/permguard-language-core/src/occurrence.rs",
+        "crates/permguard-language-dogwood/src/event.rs"
+      ],
+      "reason": "an entity type of the policies a language's corpus and samples evaluate: an application's own data, never a Permguard identity"
+    },
+    {
+      "names": [
+        "access key"
+      ],
+      "paths": [
+        "crates/permguard-s3/"
+      ],
+      "reason": "S3's access key: the object store's own credential, which the S3 client signs its requests with (D25, D-449)"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "paths": [
+        "crates/permguard-cli/src/shell.rs"
+      ],
+      "line": "(?i)account",
+      "reason": "the extension point's tests: `account switch`, a command of a program built on the CLI, and `authority accounts`, a path the CLI does not have, which withholding refuses (SEC-057)"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "paths": [
+        "crates/permguard-sync/src/round.rs"
+      ],
+      "line": "^\\s*(its )?account\"$",
+      "reason": "the idiom, nothing removed on its account, as a log line wraps it"
+    },
+    {
+      "names": [
+        "account"
+      ],
+      "paths": [
+        "crates/permguard-conformance/traceability/map.yaml"
+      ],
+      "line": "storage/quota\\.rs::",
+      "reason": "the traceability map names the quota's tests as they are named"
+    },
+    {
+      "names": [
+        "attestation",
+        "client secret"
+      ],
+      "paths": [
+        "crates/permguard-conformance/traceability/gate.json"
+      ],
+      "line": "\"invariant\": \"(A configuration key or a `PERMGUARD_\\*` variable named attestation|Permguard holds no secret of any identity)",
+      "reason": "the Release gate's rows as the specification writes them: SEC-058 and SEC-059 name what they refuse"
+    },
+    {
+      "names": [
+        "attested credential"
+      ],
+      "paths": [
+        "crates/permguard-host/src/authz/authority.rs",
+        "crates/permguard-client/src/authority_refresh.rs",
+        "crates/permguard-runtime/src/composition.rs"
+      ],
+      "line": "Contact::Attested|Self::Attested =>|^\\s*Attested,$",
+      "reason": "`Contact::Attested`, how a Host first came to trust the Authority Plane's Host identity, over a connection proved under `platform.anchor`: written as `attested` into every Host's trail, a persisted record outside this iteration's stores, which `restore reconcile` reads back as written"
+    },
+    {
+      "names": [
+        "attested credential"
+      ],
+      "paths": [
+        "crates/permguard-host/src/keys/ring.rs",
+        "crates/permguard-host/src/keys/ring/tests.rs",
+        "crates/permguard-host/src/audit/checkpoint.rs",
+        "crates/permguard-host/src/membership/registration/record.rs"
+      ],
+      "line": "\\battested_binding\\(",
+      "reason": "what a ring binding attests: a statement the Host identity's key signs, read whatever its validity, which is what the word means"
+    },
+    {
+      "names": [
+        "attested credential"
+      ],
+      "paths": [
+        "crates/permguard-core/src/assurance.rs",
+        "crates/permguard-core/tests/assurance.rs",
+        "crates/permguard-core/tests/config.rs",
+        "crates/permguard-host/src/membership/appraisal.rs",
+        "crates/permguard-host/src/membership/appraisal/",
+        "crates/permguard-host/tests/membership_vectors.rs",
+        "crates/permguard-conformance/tests/cbor_registries.rs",
+        "crates/permguard-cli/tests/host_membership_lifecycle.rs"
+      ],
+      "line": "EvidenceClass::Attested|Self::Attested|^\\s*Attested,$",
+      "reason": "a membership's remote attestation: `EvidenceClass::Attested`, the class of evidence a verifier appraised for a control (D-155)"
+    }
+  ]
+}

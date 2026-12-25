@@ -38,8 +38,8 @@ inventory-server = ["inventory"]
 health = []
 health-client = ["health"]
 health-server = ["health"]
-# The messages of the Host API and of the Authority Plane as JSON, for what compares a gRPC answer
-# with a REST answer as one document.
+# The messages of the Operations API and of the Authority Plane as JSON, for what compares a gRPC
+# answer with a REST answer as one document.
 serde = ["dep:serde"]
 # The descriptor set of every Permguard contract, for the tests that read the contracts themselves.
 descriptors = []

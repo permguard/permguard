@@ -100,20 +100,20 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
         .issue(
             TokenDraft {
                 subject: "permguard://acme.com/global/eu-west-1/application/orders".to_owned(),
-                access_key: String::new(),
                 audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
                     .to_owned(),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse(&selector).expect("a selector"),
                 }],
-                authority: Some("platform/acme-ca".to_owned()),
+                identity_source: Some("administration/acme-ca".to_owned()),
                 anchor: Some("ab".repeat(32)),
                 certificate: Some("x5t".to_owned()),
                 key: Some("jkt".to_owned()),
                 serial: None,
-                spiffe_id: None,
+                source_subject: None,
                 expires_at: NOW + 600,
+                spent: None,
             },
             NOW,
         )

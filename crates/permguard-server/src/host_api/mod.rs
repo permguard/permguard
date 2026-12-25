@@ -7,14 +7,14 @@
 //!
 //! | API            | Listener                          | Serves                                    |
 //! | -------------- | --------------------------------- | ----------------------------------------- |
-//! | Operations API | `admin`, `5444`: [`HostApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, for operators |
+//! | Operations API | `admin`, `5444`: [`OperationsApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, for operators |
 //! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, task sessions; Key registration at a Control, Audit or Inventory Plane: `RegistrationService`, `/host/v1/registrations/…`; `audit.ship` and `inventory.report`: `SharedPlaneService`, `/host/v1/audit-ship`, `/host/v1/inventory-report` |
 //!
 //! The Operations API is the `admin` section of the configuration: `admin.addr` and `admin.tls`
 //! (owner decision, 2026-10-06). TLS is required and mutual TLS with it, `client_auth:
-//! attestation`, except on a loopback bind under `development_mode`; every route authorizes with
+//! credential`, except on a loopback bind under `development_mode`; every route authorizes with
 //! the caller's access token, or the recovery principal. The Peer API is `peer.addr`: one listener
-//! for every space of the Host, each space's attestation picked by the server name its caller
+//! for every space of the Host, each space's credential picked by the server name its caller
 //! asks, a token's `aud` held to that space.
 
 pub mod grpc;
@@ -43,10 +43,10 @@ pub use peer_service::PeerApiService;
 /// The largest message `SharedPlaneService` reads: a batch or a report of 1 MiB, base64url in
 /// REST and raw here, with room for its framing.
 const SHARED_PLANE_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
-pub use service::HostApiService;
+pub use service::OperationsApiService;
 
 /// The `component` every record of the Operations API's listener carries.
-pub const COMPONENT: &str = "host-api";
+pub const COMPONENT: &str = "operations-api";
 /// The `component` every record of the Peer API's listener carries.
 pub const PEER_COMPONENT: &str = "peer-api";
 

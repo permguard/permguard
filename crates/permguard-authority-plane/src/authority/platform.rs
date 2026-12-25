@@ -17,9 +17,9 @@ use permguard_core::platform::PlatformRecord;
 use permguard_core::{Fact, security::SecuritySeq};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 
-use super::attestations::state_failure;
+use super::answers::state_failure;
 use super::{Authority, Refusal, actions, unavailable};
-use crate::accounts::AccountsError;
+use crate::authority::ChangeError;
 use crate::state::Written;
 use crate::successions::{self, Held};
 
@@ -137,9 +137,9 @@ impl Authority {
         taken: SecuritySeq,
         part: u64,
         parts: u64,
-    ) -> Result<(), Failure<AccountsError>> {
+    ) -> Result<(), Failure<ChangeError>> {
         let after = serde_json::to_string(row).map_err(|error| {
-            Failure::Refused(AccountsError::Invalid(format!(
+            Failure::Refused(ChangeError::Invalid(format!(
                 "the succession did not encode: {error}"
             )))
         })?;

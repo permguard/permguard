@@ -120,11 +120,14 @@ tasks:
       - task: check:core-deps
       - task: check:systems
       - task: check:headers
+      - task: check:vocabulary
       - task: check:notices
       - task: check:boundaries
       - task: check:durability
       - task: check:dal
       - task: check:mutations
+      - task: check:metrics
+      - task: check:literals
       - task: test
 
   coverage:
@@ -160,6 +163,16 @@ tasks:
       - helm lint charts/permguard --values charts/permguard/values-production.yaml --values charts/permguard/ci/image-verification.yaml
       - cargo test -p permguard-conformance --test chart --locked
 
+  check:metrics:
+    desc: Check that every metric the chart's alerts and the lab's rules and dashboards read is one the server records, and that it declares none it never records.
+    cmds:
+      - cargo test -p permguard-conformance --test metrics --locked
+
+  check:literals:
+    desc: Check that no Rust string literal keeps a broken line continuation in its prose, a line joined with its indentation or a lost `\` and its line break.
+    cmds:
+      - cargo test -p permguard-conformance --test literals --locked
+
   check:durability:
     desc: Check that every durability primitive lives in the storage library or is allow-listed.
     cmds:
@@ -188,6 +201,11 @@ tasks:
     cmds:
       - ./scripts/check-license-headers.sh
 
+  check:vocabulary:
+    desc: Check that no file names a name the CHANGELOG lists as replaced, outside the CHANGELOG; `crates/permguard-conformance/vocabulary.json` allows the words that keep another meaning, each with its reason.
+    cmds:
+      - cargo test -p permguard-conformance --test vocabulary --locked
+
   check:vectors:
     desc: Check that the golden vectors are what their independent generator prints (needs Python 3 and the `cryptography` package).
     cmds:
@@ -207,6 +225,7 @@ tasks:
       - python3 contracts/vectors/identifiers.py | diff - contracts/vectors/identifiers.json
       - python3 contracts/vectors/selectors.py | diff - contracts/vectors/selectors.json
       - python3 contracts/vectors/dpop.py | diff - contracts/vectors/dpop.json
+      - python3 contracts/vectors/status_list.py | diff - contracts/vectors/status-list.json
 
   check:traceability:
     desc: Check that every section and finding of the blueprint is traced to code and tests (WP-7.13); the report is target/traceability.json.
@@ -214,11 +233,13 @@ tasks:
       - cargo test -p permguard-conformance --test traceability {{.CLI_ARGS}}
 
   traceability:index:
-    desc: Regenerate the blueprint index the traceability check reads, from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard).
+    desc: Regenerate the blueprint index and the Release gate's the traceability check reads, from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard, SPECIFICATION=<the specification's req1-iam-community.md>).
     vars:
       KNOWLEDGE: '{{.KNOWLEDGE | default "../../.agents/knowledge/permguard"}}'
+      SPECIFICATION: '{{.SPECIFICATION | default "../permguard-knowledge/knowledge/req1-iam-community.md"}}'
     cmds:
       - python3 scripts/blueprint-index.py {{.KNOWLEDGE}}
+      - python3 scripts/gate-index.py {{.SPECIFICATION}}
 
   check:systems:
     desc: Check that the Makefile and the Taskfile offer the same commands.
@@ -367,31 +388,31 @@ tasks:
         vars: { PLANE: data, CONFIG: config.local-experimental.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run:experimental:
-    desc: Run every Plane in one process, each over TLS with its attestation, with every experimental runtime this build carries turned on (today, Dogwood).
+    desc: Run every Plane in one process, each over TLS with its credential, with every experimental runtime this build carries turned on (today, Dogwood).
     cmds:
       - task: run:all
         vars: { CONFIG: config.local-experimental-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:authority:
-    desc: Run the authority plane locally, with TLS.
+    desc: Run the authority plane locally, with TLS on every listener, the Host's included.
     cmds:
       - task: plane:run
         vars: { PLANE: authority, CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:control:
-    desc: Run the control plane locally, with TLS.
+    desc: Run the control plane locally, with TLS on every listener, the Host's included.
     cmds:
       - task: plane:run
         vars: { PLANE: control, CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:data:
-    desc: Run the data plane locally, with TLS.
+    desc: Run the data plane locally, with TLS on every listener, the Host's included.
     cmds:
       - task: plane:run
         vars: { PLANE: data, CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:all:
-    desc: Run the all-in-one runtime locally, with TLS.
+    desc: Run the all-in-one runtime locally, with TLS on every listener, the Host's included.
     cmds:
       - task: run:all
         vars: { CONFIG: config.local-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }

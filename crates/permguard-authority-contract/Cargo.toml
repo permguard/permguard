@@ -1,0 +1,20 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-authority-contract"
+description = "The Authority Plane's runtime contract: the token's claims and response, discovery and metadata, the key sets, status lists, published sources, revocations and the permission catalogue."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+# What the contract is written in, and nothing more: no crate of the Authority Plane, no Host, no
+# transport (`req1-iam-community.md` The contract of an Authority Plane, ARCH-013).
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -6,7 +6,7 @@
 //!
 //! | From                                 | Here                                                      |
 //! | ------------------------------------ | --------------------------------------------------------- |
-//! | its attestation                      | its identifier, `…/inventory-plane[/<name>]`              |
+//! | its credential                      | its identifier, `…/inventory-plane[/<name>]`              |
 //! | the Host's registration              | its space, `spaces/<plane_id>/data/hosts/` on a volume, the authorization |
 //! | the shared backend, when one is named | its Hosts' rows, by its plane id ([`InventoryStores`])   |
 //! | the Host's platform record           | whether it is the one named, one in `history`, or neither: not ready |
@@ -16,10 +16,9 @@ use permguard_host::membership::registration::store::SharedRegistrations;
 use std::sync::{Arc, OnceLock};
 
 use permguard_core::PlaneContext;
-use permguard_core::identifier::Identifier;
 use permguard_core::planes::settings::PlaneSettingKeys;
-use permguard_host::attestation::{self, INVENTORY_PLANE};
 use permguard_host::composition::{Declaration, Registration};
+use permguard_host::credential::{self, INVENTORY_PLANE};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::spaces::PlaneId;
 
@@ -56,12 +55,6 @@ impl Composition {
     }
 }
 
-/// The Inventory Plane's own identifier: the one URI SAN of its attestation's certificate, of the
-/// kind `inventory-plane`.
-pub fn own_identifier(config: &permguard_core::Config) -> Result<Identifier, String> {
-    attestation::own_identifier(config, &INVENTORY_PLANE)
-}
-
 /// Whether it has a listener of its own: without one it is dormant, as every Plane is that is
 /// given no address, and keeps and serves nothing.
 fn listening(config: &permguard_core::Config) -> bool {
@@ -86,13 +79,13 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
     Declaration::new(crate::PLANE).mutates(registrar::INVENTORY_DOMAIN)
 }
 
-/// What the Inventory Plane requires before the process starts: its own attestation, unless
-/// `autogenerate` writes the development one.
+/// What the Inventory Plane requires before the process starts, when it listens: a credential
+/// that can prove it ([`credential::check_at_start`]).
 pub fn startup_check(config: &permguard_core::Config) -> Result<(), String> {
-    if dormant(config) || config.autogenerate() {
+    if dormant(config) {
         return Ok(());
     }
-    own_identifier(config).map(|_| ())
+    credential::check_at_start(config, &INVENTORY_PLANE)
 }
 
 /// Composed only for a Plane its Host registered: whether it is dormant is the composition root's
@@ -111,12 +104,12 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Inventory>> {
         fail("no Host registered it", &"no registration");
         return None;
     };
-    let own = match own_identifier(config) {
-        Ok(own) => own,
-        Err(error) => {
-            fail("it does not know its identifier", &error);
-            return None;
-        }
+    // Its identifier is its space's, which its Host took from its credential at start: a
+    // certificate's URI SAN, or what the published Identity Sources map an SVID or an external
+    // PKI's names to (The infrastructure's sources).
+    let Some(own) = registration.space().map(|space| space.identifier().clone()) else {
+        fail("the Host gives it no space", &"no space");
+        return None;
     };
     let Some(platform) = context.extension::<HeldPlatform>() else {
         fail(

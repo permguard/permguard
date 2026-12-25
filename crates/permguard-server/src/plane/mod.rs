@@ -24,6 +24,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use tracing::{info, warn};
 
+use permguard_authority_contract::paths;
 use permguard_core::{
     BoxFuture, BuildSettings, Config, Metrics, PlaneContext, PlaneTask, ProductIdentity,
     ServerContext, Service, TlsSettings, ready,
@@ -89,7 +90,7 @@ pub trait PlaneModule: Send + Sync + 'static {
     }
 
     /// The settings its section gives, as the file wrote it: its listeners, their TLS and its
-    /// attestation under `keys`, read by the generic reader unless the section is a shape of its
+    /// credential under `keys`, read by the generic reader unless the section is a shape of its
     /// own, as the Platform Plane's is.
     fn section_settings(
         &self,
@@ -168,9 +169,9 @@ pub trait PlaneModule: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// The paths where `Authorization` is the client's own credential, not a bearer token: a
-    /// token endpoint's `client_secret_basic`, which the boundary hands to the route unread. The
-    /// default names none.
+    /// The paths where `Authorization` is answered by the route, not read as a bearer token: a
+    /// token endpoint, which the boundary hands it to unread and which refuses a client secret
+    /// itself, `invalid_client`. The default names none.
     fn client_authentication_paths(&self) -> Vec<String> {
         Vec::new()
     }
@@ -193,7 +194,7 @@ pub trait PlaneModule: Send + Sync + 'static {
 
     /// What this plane's TLS listeners verify a presented client certificate against, asking for
     /// one without requiring it (`req1-iam-community.md` Who can use mTLS): the Authority Plane's
-    /// registered authorities, which it rebuilds and swaps on each change. `None`, the default,
+    /// Identity Sources, which it rebuilds and swaps on each change. `None`, the default,
     /// asks for no certificate beyond what `client_auth` says.
     fn client_trust(
         &self,
@@ -629,7 +630,7 @@ impl PlaneService {
         // without requiring it: the Authority Plane's own.
         let client_trust = module.client_trust(context);
         // A listener whose key the Host's custody holds signs through it: the key of the Plane's
-        // own attestation, which the Host opened at start (D-961).
+        // own credential, which the Host opened at start (D-961).
         let held_key = secured
             .as_ref()
             .and_then(TlsSettings::held_key)
@@ -658,7 +659,7 @@ impl PlaneService {
             .limits(module.limits(config))
             .metrics(server.metrics().clone())
             .authenticator(server.authenticator())
-            // A token for this Plane alone: its `aud` the identifier of the Plane's attestation.
+            // A token for this Plane alone: its `aud` the identifier of the Plane's credential.
             .serving(context.identifier().cloned().into_iter().collect())
             .public_url(public_url)
             .client_authentication(module.client_authentication_paths())
@@ -800,7 +801,7 @@ impl PlaneServer {
         )
         .with_metrics(Metrics::new(Arc::new(Registry::new())))
         .with_provisioner(permguard_std::provision::prepare)
-        .with_host_attestation_provisioner(permguard_std::provision::prepare_host_attestation)
+        .with_host_credential_provisioner(permguard_std::provision::prepare_host_credential)
         .with_secrets_factory(secret_store_for);
         let app = match self.shared_backend {
             Some(open) => app.with_shared_backend(open),
@@ -841,13 +842,13 @@ impl PlaneServer {
                     .with_keys_location(discovery::host_keys_location),
             ))
             .with_service(Box::new(KeyService::new()))
-            // The Host listener (WP-2.5): the `admin` section, serving `/host/v1` and
+            // The Operations API (WP-2.5): the `admin` section, serving `/host/v1` and
             // `permguard.host.v1` when `admin.addr` is set, and nothing otherwise.
-            .with_service(Box::new(crate::host_api::HostApiService::new()))
+            .with_service(Box::new(crate::host_api::OperationsApiService::new()))
             .with_service(Box::new(crate::host_api::PeerApiService::new()));
 
         // A Plane of another product takes an id of its own: Permguard's Plane ids are Permguard's,
-        // and the runtime treats a Plane under one as that Plane, a space with its attestation
+        // and the runtime treats a Plane under one as that Plane, a space with its credential
         // (Trust: federated or unfederated). Refused before anything binds.
         let borrowed: Vec<String> = self
             .planes
@@ -887,7 +888,7 @@ impl PlaneServer {
                 .with_structured_section(section.name, move |config, value| {
                     module.structured(config, value)
                 })
-                // The plane's own attestation and the Authority Plane's egress rules, as every
+                // The plane's own credential and the Authority Plane's egress rules, as every
                 // layer states them, refused before anything binds (target).
                 .with_startup_check(move |config| {
                     settings::check_plane_settings(config, section.keys)
@@ -1157,12 +1158,8 @@ fn always_open(path: &str, grpc: bool) -> bool {
                 (service, method),
                 (
                     services::AUTHORITY_TOKEN_SERVICE,
-                    "GetMetadata"
-                        | "GetKeys"
-                        | "GetAuthorities"
-                        | "ListStatusLists"
-                        | "GetStatusList"
-                )
+                    "GetMetadata" | "GetKeys" | "ListStatusLists" | "GetStatusList"
+                ) | (services::AUTHORITY_IDENTITY_SOURCE_SERVICE, "GetPublished")
             )
             || matches!(
                 (service, method),
@@ -1180,10 +1177,6 @@ fn always_open(path: &str, grpc: bool) -> bool {
     // The exact templates, `*` one segment: a suffix would let a ledger or an event named `keys`
     // or `signers` past the gate (WP-13.1).
     const OPEN: &[&str] = &[
-        "/authority/v1/keys",
-        "/authority/v1/authorities",
-        "/authority/v1/status-lists",
-        "/authority/v1/status-lists/*",
         "/control-plane/v1/keys",
         "/control-plane/v1/ring-statement",
         "/data-plane/v1/keys",
@@ -1203,8 +1196,16 @@ fn always_open(path: &str, grpc: bool) -> bool {
             }
         }
     };
+    // The Authority Plane's runtime documents, by the contract's routes: each status list is one
+    // segment under their index.
+    let authority = [paths::KEYS, paths::IDENTITY_SOURCES, paths::STATUS_LISTS].contains(&path)
+        || path
+            .strip_prefix(paths::STATUS_LISTS)
+            .and_then(|list| list.strip_prefix('/'))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'));
     matches!(path, "/" | "/health" | "/version" | "/streams/v1")
         || path.starts_with("/.well-known/")
+        || authority
         || OPEN.iter().any(|template| matches(template))
 }
 
@@ -1318,31 +1319,32 @@ async fn unmatched(headers: HeaderMap) -> Response {
         .into_response()
 }
 
-/// The key the Host's custody holds for the Plane of `context`'s own attestation, which its
-/// listener names by `reference`: the attestation the Host opened at start, the certificate the
+/// The key the Host's custody holds for the Plane of `context`'s own credential, which its
+/// listener names by `reference`: the credential the Host opened at start, the certificate the
 /// listener serves its own. A listener whose key is held serves nothing else (D-961).
 fn held_listener_key(
     context: &PlaneContext<'_>,
     secured: Option<&TlsSettings>,
     reference: &str,
 ) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>> {
-    use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
+    use permguard_host::credential::{KeyAt, Source, SpaceCredentials};
     let identifier = context.identifier().ok_or_else(|| {
-        anyhow!("`{reference}` is held by the custody, and the Plane has no attestation of its own")
+        anyhow!("`{reference}` is held by the custody, and the Plane has no credential of its own")
     })?;
-    let attestation = context
-        .extension::<SpaceAttestations>()
+    let credential = context
+        .extension::<SpaceCredentials>()
         .and_then(|held| held.of(identifier).cloned())
-        .ok_or_else(|| anyhow!("`{reference}` is held by the custody, and the Host opened no attestation of {identifier}"))?;
-    match &attestation.source {
+        .ok_or_else(|| anyhow!("`{reference}` is held by the custody, and the Host opened no credential of {identifier}"))?;
+    match &credential.source {
         Source::Files {
             certificate,
             key: KeyAt::Held(held),
+            ..
         } if secured.is_some_and(|settings| settings.certificate() == certificate.as_path()) => {
             permguard_client::credentials::held_signing_key(held).map_err(anyhow::Error::msg)
         }
         _ => bail!(
-            "`{reference}` is held by the custody: the listener serves the attestation of \
+            "`{reference}` is held by the custody: the listener serves the credential of \
              {identifier}, its certificate and its key held there, and nothing else"
         ),
     }
@@ -1417,7 +1419,7 @@ mod tests {
             "/data-plane/v1/keys",
             "/decisions/v1/streams/p/i/signers",
             "/authority/v1/keys",
-            "/authority/v1/authorities",
+            "/authority/v1/identity-sources",
             "/authority/v1/status-lists",
             "/authority/v1/status-lists/l0",
         ] {
@@ -1428,7 +1430,7 @@ mod tests {
             "/decisions/v1/batches",
             "/v1/decide",
             "/authority/v1/token",
-            "/authority/v1/service-accounts",
+            "/authority/v1/tenants/administration/identities",
             // A domain route whose last segment happens to read `keys` or `signers`.
             "/catalog/v1/zones/keys",
             "/events/v1alpha1/zones/z/ledgers/l/records/signers",
@@ -1467,6 +1469,7 @@ mod tests {
             "/grpc.health.v1.Health/Check",
             "/permguard.authority.v1.TokenService/GetKeys",
             "/permguard.authority.v1.TokenService/GetStatusList",
+            "/permguard.authority.v1.IdentitySourceService/GetPublished",
         ] {
             assert!(always_open(open, true), "{open}");
         }
@@ -1477,7 +1480,8 @@ mod tests {
             "/permguard.control.v1.GitLikeStore/GetRef",
             "/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
             "/permguard.authority.v1.TokenService/IssueToken",
-            "/permguard.authority.v1.ServiceAccountService/ListServiceAccounts",
+            "/permguard.authority.v1.IdentityService/ListIdentities",
+            "/permguard.authority.v1.IdentitySourceService/ListIdentitySources",
             "/malformed",
         ] {
             assert!(!always_open(closed, true), "{closed}");

@@ -14,7 +14,7 @@
 //! | --------------------------------- | ------------------------------------------------------- |
 //! | `nothing_is_kept`                 | no key set, no list                                     |
 //! | `a_key_set_replaces_the_one_kept` | the last one kept is the one read                       |
-//! | `key_sets_never_go_back`          | no keep goes back from the key sets or authorities kept |
+//! | `key_sets_never_go_back`          | no keep goes back from the key sets or Identity Sources kept |
 //! | `another_identity_only_by_trust`  | key sets of another Host identity are never kept; a trusted identity drops the sets of the one before |
 //! | `key_sets_together_keep_the_last` | key sets that arrive late never replace later ones      |
 //! | `a_list_is_kept_and_restored`     | every list kept is restored once, as it was given       |
@@ -27,7 +27,7 @@
 
 use std::sync::{Arc, Barrier};
 
-use super::{HeldStore, KeptAuthorities, KeptKeys, KeptSet, KeptSets, Named};
+use super::{HeldStore, KeptIdentitySources, KeptKeys, KeptSet, KeptSets, Named};
 
 const ISSUER: &str = "https://authority.example";
 const OTHER: &str = "https://other.example";
@@ -94,13 +94,13 @@ fn nothing_is_kept<S: HeldStore + ?Sized>(store: &S) {
 }
 
 /// Key sets of `issuer` bound to `identity`, each set at `epoch` with the digest `digest`, the
-/// authorities at `(revision, issued_at)` when given.
+/// Identity Sources at `(revision, issued_at)` when given.
 fn sets(
     issuer: &str,
     identity: &str,
     epochs: (u64, u64),
     digest: &str,
-    authorities: Option<(u64, u64, &str)>,
+    identity_sources: Option<(u64, u64, &str)>,
 ) -> KeptKeys {
     KeptKeys {
         issuer: issuer.to_owned(),
@@ -115,11 +115,13 @@ fn sets(
                 digest: digest.to_owned(),
             },
             keys: serde_json::json!({"keys": [{"kid": format!("k{}", epochs.0), "kty": "OKP"}]}),
-            authorities: authorities.map(|(revision, issued_at, digest)| KeptAuthorities {
-                revision,
-                issued_at,
-                digest: digest.to_owned(),
-                token: format!("{revision}|{issued_at}"),
+            identity_sources: identity_sources.map(|(revision, issued_at, digest)| {
+                KeptIdentitySources {
+                    revision,
+                    issued_at,
+                    digest: digest.to_owned(),
+                    token: format!("{revision}|{issued_at}"),
+                }
             }),
         }),
     }

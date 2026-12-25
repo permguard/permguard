@@ -18,10 +18,11 @@
 //! | a token expires after it is issued and carries an element | [`TokenStore::issue`]             |
 //! | an entry is drawn from the counter of one of the open lists, and never drawn again in that list | [`TokenStore::issue`] |
 //! | up to [`OPEN_LISTS`] lists are open at once, each until every entry is drawn | [`TokenStore::issue`] |
-//! | `INVALID` is terminal                                  | [`TokenStore::set_status`]           |
-//! | a token is revocable until a clock skew past its expiry | [`TokenStore::set_status`]          |
+//! | `INVALID` is terminal                                  | [`TokenStore::invalidate`]           |
+//! | a token is revocable until a clock skew past its expiry | [`TokenStore::invalidate`]          |
 //! | a list retires once every entry is drawn and every token it holds has expired, an open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
+//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_core::identifier::Tenant;
@@ -30,6 +31,8 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
 use permguard_objects::status_list::StatusList;
 
+use crate::identity_sources::Subject;
+
 pub mod files;
 pub mod postgres;
 #[cfg(any(test, feature = "test-support"))]
@@ -37,27 +40,29 @@ pub mod suite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod uncommitted;
 
-/// The bits per entry of every list.
-pub const BITS: u8 = permguard_host::authz::status_lists::BITS;
 /// How many lists are open at once: tokens issued side by side draw from different lists, so
-/// they do not wait on one counter (`req1-iam-community.md` Rights).
+/// they do not wait on one counter (`req1-iam-community.md` Identities and permissions).
 pub const OPEN_LISTS: usize = 4;
 /// The domain token revocations run in.
 pub const DOMAIN: &str = "authority.tokens";
+/// The most unexpired `jti`s one Identity Source holds spent: past it, the JWTs it admits are
+/// refused `rate_limited` until entries expire, and no other source is touched, of its issuer or
+/// another (SEC-064).
+pub const MAX_SPENT_PER_SOURCE: usize = 100_000;
 
-/// The entry values (`2-security/9` The list).
+/// The entry values the Authority Plane writes (`2-security/9` The list): a token is valid until
+/// it is revoked, and a revocation is terminal. A suspended identity's tokens are revoked like any
+/// other's (`req1-iam-community.md` Revocation), so no other value is written.
 pub mod status {
     pub const VALID: u8 = 0;
     /// Terminal.
     pub const INVALID: u8 = 1;
-    pub const SUSPENDED: u8 = 2;
 
     /// The value's name, as the API answers it.
     pub fn name(value: u8) -> &'static str {
         match value {
             VALID => "valid",
             INVALID => "invalid",
-            SUSPENDED => "suspended",
             _ => "unknown",
         }
     }
@@ -67,7 +72,6 @@ pub mod status {
         match name {
             "valid" => Some(VALID),
             "invalid" => Some(INVALID),
-            "suspended" => Some(SUSPENDED),
             _ => None,
         }
     }
@@ -83,9 +87,9 @@ pub fn tenant_of(subject: &str) -> Tenant {
         .unwrap_or(Tenant::Administration)
 }
 
-/// Whether `token` still works at `now`: neither revoked for good nor expired.
+/// Whether `token` still works at `now`: `VALID`, and not expired.
 pub fn usable(token: &IssuedToken, now: u64) -> bool {
-    token.status != status::INVALID && token.expires_at > now
+    token.status == status::VALID && token.expires_at > now
 }
 
 /// The id `text` names, as a UUID's text.
@@ -109,6 +113,11 @@ pub enum TokenError {
     Random,
     /// The store did not answer, or what it holds does not read: nothing is known of the change.
     Unavailable(String),
+    /// A JWT's `jti` its issuer's JWTs spent before, unexpired: nothing is written.
+    Replayed,
+    /// The source that admits a JWT holds [`MAX_SPENT_PER_SOURCE`] unexpired `jti`s: nothing is
+    /// written.
+    Saturated,
 }
 
 impl std::fmt::Display for TokenError {
@@ -118,6 +127,10 @@ impl std::fmt::Display for TokenError {
                 f.write_str(detail)
             }
             Self::Random => f.write_str("the system's random generator failed"),
+            Self::Replayed => f.write_str("the JWT's jti was spent before"),
+            Self::Saturated => f.write_str(
+                "the Identity Source that admits the JWT holds as many unexpired jtis as it may",
+            ),
         }
     }
 }
@@ -130,14 +143,12 @@ impl std::error::Error for TokenError {}
 pub struct TokenDraft {
     /// Its `sub`: the identifier it was issued to.
     pub subject: String,
-    /// The access key it was obtained with; empty for an attestation.
-    pub access_key: String,
     /// Its `aud`: the one destination it is for.
     pub audience: String,
     /// Its `authorization_details`.
     pub details: Vec<AuthorizationDetail>,
-    /// The authority that attested its credential, `<owner>/<id>`; none for an access key.
-    pub authority: Option<String>,
+    /// The Identity Source that proved its credential, `<tenant>/<name>`.
+    pub identity_source: Option<String>,
     /// The SHA-256 of the anchor the credential chained to, hex.
     pub anchor: Option<String>,
     /// The `x5t#S256` of the certificate it was obtained with.
@@ -145,13 +156,39 @@ pub struct TokenDraft {
     /// The RFC 7638 thumbprint of the key it is bound to, or of its certificate's key: the
     /// key's thumbprint whichever confirmation the token carries.
     pub key: Option<String>,
-    /// The serial number of that certificate, lower-case hex: what its authority's CRL names.
+    /// The serial number of that certificate, lower-case hex: what its Identity Source's CRL names.
     pub serial: Option<String>,
-    /// The SPIFFE ID of the X.509-SVID it was obtained with, which its authority's rules mapped
-    /// to its `sub`: a change of those rules revokes it only when the SPIFFE ID now maps
-    /// elsewhere.
-    pub spiffe_id: Option<String>,
+    /// The subject its Identity Source vouched for, with its form, which the source's rules mapped
+    /// to its `sub`: a change of those rules revokes it only when the subject now maps elsewhere.
+    pub source_subject: Option<Subject>,
     pub expires_at: u64,
+    /// The `jti` of the JWT it was obtained with, spent with it; none for any other credential.
+    pub spent: Option<Spent>,
+}
+
+/// A JWT's `jti`, spent with the token it obtained (`req1-iam-community.md` The `jti` replay
+/// cache): kept by its issuer, the space's own, so a JWT is admitted once whichever source of
+/// whichever tenant admits it, and counted against the source that admitted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spent {
+    /// The Identity Source that admitted the JWT, `<tenant>/<name>`: whose bound it counts in.
+    pub source: String,
+    /// The JWT's `iss`.
+    pub issuer: String,
+    pub jti: String,
+    /// When it is forgotten: its JWT's `exp` and the leeway, past which the JWT is refused anyway.
+    pub until: u64,
+}
+
+/// Whether a JWT's `jti` may be spent now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spending {
+    /// Never spent, or spent and expired: it may be.
+    Unspent,
+    /// Spent, and not expired: the JWT is a replay.
+    Spent,
+    /// The source that admits it holds [`MAX_SPENT_PER_SOURCE`] unexpired.
+    Full,
 }
 
 /// One token the registry holds.
@@ -161,15 +198,14 @@ pub struct IssuedToken {
     pub list_id: [u8; 16],
     pub index: u64,
     pub subject: String,
-    pub access_key: String,
     pub audience: String,
     pub details: Vec<AuthorizationDetail>,
-    pub authority: Option<String>,
+    pub identity_source: Option<String>,
     pub anchor: Option<String>,
     pub certificate: Option<String>,
     pub key: Option<String>,
     pub serial: Option<String>,
-    pub spiffe_id: Option<String>,
+    pub source_subject: Option<Subject>,
     pub issued_at: u64,
     pub expires_at: u64,
     pub status: u8,
@@ -183,15 +219,14 @@ impl IssuedToken {
             list_id,
             index,
             subject: draft.subject,
-            access_key: draft.access_key,
             audience: draft.audience,
             details: draft.details,
-            authority: draft.authority,
+            identity_source: draft.identity_source,
             anchor: draft.anchor,
             certificate: draft.certificate,
             key: draft.key,
             serial: draft.serial,
-            spiffe_id: draft.spiffe_id,
+            source_subject: draft.source_subject,
             issued_at: now,
             expires_at: draft.expires_at,
             status: status::VALID,
@@ -239,6 +274,8 @@ pub struct Exported {
     pub tokens: Vec<IssuedToken>,
     /// The revision each operation produced and what it named.
     pub operations: Vec<(OperationId, u64, String)>,
+    /// The JWTs' `jti`s spent, so that none is admitted again past an import.
+    pub spent: Vec<Spent>,
 }
 
 /// The tokens of one Authority Plane and their lists: the only way its code records, reads and
@@ -254,16 +291,28 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// Records a token for `draft`, issued at `now`: its `jti` and the list entry its status is
     /// read from, the next of the counter of one of the open lists. A list is opened, when fewer
     /// than [`OPEN_LISTS`] are, in the same change. Never raises the tokens' revision: issues run
-    /// side by side.
+    /// side by side. A draft obtained with a JWT spends its `jti` in the same change, once
+    /// across every replica: [`TokenError::Replayed`] when it is spent and unexpired,
+    /// [`TokenError::Saturated`] when its source holds [`MAX_SPENT_PER_SOURCE`], and nothing is
+    /// written.
     fn issue(&self, draft: TokenDraft, now: u64) -> Result<IssuedToken, TokenError>;
 
-    /// Sets the status of every live token `matches` selects, at `now`, inside the operation
-    /// `applying` names when one does: an `INVALID` token stays so. Answers how many changed.
-    fn set_status(
+    /// Whether the `jti` of a JWT of `issuer` may be spent at `now` through `source`, the Identity
+    /// Source that admits it, `<tenant>/<name>`, as [`Self::issue`] judges it.
+    fn spending(
+        &self,
+        source: &str,
+        issuer: &str,
+        jti: &str,
+        now: u64,
+    ) -> Result<Spending, TokenError>;
+
+    /// Marks every live token `matches` selects `INVALID` at `now`, inside the operation
+    /// `applying` names when one does. Answers how many changed: one `INVALID` already is left.
+    fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         by: &str,
         now: u64,
     ) -> Result<usize, TokenError>;
@@ -295,9 +344,6 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
 
     /// Every token not yet expired at `now`, newest first.
     fn live_tokens(&self, now: u64) -> Result<Vec<IssuedToken>, TokenError>;
-
-    /// When `access_key` last obtained a token the store still holds.
-    fn last_used(&self, access_key: &str) -> Result<Option<u64>, TokenError>;
 
     /// The list `list_id` names, as it stands.
     fn list(&self, list_id: &[u8; 16]) -> Result<Option<ListView>, TokenError>;

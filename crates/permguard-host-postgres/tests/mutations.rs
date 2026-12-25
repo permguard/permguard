@@ -1145,8 +1145,8 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
 }
 
 /// WP-29.1: an operator's rotation of a ring on PostgreSQL, through the mutation engine as the
-/// Host API runs it. An operation the database undoes after the ring rotated leaves the ring at
-/// the epoch it was, so the rotation asked again of that epoch is made (found by the drills: the
+/// Operations API runs it. An operation the database undoes after the ring rotated leaves the ring
+/// at the epoch it was, so the rotation asked again of that epoch is made (found by the drills: the
 /// view kept the undone successor, and every rotation after it was refused); a kept one moves
 /// the epoch by one; a second rotation of the same epoch is refused for the successor that waits.
 #[test]

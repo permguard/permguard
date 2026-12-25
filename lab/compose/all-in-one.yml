@@ -3,10 +3,10 @@
 #
 # The Compose lab's all-in-one (TD-3, `all-in-one`): one Host running every Plane of the partition,
 # the Platform Plane first, then the Authority, Audit and Control Planes, the Data Plane and the
-# Inventory Plane, each in its own space with its own attestation: the Host's, `…/host/<host_id>`,
+# Inventory Plane, each in its own space with its own credential: the Host's, `…/host/<host_id>`,
 # and each Plane's, signed by the lab's authority for a key made on this Host's volume. The service
 # answers to a DNS name of each shared Plane too, `all-in-one-<plane>`, the address the Platform
-# Plane publishes for it, so its Peer API picks each space's attestation by the name it is asked.
+# Plane publishes for it, so its Peer API picks each space's credential by the name it is asked.
 #
 # A lab, on its own network: the development profile and a test authority. Never a template for a
 # deployment.
@@ -22,7 +22,7 @@ runtime: { planes: [platform, authority, audit, control, data, inventory] }
 host: { addr: 0.0.0.0:5443 }
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+  tls: { cert: /var/lib/permguard/credentials/admin.crt, key: /var/lib/permguard/credentials/admin.key, client_auth: credential }
 # The Peer API: the Audit and Inventory Planes of this process take the Host's registrations here.
 peer: { addr: 0.0.0.0:5445, public_url: "https://all-in-one:5445" }
 
@@ -30,18 +30,23 @@ platform:
   url: "https://all-in-one-platform:11443"
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
-attestation:
-  cert: /var/lib/permguard/attestation/host.crt
-  key: /var/lib/permguard/attestation/host.key
+credential:
+  cert: /var/lib/permguard/credentials/host.crt
+  key: /var/lib/permguard/credentials/host.key
   chain: /lab/pki/ca.crt
 
 platformPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/platform-plane.crt
-    key: /var/lib/permguard/attestation/platform-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/platform-plane.crt
+    key: /var/lib/permguard/credentials/platform-plane.key
     chain: /lab/pki/ca.crt
   public:
     http: { addr: 0.0.0.0:11443, public_url: "https://all-in-one-platform:11443" }
+  # The infrastructure's Identity Source: the lab's CA, which proves every Host and Plane, the
+  # source `local` the Authority Plane holds.
+  infrastructure:
+    sources:
+      - { name: local, kind: x509 }
   authority:
     identifier: "permguard://permguard.lab/global/local/authority-plane"
     url: "https://all-in-one-authority:8443"
@@ -56,52 +61,54 @@ platformPlane:
     url: "https://all-in-one-inventory:10443"
     history: []
 
-# Its authorities and rights live in its state: the lab's authority and the first administrator are
-# given once, offline, before the first start (`permguard-lab serve`), everything else by its API.
+# Its Identity Sources, identities and their permissions live in its state: the bootstrap bundle,
+# the lab's CA as the source `local`, the identities of the Hosts and Planes and the first
+# administrator, is applied once, offline, before the first start (`permguard-lab serve`),
+# everything else by its API.
 authorityPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/authority-plane.crt
-    key: /var/lib/permguard/attestation/authority-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/authority-plane.crt
+    key: /var/lib/permguard/credentials/authority-plane.key
     chain: /lab/pki/ca.crt
   public:
     http:
       addr: 0.0.0.0:8443
       public_url: "https://all-in-one-authority:8443"
-      tls: { cert: /var/lib/permguard/attestation/authority-plane.crt, key: /var/lib/permguard/attestation/authority-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/authority-plane.crt, key: /var/lib/permguard/credentials/authority-plane.key }
     grpc:
       addr: 0.0.0.0:8443
       public_url: "https://all-in-one-authority:8443"
-      tls: { cert: /var/lib/permguard/attestation/authority-plane.crt, key: /var/lib/permguard/attestation/authority-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/authority-plane.crt, key: /var/lib/permguard/credentials/authority-plane.key }
 
 auditPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/audit-plane.crt
-    key: /var/lib/permguard/attestation/audit-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/audit-plane.crt
+    key: /var/lib/permguard/credentials/audit-plane.key
     chain: /lab/pki/ca.crt
   public:
     http:
       addr: 0.0.0.0:9443
       public_url: "https://all-in-one-audit:9443"
-      tls: { cert: /var/lib/permguard/attestation/audit-plane.crt, key: /var/lib/permguard/attestation/audit-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/audit-plane.crt, key: /var/lib/permguard/credentials/audit-plane.key }
     grpc:
       addr: 0.0.0.0:9443
       public_url: "https://all-in-one-audit:9443"
-      tls: { cert: /var/lib/permguard/attestation/audit-plane.crt, key: /var/lib/permguard/attestation/audit-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/audit-plane.crt, key: /var/lib/permguard/credentials/audit-plane.key }
 
 inventoryPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/inventory-plane.crt
-    key: /var/lib/permguard/attestation/inventory-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/inventory-plane.crt
+    key: /var/lib/permguard/credentials/inventory-plane.key
     chain: /lab/pki/ca.crt
   public:
     http:
       addr: 0.0.0.0:10443
       public_url: "https://all-in-one-inventory:10443"
-      tls: { cert: /var/lib/permguard/attestation/inventory-plane.crt, key: /var/lib/permguard/attestation/inventory-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/inventory-plane.crt, key: /var/lib/permguard/credentials/inventory-plane.key }
     grpc:
       addr: 0.0.0.0:10443
       public_url: "https://all-in-one-inventory:10443"
-      tls: { cert: /var/lib/permguard/attestation/inventory-plane.crt, key: /var/lib/permguard/attestation/inventory-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/inventory-plane.crt, key: /var/lib/permguard/credentials/inventory-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
@@ -109,38 +116,38 @@ operations:
   audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
 
 controlPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/control-plane.crt
-    key: /var/lib/permguard/attestation/control-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/control-plane.crt
+    key: /var/lib/permguard/credentials/control-plane.key
     chain: /lab/pki/ca.crt
-  # Mutual TLS: every caller proves its attestation's key.
+  # Mutual TLS: every caller proves its credential's key.
   public:
     http:
       addr: 0.0.0.0:6443
       public_url: "https://all-in-one:6443"
-      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
+      tls: { cert: /var/lib/permguard/credentials/control-plane.crt, key: /var/lib/permguard/credentials/control-plane.key, client_auth: credential }
     grpc:
       addr: 0.0.0.0:6443
       public_url: "https://all-in-one:6443"
-      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
+      tls: { cert: /var/lib/permguard/credentials/control-plane.crt, key: /var/lib/permguard/credentials/control-plane.key, client_auth: credential }
   # Every decision its Data Plane records reaches it in-process, and is read from here.
   decisions: { enabled: "true" }
 
 dataPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/data-plane.crt
-    key: /var/lib/permguard/attestation/data-plane.key
+  credential:
+    cert: /var/lib/permguard/credentials/data-plane.crt
+    key: /var/lib/permguard/credentials/data-plane.key
     chain: /lab/pki/ca.crt
-  # TLS: an application's access-key token as a bearer, or a certificate's with a DPoP proof.
+  # Mutual TLS: an application shows its certificate and its token bound to it.
   public:
     http:
       addr: 0.0.0.0:7443
       public_url: "https://all-in-one:7443"
-      tls: { cert: /var/lib/permguard/attestation/data-plane.crt, key: /var/lib/permguard/attestation/data-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/data-plane.crt, key: /var/lib/permguard/credentials/data-plane.key, client_auth: credential }
     grpc:
       addr: 0.0.0.0:7443
       public_url: "https://all-in-one:7443"
-      tls: { cert: /var/lib/permguard/attestation/data-plane.crt, key: /var/lib/permguard/attestation/data-plane.key }
+      tls: { cert: /var/lib/permguard/credentials/data-plane.crt, key: /var/lib/permguard/credentials/data-plane.key, client_auth: credential }
   # The baseline has no membership: its Data Plane follows its own Control Plane in-process, every
   # zone and ledger it holds.
   mirrors: { enabled: "true", interval: 5s }

@@ -1456,7 +1456,7 @@ fn optional_authority(map: &mut Labelled, label: i64) -> Result<Option<Authority
 pub const ENDPOINT_MAX_BYTES: usize = 512;
 
 /// Where a member is reached, as its own discovery publishes it (iteration 05, decision C8):
-/// its Host listener and its Server Host, each absent when it has none a peer can dial.
+/// its Operations API and its Server Host, each absent when it has none a peer can dial.
 /// Informative: a coordinator never dials them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Endpoints {

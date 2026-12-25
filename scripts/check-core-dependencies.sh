@@ -15,12 +15,15 @@
 #   anyhow, serde, serde_norway  describing and reading configuration
 #   zeroize                      erasing key material on drop is part of what `Secret` *is*, so it
 #                                cannot live in whichever crate happens to construct one
+#   permguard-authority-contract the Authority Plane's contract: the permission catalogue the assignments
+#                                resolve and the claim names a token carries; a leaf of serde types
+#                                that depends on no crate of Permguard (ARCH-013)
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="${ROOT}/crates/permguard-core/Cargo.toml"
-ALLOWED=("anyhow" "serde" "serde_norway" "zeroize")
+ALLOWED=("anyhow" "permguard-authority-contract" "serde" "serde_norway" "zeroize")
 
 declared="$(
     awk '

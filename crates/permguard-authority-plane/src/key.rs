@@ -1,9 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! An identifier or a prefix, as the rights table keys its entries and destinations and as an
-//! authority names what it attests (`req1-iam-community.md` Rights, Trust the CA at the Authority
-//! Plane): without a trailing `/` one identifier, with it everything below it, compared segment by
+//! An identifier or a prefix, as an identity names who it is and its destinations name where its
+//! assignments apply (`req1-iam-community.md` Identities and permissions): without a trailing `/` one identifier, with it everything below it, compared segment by
 //! segment on the typed parts, never as text.
 
 use std::fmt;
@@ -144,7 +143,7 @@ impl Key {
         }
     }
 
-    /// Whether it names, or lies above, a Host or a Plane: what holds only member roles.
+    /// Whether it names, or lies above, a Host or a Plane: what holds only member permissions.
     pub fn reaches_host_or_plane(&self) -> bool {
         Kind::ALL
             .into_iter()
@@ -154,7 +153,7 @@ impl Key {
 
     /// Whether it is a prefix above a tenant's branch, covering identifiers of a tenant from
     /// outside `…/authority-plane/tenants/<t>/` and `…/application/tenants/<t>/`: such as
-    /// `…/application/` or `…/authority-plane/` (Manage the rights, Tenant branches).
+    /// `…/application/` or `…/authority-plane/` (Manage identities and permissions, Tenant branches).
     pub fn above_tenants(&self) -> bool {
         if matches!(self, Self::Identifier(_)) || self.tenant().is_some() {
             return false;
@@ -170,18 +169,34 @@ impl Key {
         }
     }
 
-    /// Whether it names, or lies above, a service account: one of `…/tenants/<t>/service-account/`.
-    pub fn reaches_service_accounts(&self) -> bool {
+    /// Whether it names, or lies above, a person: one of `…/tenants/<t>/identity/`.
+    pub fn reaches_people(&self) -> bool {
         match self {
             Self::Identifier(identifier) => {
-                identifier.principal()
-                    == Some(permguard_core::identifier::Principal::ServiceAccount)
+                identifier.principal() == Some(permguard_core::identifier::Principal::Identity)
             }
             Self::Prefix(_) => match self.path().as_slice() {
                 [] | [_] => true,
                 [_, kind, rest @ ..] if kind == Kind::AuthorityPlane.as_str() => match rest {
                     [] | [_] | [_, _] => true,
-                    [_, _, principal, ..] => principal == "service-account",
+                    [_, _, principal, ..] => principal == "identity",
+                },
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether it names, or lies above, a tenant's workload: one of `…/tenants/<t>/workload/`.
+    pub fn reaches_workloads(&self) -> bool {
+        match self {
+            Self::Identifier(identifier) => {
+                identifier.principal() == Some(permguard_core::identifier::Principal::Workload)
+            }
+            Self::Prefix(_) => match self.path().as_slice() {
+                [] | [_] => true,
+                [_, kind, rest @ ..] if kind == Kind::AuthorityPlane.as_str() => match rest {
+                    [] | [_] | [_, _] => true,
+                    [_, _, principal, ..] => principal == "workload",
                 },
                 _ => false,
             },
@@ -190,7 +205,7 @@ impl Key {
 
     /// Whether it lies among the identifiers of `tenant` that the Authority Plane `own` vouches
     /// for: its principals, `<own>/tenants/<tenant>/…`, and the tenant's applications in any
-    /// region, `…/application/tenants/<tenant>/…`. What a tenant's authority may attest.
+    /// region, `…/application/tenants/<tenant>/…`. What a tenant's Identity Source may vouch for.
     pub fn within_tenant(&self, own: &Identifier, tenant: Tenant) -> bool {
         if self.org() != own.org() || self.partition() != own.partition() {
             return false;

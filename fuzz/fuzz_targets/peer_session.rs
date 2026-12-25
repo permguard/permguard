@@ -20,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(proved) = Proved::decode(data) {
         assert_eq!(proved.encode().ok().as_deref(), Some(data));
-        // A proof never verifies without its attestation; it must never panic trying.
+        // A proof never verifies without its credential; it must never panic trying.
         let _ = permguard_host::first_contact::verify(&proved.proof);
     }
     if let Ok(presentation) = Presentation::decode(data) {

@@ -9,7 +9,7 @@
 //! | ------------------------------ | --------------------------------------------------- | --------------------------------------------------- |
 //! | `auth.client.platform`         | `--platform`, `PERMGUARD_PLATFORM`                   | the Platform Plane's identifier, `…/platform-plane` |
 //! | `auth.client.platform_endpoint` | `--platform-endpoint`, `PERMGUARD_PLATFORM_ENDPOINT` | where it is reached; else resolved from the identifier, as any Plane |
-//! | `auth.client.platform_anchor`  | `--platform-anchor`, `PERMGUARD_PLATFORM_ANCHOR`      | the authority that attests it and the Authority Plane |
+//! | `auth.client.platform_anchor`  | `--platform-anchor`, `PERMGUARD_PLATFORM_ANCHOR`      | the CA that certifies it and the Authority Plane      |
 //!
 //! With the anchor, the Platform Plane is read only from a server proved to be its identifier
 //! under it, and the Authority Plane it names is reached only proving the identifier the document

@@ -8,11 +8,11 @@
 //!
 //! The all-in-one runs the Platform, Authority, Control and Data Planes, the Data Planes a list of
 //! two, each naming its Control Plane by `dataPlane.control`, its Peer API's URL and its
-//! identifier. The development administrator gives the rights of the specification's table: the
+//! identifier. The development administrator attaches the permissions of the specification's table:
 //! Host `hosts.enroll` toward the Control Plane, each Data Plane `data-plane-member` there, and the
 //! Control Plane `key-reporter` toward the Authority Plane. Then, with nothing else done:
 //!
-//! 1. the Host proves the Control Plane's attestation under the published authorities, enrolls
+//! 1. the Host proves the Control Plane's credential under the published Identity Sources, enrolls
 //!    there with its own token, and registers each Data Plane's keys there with that space's own
 //!    token, read back from what the Control Plane keeps and from what the Host keeps; each Data
 //!    Plane then joins, at start, the Control Plane its own entry names, which answers no
@@ -33,9 +33,9 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use permguard_client::credentials::AttestationFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::Identifier;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
@@ -47,7 +47,7 @@ const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plan
 const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
 const BILLING_DP_01: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
 const BILLING_DP_02: &str = "permguard://localhost/global/local/data-plane/billing-dp-02";
-/// The zone of billing the Data Planes' rights name.
+/// The zone of billing the Data Planes' permissions name.
 const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
 
 fn binary() -> Command {
@@ -105,7 +105,7 @@ fn configure(dir: &Path, ports: Ports, planes: bool) {
     let (runtime, planes) = if planes {
         let data = |stem: &str| {
             format!(
-                "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+                "\x20 - credential: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
                  \x20   public:\n      http: {{ addr: 127.0.0.1:{} }}\n\
                  \x20   control: {{ url: \"https://localhost:{}\", identifier: \"{BILLING}\" }}\n",
                 free_port(),
@@ -116,7 +116,7 @@ fn configure(dir: &Path, ports: Ports, planes: bool) {
             "[platform, authority, control, data]",
             format!(
                 "peer:\n  addr: 127.0.0.1:{}\n\
-                 controlPlane:\n  attestation: {{ cert: tls/billing.pem, key: tls/billing.key }}\n  \
+                 controlPlane:\n  credential: {{ cert: tls/billing.pem, key: tls/billing.key }}\n  \
                  public:\n    http: {{ addr: 127.0.0.1:{} }}\n\
                  dataPlane:\n{}{}",
                 ports.peer,
@@ -197,7 +197,7 @@ fn logged(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("stdout.log")).unwrap_or_default()
 }
 
-/// Issues the attestation of `identifier` under the volume's local authority, `tls/ca.pem`, to
+/// Issues the credential of `identifier` under the volume's local authority, `tls/ca.pem`, to
 /// `tls/<stem>.pem` and `.key`, for client and server use, with the DNS name `localhost`.
 fn attest(dir: &Path, stem: &str, identifier: &str) {
     let tls = dir.join("tls");
@@ -239,7 +239,7 @@ fn attest(dir: &Path, stem: &str, identifier: &str) {
 
 /// Runs the CLI with `args` as the development administrator, finding the Authority Plane through
 /// the Platform Plane; a refusal fails the test.
-fn cli(dir: &Path, ports: Ports, args: &[&str]) {
+fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{}", ports.platform);
@@ -252,9 +252,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -275,6 +275,7 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         String::from_utf8_lossy(&captured.stderr),
         logged(dir)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
 /// The Authority Plane's REST API, as the development administrator calls it with its token.
@@ -289,7 +290,7 @@ fn administrator(dir: &Path, ports: Ports) -> permguard_client::http::Client {
     let source = Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Attestation(AttestationFiles::new(
+            Credential::Certificate(CertificateCredential::new(
                 dir.join("tls/administrator.pem"),
                 dir.join("tls/administrator.key"),
             )),
@@ -349,8 +350,8 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
         authority: free_port(),
         peer: free_port(),
     };
-    // The first start provisions the volume and its local authority; each space is then given an
-    // attestation of its own under it, as an operator gives each space its certificate.
+    // The first start provisions the volume and its local authority; each space is then given a
+    // credential of its own under it, as an operator gives each space its certificate.
     configure(&dir, ports, false);
     start(&dir).stop();
     attest(&dir, "billing", BILLING);
@@ -359,8 +360,9 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     configure(&dir, ports, true);
     let running = start(&dir);
 
-    // The rights of the specification's table (Rights): every Host enrolls at the Control Plane,
-    // each Data Plane joins it on its zone, and every Control Plane reports a revoked Host's keys.
+    // The permissions of the specification's table (Identities and permissions): every Host
+    // enrolls at the Control Plane, each Data Plane joins it on its zone, and every Control Plane
+    // reports a revoked Host's keys.
     let host_prefix = format!("{PREFIX}/host/");
     let member =
         format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{ZONE}/*");
@@ -378,24 +380,16 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
             "key-reporter@plane/authority",
         ),
     ] {
-        cli(
-            &dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        support::identities::attach(
+            &|args| cli(&dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = host.name().expect("a Host's name").as_str().to_owned();
     // Registered at the Control Plane, and the acknowledgement kept by the Host, by plane id.
     wait_until(
@@ -488,15 +482,15 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     assert_eq!(revoked.status, 200, "{}", revoked.body);
 
     // SEC-003: the Control Plane learns it, refuses the Host from then on, and reports every
-    // attestation key a registration of its Data Planes proved, until acknowledged.
+    // credential key a registration of its Data Planes proved, until acknowledged.
     wait_until(&dir, "the revoked Host's keys reported", || {
         registry(&dir)
             .hosts
             .get(&host_id)
             .is_some_and(|held| held.revoked_at.is_some() && held.reported)
     });
-    let reported: BTreeSet<String> = registry(&dir).attestations.into_keys().collect();
-    assert_eq!(reported.len(), 2, "one attestation key a Data Plane");
+    let reported: BTreeSet<String> = registry(&dir).credentials.into_keys().collect();
+    assert_eq!(reported.len(), 2, "one credential key a Data Plane");
     let listed = client
         .get(&endpoint, "/authority/v1/revocations?page_size=1000")
         .expect("the revocations are answered");

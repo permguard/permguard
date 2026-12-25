@@ -3,12 +3,18 @@
 
 //! What the Authority Plane publishes for every Plane (`req1-iam-community.md` Who the server
 //! is): its key sets, `tokens` and `trust`, each bound to its Host identity with its purpose and
-//! epoch, and its authorities, one document signed with `trust`, never with `tokens`.
+//! epoch, and its Identity Sources, one `identity-sources+jwt` signed with `trust`, never with
+//! `tokens`.
 //!
-//! | Published   | Here                                                                       |
-//! | ----------- | -------------------------------------------------------------------------- |
-//! | key sets    | [`Authority::keys_document`]: the Host's presentation and each set's statement, as the Host presents them |
-//! | authorities | [`Authority::authorities_document`]: `authority_plane`, `revision`, `issued_at`, `expires_at` an hour later, every authority by owner and `id`, and `digest`; signed again on a change of the authorities and at least every 15 minutes |
+//! | Published        | Here                                                                  |
+//! | ---------------- | --------------------------------------------------------------------- |
+//! | key sets         | [`Authority::keys_document`]: the Host's presentation and each set's statement, as the Host presents them |
+//! | identity sources | [`Authority::identity_sources_document`]: `authority_plane`, `revision`, `issued_at`, `expires_at` an hour later, every source a peer shows by tenant and name with its rules and the identities of Hosts and Planes that admit it, and `digest`; signed again on a change of the sources or of the identities, and at least every 15 minutes |
+//!
+//! The document's `revision` is the revision of what it publishes: the Identity Sources'
+//! revision and the identities' revision together, their sum. Each only rises, so the sum rises
+//! with every change of a source or of an identity that admits one, and a Plane never meets one
+//! revision with two digests.
 //!
 //! The document is one for every replica: it is kept in the Authority Plane's shared state, the
 //! table [`STORE`], signed by one replica at a time once per revision or refresh, and served by
@@ -17,45 +23,47 @@
 
 use std::sync::PoisonError;
 
-use permguard_host::authz::published::{
-    self, Authorities, PublishedAuthority, PublishedBundle, PublishedCrl, REPUBLISH_EVERY,
-};
-use permguard_host::composition::{AuthoritiesV1, Jws, RingPresentation, Signer};
+use permguard_authority_contract::published::PublishedIdentitySource;
+use permguard_host::authz::published::{self, REPUBLISH_EVERY};
+use permguard_host::composition::{IdentitySourcesV1, Jws, RingPresentation, Signer};
 
 use serde::{Deserialize, Serialize};
 
 use super::{Authority, Refusal, unavailable};
-use crate::authorities::Trusted;
-use crate::key::Key;
-use crate::state::{self, Item, Table, Written};
+use crate::identities::Identity;
+use crate::identity_sources::IdentitySource;
+use crate::state::{Item, Table, Written};
 
 /// The table of the document among the Authority Plane's state.
 pub const STORE: &str = "published";
 /// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
 pub const DIRECTORY: &str = "trust/published";
 /// The key of the one document it holds.
-const DOCUMENT: &str = "authorities";
+const DOCUMENT: &str = "identity-sources";
 
-/// How often the authorities and their revision are read again when a change lands between the
-/// two reads.
+/// How often the sources, the identities and their revisions are read again when a change lands
+/// between the two reads.
 const READS: usize = 4;
+/// What a signed document takes beyond its payload, at most: its protected header, the two dots
+/// and its signature, each base64url.
+const SIGNED_OVERHEAD: usize = 4 * 1024;
 
-/// What the Authority Plane publishes with: the `trust` key set that signs the authorities, the
+/// What the Authority Plane publishes with: the `trust` key set that signs the sources, the
 /// Host's presentation of each key set, and the state the signed document is kept in.
 pub struct Publishing {
-    pub signer: Signer<AuthoritiesV1>,
+    pub signer: Signer<IdentitySourcesV1>,
     pub tokens: RingPresentation,
     pub trust: RingPresentation,
     pub published: std::sync::Arc<dyn Table<Published>>,
 }
 
-/// The authorities' document last signed, as the shared state keeps it.
+/// The sources' document last signed, as the shared state keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Published {
     pub revision: u64,
     pub issued_at: u64,
-    /// The compact `authorities+jwt`.
+    /// The compact `identity-sources+jwt`.
     pub compact: String,
 }
 
@@ -64,41 +72,13 @@ impl Item for Published {
         DOCUMENT.to_owned()
     }
 
-    fn owner(&self) -> String {
-        state::PLATFORM.to_owned()
+    /// The space's own state.
+    fn tenant(&self) -> Option<permguard_core::identifier::Tenant> {
+        None
     }
 
     fn terms(&self) -> Vec<String> {
         Vec::new()
-    }
-}
-
-/// One authority as it is published: its owner, `id`, state, the roots in force, its CRL as
-/// given or as the fetcher read it, its prefixes, and a SPIFFE trust domain's bundle and rules, so
-/// every Plane checks a peer with the roots the fetcher last read.
-fn published_of(authority: &Trusted) -> PublishedAuthority {
-    let spiffe = authority.spiffe.as_ref();
-    PublishedAuthority {
-        owner: authority.owner.clone(),
-        id: authority.id.clone(),
-        state: authority.state.as_str().to_owned(),
-        format: authority.format.clone(),
-        anchors: authority.roots_pem(),
-        crl: authority.crl.as_ref().map(|crl| PublishedCrl {
-            url: crl.url.clone(),
-            pem: authority.crl_pem().map(str::to_owned),
-        }),
-        prefixes: authority.prefixes.iter().map(Key::to_string).collect(),
-        trust_domain: spiffe.map(|spiffe| spiffe.trust_domain.clone()),
-        bundle: authority.bundle().map(|bundle| PublishedBundle {
-            url: bundle.url.clone(),
-            sequence: authority
-                .fetched
-                .as_ref()
-                .and_then(|fetched| fetched.sequence),
-            fresh_until: authority.fresh_until(),
-        }),
-        map: spiffe.map(|spiffe| spiffe.map.clone()).unwrap_or_default(),
     }
 }
 
@@ -123,18 +103,18 @@ impl Authority {
             .map_err(unavailable)
     }
 
-    /// The authorities' document `GET /authority/v1/authorities` answers, a compact
-    /// `authorities+jwt` signed with `trust`: the one the shared state holds while the
-    /// authorities' revision has not moved and for [`REPUBLISH_EVERY`], a new one otherwise,
+    /// The sources' document `GET /authority/v1/identity-sources` answers, a compact
+    /// `identity-sources+jwt` signed with `trust`: the one the shared state holds while neither
+    /// the sources nor the identities moved and for [`REPUBLISH_EVERY`], a new one otherwise,
     /// signed by one replica at a time and kept for every other, a refresh of the same revision
     /// issued later than the one before it.
-    pub fn authorities_document(&self) -> Result<String, Refusal> {
+    pub fn identity_sources_document(&self) -> Result<String, Refusal> {
         let publishing = self.publishing()?;
         let now = self.now();
         let fresh = |held: &Published, revision: u64| {
             held.revision == revision && now < held.issued_at.saturating_add(REPUBLISH_EVERY)
         };
-        let revision = self.authorities.revision().map_err(unavailable)?;
+        let revision = self.published_revision()?;
         if let Some(held) = publishing
             .published
             .get(DOCUMENT)
@@ -150,7 +130,7 @@ impl Authority {
         self.issuing
             .alone(|| {
                 let held = publishing.published.get(DOCUMENT).map_err(unavailable)?;
-                let (revision, authorities) = self.authorities_as_of()?;
+                let (revision, sources) = self.sources_as_of()?;
                 if let Some(held) = held.as_ref().filter(|held| fresh(held, revision)) {
                     return Ok(held.compact.clone());
                 }
@@ -160,8 +140,7 @@ impl Authority {
                     }
                     _ => now,
                 };
-                let compact =
-                    self.sign_authorities(publishing, revision, issued_at, authorities)?;
+                let compact = self.sign_sources(publishing, revision, issued_at, sources)?;
                 publishing
                     .published
                     .change(
@@ -180,25 +159,25 @@ impl Authority {
             .map_err(unavailable)?
     }
 
-    /// The document of `authorities` at `revision`, issued at `issued_at`, signed with `trust`.
-    fn sign_authorities(
+    /// The document of `sources` at `revision`, issued at `issued_at`, signed with `trust`.
+    fn sign_sources(
         &self,
         publishing: &Publishing,
         revision: u64,
         issued_at: u64,
-        authorities: Vec<PublishedAuthority>,
+        sources: Vec<PublishedIdentitySource>,
     ) -> Result<String, Refusal> {
         let document =
-            Authorities::new(&self.own, revision, issued_at, authorities).map_err(unavailable)?;
-        let payload = document.payload().map_err(unavailable)?;
+            published::document(&self.own, revision, issued_at, sources).map_err(unavailable)?;
+        let payload = published::payload(&document).map_err(unavailable)?;
         let parts = publishing
             .signer
-            .sign(&Jws::<AuthoritiesV1>::new(&payload))
-            .map_err(|error| unavailable(format!("signing the authorities: {error}")))?;
+            .sign(&Jws::<IdentitySourcesV1>::new(&payload))
+            .map_err(|error| unavailable(format!("signing the Identity Sources: {error}")))?;
         let compact = format!("{}.{}.{}", parts.protected, parts.payload, parts.signature);
         if compact.len() > published::MAX_DOCUMENT_BYTES {
             return Err(unavailable(format!(
-                "the authorities' document takes {} bytes, past {}",
+                "the Identity Sources' document takes {} bytes, past {}",
                 compact.len(),
                 published::MAX_DOCUMENT_BYTES
             )));
@@ -206,45 +185,115 @@ impl Authority {
         Ok(compact)
     }
 
-    /// Every authority with the revision it stands at: the revision read on both sides of the
-    /// authorities, so the document never names a revision with what another one holds.
-    fn authorities_as_of(&self) -> Result<(u64, Vec<PublishedAuthority>), Refusal> {
+    /// The revision of what the document publishes: the Identity Sources' revision and the
+    /// identities' revision together, which rises with every change of either.
+    fn published_revision(&self) -> Result<u64, Refusal> {
+        let sources = self.identity_sources.revision().map_err(unavailable)?;
+        let identities = self.identities.revision().map_err(unavailable)?;
+        Ok(sources.saturating_add(identities))
+    }
+
+    /// Every source a peer shows, published with the revision it stands at: the revision read on
+    /// both sides of the sources and the identities, so the document never names a revision with
+    /// what another one holds; each with the identities of Hosts and Planes that admit it.
+    fn sources_as_of(&self) -> Result<(u64, Vec<PublishedIdentitySource>), Refusal> {
         for _ in 0..READS {
-            let revision = self.authorities.revision().map_err(unavailable)?;
-            let authorities = self.authorities.all().map_err(unavailable)?;
-            if self.authorities.revision().map_err(unavailable)? == revision {
-                return Ok((revision, authorities.iter().map(published_of).collect()));
+            let revision = self.published_revision()?;
+            let sources = self.identity_sources.all().map_err(unavailable)?;
+            let identities = self.identities.all().map_err(unavailable)?;
+            if self.published_revision()? == revision {
+                let mut published = Vec::new();
+                for source in &sources {
+                    if let Some(source) =
+                        crate::identity_sources::published::published(source, &identities)
+                            .map_err(unavailable)?
+                    {
+                        published.push(source);
+                    }
+                }
+                return Ok((revision, published));
             }
         }
         Err(unavailable(
-            "the authorities kept changing while they were read for their document",
+            "the Identity Sources and the identities kept changing while they were read for their \
+             document",
         ))
     }
 
-    /// Signs the authorities again when their revision moved or the document is due, and hands
-    /// it to this Host in-process: what each change of this replica, and the plane's pass that
-    /// follows another replica's, call.
-    pub(super) fn publish_authorities(&self) {
-        let document = match self.authorities_document() {
+    /// Refuses a change that would leave `sources` and `identities` publishing a document past
+    /// what a Host reads, [`published::MAX_DOCUMENT_BYTES`] signed or
+    /// [`published::MAX_IDENTITY_SOURCES`] sources, unless it publishes less than `before` did:
+    /// the change is refused when it is written, never the publication after it commits, so no
+    /// change of the sources, the identities or the material read for them stops the document
+    /// every Host verifies its peers by.
+    pub(super) fn fits_published(
+        &self,
+        before: (&[IdentitySource], &[Identity]),
+        after: (&[IdentitySource], &[Identity]),
+    ) -> Result<(), String> {
+        let (bytes, count) = self.published_size(after.0, after.1)?;
+        if bytes <= published::MAX_DOCUMENT_BYTES && count <= published::MAX_IDENTITY_SOURCES {
+            return Ok(());
+        }
+        if self.published_size(before.0, before.1)? > (bytes, count) {
+            return Ok(());
+        }
+        Err(format!(
+            "the change would publish {count} Identity Sources in a document of about {bytes} \
+             bytes, past what a Host reads, {} sources and {} bytes: publish fewer CRLs, anchors \
+             or sources to the infrastructure's identities",
+            published::MAX_IDENTITY_SOURCES,
+            published::MAX_DOCUMENT_BYTES
+        ))
+    }
+
+    /// How many bytes the document of `sources` and `identities` takes once signed, at most, and
+    /// how many sources it publishes.
+    fn published_size(
+        &self,
+        sources: &[IdentitySource],
+        identities: &[Identity],
+    ) -> Result<(usize, usize), String> {
+        let mut publishing = Vec::new();
+        for source in sources {
+            if let Some(source) = crate::identity_sources::published::published(source, identities)?
+            {
+                publishing.push(source);
+            }
+        }
+        let count = publishing.len();
+        // The widest revision and time a document writes as JSON numbers: its size bound.
+        const WIDEST: u64 = 1 << 50;
+        let document = published::document(&self.own, WIDEST, WIDEST, publishing)?;
+        let payload = published::payload(&document)?.len();
+        Ok((payload.div_ceil(3) * 4 + SIGNED_OVERHEAD, count))
+    }
+
+    /// Signs the sources again when the sources or the identities moved or the document is due,
+    /// and hands it to this Host in-process: what each change of this replica, and the plane's
+    /// pass that follows another replica's, call.
+    pub(super) fn publish_identity_sources(&self) {
+        let document = match self.identity_sources_document() {
             Ok(document) => document,
             Err(refusal) => {
                 tracing::warn!(
-                    event.name = "authority.authorities_unpublished",
+                    event.name = "authority.identity_sources_unpublished",
                     component = crate::COMPONENT,
                     refusal = ?refusal,
-                    "the authorities could not be published: the document served before stays"
+                    "the Identity Sources could not be published: the document served before \
+                     stays"
                 );
                 return;
             }
         };
         if let Some(trust) = &self.trust
-            && let Err(refusal) = trust.accept_authorities(&document, self.now())
+            && let Err(refusal) = trust.accept_identity_sources(&document, self.now())
         {
             tracing::warn!(
-                event.name = "authority.trust_authorities_refused",
+                event.name = "authority.trust_identity_sources_refused",
                 component = crate::COMPONENT,
                 reason = %refusal,
-                "this Host did not take the Authority Plane's authorities"
+                "this Host did not take the Authority Plane's Identity Sources"
             );
         }
     }

@@ -5,9 +5,9 @@
 //! (`req1-iam-community.md` Workspace remotes, Resolution, Who the server is; SEC-021, SEC-048).
 //!
 //! The Control Plane here answers `GET /control-plane/v1/ring-statement?challenge=` with a Host
-//! presentation, a `control.attest` ring statement and the first-contact proof, signed by an
-//! attestation a test CA issued. The Authority Plane publishes its key sets and that CA as the
-//! authority of `permguard://localhost/global/local/`, and is reached proving its own attestation
+//! presentation, a `control.attest` ring statement and the first-contact proof, signed by a
+//! credential a test CA issued. The Authority Plane publishes its key sets and that CA as the
+//! authority of `permguard://localhost/global/local/`, and is reached proving its own credential
 //! under the anchor the CLI is given, `--platform-anchor`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -18,10 +18,12 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::routing::get;
+use permguard_authority_contract::published::{
+    IdentityState, PublishedIdentity, PublishedIdentitySource, SourceKind, SourceState,
+};
 use permguard_client::v1 as proto;
 use permguard_client::v1::git_like_store_server::{GitLikeStore, GitLikeStoreServer};
 use permguard_core::TlsSettings;
-use permguard_host::authz::published::PublishedAuthority;
 use permguard_host::authz::testing::{TestAuthority, TestIdentity};
 use permguard_host::first_contact;
 use permguard_host::x509::testing::Ca;
@@ -57,10 +59,10 @@ fn pem_of(der: &[u8]) -> String {
     )
 }
 
-/// An attestation of `identifier` the CA issued, served under `localhost`: its certificate and
+/// A credential of `identifier` the CA issued, served under `localhost`: its certificate and
 /// key files under `dir`, named `name`.
-fn attestation(ca: &Ca, dir: &Path, name: &str, identifier: &str) -> (PathBuf, PathBuf) {
-    let (der, key) = ca.attest_server(identifier, &["localhost"]);
+fn credential(ca: &Ca, dir: &Path, name: &str, identifier: &str) -> (PathBuf, PathBuf) {
+    let (der, key) = ca.issue_server(identifier, &["localhost"]);
     let (certificate, key_file) = (
         dir.join(format!("{name}.pem")),
         dir.join(format!("{name}.key")),
@@ -131,24 +133,28 @@ fn recorded(router: Router, by: &'static str, log: Log) -> Router {
 }
 
 /// The Authority Plane: its key sets, and the CA published as the authority of every workload of
-/// `permguard://localhost/global/local/`, reached under its attestation of [`AUTHORITY_PLANE`];
+/// `permguard://localhost/global/local/`, reached under its credential of [`AUTHORITY_PLANE`];
 /// every request it receives recorded in `log`.
 fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
     let authority = Arc::new(TestAuthority::new());
-    let published = authority.authorities(
+    let published = authority.identity_sources(
         1,
         permguard_core::time::unix_now(),
-        vec![PublishedAuthority {
-            owner: "platform".to_owned(),
-            id: "local".to_owned(),
-            state: "active".to_owned(),
-            format: "x509".to_owned(),
+        vec![PublishedIdentitySource {
+            tenant: "administration".to_owned(),
+            name: "local".to_owned(),
+            kind: SourceKind::X509,
+            state: SourceState::Active,
             anchors: vec![ca.pem()],
-            crl: None,
-            prefixes: vec!["permguard://localhost/global/local/".to_owned()],
+            crls: Vec::new(),
             trust_domain: None,
             bundle: None,
             map: Vec::new(),
+            identities: vec![PublishedIdentity {
+                identifier: "permguard://localhost/global/local/".to_owned(),
+                subject: None,
+                state: IdentityState::Active,
+            }],
         }],
     );
     let keys = authority.key_set().to_string();
@@ -161,13 +167,13 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
             }),
         )
         .route(
-            "/authority/v1/authorities",
+            "/authority/v1/identity-sources",
             get(move || {
                 let published = published.clone();
                 async move { published }
             }),
         );
-    let (certificate, key) = attestation(ca, dir, "authority-plane", AUTHORITY_PLANE);
+    let (certificate, key) = credential(ca, dir, "authority-plane", AUTHORITY_PLANE);
     let router = recorded(router, "authority-plane", log);
     format!(
         "https://localhost:{}",
@@ -176,8 +182,8 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
 }
 
 /// What a Control Plane answers a first contact: its Host's presentation and `control.attest` ring
-/// statement, and the proof of `proves` for the caller's challenge, signed by an attestation
-/// `attesting` issued.
+/// statement, and the proof of `proves` for the caller's challenge, signed by a credential
+/// the CA `issuing` issued.
 #[derive(Clone)]
 struct Prover {
     presentation: Vec<u8>,
@@ -189,7 +195,7 @@ struct Prover {
 }
 
 impl Prover {
-    fn new(attesting: &Ca, dir: &Path, proves: &str) -> Self {
+    fn new(issuing: &Ca, dir: &Path, proves: &str) -> Self {
         let identity = TestIdentity::new(9);
         let ring_key =
             ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32]).expect("a key");
@@ -207,12 +213,12 @@ impl Prover {
         )
         .expect("the Host's ring verifies")
         .first_fingerprint;
-        let (attested, attested_key) = attestation(attesting, dir, "control-plane-proof", proves);
+        let (certificate, key) = credential(issuing, dir, "control-plane-proof", proves);
         Self {
             presentation,
             statement,
-            chain_pem: std::fs::read(&attested).expect("read"),
-            key_pem: std::fs::read(&attested_key).expect("read"),
+            chain_pem: std::fs::read(&certificate).expect("read"),
+            key_pem: std::fs::read(&key).expect("read"),
             proves: proves.to_owned(),
             fingerprint,
         }
@@ -261,7 +267,7 @@ impl Prover {
     }
 }
 
-/// The Platform Plane, attested as [`PLATFORM_PLANE`] by `ca`, its document naming the Authority
+/// The Platform Plane, proved as [`PLATFORM_PLANE`] under `ca`, its document naming the Authority
 /// Plane at `authority`: where the CLI reads which Authority Plane a proof is checked under.
 fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
@@ -275,6 +281,7 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
     };
     let record = permguard_host::platform::document::sealed(
         id(PLATFORM_PLANE),
+        permguard_core::platform::development_infrastructure(),
         AuthorityPlane {
             identifier: id(AUTHORITY_PLANE),
             url: authority.to_owned(),
@@ -292,7 +299,7 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
             async move { document }
         }),
     );
-    let (certificate, key) = attestation(ca, dir, "platform-plane", PLATFORM_PLANE);
+    let (certificate, key) = credential(ca, dir, "platform-plane", PLATFORM_PLANE);
     format!(
         "https://localhost:{}",
         serve(router, &certificate, &key).port()
@@ -300,12 +307,12 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
 }
 
 /// A Control Plane served under a certificate `ca` issued, whose first-contact proof is signed by
-/// the attestation of `proves` `attesting` issued: its address, and the fingerprint of the Host
+/// the credential of `proves` the CA `issuing` issued: its address, and the fingerprint of the Host
 /// identity it presents.
-fn control_plane(ca: &Ca, attesting: &Ca, dir: &Path, proves: &str) -> (String, String) {
-    let prover = Prover::new(attesting, dir, proves);
+fn control_plane(ca: &Ca, issuing: &Ca, dir: &Path, proves: &str) -> (String, String) {
+    let prover = Prover::new(issuing, dir, proves);
     let fingerprint = prover.fingerprint.clone();
-    let (certificate, key) = attestation(ca, dir, "control-plane", proves);
+    let (certificate, key) = credential(ca, dir, "control-plane", proves);
     // The catalog answers no ledger: a checkout, once the remote is proved, asks it by tenant.
     let router = prover.router().fallback(|uri: axum::http::Uri| async move {
         (
@@ -454,6 +461,68 @@ fn sec_021_a_remote_is_remembered_once_it_proves_the_identifier_named() {
     );
 }
 
+/// SEC-021, for a program that embeds the CLI: `permguard_cli::proof::first_contact` proves a
+/// Control Plane under the Platform Plane's record and anchor, and answers the Host identity a
+/// caller pins; a proof of another identifier is refused saying so, before the Platform Plane is
+/// asked for anything.
+#[test]
+fn a_program_proves_a_control_plane_by_the_cli_s_first_contact() {
+    use permguard_cli::proof::{Platform, Unproved, first_contact};
+    use permguard_client::narrate::Silent;
+    use permguard_client::tls::TlsOptions;
+    use permguard_core::identifier::Identifier;
+
+    let lab = Lab::new("library");
+    let anchor = Arc::new(
+        permguard_host::authz::server::PlatformAnchor::read(&lab.anchor).expect("the anchor"),
+    );
+    let record = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(permguard_client::authority_refresh::fetch_platform(
+            &lab.platform,
+            &Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+            Arc::clone(&anchor),
+        ))
+        .expect("the platform record");
+    let platform = || {
+        Ok::<_, String>(Platform {
+            record: record.clone(),
+            anchor: Arc::clone(&anchor),
+        })
+    };
+    let tls = TlsOptions {
+        ca_file: Some(lab.anchor.clone()),
+        ..TlsOptions::default()
+    };
+    let billing = Identifier::parse(BILLING).expect("an identifier");
+
+    let (url, fingerprint) = control_plane(&lab.ca, &lab.ca, &lab.dir, BILLING);
+    let proved = first_contact(&url, &tls, &billing, Box::new(Silent), platform).expect("proved");
+    assert_eq!(proved.identifier, billing);
+    assert_eq!(proved.host_identity.first_fingerprint, fingerprint);
+
+    let elsewhere = lab.dir.join("payments");
+    std::fs::create_dir_all(&elsewhere).expect("created");
+    let (url, _) = control_plane(&lab.ca, &lab.ca, &elsewhere, PAYMENTS);
+    let mut asked = false;
+    let refused = first_contact(&url, &tls, &billing, Box::new(Silent), || {
+        asked = true;
+        platform()
+    })
+    .expect_err("another Control Plane");
+    assert!(matches!(refused, Unproved::Refused(_)), "{refused:?}");
+    assert_eq!(
+        refused.to_string(),
+        format!("the proof names `{PAYMENTS}`: whatever answered is another Control Plane")
+    );
+    assert!(
+        !asked,
+        "the Platform Plane is asked nothing for a proof that fails by itself"
+    );
+}
+
 /// SEC-021: a CLI never accepts a Plane other than the identifier it named: a remote whose proof
 /// names another identifier is refused, `identity_mismatch`, whatever answered at its address,
 /// and nothing is remembered.
@@ -506,10 +575,10 @@ fn sec_021_a_remote_whose_proof_names_another_identifier_is_refused() {
     assert!(!target.exists(), "nothing is created");
 }
 
-/// SEC-021: an attestation a CA the Authority Plane does not publish signed proves nothing, and
+/// SEC-021: a credential a CA the Authority Plane does not publish signed proves nothing, and
 /// without `auth.client.platform_anchor` no proof can be checked: every remote is refused.
 #[test]
-fn sec_021_a_proof_outside_the_published_authorities_or_without_the_anchor_is_refused() {
+fn sec_021_a_proof_outside_the_published_identity_sources_or_without_the_anchor_is_refused() {
     let lab = Lab::new("unpublished");
     let elsewhere = Ca::new("elsewhere", None);
     let (url, fingerprint) = control_plane(&lab.ca, &elsewhere, &lab.dir, BILLING);
@@ -694,7 +763,7 @@ fn recorded_control_plane(lab: &Lab, proves: &str) -> (u16, String) {
                 .to_string(),
             )
         });
-    let (certificate, key) = attestation(&lab.ca, &lab.dir, "control-plane", proves);
+    let (certificate, key) = credential(&lab.ca, &lab.dir, "control-plane", proves);
     let router = recorded(router, "control-plane", Arc::clone(&lab.log));
     (serve(router, &certificate, &key).port(), fingerprint)
 }
@@ -702,26 +771,29 @@ fn recorded_control_plane(lab: &Lab, proves: &str) -> (u16, String) {
 /// SEC-021, `req1-iam-community.md` CL CLI ("checks the Plane's proof before sending anything
 /// else") and Workspace remotes (Where, never who): the first contact carries no credential, no
 /// `Authorization` header and no DPoP proof, and no token is asked before the proof is checked, on
-/// both transports. A remote that proves another identifier never sees the access key's token,
+/// both transports. A remote that proves another identifier never sees the workload's token,
 /// nor is one asked for it; one that proves the identifier named gets its token asked only after.
 #[test]
 fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_before_its_proof() {
     for scheme in ["https", "grpcs"] {
         let lab = Lab::new(&format!("unproved-{scheme}"));
-        let secret = lab.dir.join("billing.key");
-        std::fs::write(&secret, "pgsk_not-a-real-secret\n").expect("the secret");
+        let (certificate, key) = credential(
+            &lab.ca,
+            &lab.dir,
+            "billing-workload",
+            "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing",
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
-                .expect("0600");
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("0600");
         }
         let with_key = |args: &[&str]| {
             let mut full = vec![
-                "--access-key",
-                "pgak_not-a-real-key",
-                "--secret-key-file",
-                secret.to_str().unwrap(),
+                "--credential-cert",
+                certificate.to_str().unwrap(),
+                "--credential-key",
+                key.to_str().unwrap(),
             ];
             full.extend_from_slice(args);
             lab.proving(&full)
@@ -813,7 +885,8 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
                 || received.authorization.is_none() && received.dpop.is_none()),
             "{scheme}: no credential reached the Control Plane: {log:?}"
         );
-        // The checkout's proof was checked whole, its authorities read, before the token.
+        // The checkout's proof was checked whole, the published Identity Sources read, before the
+        // token.
         let last_contact = log
             .iter()
             .rposition(|received| received.by == "control-plane")
@@ -821,7 +894,7 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
         assert!(
             log[last_contact..]
                 .iter()
-                .any(|received| received.path == "/authority/v1/authorities"),
+                .any(|received| received.path == "/authority/v1/identity-sources"),
             "{scheme}: the proof is checked before the token is asked: {log:?}"
         );
     }

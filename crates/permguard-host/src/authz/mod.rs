@@ -158,7 +158,7 @@ impl Authorization {
         self
     }
 
-    /// Refuses `actor` when its token has expired, was revoked or its account suspended since it
+    /// Refuses `actor` when its token has expired, was revoked or its identity suspended since it
     /// was verified, or the Plane has run degraded since: what a long session asks again at every
     /// renewal, a read that waits before each reading, which a token ended meanwhile must not get
     /// (BUG-0396, `req1-iam-community.md` Revocation, Long sessions). A list not held now answers
@@ -215,7 +215,7 @@ impl Authorization {
         // The offline certificate itself, as the mapper names it: never a principal another
         // credential could come to carry.
         (context.token().is_none()
-            && context.credential() == permguard_core::authz::Credential::Certificate
+            && context.authentication() == permguard_core::authz::Authentication::Certificate
             && self.bootstrap.as_ref() == Some(principal)
             && reach())
         .then(|| principal.clone())
@@ -420,13 +420,13 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_core::authz::{ActorContext, AuthorizationDetail, Credential, operations};
+    use permguard_core::authz::{ActorContext, Authentication, AuthorizationDetail, operations};
 
     /// A caller a certificate authenticated as the bootstrap principal of `fingerprint`.
     fn certified(fingerprint: &str) -> Actor {
         Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(fingerprint).expect("a principal"),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ))
     }
@@ -435,7 +435,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
@@ -443,7 +443,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: operations.iter().map(|op| (*op).to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
@@ -548,7 +548,7 @@ mod tests {
                 .authorize_by(&bearer, operations::DECISION_EVALUATE, &ledger)
                 .expect("its scope")
                 .to_string(),
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing"
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing"
         );
         assert_eq!(
             public
@@ -677,7 +677,7 @@ mod tests {
             Authorization::permissive()
                 .authorize(
                     &Actor::Anonymous,
-                    operations::ACCOUNTS_WRITE,
+                    operations::IDENTITIES_WRITE,
                     &Resource::plane("authority")
                 )
                 .is_ok()
@@ -727,7 +727,7 @@ mod tests {
     }
 
     /// The bootstrap principal holds the per-Host operations on its own Host and Planes, never an
-    /// evaluation, the catalog or the Authority Plane's accounts; the same principal by a token, a
+    /// evaluation, the catalog or the Authority Plane's identities; the same principal by a token, a
     /// stranger and nobody hold nothing.
     #[test]
     fn the_bootstrap_holds_its_per_host_operations_and_nothing_more() {
@@ -735,7 +735,7 @@ mod tests {
         let host = Authorization::closed().with_bootstrap(Some(bootstrap.clone()));
         let actor = Actor::Authenticated(ActorContext::new(
             bootstrap.clone(),
-            Credential::Certificate,
+            Authentication::Certificate,
             None,
         ));
         let ledger = Resource::ledger(
@@ -767,7 +767,7 @@ mod tests {
             (operations::EVENT_SUBMIT, ledger.clone()),
             (operations::GC_MANAGE, Resource::host()),
             (operations::CATALOG_READ, Resource::plane("control")),
-            (operations::ACCOUNTS_WRITE, Resource::plane("authority")),
+            (operations::IDENTITIES_WRITE, Resource::plane("authority")),
             (operations::TOKENS_REVOKE, Resource::plane("authority")),
         ] {
             assert!(
@@ -782,7 +782,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once(operations::DECISION_EVALUATE.to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(degraded.http_status(), 503);
     }
 
-    /// BUG-0396: a token revoked or suspended since it was verified no longer stands; one whose
+    /// BUG-0396: a token revoked since it was verified no longer stands; one whose
     /// list is not held now, and a caller with no token, are not refused for it.
     #[test]
     fn a_token_ended_since_it_was_verified_no_longer_stands() {
@@ -871,7 +871,7 @@ mod tests {
         };
         let ended = with(Some(false))
             .token_stands(&bearer)
-            .expect_err("revoked or suspended");
+            .expect_err("revoked");
         assert!(
             matches!(&ended, AccessDenial::Unauthenticated { .. }),
             "{ended:?}"

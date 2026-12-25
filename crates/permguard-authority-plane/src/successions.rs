@@ -23,8 +23,8 @@ use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::platform::PlatformRecord;
 use serde::{Deserialize, Serialize};
 
-use crate::rights::identifier_text;
-use crate::state::{self, Item};
+use crate::identities::identifier_text;
+use crate::state::Item;
 
 /// The table's name among the Authority Plane's state.
 pub const STORE: &str = "successions";
@@ -86,9 +86,9 @@ impl Item for Held {
         }
     }
 
-    /// The partition's Planes are the platform's.
-    fn owner(&self) -> String {
-        state::PLATFORM.to_owned()
+    /// The space's own state.
+    fn tenant(&self) -> Option<permguard_core::identifier::Tenant> {
+        None
     }
 
     fn terms(&self) -> Vec<String> {

@@ -4,7 +4,7 @@
 //! The member's side (WP-4.1; `req1-iam-community.md` Memberships): every session is the member's
 //! to open, so a join, a sync of the manifest and a revocation asked of the coordinator all go
 //! through a [`Connector`] the server composes: TLS 1.3 to the Control Plane's Peer API, the
-//! member space's attestation as client certificate and its token toward the Control Plane, the
+//! member space's credential as client certificate and its token toward the Control Plane, the
 //! server and the first-contact proof checked as [`crate::session::check_proved`] says. Nothing is
 //! pinned: the coordinator Host the proof bound to the Control Plane's identifier is checked
 //! against the membership it acts for.
@@ -65,10 +65,10 @@ pub mod import;
 pub struct Target {
     /// The Control Plane's Peer API, `https://<host>:<port>`.
     pub address: String,
-    /// The Control Plane, `control.identifier`: what the server's attestation and its
+    /// The Control Plane, `control.identifier`: what the server's credential and its
     /// first-contact proof must name.
     pub identifier: Identifier,
-    /// The member's space, whose token and attestation the session carries; `None` for the Host's
+    /// The member's space, whose token and credential the session carries; `None` for the Host's
     /// own, only for `prove`.
     pub space: Option<PlaneId>,
     /// The coordinator Host the membership names, for its endpoints only: never what proves who

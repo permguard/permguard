@@ -142,10 +142,10 @@ fn app_waiting() -> App {
         Box::new(MemoryStorage::new()),
         Box::new(RecordingAuditSink::new()),
     )
-    // Every space starts with its attestation, the Host's included: written once its identity
+    // Every space starts with its credential, the Host's included: written once its identity
     // is open, where the test's configuration names it.
-    .with_host_attestation_provisioner(|config, host_id| {
-        permguard_host::attestation::testing::provision_host(config, host_id)
+    .with_host_credential_provisioner(|config, host_id| {
+        permguard_host::credential::testing::provision_host(config, host_id)
             .map_err(anyhow::Error::msg)
     })
 }
@@ -196,13 +196,13 @@ fn config_file(name: &str, contents: &str) -> std::path::PathBuf {
             anchor.to_str().expect("a UTF-8 path")
         )
     };
-    // The Host's attestation, which every start needs, beside the file.
-    let contents = if contents.contains("\nattestation:") || contents.starts_with("attestation:") {
+    // The Host's credential, which every start needs, beside the file.
+    let contents = if contents.contains("\ncredential:") || contents.starts_with("credential:") {
         contents
     } else {
         let at = |what: &str| dir.join(format!("{name}-host.{what}"));
         format!(
-            "attestation:\n  cert: {}\n  key: {}\n{contents}",
+            "credential:\n  cert: {}\n  key: {}\n{contents}",
             at("pem").to_str().expect("a UTF-8 path"),
             at("key").to_str().expect("a UTF-8 path")
         )
@@ -1366,8 +1366,8 @@ async fn test_a_clock_set_back_across_a_restart_degrades_time_and_is_recorded() 
         Box::new(MemoryStorage::new()),
         Box::new(SharedActions(Arc::clone(&actions))),
     )
-    .with_host_attestation_provisioner(|config, host_id| {
-        permguard_host::attestation::testing::provision_host(config, host_id)
+    .with_host_credential_provisioner(|config, host_id| {
+        permguard_host::credential::testing::provision_host(config, host_id)
             .map_err(anyhow::Error::msg)
     })
     .with_shutdown_signal(|| Box::pin(std::future::ready(())))
@@ -1471,8 +1471,8 @@ async fn test_a_run_leaves_its_records_in_verified_trails_on_the_volume() {
         Box::new(MemoryStorage::new()),
         Box::new(SharedActions(Arc::clone(&actions))),
     )
-    .with_host_attestation_provisioner(|config, host_id| {
-        permguard_host::attestation::testing::provision_host(config, host_id)
+    .with_host_credential_provisioner(|config, host_id| {
+        permguard_host::credential::testing::provision_host(config, host_id)
             .map_err(anyhow::Error::msg)
     })
     .with_shutdown_signal(|| Box::pin(std::future::ready(())));
@@ -1669,9 +1669,9 @@ async fn test_after_an_identity_reset_the_server_starts_with_the_configuration_u
     let retired = identity.join("retired").join(&old_text);
     fs::create_dir_all(&retired).expect("created");
     fs::copy(aside.join("INIT"), retired.join("INIT")).expect("kept");
-    // A new Host is attested anew: the old Host's attestation names its `host_id`.
+    // A new Host is attested anew: the old Host's credential names its `host_id`.
     let attested = path.with_file_name("identity-reset-start-host.pem");
-    fs::remove_file(&attested).expect("the old Host's attestation");
+    fs::remove_file(&attested).expect("the old Host's credential");
 
     serve()
         .await
@@ -2319,23 +2319,23 @@ fn witnesses(
     permguard_host::secrets::Witnesses::open(volume).expect("the witnesses open")
 }
 
-/// Every space starts with its own attestation, the Host's included (`req1-iam-community.md` Run a
-/// Plane with its attestation): a Host without one does not start, and says which setting.
+/// Every space starts with its own credential, the Host's included (`req1-iam-community.md` Run a
+/// Plane with its credential): a Host without one does not start, and says which setting.
 #[tokio::test]
-async fn test_a_host_without_its_attestation_does_not_start() {
-    let path = config_file("unattested", SERVABLE);
+async fn test_a_host_without_its_credential_does_not_start() {
+    let path = config_file("without-credential", SERVABLE);
     let text = fs::read_to_string(&path).expect("written");
-    let unattested: Vec<&str> = text.lines().skip(3).collect();
-    assert!(text.starts_with("attestation:"), "{text}");
-    fs::write(&path, unattested.join("\n") + "\n").expect("rewritten");
+    let without: Vec<&str> = text.lines().skip(3).collect();
+    assert!(text.starts_with("credential:"), "{text}");
+    fs::write(&path, without.join("\n") + "\n").expect("rewritten");
 
     let refused = app()
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
-        .expect_err("no attestation, no start");
+        .expect_err("no credential, no start");
     let message = format!("{refused:#}");
     assert!(
-        message.contains("the Host has no attestation") && message.contains("attestation.cert"),
+        message.contains("the Host has no credential") && message.contains("credential.cert"),
         "{message}"
     );
 }

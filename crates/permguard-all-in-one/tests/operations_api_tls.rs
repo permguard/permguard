@@ -13,7 +13,7 @@
 //!
 //! 1. the recovery principal reads the Host's streams through the CLI with its certificate, over
 //!    REST and over gRPC, and a caller showing no certificate or another certificate is refused
-//!    the same read, an access key before anything is sent;
+//!    the same read;
 //! 2. each space keeps its own streams: the Data Plane's decision log and event journal are
 //!    produced in its space alone and shipped by its own tasks; each Plane's consumers are in its
 //!    own space; nothing of a stream is at the Host's root or in another space.
@@ -130,8 +130,8 @@ fn configure(dir: &Path) -> Ports {
                 &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
             authority = public(ports.authority, "authority-plane", "none"),
-            control = public(free_port(), "server", "attestation"),
-            data = public(free_port(), "server", "attestation"),
+            control = public(free_port(), "server", "credential"),
+            data = public(free_port(), "server", "credential"),
         ),
     )
     .expect("the config writes");
@@ -241,8 +241,6 @@ fn deployed(dir: &Path) -> (Ports, Running) {
 enum Caller {
     /// The holder of the development certificate `tls/<stem>.pem`, its key proved.
     Certificate(&'static str),
-    /// The Authority Plane's built-in `admin` access key, as its first start wrote it.
-    AccessKey,
     /// Nobody shows a credential.
     Nobody,
 }
@@ -282,19 +280,10 @@ fn cli(dir: &Path, ports: Ports, caller: &Caller, args: &[&str]) -> Answered {
     .collect();
     match caller {
         Caller::Certificate(stem) => line.extend([
-            "--tls-cert-file".to_owned(),
+            "--credential-cert".to_owned(),
             path(&format!("{stem}.pem")),
-            "--tls-key-file".to_owned(),
+            "--credential-key".to_owned(),
             path(&format!("{stem}.key")),
-        ]),
-        Caller::AccessKey => line.extend([
-            "--secret-key-file".to_owned(),
-            permguard_host::spaces::state_at(dir, Kind::AuthorityPlane)
-                .expect("the space registry")
-                .expect("the Authority Plane's space")
-                .join("admin.key")
-                .display()
-                .to_string(),
         ]),
         Caller::Nobody => {}
     }
@@ -335,8 +324,7 @@ fn scratch(tag: &str) -> Scratch {
 /// plain TLS, proving its certificate's key in the handshake (`req1-iam-community.md`
 /// Configuration and runtime state, Bootstrap and recovery; Who can use mTLS; D-615), over REST
 /// and over gRPC; a caller with no certificate, or with a certificate no commitment names, is refused
-/// what the principal may do; an access key, which shows no certificate and whose token is asked for
-/// a destination the read does not name, is refused before anything is sent.
+/// what the principal may do.
 #[cfg(unix)]
 #[test]
 fn the_recovery_principal_acts_over_plain_tls_with_its_certificate_and_no_other_caller_does() {
@@ -360,9 +348,6 @@ fn the_recovery_principal_acts_over_plain_tls_with_its_certificate_and_no_other_
                 Caller::Certificate("developer"),
                 "unauthenticated",
             ),
-            // An access key asks its token for a destination, and this read names none: refused
-            // before anything is sent, no token of another destination reaching the Host (G-5).
-            ("an access key", Caller::AccessKey, "usage"),
         ] {
             let refused = streams(dir, ports, scheme, &caller);
             assert_ne!(refused.status, 0, "{scheme}: {who}: {}", refused.report);

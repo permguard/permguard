@@ -255,8 +255,8 @@ mod tests {
         assert_eq!(
             status.listeners,
             vec![ListenerView {
-                name: "host-api".to_owned(),
-                class: "host".to_owned(),
+                name: "operations-api".to_owned(),
+                class: "operations".to_owned(),
                 authentication: "mutual_tls".to_owned(),
                 tls_min_version: Some("1.3".to_owned()),
             }]

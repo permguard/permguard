@@ -31,18 +31,18 @@ runtime:
 platform:
   url: "https://platform.acme.com:11443"
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
-  anchor: /etc/permguard/attestation/chain.pem
+  # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
+  anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
   # Audit or Inventory Plane only as the succession its `history` declares.
   # refresh: "5m"
 
-# The Host's own attestation.
-attestation:
-  cert: /etc/permguard/attestation/host.pem
+# The Host's own credential.
+credential:
+  cert: /etc/permguard/credentials/host.pem
   # or a key the Host's custody holds, never a file: `pkcs11:<label>` or `kms:<name>`
-  key: /etc/permguard/attestation/host.key
-  chain: /etc/permguard/attestation/chain.pem
+  key: /etc/permguard/credentials/host.key
+  chain: /etc/permguard/credentials/chain.pem
   # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
   # spiffe:
   #   socket: unix:///run/spire/sockets/agent.sock
@@ -70,10 +70,10 @@ attestation:
 #   tls:
 #     cert: /etc/permguard/tls/server.pem
 #     key: /etc/permguard/tls/server.key
-#     client_auth: attestation
+#     client_auth: credential
 
 # The Host's Peer API, on `5445` unless its address names another port: where every Host of the partition reports what it runs (`inventory.report`) and enrolls,
-# each connection showing this Plane's attestation, picked by the DNS name the caller asks, so its
+# each connection showing this Plane's credential, picked by the DNS name the caller asks, so its
 # certificate names that DNS name beside its URI SAN. Its address is the `peer` the Platform Plane
 # publishes for it.
 peer:
@@ -92,33 +92,33 @@ peer:
 #   backend: postgresql-s3
 
 # The Host of this process enrolls here in process, at start and every `audit.ship_interval`,
-# with its own token: give its rights at the Authority Plane, `…/host/` toward
+# with its own token: attach its permissions at the Authority Plane, `…/host/` toward
 # `…/inventory-plane` as `host-member@plane/inventory/*`. Every `revocation.refresh` the Inventory
 # Plane reads the Hosts the Authority Plane revoked with its own token: give `…/inventory-plane`
 # `key-reporter@plane/authority` toward `…/authority-plane`, or past `revocation.max_staleness` it
 # accepts no report, heartbeat or enrollment.
 inventoryPlane:
-  # Its own attestation: its identifier, the one the Platform Plane names.
-  attestation:
-    cert: /etc/permguard/attestation/inventory-plane.pem
-    key: /etc/permguard/attestation/inventory-plane.key
-    chain: /etc/permguard/attestation/chain.pem
+  # Its own credential: its identifier, the one the Platform Plane names.
+  credential:
+    cert: /etc/permguard/credentials/inventory-plane.pem
+    key: /etc/permguard/credentials/inventory-plane.key
+    chain: /etc/permguard/credentials/chain.pem
   # Its public listener, `10443`, where readers read: the `url` the Platform Plane publishes. It
-  # serves its attestation, `…/inventory-plane`, which a reader proves under the platform anchor.
+  # serves its credential, `…/inventory-plane`, which a reader proves under the platform anchor.
   public:
     http:
       enabled: true
       addr: 0.0.0.0:10443
       public_url: "https://inventory.acme.com:10443"
       tls:
-        cert: /etc/permguard/attestation/inventory-plane.pem
-        key: /etc/permguard/attestation/inventory-plane.key
+        cert: /etc/permguard/credentials/inventory-plane.pem
+        key: /etc/permguard/credentials/inventory-plane.key
     grpc:
       enabled: true
       addr: 0.0.0.0:10443
       tls:
-        cert: /etc/permguard/attestation/inventory-plane.pem
-        key: /etc/permguard/attestation/inventory-plane.key
+        cert: /etc/permguard/credentials/inventory-plane.pem
+        key: /etc/permguard/credentials/inventory-plane.key
 
 # Each Host's liveness, from its reports and heartbeats: `live`; `stale` after three
 # `report_interval` without one; `dead` after `host_dead_after`, which is longer.

@@ -85,7 +85,7 @@ struct Ports {
 }
 
 /// The Platform, Authority and Control Planes, each listener over HTTP and gRPC; the Control Plane
-/// and the Operations API ask for an attestation.
+/// and the Operations API ask for a credential.
 fn configure(dir: &Path) -> Ports {
     let ports = Ports {
         platform: free_port(),
@@ -110,7 +110,7 @@ fn configure(dir: &Path) -> Ports {
              log:\n  level: info\n  format: json\n\
              host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{operations}\n  \
-             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
              runtime:\n  planes: [platform, authority, control]\n\
              {platform}\
@@ -126,9 +126,9 @@ fn configure(dir: &Path) -> Ports {
                 ports.platform,
                 &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
-            // The Authority Plane serves its attestation, which the CLI proves under the anchor.
+            // The Authority Plane serves its credential, which the CLI proves under the anchor.
             authority = public(ports.authority, "authority-plane", "none"),
-            control = public(ports.control, "control-plane", "attestation"),
+            control = public(ports.control, "control-plane", "credential"),
         ),
     )
     .expect("the config writes");
@@ -207,9 +207,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> Answered {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -300,18 +300,14 @@ fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports()
     );
     let _running = start(&dir);
 
-    // The administrator's rights toward the Control Plane: zones and fences, on every tenant.
-    let rights = [
-        "authority",
-        "rights",
-        "set",
+    // The administrator's permissions toward the Control Plane: zones and fences, on every
+    // tenant.
+    support::identities::attach(
+        &|args| ok(&dir, ports, args),
         ADMINISTRATOR,
-        "--resource",
         CONTROL_PLANE,
-        "--scope",
-        "zone-manager@plane/control/*",
-    ];
-    ok(&dir, ports, &rights);
+        &["zone-manager@plane/control/*"],
+    );
     let space =
         permguard_host::spaces::state_at(&dir, permguard_core::identifier::Kind::ControlPlane)
             .expect("the registry reads")
@@ -324,7 +320,7 @@ fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports()
     ] {
         let control = format!("{scheme}://localhost:{}", ports.control);
         let host = format!("{scheme}://localhost:{}", ports.operations);
-        // The first call after a change of rights may meet the token it revoked: it is dropped,
+        // The first call after a change of permissions may meet the token it revoked: it is dropped,
         // and the next asks a new one.
         let zones = |args: &[&str]| {
             let mut line = vec![
@@ -545,19 +541,11 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
         ]),
     );
     let running = start(&dir);
-    ok(
-        &dir,
-        ports,
-        &[
-            "authority",
-            "rights",
-            "set",
-            ADMINISTRATOR,
-            "--resource",
-            CONTROL_PLANE,
-            "--scope",
-            "zone-manager@plane/control/*",
-        ],
+    support::identities::attach(
+        &|args| ok(&dir, ports, args),
+        ADMINISTRATOR,
+        CONTROL_PLANE,
+        &["zone-manager@plane/control/*"],
     );
     let tenant = "0198f2aa-0000-7000-8000-0000000000b1";
     let control = format!("https://localhost:{}", ports.control);

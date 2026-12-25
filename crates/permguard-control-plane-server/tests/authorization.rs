@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! F-21 and F-22 on the control plane (WP-2.4): the catalog and the NOTP push answer `401` to
-//! nobody, `403` to a token without the scope, and a `billing` service account cannot read
+//! nobody, `403` to a token without the scope, and a `billing` workload cannot read
 //! `people`, nor learn whether `people` exists.
 
 #![allow(clippy::expect_used)]
@@ -63,7 +63,8 @@ struct Deployment {
     billing_index: u64,
 }
 
-/// Who sends a request: a token's bearer, or a certificate's holder.
+/// Who sends a request: a token's holder, on an mTLS connection showing the certificate the
+/// token is bound to, or a certificate's holder alone.
 #[derive(Clone)]
 enum Caller {
     Bearer(String),
@@ -205,6 +206,12 @@ fn attach(request: &mut Request<axum::body::Body>, caller: Option<Caller>) {
                 http::header::AUTHORIZATION,
                 format!("Bearer {token}").parse().expect("a header"),
             );
+            request
+                .extensions_mut()
+                .insert(Arc::new(permguard_host::authz::testing::certificate()));
+            request
+                .extensions_mut()
+                .insert(permguard_core::authz::ListenerProfile::Credential);
         }
         Some(Caller::Certificate(peer)) => {
             request.extensions_mut().insert(peer);
@@ -299,6 +306,63 @@ async fn f21_the_catalog_answers_401_to_nobody_and_a_stranger_and_nothing_is_rea
     // Discovery and health stay open to everybody.
     let (status, _, _) = send(&deployed.router, "GET", "/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// A zone's name is resolved in the call's tenant, so a caller holding the operation on every
+/// native resource of that tenant could have been answered any zone of it: a name that resolves
+/// to nothing is `not_found` to it, a read and a ledger's creation alike, while a caller of one
+/// zone and one of another tenant are answered as for a zone they are not granted (F-22).
+#[tokio::test]
+async fn an_unknown_zone_name_is_not_found_to_a_caller_of_its_whole_tenant() {
+    let deployed = deployment("unknown-zone", &[]);
+    let tenant_wide = Caller::Bearer(deployed.authority.token(
+        "ledger-manager",
+        &[(
+            &[operations::CATALOG_READ, operations::CATALOG_WRITE],
+            "plane/control/tenant/application/profile/native/*",
+        )],
+    ));
+    let other_tenant = Caller::Bearer(deployed.authority.token(
+        "administrator",
+        &[(
+            &[operations::CATALOG_READ, operations::CATALOG_WRITE],
+            "plane/control/tenant/administration/profile/native/*",
+        )],
+    ));
+    let asked = [
+        ("GET", "/catalog/v1/zones/nowhere", None),
+        (
+            "POST",
+            "/catalog/v1/zones/nowhere/ledgers",
+            Some(r#"{"name":"other"}"#),
+        ),
+    ];
+    for (method, path, body) in asked {
+        let (status, _, answered) = send(
+            &deployed.router,
+            method,
+            path,
+            Some(tenant_wide.clone()),
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answered}");
+        let refusal: serde_json::Value = serde_json::from_str(&answered).expect("JSON");
+        assert_eq!(refusal["code"], "not_found", "{answered}");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("nowhere")),
+            "{answered}"
+        );
+        for outside in [deployed.billing.clone(), other_tenant.clone()] {
+            let (status, _, answered) =
+                send(&deployed.router, method, path, Some(outside), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answered}");
+            let refusal: serde_json::Value = serde_json::from_str(&answered).expect("JSON");
+            assert_eq!(refusal["code"], "forbidden", "{answered}");
+        }
+    }
 }
 
 #[tokio::test]

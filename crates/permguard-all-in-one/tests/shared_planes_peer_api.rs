@@ -3,8 +3,8 @@
 
 //! The Audit and Inventory Plane of a Host on its Peer API (`req1-iam-community.md` APIs; Audit
 //! Plane, `audit.ship`, Heartbeat; Inventory Plane, `inventory.report`; SEC-047): every Host ships
-//! and reports there, each call with its own token, on a connection showing its attestation, the
-//! Peer API showing the Plane's own attestation by its server name.
+//! and reports there, each call with its own token, on a connection showing its credential, the
+//! Peer API showing the Plane's own credential by its server name.
 //!
 //! The all-in-one runs the Platform, Authority, Audit, Control, Data and Inventory Planes, its Peer
 //! API on a port of the test's own. Once its Host has registered at its Audit Plane and enrolled at
@@ -29,11 +29,11 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_client::credentials::AttestationFiles;
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::host_v1 as proto;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_host::audit::ship::{Heartbeat, HeartbeatAck};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
@@ -185,7 +185,7 @@ fn anchor(dir: &Path) -> Arc<PlatformAnchor> {
     Arc::new(PlatformAnchor::read(&dir.join("tls/ca.pem")).expect("the anchor"))
 }
 
-/// Proves the server to be `identifier`, by its attestation under the volume's local authority.
+/// Proves the server to be `identifier`, by its credential under the volume's local authority.
 fn proving(dir: &Path, identifier: &str) -> ServerTrusted {
     ServerTrusted(Arc::new(UnderAnchor::new(
         anchor(dir),
@@ -193,12 +193,12 @@ fn proving(dir: &Path, identifier: &str) -> ServerTrusted {
     )))
 }
 
-/// The tokens of the development attestation `stem` at the Authority Plane.
+/// The tokens of the development credential `stem` at the Authority Plane.
 fn source(dir: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Attestation(AttestationFiles::new(
+            Credential::Certificate(CertificateCredential::new(
                 dir.join(format!("tls/{stem}.pem")),
                 dir.join(format!("tls/{stem}.key")),
             )),
@@ -215,7 +215,7 @@ fn source(dir: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
 
 /// The CLI as the development administrator, finding the Authority Plane through the Platform
 /// Plane; a refusal fails the test.
-fn cli(dir: &Path, ports: Ports, args: &[&str]) {
+fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{}", ports.platform);
@@ -228,9 +228,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -251,12 +251,13 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         String::from_utf8_lossy(&captured.stderr),
         logged(dir)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
-/// The rights of the specification's table (Rights) the test needs: the Host toward the Audit and
+/// The permissions of the specification's table (Identities and permissions) the test needs: the Host toward the Audit and
 /// the Inventory Plane, each Plane's space toward the Audit Plane, and the coordinators that read
 /// the revocations toward the Authority Plane.
-fn give_rights(dir: &Path, ports: Ports) {
+fn attach_permissions(dir: &Path, ports: Ports) {
     let host_prefix = format!("{PREFIX}/host/");
     for (identifier, resource, scope) in [
         (
@@ -293,19 +294,11 @@ fn give_rights(dir: &Path, ports: Ports) {
             "key-reporter@plane/authority",
         ),
     ] {
-        cli(
-            dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        support::identities::attach(
+            &|args| cli(dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 }
@@ -333,13 +326,13 @@ fn wait_until(dir: &Path, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// The Peer API's address for `name`, the server name its attestation is picked by.
+/// The Peer API's address for `name`, the server name its credential is picked by.
 fn peer(ports: Ports, name: &str, scheme: &str) -> String {
     format!("{scheme}://{name}:{}", ports.peer)
 }
 
 /// The Peer API's REST routes, as the Host calls them: its token toward `plane`, the connection
-/// showing its attestation, the server proved to be `plane`.
+/// showing its credential, the server proved to be `plane`.
 struct Rest {
     client: permguard_client::http::Client,
     endpoint: permguard_client::Endpoint,
@@ -426,10 +419,10 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let _scratch = Scratch(dir.clone());
     let ports = configure(&dir);
     let _running = start(&dir);
-    give_rights(&dir, ports);
+    attach_permissions(&dir, ports);
 
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = host.name().expect("a Host's name").as_str().to_owned();
     let host_bytes = permguard_host::secrets::parse_uuid(&host_id).expect("a uuid");
     wait_until(&dir, "the Host registered at the Audit Plane", || {

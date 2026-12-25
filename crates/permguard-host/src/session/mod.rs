@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! member (a Data Plane's space)                       coordinator (a Control Plane's space)
-//! │── TLS 1.3, the space's attestation as client certificate ─────────────────────────────▶│
+//! │── TLS 1.3, the space's credential as client certificate ─────────────────────────────▶│
 //! │── authorization: Bearer <the space's token, aud = control.identifier> ────────────────▶│
 //! │── open {version 2, operation, membership_id?, task?, challenge, declared_assurance} ──▶│
 //! │                         admitted: aud, members.join, the token stands, the registration │
@@ -48,11 +48,11 @@ use permguard_core::tls::ServerTrust;
 
 use crate::audit::Engine;
 use crate::composition::RegistrationSlot;
-use crate::first_contact::Attesting;
+use crate::first_contact::SigningCredential;
 use crate::identity::Verified;
 use crate::identity::record::uuid_text;
 use crate::keys::registry::Registry;
-use crate::membership::registration::keys::AttestationKey;
+use crate::membership::registration::keys::CredentialKey;
 use crate::time::TimeGuard;
 
 use record::{EXPORTER_BYTES, Open, Operation, Presentation, Proved, VERSION};
@@ -143,7 +143,7 @@ pub struct Known {
 }
 
 /// The space a session acts for, as the coordinator's registrar holds its registration: the
-/// registration whose `identifier` is the token's `sub` and whose attestation key the connection's
+/// registration whose `identifier` is the token's `sub` and whose credential key the connection's
 /// client certificate proves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -171,7 +171,7 @@ pub type Stands = Arc<dyn Fn() -> Result<(), Refusal> + Send + Sync>;
 pub struct Session {
     /// Who the token names: its issuer and `sub`.
     pub principal: Principal,
-    /// The registration the coordinator holds for that `sub` under the attestation key the
+    /// The registration the coordinator holds for that `sub` under the credential key the
     /// connection proves: `None` only for `prove`.
     pub registration: Option<Member>,
     /// What the member declared: for compatibility and audit only, never authority.
@@ -306,8 +306,8 @@ pub struct CoordinatingSpace {
     pub registrations: Arc<RegistrationSlot>,
     /// Its side of the memberships.
     pub service: Arc<dyn Service>,
-    /// Its attestation, what signs the first-contact proof a session opens with.
-    pub attesting: Attesting,
+    /// Its credential, what signs the first-contact proof a session opens with.
+    pub credential: SigningCredential,
 }
 
 impl std::fmt::Debug for CoordinatingSpace {
@@ -478,7 +478,7 @@ pub struct Responder {
     /// The token the channel was opened with, already verified by the transport for its `aud`.
     actor: Actor,
     /// The key the connection's client certificate proves.
-    attestation: AttestationKey,
+    credential: CredentialKey,
     exporter: [u8; EXPORTER_BYTES],
     state: Responding,
     known: Known,
@@ -489,13 +489,13 @@ pub struct Responder {
 
 impl Responder {
     /// A responder for `space`, reached by `actor`'s token on a connection whose client
-    /// certificate proves `attestation` and whose RFC 9266 exporter is `exporter`.
+    /// certificate proves `credential` and whose RFC 9266 exporter is `exporter`.
     pub fn new(
         context: Context,
         space: CoordinatingSpace,
         keys: Arc<Registry>,
         actor: Actor,
-        attestation: AttestationKey,
+        credential: CredentialKey,
         exporter: [u8; EXPORTER_BYTES],
     ) -> Self {
         let subject = match &actor {
@@ -507,7 +507,7 @@ impl Responder {
             space,
             keys,
             actor,
-            attestation,
+            credential,
             exporter,
             state: Responding::Open,
             known: Known {
@@ -655,7 +655,7 @@ impl Responder {
                 self.space.identifier
             ))
         })?;
-        let admitted = registrations.admit(&self.actor, &self.attestation, open.operation)?;
+        let admitted = registrations.admit(&self.actor, &self.credential, open.operation)?;
         let Actor::Authenticated(context) = &self.actor else {
             return Err(Refusal::forbidden(
                 "a session is opened with an access token",
@@ -712,7 +712,7 @@ impl Responder {
                 .map_err(Refusal::unavailable)?;
         let proof = self
             .space
-            .attesting
+            .credential
             .prove(challenge, &presentation, &statement)
             .map_err(|error| Refusal::unavailable(format!("the first-contact proof: {error}")))?;
         let attest = crate::api::identity::ring_statement_of(
@@ -811,12 +811,12 @@ pub fn check_proved(
     }
     trust.verify(&chain, now).map_err(|why| {
         Refusal::session(format!(
-            "the proof's attestation does not prove `{expected}`: {why}"
+            "the proof's credential does not prove `{expected}`: {why}"
         ))
     })?;
     if chain.first().map(Vec::as_slice) != Some(server) {
         return Err(Refusal::session(
-            "the proof is signed under another attestation than the one the connection showed",
+            "the proof is signed under another credential than the one the connection showed",
         ));
     }
     if claims.key_ring != crate::first_contact::ring_digest(&proved.statement) {

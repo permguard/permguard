@@ -95,12 +95,6 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_ADMIN_TLS_KEY,
             SETTING_ADMIN_TLS_MIN_VERSION,
             SETTING_ASSURANCE_ADDED_CONTROLS,
-            // Unset: the Host states no attestation of its own (target).
-            SETTING_ATTESTATION_CERT,
-            SETTING_ATTESTATION_CHAIN,
-            SETTING_ATTESTATION_KEY,
-            SETTING_ATTESTATION_SPIFFE_ID,
-            SETTING_ATTESTATION_SPIFFE_SOCKET,
             // Removed with `audit.checkpoints`: recognised only to be refused.
             SETTING_AUDIT_CHECKPOINTS_MAX_LAG,
             SETTING_AUDIT_PSEUDONYM_KEY_REF,
@@ -114,13 +108,19 @@ fn every_core_setting_renders_under_the_defaults() {
             // Removed: a Plane's key sets are kept in its space, and either is refused at start
             // when given (D-WP24b-2).
             SETTING_CONTROL_KEYS_DIRECTORY,
+            // Unset: the Host states no credential of its own (target).
+            SETTING_CREDENTIAL_CERT,
+            SETTING_CREDENTIAL_CHAIN,
+            SETTING_CREDENTIAL_KEY,
+            SETTING_CREDENTIAL_SPIFFE_ID,
+            SETTING_CREDENTIAL_SPIFFE_SOCKET,
             SETTING_DATA_KEYS_DIRECTORY,
             // Unset: the address each membership names, alone (WP-28.7).
             SETTING_HOST_COORDINATOR_ENDPOINTS,
             SETTING_HOST_IDENTITY_SUITE,
             SETTING_HOST_IDENTITY_WITNESS,
             SETTING_HOST_IDENTITY_WITNESS_FILE,
-            // Unset: a federated Host takes its namespace from its attestation.
+            // Unset: a federated Host takes its namespace from its credential.
             SETTING_HOST_NAMESPACE,
             SETTING_ISSUER,
             SETTING_KEYS_KEK_REF,
@@ -230,10 +230,10 @@ fn an_unknown_permguard_variable_fails_startup_by_name_and_build_variables_pass(
 fn a_retired_listener_variable_fails_startup_naming_what_replaces_it() {
     let config = config(&[], &[]);
     for (variable, replaced) in [
-        ("PERMGUARD_PUBLIC_TLS_CLIENT_CA", "client_auth: attestation"),
+        ("PERMGUARD_PUBLIC_TLS_CLIENT_CA", "client_auth: credential"),
         (
             "PERMGUARD_ADMIN_TLS_CRL",
-            "permguard authority attestations",
+            "permguard authority identity-sources",
         ),
         ("PERMGUARD_DATA_GRPC_TLS_ALLOW", "authorization_details"),
         ("PERMGUARD_ADMIN_ALLOW", "authorization_details"),

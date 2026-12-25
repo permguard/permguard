@@ -8,18 +8,18 @@
 //!
 //! | Rule        | Here                                                                             |
 //! | ----------- | -------------------------------------------------------------------------------- |
-//! | DNS         | the host resolved once, every address admitted by [`Egress`], the connection made to the first |
+//! | DNS         | the host resolved once, by [`permguard_core::resolve`], every address admitted by [`Egress`], the connection made to the first |
 //! | Redirects   | refused, as every status but 200                                                 |
 //! | Limits      | [`FETCH_TIMEOUT`] the whole fetch, [`MAX_ANSWER_BYTES`] the answer               |
 //! | Credentials | none: no client certificate, no header but `Host` and `Accept`                  |
+//! | Freshness   | the answer's `Cache-Control` `max-age`, which paces a JWKS's refresh             |
 //! | `https_web` | the platform's roots                                                             |
-//! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the authority holds   |
+//! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the source holds      |
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use permguard_authority_plane::fetcher::{
-    Egress, Endpoint, FETCH_TIMEOUT, Fetch, MAX_ANSWER_BYTES, Refused, Target,
+    Egress, Endpoint, FETCH_TIMEOUT, Fetch, Fetched, MAX_ANSWER_BYTES, Refused, Target, max_age_of,
 };
 use permguard_host::spiffe::SpiffeId;
 use permguard_host::x509;
@@ -65,7 +65,7 @@ impl HttpFetch {
         url: &str,
         accept: &str,
         endpoint: &Endpoint,
-    ) -> Result<Vec<u8>, Refused> {
+    ) -> Result<Fetched, Refused> {
         let target = self.egress.target(url)?;
         tokio::time::timeout(FETCH_TIMEOUT, self.exchange(url, accept, &target, endpoint))
             .await
@@ -83,18 +83,17 @@ impl HttpFetch {
         accept: &str,
         target: &Target,
         endpoint: &Endpoint,
-    ) -> Result<Vec<u8>, Refused> {
+    ) -> Result<Fetched, Refused> {
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             Refused::Failed(format!("{url}: {what}: {error}"))
         };
         // Resolved once, every address checked, and the connection made to one of them.
-        let addresses: Vec<SocketAddr> = match target.host.parse::<IpAddr>() {
-            Ok(address) => vec![SocketAddr::new(address, target.port)],
-            Err(_) => tokio::net::lookup_host((target.host.as_str(), target.port))
+        let (host, port) = (target.host.clone(), target.port);
+        let addresses =
+            tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&host, port))
                 .await
                 .map_err(|error| failed("resolving its host", &error))?
-                .collect(),
-        };
+                .map_err(|error| failed("resolving its host", &error))?;
         let Some(first) = addresses.first().copied() else {
             return Err(Refused::Failed(format!(
                 "{url}: its host resolves to nothing"
@@ -132,13 +131,21 @@ impl HttpFetch {
         if status != http::StatusCode::OK {
             return Err(Refused::Failed(format!("{url} answered {status}")));
         }
+        let max_age = response
+            .headers()
+            .get(http::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok())
+            .and_then(max_age_of);
         use http_body_util::BodyExt as _;
         let bytes = http_body_util::Limited::new(response.into_body(), MAX_ANSWER_BYTES)
             .collect()
             .await
             .map_err(|error| failed("reading the answer, at most 1 MiB", &error))?
             .to_bytes();
-        Ok(bytes.to_vec())
+        Ok(Fetched {
+            body: bytes.to_vec(),
+            max_age,
+        })
     }
 
     /// The TLS a fetch shows no certificate on, its server trusted as `endpoint` says.
@@ -152,7 +159,7 @@ impl HttpFetch {
                 .with_no_client_auth(),
             Endpoint::Spiffe { id, roots } => builder
                 .dangerous()
-                .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+                .with_custom_certificate_verifier(permguard_tls::TrustedServer::new(Arc::new(
                     SvidEndpoint {
                         id: id.clone(),
                         roots: roots.clone(),
@@ -184,7 +191,7 @@ where
 }
 
 /// An `https_spiffe` endpoint: an X.509-SVID of its trust domain under the bundle held, its SPIFFE
-/// ID the one the authority names.
+/// ID the one the source names.
 struct SvidEndpoint {
     id: SpiffeId,
     roots: Vec<Vec<u8>>,
@@ -209,7 +216,7 @@ impl Fetch for HttpFetch {
         url: &'a str,
         accept: &'a str,
         endpoint: &'a Endpoint,
-    ) -> permguard_core::BoxFuture<'a, Result<Vec<u8>, Refused>> {
+    ) -> permguard_core::BoxFuture<'a, Result<Fetched, Refused>> {
         Box::pin(self.fetch(url, accept, endpoint))
     }
 }

@@ -82,11 +82,8 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    // A port nothing listens on: the bucket refuses every connection.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port")
-        .port();
+    // A port nothing listens on, reserved for this test: the bucket refuses every connection.
+    let closed = permguard_conformance::ports::free_port().expect("a free loopback port");
     let mut config =
         permguard_s3::testing::config(test, "unanswering/", permguard_s3::Tls::Disabled)
             .expect("the test server is named");

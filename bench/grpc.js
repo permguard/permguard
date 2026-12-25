@@ -5,22 +5,22 @@
 // more or less than HTTP/1 with JSON on this stack? Run beside `peak.js` at the same concurrency
 // and the difference between the two reports is the answer.
 //
-// Plain by default. For the mutual-TLS profile (`task run-as-mtls:control`, gRPC on 6443) set:
+// Over TLS, as every Plane listener serves, its development CA trusted as `lib.js` says. For the
+// mutual-TLS profile (`task run-as-mtls:control`, gRPC on 6443) set:
 //
-//   PERMGUARD_GRPC_ADDR=127.0.0.1:6443 BENCH_TLS=true \
+//   PERMGUARD_GRPC_ADDR=localhost:6443 \
 //   BENCH_CA=.volume/control-plane-mtls/tls/ca.pem \
 //   BENCH_CERT=.volume/control-plane-mtls/tls/server.pem \
 //   BENCH_KEY=.volume/control-plane-mtls/tls/server.key
 //
-// The listener is `client_auth: attestation`: any certificate whose key the client holds and within
+// The listener is `client_auth: credential`: any certificate whose key the client holds and within
 // its dates is admitted, with no authority named, so this exercises the proof of a key on every
 // connection; who a caller is and what it may do is in its token.
 
 import grpc from 'k6/net/grpc';
 import { check } from 'k6';
 
-const ADDR = __ENV.PERMGUARD_GRPC_ADDR || '127.0.0.1:6443';
-const TLS = (__ENV.BENCH_TLS || 'false') === 'true';
+const ADDR = __ENV.PERMGUARD_GRPC_ADDR || 'localhost:6443';
 
 const client = new grpc.Client();
 client.load(['../crates/permguard-control-plane/proto'], 'permguard/control/v1/control_plane.proto');
@@ -45,9 +45,7 @@ export const options = {
 
 export default function () {
   if (!connected) {
-    const params = { plaintext: !TLS };
-
-    client.connect(ADDR, params);
+    client.connect(ADDR, { plaintext: false });
     connected = true;
   }
 

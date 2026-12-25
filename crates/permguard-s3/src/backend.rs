@@ -852,8 +852,8 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             // The Authority Plane's state, each store opened for its space by its plane id.
             Arc::new(permguard_authority_plane::plane::AuthorityStores {
                 space: {
-                    let database = database.clone();
-                    Box::new(move |plane| authority_space(&database, plane))
+                    let connected = connected.clone();
+                    Box::new(move |plane| authority_space(&connected, plane))
                 },
                 database: database.clone(),
                 outage: outage.clone(),
@@ -901,22 +901,25 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
     })
 }
 
-/// The stores of the Authority Plane's space `plane` in `database`, each keyed by its plane id,
-/// its revision rows made where it has none yet.
+/// The stores of the Authority Plane's space `plane` in `connected`, each keyed by its plane id,
+/// served only at this build's layout ([`authority_layout`]), its revision rows made where it has
+/// none yet.
 fn authority_space(
-    database: &Database,
+    connected: &Connected,
     plane: permguard_host::spaces::PlaneId,
-) -> std::result::Result<permguard_authority_plane::plane::SpaceStores, String> {
+) -> std::result::Result<
+    permguard_authority_plane::plane::SpaceStores,
+    permguard_authority_plane::layout::Unserved,
+> {
+    use permguard_authority_plane::layout::{self, Unserved};
     use permguard_authority_plane::state::postgres::{PostgresTable, open_space};
-    use permguard_authority_plane::{accounts, authorities, authority, revocations, rights};
+    use permguard_authority_plane::{authority, identities, identity_sources, revocations};
     use permguard_authority_plane::{successions, tokens};
 
-    open_space(database, &plane).map_err(|error| error.to_string())?;
+    authority_layout(connected, plane, permguard_core::time::unix_now())?;
+    let database = &connected.database;
+    open_space(database, &plane).map_err(|error| Unserved::Unavailable(error.to_string()))?;
     Ok(permguard_authority_plane::plane::SpaceStores {
-        accounts: Arc::new(accounts::postgres::PostgresAccounts::new(
-            database.clone(),
-            plane,
-        )),
         tokens: Arc::new(tokens::postgres::PostgresTokens::new(
             database.clone(),
             plane,
@@ -925,13 +928,29 @@ fn authority_space(
             database.clone(),
             plane,
         )),
-        rights: Arc::new(PostgresTable::new(database.clone(), plane, rights::STORE)),
-        moves: Arc::new(PostgresTable::new(database.clone(), plane, rights::MOVES)),
-        authorities: Arc::new(PostgresTable::new(
+        identities: Arc::new(
+            PostgresTable::of_tenants(
+                database.clone(),
+                plane,
+                identities::STORE,
+                layout::tables::IDENTITIES,
+            )
+            .map_err(|error| Unserved::Unavailable(error.to_string()))?,
+        ),
+        moves: Arc::new(PostgresTable::new(
             database.clone(),
             plane,
-            authorities::STORE,
+            identities::MOVES,
         )),
+        identity_sources: Arc::new(
+            PostgresTable::of_tenants(
+                database.clone(),
+                plane,
+                identity_sources::STORE,
+                layout::tables::IDENTITY_SOURCES,
+            )
+            .map_err(|error| Unserved::Unavailable(error.to_string()))?,
+        ),
         published: Arc::new(PostgresTable::new(
             database.clone(),
             plane,
@@ -953,6 +972,86 @@ fn authority_space(
             successions::STORE,
         )),
     })
+}
+
+/// The key of the Authority Plane's layout manifest in the bucket: below the Host's own prefix,
+/// as `host/layout/authority/MANIFEST` is below a volume's `host/` (`req1-iam-community.md`
+/// Files on the volume).
+pub fn authority_manifest_key() -> String {
+    format!(
+        "{}/{}/{}/{}",
+        permguard_host::spaces::PlaneId::HOST,
+        permguard_host::storage::layout::LAYOUT,
+        permguard_authority_plane::layout::SUBSYSTEM,
+        permguard_host::storage::layout::MANIFEST
+    )
+}
+
+/// Serves the Authority Plane's store of the space `plane` only at this build's layout (SEC-055):
+/// the manifest is read before anything else of it; a store that holds nothing is laid out, the
+/// manifest written first; a manifest of another version, or a store holding anything without
+/// one, is refused. A database whose `0001` another release set up was refused before, when the
+/// backend opened (`permguard-database`, `Changed`).
+pub fn authority_layout(
+    connected: &Connected,
+    plane: permguard_host::spaces::PlaneId,
+    now: u64,
+) -> std::result::Result<(), permguard_authority_plane::layout::Unserved> {
+    use permguard_authority_plane::layout::{self, Unserved};
+    use permguard_host::storage::layout::{LayoutManifest, MAX_RECORD_BYTES};
+
+    let unavailable = |error: &dyn std::fmt::Display| Unserved::Unavailable(error.to_string());
+    let key = authority_manifest_key();
+    let read = || -> std::result::Result<Option<u16>, Unserved> {
+        connected
+            .bucket
+            .get(&key, MAX_RECORD_BYTES)
+            .map_err(|error| unavailable(&error))?
+            .map(|bytes| {
+                LayoutManifest::decode(&bytes)
+                    .map(|manifest| manifest.version)
+                    .map_err(|error| unavailable(&format!("{key} does not read: {error}")))
+            })
+            .transpose()
+    };
+    let manifest = read()?;
+    // What the Authority Plane keeps of the space: a row of any store's revision raised, or a list
+    // of its tokens.
+    let holds_anything = || -> std::result::Result<bool, Unserved> {
+        connected
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query_one(
+                        "SELECT EXISTS (SELECT 1 FROM permguard_authority_revisions
+                                        WHERE plane_id = $1 AND revision > 0)
+                             OR EXISTS (SELECT 1 FROM permguard_authority_lists
+                                        WHERE plane_id = $1)",
+                        &[&plane.as_bytes().as_slice()],
+                    )?
+                    .get::<_, bool>(0))
+            })
+            .map_err(|error| unavailable(&error))
+    };
+    let holds = match manifest {
+        Some(_) => true,
+        None => holds_anything()?,
+    };
+    if layout::judge(manifest, holds)? == layout::Judged::Served {
+        return Ok(());
+    }
+    let declared = LayoutManifest {
+        subsystem: layout::SUBSYSTEM.to_owned(),
+        version: layout::VERSION,
+        declared_at: now,
+    };
+    let bytes = declared.encode().map_err(|error| unavailable(&error))?;
+    match connected.bucket.put_new(&key, &bytes) {
+        Ok(Put::Written) => Ok(()),
+        // Another instance laid it out first: what it wrote is judged as any manifest.
+        Ok(Put::Exists) => layout::judge(read()?, true).map(|_| ()),
+        Err(error) => Err(unavailable(&error)),
+    }
 }
 
 /// What the offline verification of the trails reads (decision X101): the Host's trails, their

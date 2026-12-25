@@ -82,7 +82,7 @@ This starts one all-in-one process, `crates/permguard-all-in-one/config.local-ex
 | Surface                  | Address                   | Purpose                                                                      |
 | ------------------------ | ------------------------- | ---------------------------------------------------------------------------- |
 | Platform Plane           | `https://localhost:11443` | which Authority, Audit and Inventory Plane the partition uses, started first |
-| Authority Plane          | `https://localhost:8443`  | tokens, rights and the authorities that attest the development people        |
+| Authority Plane          | `https://localhost:8443`  | tokens, identities, permissions and the Identity Source of the people        |
 | Control plane            | `https://localhost:6443`  | policies and replicated event evidence                                       |
 | Data plane               | `https://localhost:7443`  | event ingestion and temporal decisions                                       |
 | Server Host / operations | `https://localhost:5443`  | process discovery, health, readiness, version, and metrics                   |
@@ -119,23 +119,23 @@ task cli -- config set control-plane.identifier $id/control-plane/local
 task cli -- config set data-plane.identifier $id/data-plane/local
 ```
 
-The administrator creates the zone, once it has given itself the right to.
+The administrator creates the zone, once it has attached to itself the permission to.
 The zone is the tenant `application`'s, since no `--tenant` names another.
 
 ```bash
-task cli -- config set tls.cert_file $v/tls/administrator.pem
-task cli -- config set tls.key_file $v/tls/administrator.key
-task cli -- authority rights set $id/authority-plane/tenants/administration/identity/administrator \
-  --resource $id/control-plane/local --scope "zone-manager@plane/control/*"
+task cli -- config set credential.cert $v/tls/administrator.pem
+task cli -- config set credential.key $v/tls/administrator.key
+task cli -- authority identities permissions attach administrator --tenant administration \
+  --resource $id/control-plane/local --permission "zone-manager@plane/control/*"
 task cli -- zones create acme
 ```
 
-The developer, whose rights already give every zone role of `application`, does the rest.
+The developer, whose permissions already give every zone permission of `application`, does the rest.
 `init` takes no arguments: it adopts the example's manifest, which names the workspace `dogwood-session-access`.
 
 ```bash
-task cli -- config set tls.cert_file $v/tls/developer.pem
-task cli -- config set tls.key_file $v/tls/developer.key
+task cli -- config set credential.cert $v/tls/developer.pem
+task cli -- config set credential.key $v/tls/developer.key
 task cli -- ledgers create --zone acme agent-governance
 
 task cli -- -w examples/dogwood-session-access init

@@ -4,8 +4,8 @@
 
 //! The Authority Plane served (`2-security/8` Where it runs): its routes over HTTP and gRPC, the
 //! documents that describe it, its module for the composition, and the `permguard-authority-plane`
-//! binary that registers it alone. What it serves, the accounts, the access keys, the tokens and
-//! the lists, is `permguard-authority-plane`'s (the crate boundaries refactoring, RD-1).
+//! binary that registers it alone. What it serves, the identities, the tokens and the lists, is
+//! `permguard-authority-plane`'s (the crate boundaries refactoring, RD-1).
 
 pub mod fetch;
 mod grpc;
@@ -21,4 +21,4 @@ mod v1 {
 /// The domain the routes serve, under the names the routes were written against.
 use permguard_authority_plane::{COMPONENT, PLANE, authority};
 
-pub use module::{AuthorityPlaneModule, module};
+pub use module::{AuthorityPlaneModule, module, module_with};

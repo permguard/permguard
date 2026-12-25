@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Authority Plane's data by tenant, on its volume (`req1-iam-community.md` Files on the
-//! volume, Tenants on the volume): each tenant's service accounts and tokens in a journal of its
-//! own, below the tenant's directory, so a tenant's data is a directory a deletion removes whole.
+//! volume, Tenants on the volume): each tenant's tokens in a journal of its own, below the
+//! tenant's directory, so a tenant's data is a directory a deletion removes whole.
 //!
 //! ```text
-//! spaces/<plane_id>/data/tenants/<tenant>/accounts/journal/
 //! spaces/<plane_id>/data/tenants/<tenant>/tokens/journal/
 //! ```
 //!

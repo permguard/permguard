@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The gRPC binding of the Authority Plane: `permguard.authority.v1`, each rpc one call into the
-//! same facade the REST routes call.
+//! same facade the REST routes call, its messages the REST bodies field by field.
+//!
+//! | Service                 | What it serves                                                    |
+//! | ----------------------- | ----------------------------------------------------------------- |
+//! | `TokenService`          | the token, the keys, the status lists, the tokens                 |
+//! | `IdentitySourceService` | the Identity Sources, their actions, export, apply, the published |
+//! | `IdentityService`       | the identities, their actions, assignments, tokens, explain       |
+//! | `PermissionService`     | the catalogue: list, get, holders                                 |
+//! | `PlanService`           | the plans of dual control                                         |
+//! | `RevocationService`     | the Hosts revoked and the keys denied                             |
 
 use std::sync::Arc;
 
@@ -11,16 +20,20 @@ use tonic::{Request, Response, Status};
 use permguard_core::Disclosure;
 
 use crate::authority::{
-    AccountAnswer, AccountView, AnchorBody, ApplyAuthorities, ApplyRights, ApprovePlan,
-    AuthoritiesDocument, Authority, AuthorityAnswer, AuthorityBody, BundleBody, Change,
-    CreateAccount, CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, ReportKeys,
-    RetireAuthority, RevocationView, RevokeHost, RevokeToken, RightsChange, RightsDocument,
-    RoleView, SetAuthority, SetGrant, StateChange, TokenRefusal, TokenView, UpdateAccount,
+    ApplyIdentities, ApplyIdentitySources, ApprovePlan, AssignmentView, AttachPermission,
+    Authority, ChangeView, CreateIdentity, DestinationDocument, DestinationView, DetachPermission,
+    Explained, IdentitiesAnswer, IdentitiesDocument, IdentityAnswer, IdentityChange,
+    IdentityDocument, IdentitySourceAction, IdentitySourceAnswer, IdentitySourceBody,
+    IdentitySourcesDocument, IdentityView, JwksView, Refusal, ReportKeys, RevokeHost, RevokeToken,
+    TokenRefusal, TokenView, UpdateIdentity, WriteIdentitySource,
 };
 use crate::v1;
 use crate::wire;
-use permguard_authority_plane::authorities::Crl;
+use permguard_authority_contract::claims;
+use permguard_authority_contract::permissions::Permission;
+use permguard_authority_contract::revocations::RevocationView;
 use permguard_authority_plane::authority::PlanView;
+use permguard_authority_plane::identities::IdentityState;
 use permguard_core::authz::AuthorizationDetail;
 use permguard_host::membership::registration::report::ReportedRegistration;
 
@@ -28,8 +41,9 @@ use permguard_host::membership::registration::report::ReportedRegistration;
 pub(crate) const ISSUE_TOKEN_PATH: &str = "/permguard.authority.v1.TokenService/IssueToken";
 /// The gRPC paths of the key set and the status lists, which every verifier reads (BUG-0487).
 pub(crate) const GET_KEYS_PATH: &str = "/permguard.authority.v1.TokenService/GetKeys";
-/// The gRPC path of the published authorities, which every Plane reads.
-pub(crate) const GET_AUTHORITIES_PATH: &str = "/permguard.authority.v1.TokenService/GetAuthorities";
+/// The gRPC path of the published Identity Sources, which every Host reads.
+pub(crate) const GET_PUBLISHED_PATH: &str =
+    "/permguard.authority.v1.IdentitySourceService/GetPublished";
 pub(crate) const LIST_STATUS_LISTS_PATH: &str =
     "/permguard.authority.v1.TokenService/ListStatusLists";
 pub(crate) const GET_STATUS_LIST_PATH: &str = "/permguard.authority.v1.TokenService/GetStatusList";
@@ -47,6 +61,9 @@ pub(crate) struct Served {
     pub(crate) authority: Arc<Authority>,
     pub(crate) disclosure: Disclosure,
     pub(crate) plane: Arc<crate::module::PlaneInfo>,
+    /// The composition, whose trust fetcher reads an `oidc` source's JWKS after its create or
+    /// its update.
+    pub(crate) composition: Arc<permguard_authority_plane::plane::Composition>,
 }
 
 impl Served {
@@ -81,38 +98,83 @@ impl Served {
             ))),
         }
     }
+
+    /// `answer`, a create or an update of a source of `tenant`, with the JWKS of an `oidc` source
+    /// after one fetch ([`permguard_authority_plane::fetcher::answer_jwks`]).
+    async fn with_jwks(
+        &self,
+        tenant: String,
+        answer: IdentitySourceAnswer,
+    ) -> IdentitySourceAnswer {
+        permguard_authority_plane::fetcher::answer_jwks(
+            Arc::clone(&self.authority),
+            self.composition.fetcher(),
+            tenant,
+            answer,
+        )
+        .await
+    }
+
+    /// A read, answered as the facade answers it.
+    fn read<T, U>(&self, read: Result<T, Refusal>, out: impl FnOnce(T) -> U) -> Answer<U> {
+        read.map(|value| Response::new(out(value)))
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    /// The tenant `name` names, read as the facade reads one.
+    fn tenant(&self, name: &str) -> Result<permguard_core::identifier::Tenant, Status> {
+        self.authority
+            .tenant(name)
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+}
+
+/// The idempotency key of `request`, bound to what it asks, and the caller.
+fn change_of<T>(
+    request: &Request<T>,
+    key: &str,
+) -> (
+    Arc<permguard_core::authz::Actor>,
+    permguard_core::idempotency::Idempotency,
+) {
+    (
+        permguard_transport::actor_of(request.extensions()),
+        permguard_transport::idempotency_in(request.extensions(), key),
+    )
+}
+
+/// An explanation as `ExplainIdentity` and `Whoami` answer it.
+fn explained_out(explained: Explained) -> v1::ExplainIdentityResponse {
+    v1::ExplainIdentityResponse {
+        identity: explained.identity,
+        identifier: explained.identifier,
+        destination: explained.destination,
+        permissions: explained.permissions,
+        authorization_details: explained
+            .authorization_details
+            .into_iter()
+            .map(detail_out)
+            .collect(),
+        equivalents: explained
+            .equivalents
+            .into_iter()
+            .map(|equivalent| v1::Equivalent {
+                operation: equivalent.operation,
+                permissions: equivalent.permissions,
+            })
+            .collect(),
+    }
 }
 
 fn detail_out(detail: AuthorizationDetail) -> v1::AuthorizationDetail {
+    written_out(detail.written())
+}
+
+fn written_out(detail: claims::AuthorizationDetail) -> v1::AuthorizationDetail {
     v1::AuthorizationDetail {
-        r#type: permguard_core::authz::SCOPE_TYPE.to_owned(),
-        selector: detail.selector.to_string(),
-        actions: detail.actions.into_iter().collect(),
-    }
-}
-
-fn key_out(key: KeyView) -> v1::AccessKey {
-    v1::AccessKey {
-        access_key: key.access_key,
-        created_at: key.created_at,
-        expires_at: key.expires_at,
-        last_used_at: key.last_used_at,
-        status: key.status,
-    }
-}
-
-fn account_out(account: AccountView) -> v1::ServiceAccount {
-    v1::ServiceAccount {
-        tenant: account.tenant,
-        name: account.name,
-        identifier: account.identifier,
-        description: account.description,
-        status: account.status,
-        keys: account.keys.into_iter().map(key_out).collect(),
-        administrator: account.administrator,
-        created_at: account.created_at,
-        updated_at: account.updated_at,
-        revision: account.revision,
+        r#type: detail.detail_type,
+        selector: detail.selector,
+        actions: detail.actions,
     }
 }
 
@@ -121,90 +183,19 @@ fn token_out(token: TokenView) -> v1::TokenSummary {
         jti: token.jti,
         subject: token.subject,
         tenant: token.tenant.unwrap_or_default(),
-        access_key: token.access_key,
         audience: token.audience,
         authorization_details: token
             .authorization_details
             .into_iter()
             .map(detail_out)
             .collect(),
-        authority: token.authority.unwrap_or_default(),
+        identity_source: token.identity_source.unwrap_or_default(),
         issued_at: token.issued_at,
         expires_at: token.expires_at,
         status: token.status,
         status_list: token.status_list,
         index: token.index,
     }
-}
-
-fn authority_out(authority: AuthorityBody) -> v1::Authority {
-    v1::Authority {
-        id: authority.id,
-        owner: authority.owner.unwrap_or_default(),
-        state: authority.state.unwrap_or_default(),
-        format: authority.format,
-        anchor: authority
-            .anchor
-            .map(|anchor| v1::AuthorityAnchor { pem: anchor.pem }),
-        crl: authority.crl.map(|crl| v1::AuthorityCrl {
-            url: crl.url,
-            pem: crl.pem,
-        }),
-        trust_domain: authority.trust_domain,
-        bundle: authority.bundle.map(|bundle| v1::AuthorityBundle {
-            url: bundle.url,
-            profile: bundle.profile.unwrap_or_default(),
-            endpoint_spiffe_id: bundle.endpoint_spiffe_id,
-            initial: bundle.initial,
-            max_age: bundle.max_age,
-        }),
-        prefixes: authority.prefixes,
-        mappings: authority
-            .map
-            .into_iter()
-            .map(|rule| v1::SpiffeMapping {
-                spiffe: rule.spiffe,
-                permguard: rule.permguard,
-            })
-            .collect(),
-    }
-}
-
-/// The authority a request carries: an `x509` authority's certificates and CRL, or a SPIFFE trust
-/// domain's bundle endpoint or fixed root and its rules.
-fn authority_in(authority: Option<v1::Authority>) -> Result<AuthorityBody, Status> {
-    let authority =
-        authority.ok_or_else(|| Status::invalid_argument("the request names no authority"))?;
-    Ok(AuthorityBody {
-        id: authority.id,
-        owner: None,
-        state: (!authority.state.is_empty()).then_some(authority.state),
-        format: authority.format,
-        anchor: authority
-            .anchor
-            .map(|anchor| AnchorBody { pem: anchor.pem }),
-        crl: authority.crl.map(|crl| Crl {
-            url: crl.url,
-            pem: crl.pem,
-        }),
-        prefixes: authority.prefixes,
-        trust_domain: authority.trust_domain,
-        bundle: authority.bundle.map(|bundle| BundleBody {
-            url: bundle.url,
-            profile: (!bundle.profile.is_empty()).then_some(bundle.profile),
-            endpoint_spiffe_id: bundle.endpoint_spiffe_id,
-            initial: bundle.initial,
-            max_age: bundle.max_age,
-        }),
-        map: authority
-            .mappings
-            .into_iter()
-            .map(|rule| permguard_host::spiffe::Rule {
-                spiffe: rule.spiffe,
-                permguard: rule.permguard,
-            })
-            .collect(),
-    })
 }
 
 fn answer_out(answer: crate::authority::ManagementAnswer) -> v1::ManagementAnswer {
@@ -219,38 +210,252 @@ fn answer_out(answer: crate::authority::ManagementAnswer) -> v1::ManagementAnswe
     }
 }
 
-fn prefix_out(change: crate::authority::PrefixChange) -> v1::PrefixChange {
-    v1::PrefixChange {
-        prefix: change.prefix,
-        before: change.before,
-        after: change.after,
+/// The settings of a source as the service carries them: a JSON object.
+fn settings_out(settings: &permguard_authority_plane::identity_sources::Settings) -> String {
+    serde_json::Value::Object(settings.clone()).to_string()
+}
+
+/// `source` as the service carries it: its name, kind, state and the members of its kind's
+/// settings, the same the REST body flattens beside them.
+fn source_out(source: IdentitySourceBody) -> v1::IdentitySource {
+    v1::IdentitySource {
+        settings_json: settings_out(&source.settings),
+        name: source.name,
+        kind: source.kind,
+        state: source.state.unwrap_or_default(),
     }
 }
 
-fn authority_answer(answer: AuthorityAnswer) -> Response<v1::AuthorityResponse> {
-    Response::new(v1::AuthorityResponse {
-        answer: Some(answer_out(answer.answer)),
-        authority: Some(authority_out(answer.authority)),
-        prefixes: answer.prefixes.into_iter().map(prefix_out).collect(),
+/// The source a request carries, read as the REST body is: its settings a JSON object.
+fn source_in(source: Option<v1::IdentitySource>) -> Result<IdentitySourceBody, Status> {
+    let source = source.ok_or_else(|| Status::invalid_argument("the request names no source"))?;
+    let settings = if source.settings_json.trim().is_empty() {
+        permguard_authority_plane::identity_sources::Settings::new()
+    } else {
+        match serde_json::from_str(&source.settings_json) {
+            Ok(serde_json::Value::Object(settings)) => settings,
+            _ => {
+                return Err(Status::invalid_argument(format!(
+                    "the settings of `{}` are a JSON object",
+                    source.name
+                )));
+            }
+        }
+    };
+    Ok(IdentitySourceBody {
+        name: source.name,
+        kind: source.kind,
+        state: (!source.state.is_empty()).then_some(source.state),
+        settings,
     })
 }
 
-fn document_out(document: AuthoritiesDocument) -> v1::AuthoritiesDocument {
-    v1::AuthoritiesDocument {
-        version: document.version,
-        owner: document.owner,
-        revision: document.revision,
-        authorities: document
-            .authorities
+fn source_answer(answer: IdentitySourceAnswer) -> v1::IdentitySourceResponse {
+    v1::IdentitySourceResponse {
+        answer: Some(answer_out(answer.answer)),
+        identity_source: Some(source_out(answer.identity_source)),
+        jwks: answer.jwks.map(jwks_out),
+    }
+}
+
+fn jwks_out(jwks: JwksView) -> v1::Jwks {
+    v1::Jwks {
+        url: jwks.url,
+        from_discovery: jwks.from_discovery,
+        keys: jwks
+            .keys
             .into_iter()
-            .map(authority_out)
+            .map(|key| v1::JwksKey {
+                kid: key.kid,
+                kty: key.kty,
+                crv: key.crv,
+                thumbprint: key.thumbprint,
+            })
+            .collect(),
+        fetched_at: jwks.fetched_at,
+        serves_until: jwks.serves_until,
+        fresh: jwks.fresh,
+        not_fetched: jwks.not_fetched,
+    }
+}
+
+fn sources_document_out(document: IdentitySourcesDocument) -> v1::IdentitySourcesDocument {
+    v1::IdentitySourcesDocument {
+        version: document.version,
+        tenant: document.tenant,
+        revision: document.revision,
+        identity_sources: document
+            .identity_sources
+            .into_iter()
+            .map(source_out)
             .collect(),
     }
 }
 
-/// The tenant a request names: empty is none.
-fn tenant_of(tenant: String) -> Option<String> {
-    (!tenant.trim().is_empty()).then_some(tenant)
+fn sources_document_in(
+    document: Option<v1::IdentitySourcesDocument>,
+) -> Result<IdentitySourcesDocument, Status> {
+    let document =
+        document.ok_or_else(|| Status::invalid_argument("the request carries no document"))?;
+    Ok(IdentitySourcesDocument {
+        version: document.version,
+        tenant: document.tenant,
+        revision: document.revision,
+        identity_sources: document
+            .identity_sources
+            .into_iter()
+            .map(|source| source_in(Some(source)))
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn assignment_out(assignment: AssignmentView) -> v1::Assignment {
+    v1::Assignment {
+        id: assignment.id,
+        assignment: assignment.assignment,
+    }
+}
+
+fn destination_out(destination: DestinationView) -> v1::Destination {
+    v1::Destination {
+        resource: destination.resource,
+        assignments: destination
+            .assignments
+            .into_iter()
+            .map(assignment_out)
+            .collect(),
+    }
+}
+
+fn identity_out(identity: IdentityView) -> v1::Identity {
+    v1::Identity {
+        tenant: identity.tenant,
+        name: identity.name,
+        identifier: identity.identifier,
+        subject: identity.subject,
+        sources: identity.sources,
+        state: identity.state,
+        description: identity.description,
+        permissions: identity
+            .permissions
+            .into_iter()
+            .map(destination_out)
+            .collect(),
+        created_at: identity.created_at,
+        updated_at: identity.updated_at,
+        revision: identity.revision,
+    }
+}
+
+fn identity_answer(answer: IdentityAnswer) -> v1::IdentityResponse {
+    v1::IdentityResponse {
+        answer: Some(answer_out(answer.answer)),
+        identity: Some(identity_out(answer.identity)),
+    }
+}
+
+fn change_out(change: ChangeView) -> v1::DestinationChange {
+    v1::DestinationChange {
+        action: change.action,
+        identity: change.identity,
+        identifier: change.identifier,
+        resource: change.resource,
+        before: change.before,
+        after: change.after,
+        replaced_by: change.replaced_by,
+    }
+}
+
+fn identities_answer(answer: IdentitiesAnswer) -> v1::IdentitiesChangeResponse {
+    v1::IdentitiesChangeResponse {
+        answer: Some(answer_out(answer.answer)),
+        changes: answer.changes.into_iter().map(change_out).collect(),
+    }
+}
+
+fn identities_document_out(document: IdentitiesDocument) -> v1::IdentitiesDocument {
+    v1::IdentitiesDocument {
+        version: u64::from(document.version),
+        tenant: document.tenant,
+        revision: document.revision,
+        identities: document
+            .identities
+            .into_iter()
+            .map(|identity| v1::IdentityDocument {
+                name: identity.name,
+                identifier: identity.identifier,
+                subject: identity.subject,
+                sources: identity.sources,
+                state: identity.state.map(|state| state.as_str().to_owned()),
+                description: identity.description,
+                permissions: identity
+                    .permissions
+                    .into_iter()
+                    .map(|destination| v1::DestinationDocument {
+                        resource: destination.resource,
+                        assignments: destination.assignments,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// The state a file names, read as the REST body reads it.
+fn identity_state_in(name: &str, state: Option<String>) -> Result<Option<IdentityState>, Status> {
+    state
+        .map(|state| {
+            serde_json::from_value(serde_json::Value::String(state.clone())).map_err(|_| {
+                Status::invalid_argument(format!(
+                    "the state of `{name}` is `active` or `suspended`, not `{state}`"
+                ))
+            })
+        })
+        .transpose()
+}
+
+fn identities_document_in(
+    document: Option<v1::IdentitiesDocument>,
+) -> Result<IdentitiesDocument, Status> {
+    let document =
+        document.ok_or_else(|| Status::invalid_argument("the request carries no document"))?;
+    Ok(IdentitiesDocument {
+        version: u32::try_from(document.version)
+            .map_err(|_| Status::invalid_argument("the file is version 1"))?,
+        tenant: document.tenant,
+        revision: document.revision,
+        identities: document
+            .identities
+            .into_iter()
+            .map(|identity| {
+                Ok(IdentityDocument {
+                    state: identity_state_in(&identity.name, identity.state)?,
+                    name: identity.name,
+                    identifier: identity.identifier,
+                    subject: identity.subject,
+                    sources: identity.sources,
+                    description: identity.description,
+                    permissions: identity
+                        .permissions
+                        .into_iter()
+                        .map(|destination| DestinationDocument {
+                            resource: destination.resource,
+                            assignments: destination.assignments,
+                        })
+                        .collect(),
+                })
+            })
+            .collect::<Result<_, Status>>()?,
+    })
+}
+
+fn permission_out(permission: Permission) -> v1::Permission {
+    v1::Permission {
+        name: permission.name,
+        class: permission.class.as_str().to_owned(),
+        operations: permission.operations,
+        description: permission.description,
+    }
 }
 
 /// The plan a request names, when it names one.
@@ -266,6 +471,11 @@ fn page_size_of(size: u32) -> Option<usize> {
 /// What a page token says: none on the first page.
 fn page_token_of(token: &str) -> Option<&str> {
     Some(token).filter(|token| !token.is_empty())
+}
+
+/// What a request names when it names one: an empty field names nothing.
+fn given(text: String) -> Option<String> {
+    Some(text).filter(|text| !text.is_empty())
 }
 
 fn plan_out(plan: PlanView) -> v1::Plan {
@@ -292,70 +502,19 @@ fn plan_out(plan: PlanView) -> v1::Plan {
     }
 }
 
-fn entry_out(entry: EntryBody) -> v1::RightsEntry {
-    v1::RightsEntry {
-        identifier: entry.identifier,
-        grants: entry
-            .grants
-            .into_iter()
-            .map(|grant| v1::RightsGrant {
-                resource: grant.resource,
-                scopes: grant.scopes,
-            })
-            .collect(),
-    }
-}
-
-fn entry_in(entry: v1::RightsEntry) -> EntryBody {
-    EntryBody {
-        identifier: entry.identifier,
-        grants: entry
-            .grants
-            .into_iter()
-            .map(|grant| GrantBody {
-                resource: grant.resource,
-                scopes: grant.scopes,
-            })
-            .collect(),
-    }
-}
-
-fn change_out(change: RightsChange) -> v1::RightsChange {
-    v1::RightsChange {
-        action: change.action,
-        identifier: change.identifier,
-        resource: change.resource,
-        before: change.before,
-        after: change.after,
-        replaced_by: change.replaced_by,
-    }
-}
-
-fn rights_document_out(document: RightsDocument) -> v1::RightsDocument {
-    v1::RightsDocument {
-        version: document.version,
-        revision: document.revision,
-        rights: document.rights.into_iter().map(entry_out).collect(),
-    }
-}
-
-fn role_out(role: RoleView) -> v1::Role {
-    v1::Role {
-        name: role.name,
-        operations: role.operations,
-        class: role.class,
-    }
-}
-
 /// A token endpoint refusal over gRPC: the same `error` in the message, the class of its status.
 fn token_status(refusal: &TokenRefusal) -> Status {
     let message = format!("{}: {}", refusal.error(), refusal.description());
     let mut status = match refusal {
-        TokenRefusal::InvalidClient => Status::unauthenticated(message),
+        TokenRefusal::InvalidClient | TokenRefusal::Assertion(_) => {
+            Status::unauthenticated(message)
+        }
         TokenRefusal::TenantForbidden(_)
         | TokenRefusal::TenantFenced
         | TokenRefusal::Admission(_) => Status::permission_denied(message),
-        TokenRefusal::SlowDown(_) => Status::resource_exhausted(message),
+        TokenRefusal::SlowDown(_) | TokenRefusal::RateLimited => {
+            Status::resource_exhausted(message)
+        }
         TokenRefusal::Unavailable(_) => Status::unavailable(message),
         _ => Status::invalid_argument(message),
     };
@@ -422,7 +581,8 @@ impl v1::authority_plane_server::AuthorityPlane for Served {
         _request: Request<v1::GetServerConfigurationRequest>,
     ) -> Answer<v1::GetServerConfigurationResponse> {
         Ok(Response::new(v1::GetServerConfigurationResponse {
-            document_json: self.plane.document(),
+            document_json: serde_json::to_string(&self.plane.document())
+                .map_err(|error| Status::internal(error.to_string()))?,
         }))
     }
 }
@@ -434,7 +594,8 @@ impl v1::token_service_server::TokenService for Served {
         _request: Request<v1::GetMetadataRequest>,
     ) -> Answer<v1::GetMetadataResponse> {
         Ok(Response::new(v1::GetMetadataResponse {
-            document_json: self.authority.metadata().to_string(),
+            document_json: serde_json::to_string(&self.authority.metadata())
+                .map_err(|error| Status::internal(error.to_string()))?,
         }))
     }
 
@@ -477,13 +638,13 @@ impl v1::token_service_server::TokenService for Served {
         let parsed = crate::authority::TokenRequest {
             grant_type: asked.grant_type,
             client_id: asked.client_id,
-            client_secret: zeroize::Zeroizing::new(asked.client_secret),
-            basic: false,
             scope: given(asked.scope),
             authorization_details: given(asked.authorization_details),
             resource: given(asked.resource),
             requested_lifetime: asked.requested_lifetime,
             chain,
+            client_assertion_type: given(asked.client_assertion_type),
+            client_assertion: zeroize::Zeroizing::new(asked.client_assertion),
             dpop,
         };
         let answered = crate::http::issue(&self.authority, parsed, source).await;
@@ -498,7 +659,7 @@ impl v1::token_service_server::TokenService for Served {
                     authorization_details: answer
                         .authorization_details
                         .into_iter()
-                        .map(detail_out)
+                        .map(written_out)
                         .collect(),
                 });
                 if proved && let Some(nonce) = self.nonce() {
@@ -519,18 +680,6 @@ impl v1::token_service_server::TokenService for Served {
                     jwks_json: document.to_string(),
                 })
             })
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn get_authorities(
-        &self,
-        _request: Request<v1::GetAuthoritiesRequest>,
-    ) -> Answer<v1::GetAuthoritiesResponse> {
-        let authority = Arc::clone(&self.authority);
-        tokio::task::spawn_blocking(move || authority.authorities_document())
-            .await
-            .map_err(|error| Status::internal(format!("the call did not finish: {error}")))?
-            .map(|document| Response::new(v1::GetAuthoritiesResponse { document }))
             .map_err(|refusal| self.refuse(&refusal))
     }
 
@@ -560,32 +709,19 @@ impl v1::token_service_server::TokenService for Served {
     ) -> Answer<v1::ListTokensResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let account = match tenant_of(asked.tenant) {
-            Some(tenant) => Some((
-                self.authority
-                    .tenant(&tenant)
-                    .map_err(|refusal| self.refuse(&refusal))?,
-                asked.account,
-            )),
-            None => None,
-        };
-        self.authority
-            .list_tokens(
+        self.read(
+            self.authority.list_tokens(
                 &actor,
-                account
-                    .as_ref()
-                    .map(|(tenant, name)| (*tenant, name.as_str())),
+                None,
                 Some(&asked.status),
                 page_size_of(asked.page_size),
                 page_token_of(&asked.page_token),
-            )
-            .map(|listed| {
-                Response::new(v1::ListTokensResponse {
-                    tokens: listed.tokens.into_iter().map(token_out).collect(),
-                    next_page_token: listed.next_page_token,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
+            ),
+            |listed| v1::ListTokensResponse {
+                tokens: listed.tokens.into_iter().map(token_out).collect(),
+                next_page_token: listed.next_page_token,
+            },
+        )
     }
 
     async fn revoke_token(
@@ -607,257 +743,6 @@ impl v1::token_service_server::TokenService for Served {
             token: Some(token_out(revoked.token)),
             answer: Some(answer_out(revoked.answer)),
         }))
-    }
-}
-
-fn account_response(changed: AccountAnswer) -> Response<v1::ServiceAccountResponse> {
-    Response::new(v1::ServiceAccountResponse {
-        account: Some(account_out(changed.account)),
-        answer: Some(answer_out(changed.answer)),
-    })
-}
-
-#[tonic::async_trait]
-impl v1::service_account_service_server::ServiceAccountService for Served {
-    async fn list_service_accounts(
-        &self,
-        request: Request<v1::ListServiceAccountsRequest>,
-    ) -> Answer<v1::ListServiceAccountsResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let asked = request.into_inner();
-        let (size, token) = (
-            page_size_of(asked.page_size),
-            page_token_of(&asked.page_token),
-        );
-        let listed = match tenant_of(asked.tenant.clone()) {
-            Some(tenant) => self.authority.tenant(&tenant).and_then(|tenant| {
-                self.authority
-                    .list_tenant_accounts(&actor, tenant, size, token)
-            }),
-            None => self.authority.list_accounts(&actor, size, token),
-        };
-        listed
-            .map(|listed| {
-                Response::new(v1::ListServiceAccountsResponse {
-                    accounts: listed.accounts.into_iter().map(account_out).collect(),
-                    next_page_token: listed.next_page_token,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn get_service_account(
-        &self,
-        request: Request<v1::GetServiceAccountRequest>,
-    ) -> Answer<v1::ServiceAccountResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let asked = request.into_inner();
-        self.authority
-            .tenant(&asked.tenant)
-            .and_then(|tenant| self.authority.get_account(&actor, tenant, &asked.name))
-            .map(|account| {
-                Response::new(v1::ServiceAccountResponse {
-                    account: Some(account_out(account)),
-                    answer: None,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn create_service_account(
-        &self,
-        request: Request<v1::CreateServiceAccountRequest>,
-    ) -> Answer<v1::ServiceAccountResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let tenant = asked.tenant;
-        let create = CreateAccount {
-            idempotency,
-            name: asked.name,
-            description: asked.description,
-        };
-        self.blocking(move |authority| {
-            let tenant = authority.tenant(&tenant)?;
-            authority.create_account(&actor, tenant, create)
-        })
-        .await
-        .map(account_response)
-    }
-
-    async fn update_service_account(
-        &self,
-        request: Request<v1::UpdateServiceAccountRequest>,
-    ) -> Answer<v1::ServiceAccountResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let (tenant, name) = (asked.tenant, asked.name);
-        let update = UpdateAccount {
-            idempotency,
-            description: asked.description,
-            expected_revision: asked.expected_revision,
-        };
-        self.blocking(move |authority| {
-            let tenant = authority.tenant(&tenant)?;
-            authority.update_account(&actor, tenant, &name, update)
-        })
-        .await
-        .map(account_response)
-    }
-
-    async fn delete_service_account(
-        &self,
-        request: Request<v1::DeleteServiceAccountRequest>,
-    ) -> Answer<v1::DeleteServiceAccountResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let (tenant, name) = (asked.tenant, asked.name);
-        let change = Change {
-            idempotency,
-            expected_revision: asked.expected_revision,
-        };
-        let deleted = self
-            .blocking(move |authority| {
-                let tenant = authority.tenant(&tenant)?;
-                authority.delete_account(&actor, tenant, &name, change)
-            })
-            .await?;
-        Ok(Response::new(v1::DeleteServiceAccountResponse {
-            name: deleted.name,
-            answer: Some(answer_out(deleted.answer)),
-        }))
-    }
-
-    async fn suspend_service_account(
-        &self,
-        request: Request<v1::ServiceAccountStatusRequest>,
-    ) -> Answer<v1::ServiceAccountResponse> {
-        self.status_change(request, true).await
-    }
-
-    async fn resume_service_account(
-        &self,
-        request: Request<v1::ServiceAccountStatusRequest>,
-    ) -> Answer<v1::ServiceAccountResponse> {
-        self.status_change(request, false).await
-    }
-
-    async fn list_access_keys(
-        &self,
-        request: Request<v1::ListAccessKeysRequest>,
-    ) -> Answer<v1::ListAccessKeysResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let asked = request.into_inner();
-        self.authority
-            .tenant(&asked.tenant)
-            .and_then(|tenant| {
-                self.authority.list_keys(
-                    &actor,
-                    tenant,
-                    &asked.name,
-                    page_size_of(asked.page_size),
-                    page_token_of(&asked.page_token),
-                )
-            })
-            .map(|listed| {
-                Response::new(v1::ListAccessKeysResponse {
-                    keys: listed.keys.into_iter().map(key_out).collect(),
-                    next_page_token: listed.next_page_token,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn create_access_key(
-        &self,
-        request: Request<v1::CreateAccessKeyRequest>,
-    ) -> Answer<v1::CreateAccessKeyResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let (tenant, name) = (asked.tenant, asked.name);
-        let create = CreateKey {
-            idempotency,
-            expires_at: asked.expires_at,
-        };
-        let created = self
-            .blocking(move |authority| {
-                let tenant = authority.tenant(&tenant)?;
-                authority.create_key(&actor, tenant, &name, create)
-            })
-            .await?;
-        Ok(Response::new(v1::CreateAccessKeyResponse {
-            key: Some(key_out(created.key.clone())),
-            secret_key: created.secret_key.clone(),
-            answer: Some(answer_out(created.answer.clone())),
-        }))
-    }
-
-    async fn delete_access_key(
-        &self,
-        request: Request<v1::DeleteAccessKeyRequest>,
-    ) -> Answer<v1::DeleteAccessKeyResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let (tenant, name, access_key) = (asked.tenant, asked.name, asked.access_key);
-        let change = Change {
-            idempotency,
-            expected_revision: asked.expected_revision,
-        };
-        let deleted = self
-            .blocking(move |authority| {
-                let tenant = authority.tenant(&tenant)?;
-                authority.delete_key(&actor, tenant, &name, &access_key, change)
-            })
-            .await?;
-        Ok(Response::new(v1::DeleteAccessKeyResponse {
-            access_key: deleted.access_key,
-            answer: Some(answer_out(deleted.answer)),
-        }))
-    }
-}
-
-impl Served {
-    async fn status_change(
-        &self,
-        request: Request<v1::ServiceAccountStatusRequest>,
-        suspended: bool,
-    ) -> Answer<v1::ServiceAccountResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let (tenant, name) = (asked.tenant, asked.name);
-        let change = Change {
-            idempotency,
-            expected_revision: asked.expected_revision,
-        };
-        self.blocking(move |authority| {
-            let tenant = authority.tenant(&tenant)?;
-            authority.set_account_status(&actor, tenant, &name, suspended, change)
-        })
-        .await
-        .map(account_response)
     }
 }
 
@@ -898,402 +783,635 @@ impl v1::plan_service_server::PlanService for Served {
 }
 
 #[tonic::async_trait]
-impl v1::attestation_service_server::AttestationService for Served {
-    async fn list_authorities(
+impl v1::identity_source_service_server::IdentitySourceService for Served {
+    async fn list_identity_sources(
         &self,
-        request: Request<v1::ListAuthoritiesRequest>,
-    ) -> Answer<v1::ListAuthoritiesResponse> {
+        request: Request<v1::ListIdentitySourcesRequest>,
+    ) -> Answer<v1::ListIdentitySourcesResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let size = (asked.page_size > 0).then_some(asked.page_size as usize);
-        self.authority
-            .list_authorities(
+        let tenant = crate::http::listed(&asked.tenant).map_err(|refusal| self.refuse(&refusal))?;
+        self.read(
+            self.authority.list_identity_sources(
                 &actor,
-                tenant_of(asked.tenant).as_deref(),
-                size,
-                Some(&asked.page_token),
-            )
-            .map(|listed| {
-                Response::new(v1::ListAuthoritiesResponse {
-                    authorities: listed.authorities.into_iter().map(authority_out).collect(),
-                    revision: listed.revision,
-                    next_page_token: listed.next_page_token,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn get_authority(
-        &self,
-        request: Request<v1::GetAuthorityRequest>,
-    ) -> Answer<v1::GetAuthorityResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let asked = request.into_inner();
-        self.authority
-            .get_authority(&actor, &asked.id, tenant_of(asked.tenant).as_deref())
-            .map(|got| {
-                Response::new(v1::GetAuthorityResponse {
-                    authority: Some(authority_out(got.authority)),
-                    revision: got.revision,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn set_authority(
-        &self,
-        request: Request<v1::SetAuthorityRequest>,
-    ) -> Answer<v1::AuthorityResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let id = asked.id;
-        let set = SetAuthority {
-            authority: authority_in(asked.authority)?,
-            tenant: tenant_of(asked.tenant),
-            expected_revision: asked.expected_revision,
-            allow_widen: asked.allow_widen,
-            idempotency,
-            plan: plan_of(asked.plan),
-        };
-        self.blocking(move |authority| authority.set_authority(&actor, &id, set))
-            .await
-            .map(authority_answer)
-    }
-
-    async fn disable_authority(
-        &self,
-        request: Request<v1::AuthorityStateRequest>,
-    ) -> Answer<v1::AuthorityResponse> {
-        self.authority_state(request, false).await
-    }
-
-    async fn enable_authority(
-        &self,
-        request: Request<v1::AuthorityStateRequest>,
-    ) -> Answer<v1::AuthorityResponse> {
-        self.authority_state(request, true).await
-    }
-
-    async fn retire_authority(
-        &self,
-        request: Request<v1::RetireAuthorityRequest>,
-    ) -> Answer<v1::AuthorityResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let id = asked.id;
-        let retire = RetireAuthority {
-            tenant: tenant_of(asked.tenant),
-            release: asked.release,
-            allow_widen: asked.allow_widen,
-            expected_revision: asked.expected_revision,
-            idempotency,
-            plan: plan_of(asked.plan),
-        };
-        self.blocking(move |authority| authority.retire_authority(&actor, &id, retire))
-            .await
-            .map(authority_answer)
-    }
-
-    async fn export_authorities(
-        &self,
-        request: Request<v1::ExportAuthoritiesRequest>,
-    ) -> Answer<v1::AuthoritiesDocument> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let tenant = tenant_of(request.into_inner().tenant);
-        self.authority
-            .export_authorities(&actor, tenant.as_deref())
-            .map(|document| Response::new(document_out(document)))
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn apply_authorities(
-        &self,
-        request: Request<v1::ApplyAuthoritiesRequest>,
-    ) -> Answer<v1::ApplyAuthoritiesResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let document = asked
-            .document
-            .ok_or_else(|| Status::invalid_argument("the request carries no document"))?;
-        let apply = ApplyAuthorities {
-            document: AuthoritiesDocument {
-                version: document.version,
-                owner: document.owner,
-                revision: document.revision,
-                authorities: document
-                    .authorities
+                tenant,
+                page_size_of(asked.page_size),
+                page_token_of(&asked.page_token),
+            ),
+            |listed| v1::ListIdentitySourcesResponse {
+                identity_sources: listed
+                    .identity_sources
                     .into_iter()
-                    .map(|authority| authority_in(Some(authority)))
-                    .collect::<Result<_, _>>()?,
+                    .map(|listed| {
+                        let source = source_out(listed.identity_source);
+                        v1::TenantIdentitySource {
+                            tenant: listed.tenant,
+                            identities: listed.identities,
+                            name: source.name,
+                            kind: source.kind,
+                            state: source.state,
+                            settings_json: source.settings_json,
+                        }
+                    })
+                    .collect(),
+                revision: listed.revision,
+                next_page_token: listed.next_page_token,
+                overlaps: listed
+                    .overlaps
+                    .into_iter()
+                    .map(|overlap| v1::IdentitySourceOverlap {
+                        sources: overlap.sources,
+                        shared: overlap.shared,
+                    })
+                    .collect(),
             },
-            tenant: tenant_of(asked.tenant),
+        )
+    }
+
+    async fn get_identity_source(
+        &self,
+        request: Request<v1::GetIdentitySourceRequest>,
+    ) -> Answer<v1::GetIdentitySourceResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        self.read(
+            self.authority
+                .get_identity_source(&actor, &asked.tenant, &asked.name),
+            |got| v1::GetIdentitySourceResponse {
+                identity_source: Some(source_out(got.identity_source)),
+                revision: got.revision,
+                jwks: got.jwks.map(jwks_out),
+                identities: got.identities,
+                refused_material: got.refused_material.map(|refused| v1::RefusedMaterial {
+                    at: refused.at,
+                    reason: refused.reason,
+                }),
+            },
+        )
+    }
+
+    async fn create_identity_source(
+        &self,
+        request: Request<v1::CreateIdentitySourceRequest>,
+    ) -> Answer<v1::IdentitySourceResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+        let asked = request.into_inner();
+        let write = WriteIdentitySource {
+            identity_source: source_in(asked.identity_source)?,
+            expected_revision: asked.expected_revision,
+            plan: plan_of(asked.plan),
+            idempotency,
+        };
+        let tenant = asked.tenant;
+        let of = tenant.clone();
+        let created = self
+            .blocking(move |authority| authority.create_identity_source(&actor, &of, write))
+            .await?;
+        Ok(Response::new(source_answer(
+            self.with_jwks(tenant, created).await,
+        )))
+    }
+
+    async fn update_identity_source(
+        &self,
+        request: Request<v1::UpdateIdentitySourceRequest>,
+    ) -> Answer<v1::IdentitySourceResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+        let asked = request.into_inner();
+        let write = WriteIdentitySource {
+            identity_source: source_in(asked.identity_source)?,
+            expected_revision: asked.expected_revision,
+            plan: plan_of(asked.plan),
+            idempotency,
+        };
+        let (tenant, name) = (asked.tenant, asked.name);
+        let of = tenant.clone();
+        let updated = self
+            .blocking(move |authority| authority.update_identity_source(&actor, &of, &name, write))
+            .await?;
+        Ok(Response::new(source_answer(
+            self.with_jwks(tenant, updated).await,
+        )))
+    }
+
+    async fn delete_identity_source(
+        &self,
+        request: Request<v1::IdentitySourceActionRequest>,
+    ) -> Answer<v1::DeleteIdentitySourceResponse> {
+        let (actor, tenant, name, delete) = source_action(request);
+        self.blocking(move |authority| {
+            authority.delete_identity_source(&actor, &tenant, &name, delete)
+        })
+        .await
+        .map(|deleted| {
+            Response::new(v1::DeleteIdentitySourceResponse {
+                answer: Some(answer_out(deleted.answer)),
+                name: deleted.name,
+            })
+        })
+    }
+
+    async fn disable_identity_source(
+        &self,
+        request: Request<v1::IdentitySourceActionRequest>,
+    ) -> Answer<v1::IdentitySourceResponse> {
+        self.source_state(request, false).await
+    }
+
+    async fn enable_identity_source(
+        &self,
+        request: Request<v1::IdentitySourceActionRequest>,
+    ) -> Answer<v1::IdentitySourceResponse> {
+        self.source_state(request, true).await
+    }
+
+    async fn retire_identity_source(
+        &self,
+        request: Request<v1::IdentitySourceActionRequest>,
+    ) -> Answer<v1::IdentitySourceResponse> {
+        let (actor, tenant, name, retire) = source_action(request);
+        self.blocking(move |authority| {
+            authority.retire_identity_source(&actor, &tenant, &name, retire)
+        })
+        .await
+        .map(|answer| Response::new(source_answer(answer)))
+    }
+
+    async fn export_identity_sources(
+        &self,
+        request: Request<v1::ExportIdentitySourcesRequest>,
+    ) -> Answer<v1::IdentitySourcesDocument> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let tenant = request.into_inner().tenant;
+        self.read(
+            self.authority.export_identity_sources(&actor, &tenant),
+            sources_document_out,
+        )
+    }
+
+    async fn apply_identity_sources(
+        &self,
+        request: Request<v1::ApplyIdentitySourcesRequest>,
+    ) -> Answer<v1::ApplyIdentitySourcesResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+        let asked = request.into_inner();
+        let apply = ApplyIdentitySources {
+            document: sources_document_in(asked.document)?,
             prune: asked.prune,
             dry_run: asked.dry_run,
-            allow_widen: asked.allow_widen,
-            idempotency,
             plan: plan_of(asked.plan),
+            idempotency,
         };
+        let tenant = asked.tenant;
         let applied = self
-            .blocking(move |authority| authority.apply_authorities(&actor, apply))
+            .blocking(move |authority| authority.apply_identity_sources(&actor, &tenant, apply))
             .await?;
-        Ok(Response::new(v1::ApplyAuthoritiesResponse {
+        Ok(Response::new(v1::ApplyIdentitySourcesResponse {
             answer: Some(answer_out(applied.answer)),
             changes: applied
                 .changes
                 .into_iter()
-                .map(|change| v1::AuthorityChange {
-                    id: change.id,
+                .map(|change| v1::IdentitySourceChange {
+                    name: change.name,
                     action: change.action,
                 })
                 .collect(),
-            prefixes: applied.prefixes.into_iter().map(prefix_out).collect(),
         }))
+    }
+
+    async fn get_published(
+        &self,
+        _request: Request<v1::GetPublishedRequest>,
+    ) -> Answer<v1::GetPublishedResponse> {
+        // A new document reads the sources and signs: off the async workers.
+        self.blocking(Authority::identity_sources_document)
+            .await
+            .map(|document| Response::new(v1::GetPublishedResponse { document }))
     }
 }
 
+/// The caller, the tenant, the name and the change an action on one source carries.
+fn source_action(
+    request: Request<v1::IdentitySourceActionRequest>,
+) -> (
+    Arc<permguard_core::authz::Actor>,
+    String,
+    String,
+    IdentitySourceAction,
+) {
+    let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+    let asked = request.into_inner();
+    let change = IdentitySourceAction {
+        expected_revision: asked.expected_revision,
+        plan: plan_of(asked.plan),
+        idempotency,
+    };
+    (actor, asked.tenant, asked.name, change)
+}
+
 impl Served {
-    async fn authority_state(
+    async fn source_state(
         &self,
-        request: Request<v1::AuthorityStateRequest>,
+        request: Request<v1::IdentitySourceActionRequest>,
         enable: bool,
-    ) -> Answer<v1::AuthorityResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
+    ) -> Answer<v1::IdentitySourceResponse> {
+        let (actor, tenant, name, change) = source_action(request);
+        self.blocking(move |authority| {
+            authority.set_identity_source_state(&actor, &tenant, &name, enable, change)
+        })
+        .await
+        .map(|answer| Response::new(source_answer(answer)))
+    }
+
+    async fn identity_state(
+        &self,
+        request: Request<v1::IdentityStateRequest>,
+        state: IdentityState,
+    ) -> Answer<v1::IdentityResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let id = asked.id;
-        let change = StateChange {
-            tenant: tenant_of(asked.tenant),
-            expected_revision: asked.expected_revision,
+        let tenant = self.tenant(&asked.tenant)?;
+        let change = IdentityChange {
             idempotency,
-            plan: plan_of(asked.plan),
+            expected_revision: asked.expected_revision,
+            allow_widen: false,
         };
-        self.blocking(move |authority| authority.set_authority_state(&actor, &id, enable, change))
-            .await
-            .map(authority_answer)
+        self.blocking(move |authority| {
+            authority.set_identity_state(&actor, tenant, &asked.name, state, change)
+        })
+        .await
+        .map(|answer| Response::new(identity_answer(answer)))
     }
 }
 
 #[tonic::async_trait]
-impl v1::rights_service_server::RightsService for Served {
-    async fn list_rights(
+impl v1::identity_service_server::IdentityService for Served {
+    async fn list_identities(
         &self,
-        request: Request<v1::ListRightsRequest>,
-    ) -> Answer<v1::ListRightsResponse> {
+        request: Request<v1::ListIdentitiesRequest>,
+    ) -> Answer<v1::ListIdentitiesResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let size = (asked.page_size > 0).then_some(asked.page_size as usize);
-        self.authority
-            .list_rights(
+        let tenant = match crate::http::listed(&asked.tenant) {
+            Ok(Some(tenant)) => Some(self.tenant(tenant)?),
+            Ok(None) => None,
+            Err(refusal) => return Err(self.refuse(&refusal)),
+        };
+        let identifier = given(asked.identifier);
+        let source = given(asked.source);
+        self.read(
+            self.authority.list_identities(
                 &actor,
-                Some(&asked.identifier),
-                size,
-                Some(&asked.page_token),
-            )
-            .map(|listed| {
-                Response::new(v1::ListRightsResponse {
-                    entries: listed.entries.into_iter().map(entry_out).collect(),
-                    revision: listed.revision,
-                    next_page_token: listed.next_page_token,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
+                tenant,
+                identifier.as_deref(),
+                source.as_deref(),
+                page_size_of(asked.page_size),
+                page_token_of(&asked.page_token),
+            ),
+            |listed| v1::ListIdentitiesResponse {
+                tenants: listed
+                    .tenants
+                    .into_iter()
+                    .map(|tenant| v1::TenantIdentities {
+                        tenant: tenant.tenant,
+                        revision: tenant.revision,
+                        identities: tenant
+                            .identities
+                            .into_iter()
+                            .map(|identity| v1::IdentitySummary {
+                                name: identity.name,
+                                identifier: identity.identifier,
+                                sources: identity.sources,
+                                state: identity.state,
+                                assignments: identity.assignments as u64,
+                                longest_match: identity.longest_match,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                next_page_token: listed.next_page_token,
+            },
+        )
     }
 
-    async fn get_rights(
+    async fn get_identity(
         &self,
-        request: Request<v1::GetRightsRequest>,
-    ) -> Answer<v1::GetRightsResponse> {
+        request: Request<v1::GetIdentityRequest>,
+    ) -> Answer<v1::GetIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        self.authority
-            .get_rights(&actor, &asked.identifier)
-            .map(|got| {
-                Response::new(v1::GetRightsResponse {
-                    entry: Some(entry_out(got.entry)),
-                    revision: got.revision,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
+        let tenant = self.tenant(&asked.tenant)?;
+        self.read(
+            self.authority.get_identity(&actor, tenant, &asked.name),
+            |identity| v1::GetIdentityResponse {
+                identity: Some(identity_out(identity)),
+            },
+        )
     }
 
-    async fn set_grant(
+    async fn create_identity(
         &self,
-        request: Request<v1::SetGrantRequest>,
-    ) -> Answer<v1::SetGrantResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
+        request: Request<v1::CreateIdentityRequest>,
+    ) -> Answer<v1::IdentityResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let set = SetGrant {
+        let tenant = self.tenant(&asked.tenant)?;
+        let create = CreateIdentity {
+            idempotency,
+            name: asked.name,
+            description: asked.description,
+            sources: asked.sources,
+            subject: asked.subject,
             identifier: asked.identifier,
+        };
+        self.blocking(move |authority| authority.create_identity(&actor, tenant, create))
+            .await
+            .map(|answer| Response::new(identity_answer(answer)))
+    }
+
+    async fn update_identity(
+        &self,
+        request: Request<v1::UpdateIdentityRequest>,
+    ) -> Answer<v1::IdentityResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        let update = UpdateIdentity {
+            idempotency,
+            description: asked.description,
+            sources: (!asked.sources.is_empty()).then_some(asked.sources),
+            expected_revision: asked.expected_revision,
+        };
+        self.blocking(move |authority| {
+            authority.update_identity(&actor, tenant, &asked.name, update)
+        })
+        .await
+        .map(|answer| Response::new(identity_answer(answer)))
+    }
+
+    async fn suspend_identity(
+        &self,
+        request: Request<v1::IdentityStateRequest>,
+    ) -> Answer<v1::IdentityResponse> {
+        self.identity_state(request, IdentityState::Suspended).await
+    }
+
+    async fn resume_identity(
+        &self,
+        request: Request<v1::IdentityStateRequest>,
+    ) -> Answer<v1::IdentityResponse> {
+        self.identity_state(request, IdentityState::Active).await
+    }
+
+    async fn delete_identity(
+        &self,
+        request: Request<v1::DeleteIdentityRequest>,
+    ) -> Answer<v1::IdentitiesChangeResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        let delete = IdentityChange {
+            idempotency,
+            expected_revision: asked.expected_revision,
+            allow_widen: asked.allow_widen,
+        };
+        self.blocking(move |authority| {
+            authority.delete_identity(&actor, tenant, &asked.name, delete)
+        })
+        .await
+        .map(|answer| Response::new(identities_answer(answer)))
+    }
+
+    async fn explain_identity(
+        &self,
+        request: Request<v1::ExplainIdentityRequest>,
+    ) -> Answer<v1::ExplainIdentityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        self.read(
+            self.authority
+                .explain_identity(&actor, tenant, &asked.name, &asked.resource),
+            explained_out,
+        )
+    }
+
+    async fn whoami(
+        &self,
+        request: Request<v1::WhoamiRequest>,
+    ) -> Answer<v1::ExplainIdentityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        self.read(
+            self.authority
+                .whoami(&actor, tenant, Some(asked.resource.as_str())),
+            explained_out,
+        )
+    }
+
+    async fn list_assignments(
+        &self,
+        request: Request<v1::ListAssignmentsRequest>,
+    ) -> Answer<v1::ListAssignmentsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        self.read(
+            self.authority.list_assignments(&actor, tenant, &asked.name),
+            |listed| v1::ListAssignmentsResponse {
+                identity: listed.identity,
+                identifier: listed.identifier,
+                permissions: listed
+                    .permissions
+                    .into_iter()
+                    .map(destination_out)
+                    .collect(),
+                revision: listed.revision,
+            },
+        )
+    }
+
+    async fn attach_permission(
+        &self,
+        request: Request<v1::AttachPermissionRequest>,
+    ) -> Answer<v1::AttachPermissionResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        let attach = AttachPermission {
+            idempotency,
             resource: asked.resource,
-            scopes: asked.scopes,
+            assignments: asked.assignments,
             expected_revision: asked.expected_revision,
             barrier: asked.barrier,
             expire_after: asked.expire_after,
             max_session: asked.max_session,
             plan: plan_of(asked.plan),
-            idempotency,
         };
-        let answered = self
-            .blocking(move |authority| authority.set_grant(&actor, set))
+        let attached = self
+            .blocking(move |authority| {
+                authority.attach_permission(&actor, tenant, &asked.name, attach)
+            })
             .await?;
-        Ok(Response::new(v1::SetGrantResponse {
-            answer: Some(answer_out(answered.answer)),
-            entry: Some(entry_out(answered.entry)),
+        Ok(Response::new(v1::AttachPermissionResponse {
+            answer: Some(answer_out(attached.answer)),
+            identity: attached.identity,
+            identifier: attached.identifier,
+            resource: attached.resource,
+            assignments: attached
+                .assignments
+                .into_iter()
+                .map(assignment_out)
+                .collect(),
+            operations: attached.operations,
         }))
     }
 
-    async fn delete_grant(
+    async fn detach_permission(
         &self,
-        request: Request<v1::DeleteGrantRequest>,
-    ) -> Answer<v1::DeleteGrantResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
+        request: Request<v1::DetachPermissionRequest>,
+    ) -> Answer<v1::IdentitiesChangeResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let delete = DeleteGrant {
-            identifier: asked.identifier,
+        let tenant = self.tenant(&asked.tenant)?;
+        let detach = DetachPermission {
+            idempotency,
+            id: asked.id,
             resource: asked.resource,
             expected_revision: asked.expected_revision,
             allow_widen: asked.allow_widen,
-            idempotency,
         };
-        let answered = self
-            .blocking(move |authority| authority.delete_grant(&actor, delete))
-            .await?;
-        Ok(Response::new(v1::DeleteGrantResponse {
-            answer: Some(answer_out(answered.answer)),
-            changes: answered.changes.into_iter().map(change_out).collect(),
-        }))
+        self.blocking(move |authority| {
+            authority.detach_permission(&actor, tenant, &asked.name, detach)
+        })
+        .await
+        .map(|answer| Response::new(identities_answer(answer)))
     }
 
-    async fn explain_right(
+    async fn list_identity_tokens(
         &self,
-        request: Request<v1::ExplainRightRequest>,
-    ) -> Answer<v1::ExplainRightResponse> {
+        request: Request<v1::ListIdentityTokensRequest>,
+    ) -> Answer<v1::ListTokensResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        self.authority
-            .explain_right(&actor, &asked.identifier, &asked.resource)
-            .map(|explained| {
-                Response::new(v1::ExplainRightResponse {
-                    entry: explained.entry,
-                    destination: explained.destination,
-                    scopes: explained.scopes,
-                    authorization_details: explained
-                        .authorization_details
-                        .into_iter()
-                        .map(detail_out)
-                        .collect(),
-                    alternatives: explained
-                        .alternatives
-                        .into_iter()
-                        .map(|alternative| v1::OperationRoles {
-                            operation: alternative.operation,
-                            roles: alternative.roles,
-                        })
-                        .collect(),
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn export_rights(
-        &self,
-        request: Request<v1::ExportRightsRequest>,
-    ) -> Answer<v1::RightsDocument> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        self.authority
-            .export_rights(&actor)
-            .map(|document| Response::new(rights_document_out(document)))
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn apply_rights(
-        &self,
-        request: Request<v1::ApplyRightsRequest>,
-    ) -> Answer<v1::ApplyRightsResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let document = asked
-            .document
-            .ok_or_else(|| Status::invalid_argument("the request carries no document"))?;
-        let apply = ApplyRights {
-            document: RightsDocument {
-                version: document.version,
-                revision: document.revision,
-                rights: document.rights.into_iter().map(entry_in).collect(),
+        let tenant = self.tenant(&asked.tenant)?;
+        self.read(
+            self.authority.list_tokens(
+                &actor,
+                Some((tenant, &asked.name)),
+                Some(&asked.status),
+                page_size_of(asked.page_size),
+                page_token_of(&asked.page_token),
+            ),
+            |listed| v1::ListTokensResponse {
+                tokens: listed.tokens.into_iter().map(token_out).collect(),
+                next_page_token: listed.next_page_token,
             },
+        )
+    }
+
+    async fn export_identities(
+        &self,
+        request: Request<v1::ExportIdentitiesRequest>,
+    ) -> Answer<v1::IdentitiesDocument> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let tenant = self.tenant(&request.into_inner().tenant)?;
+        self.read(
+            self.authority.export_identities(&actor, tenant),
+            identities_document_out,
+        )
+    }
+
+    async fn apply_identities(
+        &self,
+        request: Request<v1::ApplyIdentitiesRequest>,
+    ) -> Answer<v1::IdentitiesChangeResponse> {
+        let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        let apply = ApplyIdentities {
+            idempotency,
+            document: identities_document_in(asked.document)?,
             prune: asked.prune,
             dry_run: asked.dry_run,
             allow_widen: asked.allow_widen,
-            idempotency,
         };
-        let applied = self
-            .blocking(move |authority| authority.apply_rights(&actor, apply))
-            .await?;
-        Ok(Response::new(v1::ApplyRightsResponse {
-            answer: Some(answer_out(applied.answer)),
-            changes: applied.changes.into_iter().map(change_out).collect(),
-        }))
+        self.blocking(move |authority| authority.apply_identities(&actor, tenant, apply))
+            .await
+            .map(|answer| Response::new(identities_answer(answer)))
     }
 }
 
 #[tonic::async_trait]
-impl v1::roles_service_server::RolesService for Served {
-    async fn list_roles(
+impl v1::permission_service_server::PermissionService for Served {
+    async fn list_permissions(
         &self,
-        request: Request<v1::ListRolesRequest>,
-    ) -> Answer<v1::ListRolesResponse> {
+        request: Request<v1::ListPermissionsRequest>,
+    ) -> Answer<v1::ListPermissionsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let size = (asked.page_size > 0).then_some(asked.page_size as usize);
-        self.authority
-            .list_roles(&actor, size, Some(&asked.page_token))
-            .map(|listed| {
-                Response::new(v1::ListRolesResponse {
-                    roles: listed.roles.into_iter().map(role_out).collect(),
-                    next_page_token: listed.next_page_token,
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
+        self.read(
+            self.authority.list_permissions(
+                &actor,
+                page_size_of(asked.page_size),
+                page_token_of(&asked.page_token),
+            ),
+            |listed| v1::ListPermissionsResponse {
+                version: listed.version,
+                permissions: listed.permissions.into_iter().map(permission_out).collect(),
+                next_page_token: listed.next_page_token,
+            },
+        )
     }
 
-    async fn get_role(&self, request: Request<v1::GetRoleRequest>) -> Answer<v1::GetRoleResponse> {
+    async fn get_permission(
+        &self,
+        request: Request<v1::GetPermissionRequest>,
+    ) -> Answer<v1::GetPermissionResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let name = request.into_inner().name;
+        self.read(self.authority.get_permission(&actor, &name), |permission| {
+            v1::GetPermissionResponse {
+                permission: Some(permission_out(permission)),
+            }
+        })
+    }
+
+    async fn list_holders(
+        &self,
+        request: Request<v1::ListHoldersRequest>,
+    ) -> Answer<v1::ListHoldersResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        self.authority
-            .get_role(&actor, &asked.role)
-            .map(|role| {
-                Response::new(v1::GetRoleResponse {
-                    role: Some(role_out(role)),
-                })
-            })
-            .map_err(|refusal| self.refuse(&refusal))
+        let tenant = match given(asked.tenant) {
+            Some(tenant) => Some(self.tenant(&tenant)?),
+            None => None,
+        };
+        self.read(
+            self.authority.list_holders(
+                &actor,
+                &asked.name,
+                tenant,
+                page_size_of(asked.page_size),
+                page_token_of(&asked.page_token),
+            ),
+            |listed| v1::ListHoldersResponse {
+                permission: listed.permission,
+                holders: listed
+                    .holders
+                    .into_iter()
+                    .map(|holder| v1::Holder {
+                        tenant: holder.tenant,
+                        name: holder.name,
+                        identifier: holder.identifier,
+                        resource: holder.resource,
+                        assignment: holder.assignment,
+                    })
+                    .collect(),
+                next_page_token: listed.next_page_token,
+            },
+        )
     }
 }
 
@@ -1302,7 +1420,7 @@ fn revocation_out(revocation: RevocationView) -> v1::Revocation {
         revoked: revocation.revoked,
         identifier: revocation.identifier,
         thumbprint: revocation.thumbprint,
-        authority: revocation.authority,
+        identity_source: revocation.identity_source,
         serial: revocation.serial,
         revoked_at: revocation.revoked_at,
     }
@@ -1370,14 +1488,12 @@ impl v1::revocation_service_server::RevocationService for Served {
             .registrations
             .into_iter()
             .map(|reported| {
-                serde_json::from_str(&reported.attestation)
-                    .map(|attestation| ReportedRegistration {
+                serde_json::from_str(&reported.credential)
+                    .map(|credential| ReportedRegistration {
                         registration: reported.registration,
-                        attestation,
+                        credential,
                     })
-                    .map_err(|_| {
-                        Status::invalid_argument("a reported attestation key is not a JWK")
-                    })
+                    .map_err(|_| Status::invalid_argument("a reported credential key is not a JWK"))
             })
             .collect::<Result<Vec<_>, Status>>()?;
         let reported = self

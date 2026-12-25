@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-authority-plane"
-description = "The Permguard authority plane: trusted authorities, the rights table, service accounts and the tokens every Plane verifies."
+description = "The Permguard Authority Plane: Identity Sources, identities with their permissions, and the tokens every Plane verifies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,29 +21,28 @@ test-support = []
 
 [dependencies]
 anyhow.workspace = true
-# Secret keys kept as Argon2id hashes, never in the clear.
-argon2.workspace = true
 base64.workspace = true
+permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
-permguard-owner-only.workspace = true
-# The canonical CBOR of the accounts journal and the token registry.
+# The canonical CBOR of the state's journals and the token registry.
 permguard-objects.workspace = true
 # The second backend of the stores: their PostgreSQL implementations are beside the file ones.
 permguard-postgres.workspace = true
 # The versions of the Plane's own tables, beside the Host's and the other Planes'.
 permguard-database.workspace = true
-# The OS CSPRNG: access keys, secret keys, salts, token ids and list entries; the fetcher's jitter.
+# The OS CSPRNG: token ids, assignment ids and list entries; the fetcher's jitter.
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
+# A client assertion, a JWT a caller presents at `/token`, wiped when dropped.
 zeroize.workspace = true
 
 [dev-dependencies]
-# Certificate authorities and attestations made for the tests.
+# Certificate authorities and credentials made for the tests.
 rcgen.workspace = true
 # A schema of a test's own at the Host's tables and the Plane's, and the mutation engine over it.
 permguard-host-postgres = { workspace = true, features = ["test-support"] }

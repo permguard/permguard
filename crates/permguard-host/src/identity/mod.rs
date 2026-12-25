@@ -927,7 +927,7 @@ impl Identity {
     }
 
     /// Adds the current key's signature to `envelope`, under the kid `kid`: only a key
-    /// registration, which the identity signs beside the attestation key and every key it
+    /// registration, which the identity signs beside the credential key and every key it
     /// registers (`req1-iam-community.md` Key registration). Answers the epoch it signed with.
     pub fn countersign(
         &self,

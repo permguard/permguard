@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `permguard host keys`, `host audit`, `host config`, `host status` and `host plans` (TC-2):
-//! the Host listener's key rings, audit trails, configuration, lifecycle and plans, each one
+//! the Operations API's key rings, audit trails, configuration, lifecycle and plans, each one
 //! call of the Host facade over REST or gRPC, printed as the Host answers it.
 //!
 //! A two-step change writes its plan to a new owner-only file and runs from it, as
@@ -362,7 +362,7 @@ pub(super) fn audit(
         // Offline, on the backend's own stores: `host` dispatches it before any listener opens.
         AuditAction::Copy { .. } => {
             return Err(Failure::usage(
-                "`host audit copy` reads the backend offline, through no Host listener",
+                "`host audit copy` reads the backend offline, through no Operations API (`admin`)",
             ));
         }
     }
@@ -452,42 +452,42 @@ pub(super) fn status(
     Ok(ExitCode::SUCCESS)
 }
 
-/// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its attestation):
-/// each space's attestation, the Host's first, as a table, or whole as JSON or YAML.
-pub(super) fn attestations(
+/// `permguard host credential show` (`req1-iam-community.md` Run a Plane with its credential):
+/// each space's credential, the Host's first, as a table, or whole as JSON or YAML.
+pub(super) fn credentials(
     globals: &Globals,
     about: &super::host::About,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let host = online_host_about(globals, trace, about.resource())?;
-    let listed = host.attestations().map_err(failed)?;
-    crate::session::render(&AttestationsReport(listed), globals.output, trace)?;
+    let listed = host.credentials().map_err(failed)?;
+    crate::session::render(&CredentialsReport(listed), globals.output, trace)?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// What `host attestation show` prints.
+/// What `host credential show` prints.
 #[derive(Debug, serde::Serialize)]
 #[serde(transparent)]
-struct AttestationsReport(permguard_host::api::identity::AttestationsView);
+struct CredentialsReport(permguard_host::api::identity::CredentialsView);
 
-impl crate::output::Report for AttestationsReport {
+impl crate::output::Report for CredentialsReport {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         let rows: Vec<[String; 6]> = self
             .0
-            .attestations
+            .credentials
             .iter()
             .map(|held| {
                 let or_dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".into());
-                let source = match (&held.key, &held.spiffe_id) {
-                    (Some(key), _) if key != "file" => format!("{} ({key})", held.source),
-                    (_, Some(id)) => format!("{} ({id})", held.source),
-                    _ => held.source.clone(),
+                let kind = match (&held.key, &held.spiffe_id) {
+                    (Some(key), _) if key != "file" => format!("{} ({key})", held.kind),
+                    (_, Some(id)) => format!("{} ({id})", held.kind),
+                    _ => held.kind.clone(),
                 };
                 [
                     held.space.clone(),
                     held.identifier.clone(),
-                    source,
-                    or_dash(&held.authority),
+                    kind,
+                    or_dash(&held.issuer),
                     or_dash(&held.expires),
                     or_dash(&held.x5t_s256),
                 ]
@@ -496,8 +496,8 @@ impl crate::output::Report for AttestationsReport {
         let header = [
             "SPACE",
             "IDENTIFIER",
-            "SOURCE",
-            "AUTHORITY",
+            "KIND",
+            "ISSUER",
             "EXPIRES",
             "X5T#S256",
         ];
@@ -854,7 +854,7 @@ pub(super) fn backup(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The Control Plane, as the Host API's resources name it.
+/// The Control Plane, as the Operations API's resources name it.
 const CONTROL_PLANE: &str = "control";
 
 /// Runs `permguard gc …` (TC-4).
@@ -1053,7 +1053,8 @@ pub fn evidence_command(
     } = action
     else {
         return Err(Failure::usage(
-            "`evidence rotate-cursor-root` reads the backend offline, through no Host listener",
+            "`evidence rotate-cursor-root` reads the backend offline, through no Operations API \
+             (`admin`)",
         ));
     };
     // The Host keys its streams by id: a name would read as a ledger it does not hold (BUG-0297).

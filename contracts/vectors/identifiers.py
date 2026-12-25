@@ -33,7 +33,7 @@ KINDS = {
     "tenant-plane": ("never", None),
     "infrastructure-host": ("always", None),
 }
-PRINCIPALS = ("identity", "service-account")
+PRINCIPALS = ("identity", "workload")
 
 
 class Refused(Exception):
@@ -214,9 +214,9 @@ IDENTIFIERS_ACCEPTED = [
     P + "/application/tenants/application/invoices",
     P + "/application/tenants/" + U + "/invoices",
     P + "/authority-plane/tenants/administration/identity/mario",
-    P + "/authority-plane/tenants/administration/service-account/admin",
+    P + "/authority-plane/tenants/administration/workload/admin",
     P + "/authority-plane/tenants/application/identity/lucia",
-    P + "/authority-plane/tenants/application/service-account/billing",
+    P + "/authority-plane/tenants/application/workload/billing",
     P + "/authority-plane/tenants/" + U + "/identity/anna",
     "permguard://acme.com/" + U + "/eu-west-1/control-plane/billing",
     "permguard://acme.com/global/aws-eu-west-1/data-plane/payments-dp-01",
@@ -277,6 +277,8 @@ IDENTIFIERS_REFUSED = [
     (P + "/authority-plane/tenants/application", "a tenant, no principal: a reference, not an identifier"),
     (P + "/authority-plane/tenants/billing/identity/mario", "`billing` is not a tenant"),
     (P + "/authority-plane/tenants/application/person/lucia", "`person` is not a principal"),
+    (P + "/authority-plane/tenants/application/client/ci", "`client` is not a principal: a principal is `identity` or `workload`"),
+    (P + "/authority-plane/tenants/application/service-account/billing", "`service-account` is not a principal: a principal is `identity` or `workload`"),
     (P + "/authority-plane/tenants/application/identity", "a principal without a name"),
     (P + "/authority-plane/tenants/application/identity/tenants", "`tenants` is never a principal's name"),
     (P + "/data-plane/*", "`*` is never a name"),
@@ -305,10 +307,10 @@ PREFIXES_ACCEPTED = [
     (P + "/authority-plane/tenants/administration/", [P + "/authority-plane/tenants/administration/identity/mario"],
      [P + "/authority-plane/tenants/application/identity/lucia"]),
     (P + "/authority-plane/tenants/application/identity/", [P + "/authority-plane/tenants/application/identity/lucia"],
-     [P + "/authority-plane/tenants/application/service-account/billing"]),
-    (P + "/authority-plane/tenants/application/service-account/",
-     [P + "/authority-plane/tenants/application/service-account/billing"],
-     [P + "/authority-plane/tenants/administration/service-account/admin"]),
+     [P + "/authority-plane/tenants/application/workload/billing"]),
+    (P + "/authority-plane/tenants/application/workload/",
+     [P + "/authority-plane/tenants/application/workload/billing"],
+     [P + "/authority-plane/tenants/administration/workload/admin"]),
     (P + "/audit-plane/", [P + "/audit-plane/2027"], [P + "/audit-plane"]),
     (P + "/inventory-plane/", [P + "/inventory-plane/2027"], [P + "/inventory-plane"]),
     ("permguard://acme.com/" + U + "/", ["permguard://acme.com/" + U + "/eu-west-1/control-plane/billing"], [CP]),

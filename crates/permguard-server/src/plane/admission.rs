@@ -124,7 +124,8 @@ fn rows_of(document: &serde_json::Value) -> Vec<Row> {
             );
             let plane = text("plane");
             let requires = Requirement::of(&text("operation"));
-            // The route may name the bearer's own token, which any bearer may ask about.
+            // The route may name the bearer's own token or identity, which any bearer may ask
+            // about.
             let own_token = endpoint["own_token"].as_bool().unwrap_or(false);
             rows.push(Row {
                 plane: plane.clone(),
@@ -280,32 +281,82 @@ mod tests {
     }
 
     /// Every Plane admits what its contract says, by the operation and the plane of the target;
-    /// the Host API's routes on a Plane's resources admit under that plane too.
+    /// the Operations API's routes on a Plane's resources admit under that plane too.
     #[test]
     fn the_routes_are_the_contracts() {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            36 * 2,
-            "36 routes, each with its gRPC twin"
+            36 + 36,
+            "36 routes, each with its gRPC twin: the two ways to detach share `DetachPermission`"
+        );
+        // Every management method is served over gRPC, so each is admitted there too: a method the
+        // table does not name passes the layer untouched.
+        for rpc in [
+            "IdentitySourceService/ListIdentitySources",
+            "IdentitySourceService/CreateIdentitySource",
+            "IdentitySourceService/DeleteIdentitySource",
+            "IdentitySourceService/ApplyIdentitySources",
+            "IdentityService/CreateIdentity",
+            "IdentityService/ExplainIdentity",
+            "IdentityService/Whoami",
+            "IdentityService/AttachPermission",
+            "IdentityService/DetachPermission",
+            "IdentityService/ListIdentityTokens",
+            "PermissionService/ListHolders",
+        ] {
+            let path = format!("/permguard.authority.v1.{rpc}");
+            assert!(
+                authority
+                    .iter()
+                    .any(|route| route.method.is_none() && route.path == path),
+                "{path} is served, so it is admitted"
+            );
+        }
+        // The caller's own identity and its own token: any bearer reaches the handler, which
+        // serves its own and nothing else.
+        let own: Vec<&str> = authority
+            .iter()
+            .filter(|route| route.own_token)
+            .map(|route| route.path.as_str())
+            .collect();
+        assert_eq!(
+            own,
+            [
+                "/authority/v1/tokens/{jti}:revoke",
+                "/permguard.authority.v1.TokenService/RevokeToken",
+                "/authority/v1/tenants/{tenant}/identities:whoami",
+                "/permguard.authority.v1.IdentityService/Whoami",
+            ]
         );
         let create = authority
             .iter()
             .find(|route| {
                 route.method == Some(Method::POST)
-                    && route.path == "/authority/v1/tenants/{tenant}/service-accounts"
+                    && route.path == "/authority/v1/tenants/{tenant}/identities"
             })
             .expect("the create route");
-        assert_eq!(create.requires, Requirement::of("accounts.write"));
+        assert_eq!(create.requires, Requirement::of("identities.write"));
         assert_eq!(create.scopes, vec![Resource::plane("authority")]);
-        assert!(authority.iter().any(|route| route.method.is_none()
-            && route.path == "/permguard.authority.v1.ServiceAccountService/CreateServiceAccount"));
         let disable = authority
             .iter()
-            .find(|route| route.path == "/authority/v1/attestations/{id}:disable")
-            .expect("an action on an authority");
-        assert_eq!(disable.requires, Requirement::of("attestations.write"));
+            .find(|route| {
+                route.path == "/authority/v1/tenants/{tenant}/identity-sources/{name}:disable"
+            })
+            .expect("an action on an Identity Source");
+        assert_eq!(disable.requires, Requirement::of("identity-sources.write"));
         assert_eq!(disable.scopes, vec![Resource::plane("authority")]);
+        let tokens = authority
+            .iter()
+            .find(|route| route.path == "/authority/v1/tenants/{tenant}/identities/{name}/tokens")
+            .expect("an identity's tokens");
+        assert_eq!(tokens.requires, Requirement::of("tokens.read"));
+        // The published document is the runtime's: open, admitted by nothing.
+        assert!(
+            !authority
+                .iter()
+                .any(|route| route.path.ends_with("/GetPublished"))
+        );
         let host = routes_of("host");
         let streams = host
             .iter()

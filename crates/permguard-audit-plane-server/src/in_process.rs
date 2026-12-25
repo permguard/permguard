@@ -26,7 +26,7 @@ use permguard_host::audit::ship::{
     Ack, AuditPlane as Link, Batch, Destination, Heartbeat, HeartbeatAck, Shipper,
 };
 use permguard_host::membership::registration::host::{Coordinator, InProcess, Registrant};
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::registrar::Registered;
 use permguard_host::session::Refusal;
 use permguard_server::plane::in_process::Registrants;
@@ -82,7 +82,7 @@ impl Coordinator for Coordinating {
             self.registrants
                 .acting(registrant, self.plane.identifier(), |called| {
                     self.plane
-                        .register_keys(&called.actor, &called.attestation, registration)
+                        .register_keys(&called.actor, &called.credential, registration)
                         .map(|registered| registered.digest)
                         .map_err(|refusal| refused(&refusal))
                 })
@@ -106,7 +106,7 @@ impl Link for Coordinating {
             };
             self.registrants
                 .acting(registrant, self.plane.identifier(), |called| {
-                    accept(&self.plane, &called.actor, &called.attestation, batch)
+                    accept(&self.plane, &called.actor, &called.credential, batch)
                         .map_err(|refusal| refused(&refusal))
                 })
         })
@@ -121,23 +121,23 @@ impl Link for Coordinating {
             self.registrants
                 .acting(Registrant::Host, self.plane.identifier(), |called| {
                     self.plane
-                        .heartbeat(&called.actor, &called.attestation, heartbeat)
+                        .heartbeat(&called.actor, &called.credential, heartbeat)
                         .map_err(|refusal| refused(&refusal))
                 })
         })
     }
 }
 
-/// `batch` on a stream opened under the token of its own call, `actor`'s, proving `attestation`.
+/// `batch` on a stream opened under the token of its own call, `actor`'s, proving `credential`.
 fn accept(
     plane: &Arc<AuditPlane>,
     actor: &Actor,
-    attestation: &AttestationKey,
+    credential: &CredentialKey,
     batch: &Batch,
 ) -> Result<Ack, permguard_audit_plane::Refusal> {
     plane
         .stream(actor)
-        .and_then(|stream| stream.accept(actor, attestation, batch))
+        .and_then(|stream| stream.accept(actor, credential, batch))
 }
 
 /// The Audit Plane of this Host, as other Hosts reach it on its Peer API.
@@ -167,23 +167,23 @@ impl PeerServed for Served {
     fn register(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         registration: &[u8],
     ) -> Result<Registered, Answer> {
-        Ok(self.0.register_keys(actor, attestation, registration)?)
+        Ok(self.0.register_keys(actor, credential, registration)?)
     }
 
     fn deliver(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         delivery: Delivery<'_>,
     ) -> Result<Vec<u8>, Answer> {
         match delivery {
             Delivery::Batch(bytes) => {
                 let batch = Batch::decode(bytes)
                     .map_err(|error| invalid(format!("not an audit.ship batch: {}", error.0)))?;
-                accept(&self.0, actor, attestation, &batch)?
+                accept(&self.0, actor, credential, &batch)?
                     .encode()
                     .map_err(|error| unencoded(error.0))
             }
@@ -192,7 +192,7 @@ impl PeerServed for Served {
                     invalid(format!("not an audit.ship heartbeat: {}", error.0))
                 })?;
                 self.0
-                    .heartbeat(actor, attestation, &heartbeat)?
+                    .heartbeat(actor, credential, &heartbeat)?
                     .encode()
                     .map_err(|error| unencoded(error.0))
             }

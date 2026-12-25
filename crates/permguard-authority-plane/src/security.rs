@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Authority Plane's `security_seq` (`req1-iam-community.md` Restore and clone): each change of
-//! the rights or of the authorities, each change under `accounts.write` and each revocation, a
-//! security mutation, takes the next number of the space's counter in the operation that makes it,
-//! and the record of the change in the trail carries it.
+//! the identities or of the Identity Sources and each revocation, a security mutation, takes the next
+//! number of the space's counter in the operation that makes it, and the record of the change in
+//! the trail carries it.
 //!
 //! | Backend         | The counter                                                                |
 //! | --------------- | -------------------------------------------------------------------------- |
@@ -38,30 +38,28 @@ impl Counter {
 
 /// The security mutation types the Authority Plane makes, as `restore reconcile` replays them
 /// (Restore and clone): each a name, a version and a decoder of its record.
-pub const RIGHTS: &str = crate::authority::rights_actions::RECORDED;
-pub const AUTHORITIES: &str = crate::authority::actions::AUTHORITY_RECORDED;
+pub const IDENTITIES: &str = crate::identities::actions::RECORDED;
+pub const IDENTITY_SOURCES: &str = crate::identity_sources::actions::RECORDED;
 pub const REVOCATIONS: &str = crate::authority::actions::REVOCATION_RECORDED;
-pub const ACCOUNTS: &str = crate::authority::actions::ACCOUNT_RECORDED;
 pub const SUCCESSIONS: &str = crate::authority::actions::SUCCESSION_RECORDED;
 
 /// A security mutation of the Authority Plane, as its record replays it whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mutation {
-    /// An entry of the rights table as the change left it, `None` when it removed it; the move
-    /// of its Data Plane the change recorded, with its old Control Plane and T, and whether the
-    /// change ended the move it held (Moving a Data Plane to another cluster, steps 2 and 4).
-    Rights {
-        identifier: crate::key::Key,
-        after: Option<crate::rights::Entry>,
-        moved: Option<Box<crate::rights::Move>>,
+    /// An identity as the change left it, its assignments with it, `None` when it removed it; the move of its Data Plane the change recorded,
+    /// with its old Control Plane and T, and whether the change ended the move it held (Moving a
+    /// Data Plane to another cluster, steps 2 and 4).
+    Identity {
+        identity: crate::identities::IdentityRef,
+        identifier: String,
+        after: Option<Box<crate::identities::Identity>>,
+        moved: Option<Box<crate::identities::Move>>,
         move_ended: bool,
     },
-    /// An authority as the change left it, its certificates whole.
-    Authority(crate::authorities::Trusted),
+    /// An Identity Source as the change left it, its certificates whole.
+    IdentitySource(crate::identity_sources::IdentitySource),
     /// A revocation, whole.
     Revocation(crate::revocations::Revocation),
-    /// A change under `accounts.write`, whole: a key's with its verifier.
-    Account(crate::accounts::recorded::AccountMutation),
     /// A succession of the partition's Audit or Inventory Plane with its T, or a document read
     /// after a restore, whole.
     Succession(crate::successions::Held),
@@ -84,19 +82,19 @@ fn after(record: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// What a rights record replays: its `identifier` and its `after`, the entry whole as JSON text,
-/// or absent when the change removed it; `moved_from` and `moved_at` when the change recorded its
-/// Data Plane's move, `move_ended` when it ended the one held. The facts that describe the change
-/// rather than carry it (its owner, the entry before, the barrier a move crossed) are read and
-/// left: the entry after is the mutation.
+/// What an identity's record replays: its `tenant`, `name` and `identifier`, and its `after`, the
+/// identity whole as JSON text, or absent when the change removed it; `moved_from` and `moved_at`
+/// when the change recorded its Data Plane's move, `move_ended` when it ended the one held. The
+/// facts that describe the change rather than carry it (the identity before, the barrier a move
+/// crossed, the plan it ran under) are read and left: the identity after is the mutation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RightsRecord {
-    identifier: crate::key::Key,
+struct IdentityRecord {
+    tenant: String,
+    name: String,
+    identifier: String,
     #[serde(default)]
     after: Option<String>,
-    #[serde(default, rename = "owner")]
-    _owner: Option<String>,
     #[serde(default, rename = "before")]
     _before: Option<String>,
     #[serde(default, rename = "barrier")]
@@ -105,6 +103,14 @@ struct RightsRecord {
     _expire_after: Option<u64>,
     #[serde(default, rename = "max_session")]
     _max_session: Option<u64>,
+    #[serde(default, rename = "plan_id")]
+    _plan_id: Option<String>,
+    #[serde(default, rename = "planned_by")]
+    _planned_by: Option<String>,
+    #[serde(default, rename = "approved_by")]
+    _approved_by: Option<String>,
+    #[serde(default, rename = "approved_at")]
+    _approved_at: Option<u64>,
     #[serde(default)]
     moved_from: Option<String>,
     #[serde(default)]
@@ -113,104 +119,58 @@ struct RightsRecord {
     move_ended: bool,
 }
 
-fn decode_rights(record: &[u8]) -> Result<Mutation, String> {
-    let read: RightsRecord = serde_json::from_slice(record).map_err(|error| error.to_string())?;
-    let after: Option<crate::rights::Entry> = read
+fn decode_identity(record: &[u8]) -> Result<Mutation, String> {
+    let read: IdentityRecord = serde_json::from_slice(record).map_err(|error| error.to_string())?;
+    let tenant = permguard_core::identifier::Tenant::parse(&read.tenant)
+        .ok_or_else(|| format!("`{}` is not a tenant", read.tenant))?;
+    let identity = crate::identities::IdentityRef {
+        tenant,
+        name: read.name,
+    };
+    let after: Option<crate::identities::Identity> = read
         .after
         .as_deref()
         .map(serde_json::from_str)
         .transpose()
-        .map_err(|error| format!("the entry after: {error}"))?;
-    if after
-        .as_ref()
-        .is_some_and(|entry| entry.identifier != read.identifier)
-    {
-        return Err("the entry recorded is not the one its record names".to_owned());
+        .map_err(|error| format!("the identity after: {error}"))?;
+    if after.as_ref().is_some_and(|recorded| {
+        recorded.reference() != identity || recorded.identifier.to_string() != read.identifier
+    }) {
+        return Err("the identity recorded is not the one its record names".to_owned());
     }
     let moved = match (read.moved_from, read.moved_at) {
         (None, None) => None,
         (Some(from), Some(at)) => {
-            let data_plane = match &read.identifier {
-                crate::key::Key::Identifier(identifier)
-                    if identifier.kind() == permguard_core::identifier::Kind::DataPlane =>
-                {
-                    identifier
-                }
-                _ => {
-                    return Err("a move is recorded for a Data Plane's exact entry only".to_owned());
-                }
-            };
+            let data_plane = permguard_core::identifier::Identifier::parse(&read.identifier)
+                .ok()
+                .filter(|identifier| {
+                    identifier.kind() == permguard_core::identifier::Kind::DataPlane
+                })
+                .ok_or_else(|| {
+                    "a move is recorded for a Data Plane's exact identity only".to_owned()
+                })?;
             let control_plane = permguard_core::identifier::Identifier::parse(&from)
                 .map_err(|error| format!("`moved_from` is not an identifier: {error}"))?;
-            Some(Box::new(crate::rights::Move {
-                data_plane: data_plane.clone(),
+            Some(Box::new(crate::identities::Move {
+                data_plane,
                 control_plane,
                 at,
             }))
         }
         _ => return Err("a move is recorded with its old Control Plane and T, both".to_owned()),
     };
-    Ok(Mutation::Rights {
+    Ok(Mutation::Identity {
+        identity,
         identifier: read.identifier,
-        after,
+        after: after.map(Box::new),
         moved,
         move_ended: read.move_ended,
     })
 }
 
-/// An authority's record: its certificates in DER, base64, the armour put back.
-fn decode_authority(record: &[u8]) -> Result<Mutation, String> {
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&after(record)?).map_err(|error| error.to_string())?;
-    let armour = |label: &str, der: &str| {
-        let lines: Vec<String> = der
-            .as_bytes()
-            .chunks(64)
-            .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-            .collect();
-        format!(
-            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-            lines.join("\n")
-        )
-    };
-    if let Some(anchors) = value
-        .get_mut("anchors")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for anchor in anchors.iter_mut() {
-            if let Some(der) = anchor.as_str() {
-                *anchor = serde_json::Value::String(armour("CERTIFICATE", der));
-            }
-        }
-    }
-    if let Some(crl) = value
-        .get_mut("crl")
-        .and_then(|crl| crl.get_mut("pem"))
-        .filter(|pem| pem.is_string())
-    {
-        let der = crl.as_str().unwrap_or_default().to_owned();
-        *crl = serde_json::Value::String(armour("X509 CRL", &der));
-    }
-    // What the trust fetcher read: a bundle's roots and a CRL, the same way.
-    if let Some(fetched) = value.get_mut("fetched") {
-        if let Some(roots) = fetched
-            .get_mut("roots")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for root in roots.iter_mut() {
-                if let Some(der) = root.as_str() {
-                    *root = serde_json::Value::String(armour("CERTIFICATE", der));
-                }
-            }
-        }
-        if let Some(crl) = fetched.get_mut("crl").filter(|crl| crl.is_string()) {
-            let der = crl.as_str().unwrap_or_default().to_owned();
-            *crl = serde_json::Value::String(armour("X509 CRL", &der));
-        }
-    }
-    serde_json::from_value(value)
-        .map(Mutation::Authority)
-        .map_err(|error| error.to_string())
+/// An Identity Source's record: the source whole, its certificates' armour put back.
+fn decode_identity_source(record: &[u8]) -> Result<Mutation, String> {
+    crate::identity_sources::from_recorded(&after(record)?).map(Mutation::IdentitySource)
 }
 
 /// A revocation's record: the revocation whole.
@@ -218,11 +178,6 @@ fn decode_revocation(record: &[u8]) -> Result<Mutation, String> {
     serde_json::from_slice(&after(record)?)
         .map(Mutation::Revocation)
         .map_err(|error| error.to_string())
-}
-
-/// A change under `accounts.write`: the mutation whole.
-fn decode_account(record: &[u8]) -> Result<Mutation, String> {
-    crate::accounts::recorded::AccountMutation::decode(&after(record)?).map(Mutation::Account)
 }
 
 /// A succession's record: the row whole.
@@ -238,24 +193,19 @@ pub fn register(
 ) -> Result<(), permguard_core::security::RegistryError> {
     use permguard_core::security::MutationType;
     registry.register(MutationType {
-        name: RIGHTS,
+        name: IDENTITIES,
         version: 1,
-        decode: decode_rights,
+        decode: decode_identity,
     })?;
     registry.register(MutationType {
-        name: AUTHORITIES,
+        name: IDENTITY_SOURCES,
         version: 1,
-        decode: decode_authority,
+        decode: decode_identity_source,
     })?;
     registry.register(MutationType {
         name: REVOCATIONS,
         version: 1,
         decode: decode_revocation,
-    })?;
-    registry.register(MutationType {
-        name: ACCOUNTS,
-        version: 1,
-        decode: decode_account,
     })?;
     registry.register(MutationType {
         name: SUCCESSIONS,
@@ -293,9 +243,9 @@ mod tests {
             engine
                 .run(
                     Begin {
-                        domain: "rights",
-                        operation: "rights.write",
-                        action: crate::authority::rights_actions::RECORDED,
+                        domain: crate::identities::DOMAIN,
+                        operation: "identities.write",
+                        action: crate::identities::actions::RECORDED,
                         initiator: Initiator::System("test".to_owned()),
                         request: None,
                         target: None,

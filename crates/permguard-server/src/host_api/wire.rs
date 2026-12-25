@@ -37,7 +37,7 @@ fn record(error: &ApiError) {
             error.class = error.class().as_str(),
             error.code = error.code(),
             error.message = %error.disclosed_message(Disclosure::Full),
-            "a Host API call could not be served"
+            "an Operations API call could not be served"
         ),
         _ => tracing::debug!(
             event.name = "api.refused",
@@ -45,7 +45,7 @@ fn record(error: &ApiError) {
             error.class = error.class().as_str(),
             error.code = error.code(),
             error.message = %error.disclosed_message(Disclosure::Full),
-            "a Host API call was refused"
+            "an Operations API call was refused"
         ),
     }
 }
@@ -55,7 +55,7 @@ fn record_denial(denial: &AccessDenial) {
         event.name = "api.denied",
         component = COMPONENT,
         error.code = denial.code(),
-        "a Host API call was denied"
+        "an Operations API call was denied"
     );
 }
 

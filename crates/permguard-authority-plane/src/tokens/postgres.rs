@@ -14,19 +14,22 @@
 //! | `INVALID` is terminal                             | the statement that changes a status            |
 //! | a list's tokens are forgotten with it             | the tokens' foreign key                        |
 //! | the revision rises with every change              | one row, raised in the transaction of a change |
+//! | a JWT's `jti` is spent once an issuer, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | a row each, the space's own, keyed by its issuer and its `jti` and naming its source, written in the token's transaction under a lock of its issuer's and one of its source's |
 //!
 //! A list is not kept as its bits: it is the status of the tokens that drew its entries, read
 //! when the list is asked for. Every change of a status raises the tokens' revision row, so those
 //! changes are applied one after another: a list's `changed_at` is never behind a change another
 //! transaction committed first. An issue raises nothing: it draws from a list's counter, so issues
 //! on different lists never meet, and run side by side under the issuing row its caller holds in
-//! share mode (`req1-iam-community.md` Rights).
+//! share mode (`req1-iam-community.md` Identities and permissions).
 //!
 //! Nothing is kept in memory. A token is issued inside the unit of work its caller holds, and a
 //! status is changed inside the operation's transaction.
 
 use std::collections::BTreeMap;
 
+use permguard_authority_contract::published::RuleForm;
+use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::Tenant;
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
@@ -38,7 +41,11 @@ use permguard_objects::status_list::{ENTRIES, StatusList};
 use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
 
 use super::files::random;
-use super::{BITS, IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
+use super::{
+    IssuedToken, ListView, MAX_SPENT_PER_SOURCE, OPEN_LISTS, Spending, Spent, TokenDraft,
+    TokenError, TokenStore, status,
+};
+use crate::identity_sources::Subject;
 
 /// The tokens of the Authority Plane's space `plane` of one database.
 #[derive(Debug, Clone)]
@@ -96,9 +103,9 @@ fn tokens(
 ) -> Result<Vec<IssuedToken>, Failure<TokenError>> {
     let rows = unit.query(
         &format!(
-            "SELECT t.jti, t.list_id, t.entry, t.subject, t.access_key, t.audience, t.authority,
+            "SELECT t.jti, t.list_id, t.entry, t.subject, t.audience, t.identity_source,
                     t.anchor, t.certificate, t.key, t.issued_at, t.expires_at, t.status,
-                    d.actions, d.selector, t.serial, t.spiffe_id
+                    d.actions, d.selector, t.serial, t.source_subject_form, t.source_subject
              FROM permguard_authority_tokens t
              LEFT JOIN permguard_authority_token_details d
                  ON d.plane_id = t.plane_id AND d.tenant = t.tenant AND d.jti = t.jti
@@ -113,31 +120,31 @@ fn tokens(
         if found.last().is_none_or(|last| last.jti != jti) {
             let draft = TokenDraft {
                 subject: row.get(3),
-                access_key: row.get(4),
-                audience: row.get(5),
+                audience: row.get(4),
                 details: Vec::new(),
-                authority: row.get(6),
-                anchor: row.get(7),
-                certificate: row.get(8),
-                key: row.get(9),
-                serial: row.get(15),
-                spiffe_id: row.get(16),
-                expires_at: unsigned(row.get(11), "a time")?,
+                identity_source: row.get(5),
+                anchor: row.get(6),
+                certificate: row.get(7),
+                key: row.get(8),
+                serial: row.get(14),
+                source_subject: source_subject(row.get(15), row.get(16))?,
+                expires_at: unsigned(row.get(10), "a time")?,
+                spent: None,
             };
             let mut token = IssuedToken::of(
                 draft,
                 jti,
                 id(row.get(1), "a list's id")?,
                 u64::try_from(row.get::<_, i32>(2)).map_err(|_| held_wrong("an entry"))?,
-                unsigned(row.get(10), "a time")?,
+                unsigned(row.get(9), "a time")?,
             );
             token.status =
-                u8::try_from(row.get::<_, i16>(12)).map_err(|_| held_wrong("a status"))?;
+                u8::try_from(row.get::<_, i16>(11)).map_err(|_| held_wrong("a status"))?;
             found.push(token);
         }
         if let (Some(actions), Some(selector), Some(token)) = (
-            row.get::<_, Option<Vec<String>>>(13),
-            row.get::<_, Option<String>>(14),
+            row.get::<_, Option<Vec<String>>>(12),
+            row.get::<_, Option<String>>(13),
             found.last_mut(),
         ) {
             token.details.push(AuthorizationDetail {
@@ -149,6 +156,20 @@ fn tokens(
     Ok(found)
 }
 
+/// The subject a token's row holds, its form and its value: both or neither.
+fn source_subject(
+    form: Option<String>,
+    value: Option<String>,
+) -> Result<Option<Subject>, Failure<TokenError>> {
+    match (form, value) {
+        (None, None) => Ok(None),
+        (Some(form), Some(value)) => RuleForm::named(&form)
+            .map(|form| Some(Subject { form, value }))
+            .ok_or_else(|| held_wrong("a subject's form")),
+        _ => Err(held_wrong("a subject without its form")),
+    }
+}
+
 /// Writes `token`'s row and its elements, under the tenant its subject names.
 fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<TokenError>> {
     let entry = i32::try_from(token.index)
@@ -156,18 +177,17 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
     let tenant = super::tenant_of(&token.subject).to_string();
     unit.execute(
         "INSERT INTO permguard_authority_tokens
-             (jti, list_id, entry, subject, access_key, audience, authority, anchor,
-              certificate, key, issued_at, expires_at, status, serial, plane_id, tenant,
-              spiffe_id)
+             (jti, list_id, entry, subject, audience, identity_source, anchor, certificate, key,
+              issued_at, expires_at, status, serial, plane_id, tenant, source_subject_form,
+              source_subject)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         &[
             &token.jti.as_slice(),
             &token.list_id.as_slice(),
             &entry,
             &token.subject,
-            &token.access_key,
             &token.audience,
-            &token.authority,
+            &token.identity_source,
             &token.anchor,
             &token.certificate,
             &token.key,
@@ -177,7 +197,14 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
             &token.serial,
             &plane,
             &tenant,
-            &token.spiffe_id,
+            &token
+                .source_subject
+                .as_ref()
+                .map(|subject| subject.form.as_str()),
+            &token
+                .source_subject
+                .as_ref()
+                .map(|subject| subject.value.as_str()),
         ],
     )?;
     for (position, detail) in token.details.iter().enumerate() {
@@ -195,6 +222,79 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
             ],
         )?;
     }
+    Ok(())
+}
+
+/// Whether the `jti` of a JWT of `issuer` may be spent through `source` at `now`, in `unit`: what
+/// [`TokenStore::issue`] judges under the locks of its issuer and its source, and
+/// [`TokenStore::spending`] reads.
+fn spending_in(
+    unit: &Unit,
+    plane: &[u8],
+    source: &str,
+    issuer: &str,
+    jti: &str,
+    now: u64,
+) -> Result<Spending, Failure<TokenError>> {
+    let row = unit.query_one(
+        "SELECT
+             (SELECT count(*) FROM permguard_authority_assertions
+              WHERE plane_id = $1 AND source = $2 AND until > $5),
+             (SELECT count(*) FROM permguard_authority_assertions
+              WHERE plane_id = $1 AND issuer = $3 AND jti = $4 AND until > $5)",
+        &[&plane, &source, &issuer, &jti, &kept(now)?],
+    )?;
+    let (unexpired, spent): (i64, i64) = (row.get(0), row.get(1));
+    Ok(if spent > 0 {
+        Spending::Spent
+    } else if usize::try_from(unexpired).unwrap_or(usize::MAX) >= MAX_SPENT_PER_SOURCE {
+        Spending::Full
+    } else {
+        Spending::Unspent
+    })
+}
+
+/// Takes the lock of `what` in the space `plane`, held until the unit ends.
+fn lock(unit: &Unit, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
+    unit.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!(
+            "permguard_authority_assertions {} {what}",
+            plane
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        )],
+    )?;
+    Ok(())
+}
+
+/// Spends `spent` at `now` in `unit`, under a lock of its issuer's, then one of its source's, held
+/// until the unit ends: refused when it is spent and unexpired or its source full, so that two
+/// replicas never admit one `jti`, whichever source admits it, nor a source past its bound. An
+/// expired row of the same `jti` takes its new end and source; the others are forgotten with the
+/// lists that expire ([`TokenStore::retire_expired`]).
+fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
+    lock(unit, plane, &format!("issuer {}", spent.issuer))?;
+    lock(unit, plane, &format!("source {}", spent.source))?;
+    match spending_in(unit, plane, &spent.source, &spent.issuer, &spent.jti, now)? {
+        Spending::Unspent => {}
+        Spending::Spent => return Err(Failure::Refused(TokenError::Replayed)),
+        Spending::Full => return Err(Failure::Refused(TokenError::Saturated)),
+    }
+    unit.execute(
+        "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until, source)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (plane_id, issuer, jti)
+         DO UPDATE SET until = EXCLUDED.until, source = EXCLUDED.source",
+        &[
+            &plane,
+            &spent.issuer,
+            &spent.jti,
+            &kept(spent.until)?,
+            &spent.source,
+        ],
+    )?;
     Ok(())
 }
 
@@ -246,6 +346,20 @@ impl PostgresTokens {
             }
             for token in &exported.tokens {
                 insert(unit, plane, token)?;
+            }
+            for spent in &exported.spent {
+                unit.execute(
+                    "INSERT INTO permguard_authority_assertions
+                         (plane_id, issuer, jti, until, source)
+                     VALUES ($1, $2, $3, $4, $5)",
+                    &[
+                        &plane,
+                        &spent.issuer,
+                        &spent.jti,
+                        &kept(spent.until)?,
+                        &spent.source,
+                    ],
+                )?;
             }
             for (operation, revision, named) in &exported.operations {
                 unit.execute(
@@ -302,6 +416,9 @@ impl TokenStore for PostgresTokens {
         }
         let plane = self.plane();
         self.within(|unit| {
+            if let Some(spent) = &draft.spent {
+                spend(unit, plane, spent, now)?;
+            }
             let open = unit
                 .query(
                     "SELECT list_id FROM permguard_authority_lists
@@ -366,19 +483,24 @@ impl TokenStore for PostgresTokens {
         })
     }
 
-    fn set_status(
+    fn spending(
+        &self,
+        source: &str,
+        issuer: &str,
+        jti: &str,
+        now: u64,
+    ) -> Result<Spending, TokenError> {
+        self.within(|unit| spending_in(unit, self.plane(), source, issuer, jti, now))
+    }
+
+    fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
         matches: &dyn Fn(&IssuedToken) -> bool,
-        value: u8,
         _by: &str,
         now: u64,
     ) -> Result<usize, TokenError> {
-        if !matches!(value, status::VALID | status::INVALID | status::SUSPENDED) {
-            return Err(TokenError::Invalid(format!(
-                "{value} is not a token status"
-            )));
-        }
+        let invalid = i16::from(status::INVALID);
         let plane = self.plane();
         self.within(|unit| {
             // The revision row first, raised or not: what this change reads of the tokens is
@@ -392,8 +514,8 @@ impl TokenStore for PostgresTokens {
             // revoked, and its list kept.
             let candidates = tokens(
                 unit,
-                "t.expires_at + $2 > $3 AND t.status <> 1 AND t.status <> $4",
-                &[&plane, &kept(CLOCK_SKEW)?, &kept(now)?, &i16::from(value)],
+                "t.expires_at + $2 > $3 AND t.status <> $4",
+                &[&plane, &kept(CLOCK_SKEW)?, &kept(now)?, &invalid],
             )?;
             let mut changed = 0usize;
             // Oldest first, as the file backend's journal orders them.
@@ -401,8 +523,8 @@ impl TokenStore for PostgresTokens {
                 let revision = raise(unit, plane)?;
                 unit.execute(
                     "UPDATE permguard_authority_tokens SET status = $2
-                     WHERE plane_id = $3 AND jti = $1 AND status <> 1",
-                    &[&token.jti.as_slice(), &i16::from(value), &plane],
+                     WHERE plane_id = $3 AND jti = $1 AND status <> $2",
+                    &[&token.jti.as_slice(), &invalid, &plane],
                 )?;
                 unit.execute(
                     "UPDATE permguard_authority_lists SET changed_at = $2
@@ -446,6 +568,11 @@ impl TokenStore for PostgresTokens {
                     &[&row.get::<_, Vec<u8>>(0), &plane],
                 )?;
             }
+            // The JWTs' `jti`s past their end: refused at `/token` by their `exp` whatever is kept.
+            unit.execute(
+                "DELETE FROM permguard_authority_assertions WHERE plane_id = $1 AND until <= $2",
+                &[&plane, &kept(now)?],
+            )?;
             Ok(expired.len())
         })
     }
@@ -505,19 +632,6 @@ impl TokenStore for PostgresTokens {
 
     fn live_tokens(&self, now: u64) -> Result<Vec<IssuedToken>, TokenError> {
         self.within(|unit| tokens(unit, "t.expires_at > $2", &[&self.plane(), &kept(now)?]))
-    }
-
-    fn last_used(&self, access_key: &str) -> Result<Option<u64>, TokenError> {
-        let last: Option<i64> = self.database.write(|unit| {
-            Ok(unit
-                .query_one(
-                    "SELECT max(issued_at) FROM permguard_authority_tokens
-                     WHERE plane_id = $2 AND access_key = $1",
-                    &[&access_key, &self.plane()],
-                )?
-                .get(0))
-        })?;
-        Ok(last.map(i64::unsigned_abs))
     }
 
     fn list(&self, list_id: &[u8; 16]) -> Result<Option<ListView>, TokenError> {
@@ -698,12 +812,126 @@ mod tests {
         crate::tokens::suite::run(&fresh, &|work| cases.operate(crate::tokens::DOMAIN, work));
     }
 
-    /// SEC-044 between instances: a token is issued in a transaction that takes the issuing row
-    /// in share mode, the account read and the token recorded in it, and a suspension raises the
-    /// row in its own operation, which ends the account's tokens. Whichever instance each
-    /// reached and however they met, no token of a suspended account is left valid.
+    /// SEC-064 between replicas: one JWT presented to two instances over one database at once is
+    /// spent by one; a source past its bound is refused `Saturated` while another source of the
+    /// same issuer spends (WP-20 security review 2), and its rows past their end are forgotten
+    /// with the lists that expire.
     #[test]
-    fn sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql() {
+    fn sec_064_a_jti_is_spent_once_across_replicas_and_a_full_source_is_refused_on_postgresql() {
+        use std::sync::Barrier;
+
+        use permguard_host_postgres::testing::{config, scratch_for};
+
+        let test = "sec_064_a_jti_is_spent_once_across_replicas_and_a_full_source_is_refused_on_postgresql";
+        let Some(server) = server(test) else {
+            return;
+        };
+        let case = scratch_for(&server, 8, &[crate::database::SCHEMA]);
+        let replica = || {
+            let database = Database::connect(config(&server, Some(case.schema.clone()), 4))
+                .expect("a replica connects");
+            PostgresTokens::new(database.clone(), crate::state::postgres::space(&database))
+        };
+        const NOW: u64 = 1_800_000_000;
+        let draft = |source: &str, issuer: &str, jti: &str| TokenDraft {
+            subject: "lucia".to_owned(),
+            audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            details: vec![AuthorizationDetail {
+                actions: std::iter::once("decision.evaluate".to_owned()).collect(),
+                selector: Selector::parse("plane/data/*").expect("a selector"),
+            }],
+            expires_at: NOW + 600,
+            spent: Some(Spent {
+                source: source.to_owned(),
+                issuer: issuer.to_owned(),
+                jti: jti.to_owned(),
+                until: NOW + 360,
+            }),
+            ..TokenDraft::default()
+        };
+        let (first, second) = (replica(), replica());
+        for round in 0..4 {
+            let jti = format!("j-race-{round}");
+            let barrier = Barrier::new(2);
+            let outcomes: Vec<Result<IssuedToken, TokenError>> = std::thread::scope(|scope| {
+                let running: Vec<_> = [&first, &second]
+                    .into_iter()
+                    .map(|store| {
+                        let (barrier, draft) = (
+                            &barrier,
+                            draft("administration/corp-idp", "https://idp.acme.com", &jti),
+                        );
+                        scope.spawn(move || {
+                            barrier.wait();
+                            store.issue(draft, NOW)
+                        })
+                    })
+                    .collect();
+                running
+                    .into_iter()
+                    .map(|done| done.join().expect("joined"))
+                    .collect()
+            });
+            assert_eq!(
+                outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+                1,
+                "round {round}: {outcomes:?}"
+            );
+            assert!(
+                outcomes
+                    .iter()
+                    .any(|outcome| matches!(outcome, Err(TokenError::Replayed))),
+                "round {round}"
+            );
+        }
+        let plane = crate::state::postgres::space(&first.database);
+        first
+            .database
+            .write(|unit| {
+                unit.execute(
+                    "INSERT INTO permguard_authority_assertions
+                         (plane_id, issuer, jti, until, source)
+                     SELECT $1::bytea, 'https://idp.acme.com', 'seeded-' || n, $2::bigint,
+                            'application/copied-idp'
+                     FROM generate_series(1, $3::bigint) AS n",
+                    &[
+                        &plane.as_bytes().as_slice(),
+                        &i64::try_from(NOW + 600).expect("a time"),
+                        &i64::try_from(MAX_SPENT_PER_SOURCE).expect("a count"),
+                    ],
+                )?;
+                Ok(())
+            })
+            .expect("seeded");
+        let (copied, corp) = ("application/copied-idp", "https://idp.acme.com");
+        assert_eq!(
+            second.spending(copied, corp, "j-new", NOW).expect("read"),
+            Spending::Full
+        );
+        assert!(matches!(
+            second.issue(draft(copied, corp, "j-new"), NOW),
+            Err(TokenError::Saturated)
+        ));
+        second
+            .issue(draft("administration/corp-idp", corp, "j-new"), NOW)
+            .expect("another source of the same issuer spends");
+        first
+            .retire_expired("t", NOW + 601)
+            .expect("the expired forgotten");
+        assert_eq!(
+            second
+                .spending(copied, corp, "j-other", NOW + 601)
+                .expect("read"),
+            Spending::Unspent
+        );
+    }
+
+    /// SEC-044 between instances: a token is issued in a transaction that takes the issuing row
+    /// in share mode, the identity read and the token recorded in it, and a suspension raises the
+    /// row in its own operation, which ends the identity's tokens. Whichever instance each
+    /// reached and however they met, no token of a suspended identity is left valid.
+    #[test]
+    fn sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql() {
         use std::sync::Barrier;
 
         use permguard_core::authz::{Selector, operations};
@@ -713,11 +941,15 @@ mod tests {
         use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
         use permguard_host_postgres::testing::{config, scratch_for};
 
-        use crate::accounts::postgres::PostgresAccounts;
-        use crate::accounts::{Account, AccountStore as _, Status};
+        use crate::identities::local::LocalDirectory;
+        use crate::identities::{Identity, IdentityRef, IdentityState};
+        use crate::identity_sources::SourceRef;
         use crate::issuing::Issuing;
+        use crate::key::Key;
+        use crate::ports::{IdentitiesChange, IdentityDirectory as _};
+        use crate::state::postgres::PostgresTable;
 
-        let test = "sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql";
+        let test = "sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql";
         let Some(server) = server(test) else {
             return;
         };
@@ -728,11 +960,19 @@ mod tests {
             let database = Database::connect(config(&server, Some(case.schema.clone()), 4))
                 .expect("an instance connects");
             (
-                PostgresAccounts::new(database.clone(), crate::state::postgres::space(&database)),
+                LocalDirectory::new(Arc::new(
+                    PostgresTable::<Identity>::of_tenants(
+                        database.clone(),
+                        crate::state::postgres::space(&database),
+                        crate::identities::STORE,
+                        crate::layout::tables::IDENTITIES,
+                    )
+                    .expect("a table of the tenants' data"),
+                )),
                 PostgresTokens::new(database.clone(), crate::state::postgres::space(&database)),
                 MutationHandle::over(
                     Arc::new(permguard_host_postgres::testing::engine(database.clone())),
-                    crate::accounts::DOMAIN,
+                    crate::identities::DOMAIN,
                 )
                 .in_subsystem(crate::PLANE),
                 Issuing::Database(database.clone(), crate::state::postgres::space(&database)),
@@ -747,36 +987,60 @@ mod tests {
         const NOW: u64 = 1_800_000_000;
         for round in 0..ROUNDS {
             let name = format!("billing-{round}");
+            let reference = IdentityRef {
+                tenant: Tenant::Application,
+                name: name.clone(),
+            };
+            let identity = Identity {
+                tenant: Tenant::Application,
+                name: name.clone(),
+                identifier: Key::parse(&format!(
+                    "permguard://acme.com/global/x/authority-plane/tenants/application/workload/{name}"
+                ))
+                .expect("a key"),
+                subject: None,
+                sources: vec![SourceRef {
+                    tenant: Tenant::Application,
+                    name: "corporate-ca".to_owned(),
+                }],
+                state: IdentityState::Active,
+                description: String::new(),
+                assignments: Vec::new(),
+                created_at: NOW,
+                updated_at: NOW,
+            };
             issuer
                 .0
-                .create(
+                .change(
                     None,
-                    Account::new(Tenant::Application, &name, "", NOW),
+                    IdentitiesChange {
+                        written: vec![identity.clone()],
+                        removed: Vec::new(),
+                    },
                     "t",
                     NOW,
                 )
-                .expect("an account");
+                .expect("an identity");
             let barrier = Barrier::new(2);
             std::thread::scope(|threads| {
-                // One instance issues a token, the account read and the token recorded in one
+                // One instance issues a token, the identity read and the token recorded in one
                 // transaction holding the row in share mode.
                 threads.spawn(|| {
                     barrier.wait();
-                    let (accounts, tokens, _, issuing) = &issuer;
+                    let (identities, tokens, _, issuing) = &issuer;
                     let _ = issuing.share(|| {
-                        let account = accounts
-                            .get(Tenant::Application, &name)
+                        let held = identities
+                            .get(&reference)
                             .map_err(|error| error.to_string())?;
-                        let account = account.ok_or("gone")?;
+                        let held = held.ok_or("gone")?;
                         // Long enough for the suspension to end between the read and the
                         // issue, were the row not held from the one to the other.
                         std::thread::sleep(std::time::Duration::from_millis(40));
-                        if account.status == Status::Active {
+                        if held.state == IdentityState::Active {
                             tokens
                                 .issue(
                                     TokenDraft {
                                         subject: name.clone(),
-                                        access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
                                         audience: "permguard://acme.com/global/x/data-plane/y"
                                             .to_owned(),
                                         details: vec![scope.clone()],
@@ -790,17 +1054,17 @@ mod tests {
                         Ok::<(), String>(())
                     });
                 });
-                // The other suspends the account and ends its tokens, in one operation that
+                // The other suspends the identity and ends its tokens, in one operation that
                 // raises the row, run again while the database could not serialize it.
                 threads.spawn(|| {
                     barrier.wait();
-                    let (accounts, tokens, handle, issuing) = &suspender;
+                    let (identities, tokens, handle, issuing) = &suspender;
                     loop {
                         let ended = handle.run_checked::<(), String>(
                             Begin {
-                                domain: crate::accounts::DOMAIN,
-                                operation: "authority.account.suspend",
-                                action: "authority.account.suspended",
+                                domain: crate::identities::DOMAIN,
+                                operation: "authority.identities.suspend",
+                                action: crate::identities::actions::SUSPENDED,
                                 initiator: Initiator::System("test".to_owned()),
                                 request: None,
                                 target: None,
@@ -808,29 +1072,22 @@ mod tests {
                             || Ok(()),
                             |applying| {
                                 issuing.raise().map_err(Failure::Indeterminate)?;
-                                accounts
-                                    .update(
+                                identities
+                                    .change(
                                         Some(applying),
-                                        Tenant::Application,
-                                        &name,
-                                        &|held| {
-                                            Ok(Account {
-                                                status: Status::Suspended,
-                                                ..held.clone()
-                                            })
+                                        IdentitiesChange {
+                                            written: vec![Identity {
+                                                state: IdentityState::Suspended,
+                                                ..identity.clone()
+                                            }],
+                                            removed: Vec::new(),
                                         },
                                         "t",
                                         NOW,
                                     )
                                     .map_err(|error| Failure::Indeterminate(error.to_string()))?;
                                 tokens
-                                    .set_status(
-                                        None,
-                                        &|token| token.subject == name,
-                                        status::INVALID,
-                                        "t",
-                                        NOW,
-                                    )
+                                    .invalidate(None, &|token| token.subject == name, "t", NOW)
                                     .map_err(|error| Failure::Indeterminate(error.to_string()))?;
                                 Ok(Applied {
                                     revision: 0,
@@ -852,12 +1109,8 @@ mod tests {
                     }
                 });
             });
-            let account = issuer
-                .0
-                .get(Tenant::Application, &name)
-                .expect("read")
-                .expect("held");
-            assert_eq!(account.status, Status::Suspended, "round {round}");
+            let held = issuer.0.get(&reference).expect("read").expect("held");
+            assert_eq!(held.state, IdentityState::Suspended, "round {round}");
             let left: Vec<_> = issuer
                 .1
                 .live_tokens(NOW)
@@ -867,7 +1120,7 @@ mod tests {
                 .collect();
             assert!(
                 left.is_empty(),
-                "round {round}: a token of a suspended account is still valid: {left:?}"
+                "round {round}: a token of a suspended identity is still valid: {left:?}"
             );
         }
     }
@@ -964,13 +1217,12 @@ mod tests {
         .expect("opens");
         let draft = |subject: &str| TokenDraft {
             subject: subject.to_owned(),
-            access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
             audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
             details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
             }],
-            authority: Some("platform/acme-ca".to_owned()),
+            identity_source: Some("administration/acme-ca".to_owned()),
             expires_at: NOW + 3_600,
             ..TokenDraft::default()
         };
@@ -979,10 +1231,9 @@ mod tests {
         let operating = crate::bench::Operating::new("tokens-import");
         operating.run(crate::tokens::DOMAIN, &mut |applying| {
             files
-                .set_status(
+                .invalidate(
                     Some(applying),
                     &|token| token.jti == first.jti,
-                    status::INVALID,
                     "operator",
                     NOW + 2,
                 )

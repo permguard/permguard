@@ -19,9 +19,11 @@ mod support;
 use std::io::Read as _;
 use std::process::{Child, Command};
 
+use permguard_client::credentials::CertificateCredential;
 use permguard_client::documents::{self, Interface, Plane};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use serde_json::Value;
 
 fn binary() -> Command {
@@ -107,7 +109,7 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
             "http: {{ enabled: false }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{port}, tls: {{ cert: tls/server.pem, key: tls/server.key }} }}"
         ),
     };
-    // The Authority Plane serves its attestation on whichever transport it serves, at the address
+    // The Authority Plane serves its credential on whichever transport it serves, at the address
     // the Platform Plane publishes; in one process its keys and lists are handed over in memory,
     // never fetched.
     let attested = "tls: { cert: tls/authority-plane.pem, key: tls/authority-plane.key }";
@@ -121,7 +123,7 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
         ),
     };
     let platform = support::platform(free_port(), &authority_url, &support::SHARED);
-    // The Host listener over TLS names the material `autogenerate` writes, the authority and the
+    // The Operations API over TLS names the material `autogenerate` writes, the authority and the
     // server's certificate, which the planes' gRPC listeners then serve with.
     let admin = match served {
         Served::GrpcOnly => format!(
@@ -198,22 +200,17 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
 
 /// Whether the Host answers ready on its listener.
 fn ready(running: &Running) -> bool {
-    Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "5",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-        ])
-        .arg(format!("http://127.0.0.1:{}/readyz", running.host))
-        .output()
-        .is_ok_and(|output| output.stdout == b"200")
+    support::http::exchange(
+        "GET",
+        &format!("http://127.0.0.1:{}/readyz", running.host),
+        &[],
+        None,
+        None,
+    )
+    .is_ok_and(|answer| answer.status == 200)
 }
 
-/// The authority the runtime generated its certificates and attestations under.
+/// The authority the runtime generated its certificates and credentials under.
 fn verified(running: &Running) -> TlsOptions {
     TlsOptions {
         ca_file: Some(running.dir.join("tls/ca.pem")),
@@ -223,20 +220,19 @@ fn verified(running: &Running) -> TlsOptions {
 
 /// The process registry: REST on the Server Host listener.
 fn registry(running: &Running) -> Value {
-    let output = Command::new("curl")
-        .args(["-sS", "--max-time", "10"])
-        .arg(format!(
+    let answer = support::http::exchange(
+        "GET",
+        &format!(
             "http://127.0.0.1:{}/.well-known/server-configuration",
             running.host
-        ))
-        .output()
-        .expect("curl runs");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "the registry is not JSON: {error}: {}",
-            String::from_utf8_lossy(&output.stdout)
-        )
-    })
+        ),
+        &[],
+        None,
+        None,
+    )
+    .unwrap_or_else(|why| panic!("no registry: {why}"));
+    serde_json::from_str(&answer.body)
+        .unwrap_or_else(|error| panic!("the registry is not JSON: {error}: {}", answer.body))
 }
 
 /// The planes of the registry serving both transports: each one's REST base and gRPC URL, when it
@@ -446,42 +442,27 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         assert!(read.len() >= least(plane), "{}: {read:?}", plane.name());
         endpoints.insert(plane.name(), grpc);
     }
-    // A token issued over gRPC, with the administrator's key and for the Control Plane, admits an
-    // operation over gRPC: the whole chain with HTTP off, from the Authority Plane to a Plane that
-    // verifies its tokens.
-    let text = std::fs::read_to_string(
-        permguard_host::spaces::state_at(
-            &running.dir,
-            permguard_core::identifier::Kind::AuthorityPlane,
+    // A token issued over gRPC, with the development developer's certificate and for the Control
+    // Plane, admits an operation over gRPC: the whole chain with HTTP off, from the Authority
+    // Plane to a Plane that verifies its tokens, the token bound to the developer's key.
+    let tls_dir = running.dir.join("tls");
+    let source = std::sync::Arc::new(
+        TokenSource::new(
+            AuthorityPlane::at(&endpoints["authority-plane"]),
+            Credential::Certificate(CertificateCredential::new(
+                tls_dir.join("developer.pem"),
+                tls_dir.join("developer.key"),
+            )),
+            None,
+            Renewal::Workload,
+            verified.clone(),
         )
-        .expect("the space registry")
-        .expect("the Authority Plane's space")
-        .join("admin.key"),
-    )
-    .expect("the administrator's key is written");
-    let field = |name: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
-            .unwrap_or_else(|| panic!("no {name} in the key file"))
-    };
-    let authority = permguard_client::authority::client(
-        &endpoints["authority-plane"],
-        &verified,
-        Box::new(Silent),
-    )
-    .expect("the Authority Plane's client");
-    let token = authority
-        .issue_token(&permguard_client::authority::TokenAsk {
-            client_id: field("access_key:"),
-            secret_key: zeroize::Zeroizing::new(field("secret_key:")),
-            // The token is asked for the Plane it is sent to.
-            resource: Some("permguard://localhost/global/local/control-plane/local".to_owned()),
-            ..permguard_client::authority::TokenAsk::default()
-        })
-        .unwrap_or_else(|failure| panic!("a token over gRPC: {}", failure.detail))
-        .access_token;
+        .expect("the developer's token source"),
+    );
     let tls = TlsOptions {
-        token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
+        authorizer: Some(source.toward(Some(
+            "permguard://localhost/global/local/control-plane/local",
+        ))),
         ..verified.clone()
     };
     let catalog = permguard_client::catalog::client(
@@ -491,22 +472,11 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         None,
     )
     .expect("the catalog's client");
-    // The built-in `admin` entry gives `platform-admin`, `zone-manager`'s operations among them:
-    // it creates a zone, `zones.write` on the Control Plane, and reads it back.
-    let zone = catalog
-        .create_zone("billing")
-        .unwrap_or_else(|failure| panic!("a zone over gRPC: {}", failure.detail));
+    // The developer holds `ledger-reader` on its tenant's zones: it reads them, none made yet.
     let zones = catalog
         .list_zones(None, None)
         .unwrap_or_else(|failure| panic!("the zones over gRPC: {}", failure.detail));
-    assert_eq!(
-        zones
-            .zones
-            .iter()
-            .map(|found| &found.id)
-            .collect::<Vec<_>>(),
-        vec![&zone.id]
-    );
+    assert!(zones.zones.is_empty(), "{:?}", zones.zones);
 }
 
 #[test]

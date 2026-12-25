@@ -4,7 +4,7 @@
 # The Platform Plane on its own: the partition's entry point, the first Plane a partition starts,
 # which every Host and client reads the partition's Authority, Audit and Inventory Plane from. It
 # needs no other Plane, no token and no storage of its own; its one listener is HTTPS, served with
-# its own attestation, the development one `autogenerate` writes.
+# its own credential, the development one `autogenerate` writes.
 development_mode: true
 autogenerate: true
 
@@ -24,6 +24,10 @@ experimental:
     # The Platform Plane serves no ledger; written out, as in every shipped configuration.
     enabled: "false"
 
+# The Host's port when every Plane runs alone on one machine: the Server Host's, 5443, moved
+# by ten for each row of the ports table, so no two Hosts share one (Platform 5443, Authority
+# 5453, Audit 5463, Inventory 5473, Control 5483, Data 5493). The Platform Plane's is 5443;
+# an Operations or Peer API this Host binds takes the next two, 5444 and 5445.
 host:
   addr: 127.0.0.1:5443
 
@@ -31,7 +35,7 @@ runtime:
   planes:
     - platform
 
-# This Host reads its own Platform Plane, as every Host does: its attestation proved under the
+# This Host reads its own Platform Plane, as every Host does: its credential proved under the
 # volume's local authority.
 platform:
   url: "https://localhost:11443"
@@ -52,12 +56,14 @@ platformPlane:
     url: "https://localhost:8443"
   audit:
     identifier: "permguard://localhost/global/local/audit-plane"
-    peer: "https://audit-plane.localhost:5445"
+    # Its Peer API, where Hosts ship: the one the Host `task run:audit` starts binds, two ports
+    # above that Host; and its public listener, where readers read.
+    peer: "https://audit-plane.localhost:5465"
     url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
     identifier: "permguard://localhost/global/local/inventory-plane"
-    peer: "https://inventory-plane.localhost:5445"
+    peer: "https://inventory-plane.localhost:5475"
     url: "https://inventory-plane.localhost:10443"
     history: []
 

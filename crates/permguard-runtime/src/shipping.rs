@@ -352,7 +352,7 @@ pub fn drive_observed(
             wake.notify_one();
         }));
     }
-    // A drain the Host API runs itself, a `control` replace's, waits on this runtime's timer
+    // A drain the Operations API runs itself, a `control` replace's, waits on this runtime's timer
     // between its passes (iteration 05, decision C10).
     api.set_pause(Arc::new(|wait| Box::pin(tokio::time::sleep(wait))));
     Some(Shipping(tokio::spawn(async move {
@@ -475,7 +475,7 @@ fn judge_freshness(observing: &Observing, freshness: &Freshness, before: bool) -
 /// required subscriptions before the deadline, and a stream left behind makes the drain
 /// incomplete, marked `unshipped` and resumed at the next start.
 ///
-/// A served Host does this in its Host listener's service, after its requests. A Host embedded in
+/// A served Host does this in its Operations API's service, after its requests. A Host embedded in
 /// an application has no such service, and would otherwise stop with decisions it owes a
 /// coordinator and say nothing: a composition that makes it a member registers this.
 #[derive(Debug, Default)]

@@ -122,11 +122,7 @@ pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engin
     static ACTIONS: std::sync::OnceLock<&'static [ActionSchema]> = std::sync::OnceLock::new();
     let registry = ACTIONS.get_or_init(|| {
         let mut actions = REGISTRY.to_vec();
-        for action in [
-            "suite.operated",
-            "host.grant.created",
-            "authority.account.suspended",
-        ] {
+        for action in ["suite.operated", "host.grant.created"] {
             actions.push(ActionSchema {
                 action,
                 class: Class::Security,

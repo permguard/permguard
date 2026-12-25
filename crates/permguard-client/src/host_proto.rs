@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host API's views from and to `permguard.host.v1`, field for field (WP-4.8): what the
+//! The Operations API's views from and to `permguard.host.v1`, field for field (WP-4.8): what the
 //! server's gRPC binding maps one way, mapped back, so a command reads the same view over gRPC as
 //! over REST. Bytes the views spell base64url travel raw on gRPC; an empty string is an absent
 //! member, as everywhere on gRPC.

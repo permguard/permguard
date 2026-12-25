@@ -252,7 +252,7 @@ fn test_validate_accepts_a_config_with_a_public_address() {
 
 #[test]
 fn test_validate_rejects_a_config_with_no_listen_address_at_all() {
-    // Nothing public, the Server Host surface switched off, no Host listener: nothing to reach.
+    // Nothing public, the Server Host surface switched off, no Operations API: nothing to reach.
     let config = config(&[(SETTING_TELEMETRY_ADDR, "off")], &[], &[]);
 
     let error = config.validate().expect_err("no listen address is invalid");
@@ -592,7 +592,7 @@ fn test_tls_material_is_read_per_surface_and_defaults_to_the_modern_floor() {
             (SETTING_PUBLIC_TLS_KEY, "/tls/public.key"),
             (SETTING_ADMIN_TLS_CERT, "/tls/admin.pem"),
             (SETTING_ADMIN_TLS_KEY, "/tls/admin.key"),
-            (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
+            (SETTING_ADMIN_TLS_CLIENT_AUTH, "credential"),
         ],
         &[],
         &[],
@@ -609,7 +609,7 @@ fn test_tls_material_is_read_per_surface_and_defaults_to_the_modern_floor() {
     assert!(!public.is_mutual());
 
     let admin = config.admin_tls().expect("the admin surface has material");
-    assert!(admin.is_mutual(), "`attestation` is what makes it mutual");
+    assert!(admin.is_mutual(), "`credential` is what makes it mutual");
 }
 
 #[test]
@@ -919,13 +919,13 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
             (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
         ],
         &[
-            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "attestation"),
+            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "credential"),
             (SETTING_PUBLIC_TLS_MIN_VERSION, "1.2"),
         ],
         &[],
     );
     let tls = split.public_tls().expect("TLS");
-    assert_eq!(tls.client_auth().as_str(), "attestation");
+    assert_eq!(tls.client_auth().as_str(), "credential");
     assert_eq!(tls.min_version(), permguard_core::TlsVersion::V1_2);
     let origin = |key: &str| {
         split
@@ -944,7 +944,7 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
         &[
             (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
             (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-            (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
+            (SETTING_ADMIN_TLS_CLIENT_AUTH, "credential"),
         ],
         &[
             (SETTING_ADMIN_TLS_CERT, "tls/next.pem"),

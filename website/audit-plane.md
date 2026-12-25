@@ -122,25 +122,25 @@ import { withBase } from 'vitepress'
   </section>
 
   <section class="pgx-section pgx-section--tint">
-    <div class="pgx-section-head"><div><div class="pgx-kicker">In practice</div><h2>Enroll, register, ship.</h2></div><p>A Host does all three by itself, at start and then every minute. Its rights, at the Authority Plane, are what it needs.</p></div>
+    <div class="pgx-section-head"><div><div class="pgx-kicker">In practice</div><h2>Enroll, register, ship.</h2></div><p>A Host does all three by itself, at start and then every minute. The permissions of its identity, at the Authority Plane, are what it needs.</p></div>
     <div class="pgx-discovery pgx-discovery--decision" role="img" aria-label="A Host enrolls at the Audit Plane with its own token. Each of its spaces registers its keys with its own token, bound to the Host's identity. The Host then ships every trail, sealed and in order, or a heartbeat when there is nothing new.">
       <article><small>HOST · ENROLL</small><strong>Its identity key</strong><span>with its own token, <code>hosts.enroll</code></span></article><i>→</i>
       <article class="pgx-discovery__accent"><small>EACH SPACE · REGISTER</small><strong>Its keys</strong><span>with its own token, bound to the Host</span></article><i>→</i>
       <article><small>HOST · SHIP</small><strong>Every trail, or a heartbeat</strong><span><code>audit.ship</code>, every 60 seconds</span></article>
     </div>
     <div class="vp-doc pgx-anatomy">
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>The rights it needs</b><span>Every Host as <code>host-member</code>, every Plane's space as <code>audit-member</code>, toward the Audit Plane. The longest entry applies alone, so a Data Plane's own entry names the Audit Plane beside its Control Plane.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>The permissions it needs</b><span>Every Host as <code>host-member</code>, every Plane's space as <code>audit-member</code>, toward the Audit Plane. The longest identity applies alone, so a Data Plane's own identity names the Audit Plane beside its Control Plane.</span></div>
 
 ```bash
-permguard authority rights set permguard://acme.com/global/eu-west-1/host/ \
+permguard authority identities permissions attach hosts --tenant administration \
   --resource permguard://acme.com/global/eu-west-1/audit-plane \
-  --scope "host-member@plane/audit/*"
-permguard authority rights set permguard://acme.com/global/eu-west-1/control-plane/ \
+  --permission "host-member@plane/audit/*"
+permguard authority identities permissions attach control-planes --tenant administration \
   --resource permguard://acme.com/global/eu-west-1/audit-plane \
-  --scope "audit-member@plane/audit/*"
-permguard authority rights set permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 \
+  --permission "audit-member@plane/audit/*"
+permguard authority identities permissions attach billing-dp-01 --tenant administration \
   --resource permguard://acme.com/global/eu-west-1/audit-plane \
-  --scope "audit-member@plane/audit/*"
+  --permission "audit-member@plane/audit/*"
 ```
 
 </div>
@@ -156,7 +156,7 @@ permguard audit hosts
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">The Authority, Audit and Inventory Planes' own spaces ship their trails too; the Audit Plane's own space keeps its trail in its own store. In development the all-in-one gives every Host and Plane these rights at its first start, so it ships with nothing to set.</p>
+    <p class="pgx-anatomy__note">The Authority, Audit and Inventory Planes' own spaces ship their trails too; the Audit Plane's own space keeps its trail in its own store. In development the all-in-one gives every Host and Plane these permissions at its first start, so it ships with nothing to set.</p>
   </section>
 
   <section class="pgx-section" id="shipping">
@@ -269,7 +269,7 @@ permguard audit hosts
     <div class="pgx-section-head"><div><div class="pgx-kicker">Go deeper</div><h2>The ideas behind it.</h2></div><p>Each one in plain words.</p></div>
     <div class="pgx-cards pgx-cards--2">
       <a class="pgx-card" :href="withBase('/platform-plane')"><span>Plane</span><h3>Platform Plane</h3><p>Names the Audit Plane every Host ships to.</p><b aria-hidden="true">→</b></a>
-      <a class="pgx-card" :href="withBase('/authority-plane#rights')"><span>Plane</span><h3>Authority Plane</h3><p>The rights a Host and its spaces need.</p><b aria-hidden="true">→</b></a>
+      <a class="pgx-card" :href="withBase('/authority-plane#identities')"><span>Plane</span><h3>Authority Plane</h3><p>The permissions a Host and its spaces need.</p><b aria-hidden="true">→</b></a>
       <a class="pgx-card" :href="withBase('/inventory-plane')"><span>Plane</span><h3>Inventory Plane</h3><p>What every Host reports it runs.</p><b aria-hidden="true">→</b></a>
       <a class="pgx-card pgx-card--accent" :href="withBase('/how-it-works/evidence')"><span>Concept</span><h3>Verifiable Evidence</h3><p>Why a record cannot be altered unnoticed.</p><b aria-hidden="true">→</b></a>
     </div>

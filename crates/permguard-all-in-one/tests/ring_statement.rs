@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host is presented without a Host API listener (iteration 06, D9): a Server whose
+//! The Host is presented without an Operations API listener (iteration 06, D9): a Server whose
 //! configuration names no `admin` address, the Docker image's own among them, still answers
 //! `GetRingStatement`, or a workspace pinning its Host identity could pull nothing from it.
 
@@ -64,7 +64,7 @@ fn get(port: u16, path: &str) -> Option<(u16, Vec<u8>)> {
 }
 
 #[test]
-fn a_server_without_a_host_api_listener_still_presents_its_host() {
+fn a_server_without_an_operations_api_listener_still_presents_its_host() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-all-in-one-ring-statement-{}",
         std::process::id()
@@ -72,7 +72,8 @@ fn a_server_without_a_host_api_listener_still_presents_its_host() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch directory is created");
     let (host, control, data) = (free_port(), free_port(), free_port());
-    // No `admin` section: the Host API has no listener, as in the Docker image's configuration.
+    // No `admin` section: the Operations API has no listener, as in the Docker image's
+    // configuration.
     std::fs::write(
         dir.join("config.yml"),
         format!(

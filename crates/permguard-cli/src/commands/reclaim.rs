@@ -399,7 +399,7 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
     )
 }
 
-/// The coordinator, through its Host listener.
+/// The coordinator, through its Operations API.
 pub struct HostCoordinator(pub Box<dyn permguard_client::host::Host>);
 
 impl Coordinator for HostCoordinator {
@@ -493,7 +493,7 @@ impl Kube {
             (endpoint.is_tls() && ca.exists()).then_some(ca)
         });
         let token = match token_file {
-            Some(path) => Some(permguard_client::tls::Credential::new(
+            Some(path) => Some(permguard_client::tls::Secret::new(
                 std::fs::read_to_string(&path)
                     .map_err(|error| format!("reading {}: {error}", path.display()))?
                     .trim()

@@ -19,7 +19,7 @@ description: One Host owns the trust boundary; planes own business domains.
     <div class="pgx-system-map__host"><small>HOST · :5443</small><strong>Identity · Authorization · Keys · Audit · Membership · Streams</strong></div>
     <div class="pgx-system-map__bus" aria-hidden="true"></div>
     <div class="pgx-system-map__planes">
-      <article><small>AUTHORITY PLANE · :8443</small><strong>Admit</strong><span>service accounts · access tokens</span></article>
+      <article><small>AUTHORITY PLANE · :8443</small><strong>Admit</strong><span>identities · access tokens</span></article>
       <article><small>CONTROL PLANE · :6443</small><strong>Publish</strong><span>zones · ledgers · signed heads</span></article>
       <article><small>DATA PLANE · :7443</small><strong>Decide</strong><span>mirror · compile · decide · record</span></article>
     </div>
@@ -58,7 +58,7 @@ curl -s http://127.0.0.1:5443/.well-known/server-configuration | jq
 }
 ```
 
-<div class="pgx-config-map" role="img" aria-label="The Host server configuration advertises each deployed plane configuration. Control describes policy publication and NOTP. Data describes evaluation interfaces. Authority describes service accounts and tokens. Trust is next on the roadmap and is not advertised today.">
+<div class="pgx-config-map" role="img" aria-label="The Host server configuration advertises each deployed plane configuration. Control describes policy publication and NOTP. Data describes evaluation interfaces. Authority describes identities and tokens. Trust is next on the roadmap and is not advertised today.">
   <article class="pgx-config-map__host">
     <small>HOST CONFIGURATION · :5443</small>
     <strong>Which planes are present?</strong>
@@ -84,7 +84,7 @@ curl -s http://127.0.0.1:5443/.well-known/server-configuration | jq
       <small>AUTHORITY PLANE CONFIGURATION · :8443</small>
       <strong>Who may call?</strong>
       <code>/.well-known/server-configuration</code>
-      <span>Plane functions: service accounts · access keys · tokens · status lists</span>
+      <span>Plane functions: identities · Identity Sources · tokens · status lists</span>
     </article>
     <article class="pgx-config-map__planned">
       <small>TRUST PLANE · NEXT</small>
@@ -198,7 +198,7 @@ Clients select only an interface the Data Plane advertises. One interface is nev
 
 ### Authority Plane
 
-The Authority Plane keeps the service accounts, their scopes and access keys, and issues the short-lived access tokens every plane and Host verifies itself.
+The Authority Plane keeps the identities, the Identity Sources that prove them and the permissions attached to them, and issues the short-lived access tokens every plane and Host verifies itself.
 It serves port `8443`.
 See [Authority Plane](../authority-plane).
 
@@ -211,13 +211,13 @@ The runtime does not serve or advertise this plane today. Its plane configuratio
 
 ## Standard ports
 
-| Role            | Port   | Purpose                                         |
-| --------------- | -----: | ----------------------------------------------- |
-| Server Host     | `5443` | discovery, health, readiness, version, metrics  |
-| Control Plane   | `6443` | zones, ledgers, policy distribution             |
-| Data Plane      | `7443` | policy evaluation                               |
-| Authority Plane | `8443` | service accounts, access keys, tokens           |
-| Trust Plane     |      — | authority continuity; next on the roadmap       |
+| Role            |   Port | Purpose                                        |
+| --------------- | -----: | ---------------------------------------------- |
+| Server Host     | `5443` | discovery, health, readiness, version, metrics |
+| Control Plane   | `6443` | zones, ledgers, policy distribution            |
+| Data Plane      | `7443` | policy evaluation                              |
+| Authority Plane | `8443` | identities, Identity Sources, tokens           |
+| Trust Plane     |      — | authority continuity; next on the roadmap      |
 
 The role owns the port. HTTP and gRPC share it; TLS changes the scheme, not the number.
 

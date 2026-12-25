@@ -11,19 +11,19 @@
 //! | [`material`] | certificates and a private key read off the disk                          |
 //! | [`binding`]  | the RFC 9266 `tls-exporter` channel binding of a TLS 1.3 connection       |
 //! | [`held`]     | a private key a key custody holds, which a handshake signs through        |
-//! | [`attestation`] | the certificate at the other end, proving a key with no authority, chained to the Authority Plane's, or the server expected |
+//! | [`credential`] | the certificate at the other end, proving a key with no authority, chained to the Authority Plane's, or the server expected |
 //!
 //! A listener is `permguard-transport`'s and a client is `permguard-client`'s: each builds its
 //! configuration on this, so neither links the other to agree on an algorithm.
 
-pub mod attestation;
 pub mod binding;
+pub mod credential;
 pub mod held;
 pub mod material;
 pub mod policy;
 
-pub use attestation::{AttestationClients, AttestationServer, AttestedServer, TrustedClients};
 pub use binding::{EXPORTER_LABEL, channel_binding};
+pub use credential::{CredentialClients, CredentialServer, TrustedClients, TrustedServer};
 pub use held::{HeldAlgorithm, HeldKey};
 pub use material::{load_certificates, load_key};
 pub use policy::{CIPHER_SUITES, provider};

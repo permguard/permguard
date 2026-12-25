@@ -1,9 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host API facade (WP-2.5): every operation of `/host/v1` and `permguard.host.v1` defined
-//! once, behind the common envelope of the Host API contract. The transports own decoding, the
-//! authenticated context and response mapping, and nothing else.
+//! The facade of the Host's two APIs (WP-2.5, `req1-iam-community.md` APIs): every operation of
+//! `/host/v1` and `permguard.host.v1` defined once, behind the common envelope of the Operations
+//! API contract; the Operations API serves them to operators, and the Peer API the few operations
+//! another Host calls. The transports own decoding, the authenticated context and response
+//! mapping, and nothing else.
 //!
 //! The envelope, as the contract names it:
 //!
@@ -66,8 +68,9 @@ pub use keys::{
 pub use replay::Replay;
 pub use status::{Assurance, ComponentView, DegradedView, StatusView};
 
-/// The `component` every record of the facade carries.
-pub const COMPONENT: &str = "host-api";
+/// The `component` every record of the facade carries: the operators' operations it records are
+/// the Operations API's.
+pub const COMPONENT: &str = "operations-api";
 
 /// The longest request id a mutation may carry, in bytes.
 pub const MAX_REQUEST_ID_BYTES: usize = 128;
@@ -163,10 +166,10 @@ impl Mutation {
 }
 
 /// Where the audit trail recorded a mutation: the trail as the audit routes name it
-/// (`<class>:<resource>`, `security:host` for every Host API mutation) and the `seq` and `digest`
-/// of the operation's intent record, which the records of its other phases follow under the same
-/// operation id (BUG-0095). They are absent, never invented, only for an operation this process
-/// did not record itself: one reconciled after a restart (owner decision, 2026-10-06).
+/// (`<class>:<resource>`, `security:host` for every Operations API mutation) and the `seq` and
+/// `digest` of the operation's intent record, which the records of its other phases follow under
+/// the same operation id (BUG-0095). They are absent, never invented, only for an operation this
+/// process did not record itself: one reconciled after a restart (owner decision, 2026-10-06).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditReference {
     /// The trail that recorded the event.
@@ -226,7 +229,7 @@ pub struct Composition {
     pub audit: Option<Arc<crate::audit::Engine>>,
 }
 
-/// The Host API facade: one instance per process, shared by both transports.
+/// The Operations API facade: one instance per process, shared by both transports.
 pub struct HostApi {
     authorization: Arc<Authorization>,
     replay: Replay,
@@ -284,8 +287,8 @@ pub struct HostApi {
     /// The Authority Plane's trust, whose Host identity an operator confirms
     /// (`permguard host authority trust`).
     authority: Option<Arc<crate::authz::AuthorityTrust>>,
-    /// Each space's attestation, the Host's first (`permguard host attestation show`).
-    attestations: Vec<crate::attestation::SpaceAttestation>,
+    /// Each space's credential, the Host's first (`permguard host credential show`).
+    credentials: Vec<crate::credential::SpaceCredential>,
     /// The Audit and Inventory Planes of this Host the Peer API serves, each published once its
     /// Plane composed.
     peer_planes: Arc<peer_planes::PeerServedPlanes>,
@@ -304,7 +307,7 @@ impl std::fmt::Debug for HostApi {
 }
 
 impl HostApi {
-    /// The Host's authorization, what every route of the Host API decides with.
+    /// The Host's authorization, what every route of the Operations API decides with.
     pub fn authorization(&self) -> Arc<Authorization> {
         Arc::clone(&self.authorization)
     }
@@ -343,7 +346,7 @@ impl HostApi {
             imports: Vec::new(),
             shipping: None,
             authority: None,
-            attestations: Vec::new(),
+            credentials: Vec::new(),
             peer_planes: Arc::default(),
         }
     }
@@ -355,13 +358,13 @@ impl HostApi {
         self
     }
 
-    /// This facade listing `attestations`, each space's, the Host's first
-    /// (`permguard host attestation show`).
-    pub fn with_attestations(
+    /// This facade listing `credentials`, each space's, the Host's first
+    /// (`permguard host credential show`).
+    pub fn with_credentials(
         mut self,
-        attestations: Vec<crate::attestation::SpaceAttestation>,
+        credentials: Vec<crate::credential::SpaceCredential>,
     ) -> Self {
-        self.attestations = attestations;
+        self.credentials = credentials;
         self
     }
 
@@ -447,7 +450,7 @@ impl HostApi {
     /// [`Self::admit`] for a call about a key set of the space `plane_id`: a token, when the caller
     /// holds one, is for the Host, whose keys they are, or for that space's identifier, `--space`;
     /// never for another space. A token for the space carries what the Authority Plane gives
-    /// toward it, selectors of that space's Plane alone (Rights, Effective details), so an
+    /// toward it, selectors of that space's Plane alone (Identities and permissions, Effective details), so an
     /// operation that fits a Plane, `keys.read`, is asked there, `plane/<plane>`; the Host's
     /// token, a caller with none, and an operation of the Host's alone, `keys.admin`, on the
     /// Host.
@@ -589,6 +592,17 @@ impl HostApi {
         resource: &Resource,
     ) -> Result<Admitted<'_>, Refusal> {
         self.authorization.authorize(actor, operation, resource)?;
+        self.admitted(actor, operation, resource)
+    }
+
+    /// A caller already authorized for `operation` on `resource`, admitted: held to its
+    /// principal's bounds, the token it presented recorded.
+    fn admitted(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        resource: &Resource,
+    ) -> Result<Admitted<'_>, Refusal> {
         let principal = actor.principal()?;
         let permit = self.bounds.admit(&principal)?;
         if let Actor::Authenticated(context) = actor
@@ -870,7 +884,8 @@ impl HostApi {
 }
 
 /// The Plane tree a space's token carries its selectors on, `plane/<plane>`: the Authority Plane
-/// gives a destination selectors of its own Plane alone (Rights, Effective details).
+/// gives a destination selectors of its own Plane alone (Identities and permissions, Effective
+/// details).
 fn plane_of(space: &permguard_core::identifier::Identifier) -> Resource {
     let kind = space.kind().as_str();
     Resource::plane(kind.strip_suffix("-plane").unwrap_or(kind))
@@ -1111,14 +1126,14 @@ pub(crate) mod testing {
         dir
     }
 
-    /// The service account of the tenant `administration` the test caller `name` stands for: its
+    /// The workload of the tenant `administration` the test caller `name` stands for: its
     /// name in the characters an identifier takes.
     pub(crate) fn principal(name: &str) -> Principal {
         if let Ok(principal) = Principal::of_subject("https://authority.test", name) {
             return principal;
         }
         let segment: String = name
-            .strip_prefix("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/")
+            .strip_prefix("permguard://localhost/global/local/authority-plane/tenants/administration/workload/")
             .unwrap_or(name)
             .chars()
             .map(|c| match c {
@@ -1130,7 +1145,7 @@ pub(crate) mod testing {
         Principal::of_subject(
             "https://authority.test",
             &format!(
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/x{segment}"
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/x{segment}"
             ),
         )
         .expect("a principal")
@@ -1192,7 +1207,7 @@ pub(crate) mod testing {
                 degraded: false,
                 details: scopes,
                 audience: audience.to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 jti: format!("jti-of-{name}"),
                 list_uri: "https://authority.test/authority/v1/status-lists/l".to_owned(),
                 list_iat: 1,
@@ -1231,7 +1246,8 @@ pub(crate) mod testing {
         bearer(name, scopes)
     }
 
-    pub(crate) const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
+    pub(crate) const ADMIN: &str =
+        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin";
 
     /// A facade whose administrator's token holds every Host operation, on a volume that
     /// outlives the test (the claim is leaked on purpose: the store keeps the directory open).
@@ -1420,11 +1436,11 @@ pub(crate) mod testing {
             time,
             peer_sessions: sessions::PeerSessions::none(),
             listeners: vec![permguard_core::ListenerReport::of(
-                permguard_core::listener::HOST_LISTENER,
-                permguard_core::ListenerClass::Host,
+                permguard_core::listener::OPERATIONS_LISTENER,
+                permguard_core::ListenerClass::Operations,
                 Some(
                     &permguard_core::TlsSettings::new("c", "k")
-                        .with_client_auth(permguard_core::ClientAuth::Attestation),
+                        .with_client_auth(permguard_core::ClientAuth::Credential),
                 ),
                 false,
             )],
@@ -1549,15 +1565,15 @@ mod tests {
         }
     }
 
-    /// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its
-    /// attestation): each space's attestation, the Host's first, under `identity.read`, with its
+    /// `permguard host credential show` (`req1-iam-community.md` Run a Plane with its
+    /// credential): each space's credential, the Host's first, under `identity.read`, with its
     /// identifier, its source, its authority, its expiry and its `x5t#S256`.
     #[test]
-    fn the_attestations_are_listed_under_identity_read() {
-        use crate::attestation::{KeyAt, Source, SpaceAttestation};
+    fn the_credentials_are_listed_under_identity_read() {
+        use crate::credential::{KeyAt, Source, SpaceCredential};
 
         let dir = std::env::temp_dir().join(format!(
-            "permguard-host-api-attestations-{}",
+            "permguard-host-api-credentials-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).expect("scratch");
@@ -1574,8 +1590,8 @@ mod tests {
         let path = dir.join("data-plane.pem");
         std::fs::write(&path, certificate.pem()).expect("written");
         let plane_id = crate::spaces::PlaneId::from_bytes([7; 16]);
-        let api = facade("attestations").with_attestations(vec![
-            SpaceAttestation {
+        let api = facade("credentials").with_credentials(vec![
+            SpaceCredential {
                 space: None,
                 identifier: Identifier::parse(
                     "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
@@ -1586,23 +1602,24 @@ mod tests {
                     id: "spiffe://acme.com/eu-west-1/host/h".to_owned(),
                 },
             },
-            SpaceAttestation {
+            SpaceCredential {
                 space: Some(plane_id),
                 identifier: Identifier::parse(identifier).expect("the Data Plane"),
                 source: Source::Files {
                     certificate: path.clone(),
+                    chain: None,
                     key: KeyAt::File(dir.join("data-plane.key")),
                 },
             },
         ]);
         let refused = api
-            .attestations(&actor("spiffe://acme/nobody"))
+            .credentials(&actor("spiffe://acme/nobody"))
             .expect_err("no grant");
         assert!(matches!(refused, Refusal::Denied(denial) if denial.http_status() == 403));
-        let listed = api.attestations(&admin()).expect("served").attestations;
+        let listed = api.credentials(&admin()).expect("served").credentials;
         assert_eq!(listed.len(), 2);
         assert_eq!(
-            (listed[0].space.as_str(), listed[0].source.as_str()),
+            (listed[0].space.as_str(), listed[0].kind.as_str()),
             ("host", "svid")
         );
         assert_eq!(
@@ -1614,14 +1631,10 @@ mod tests {
         assert_eq!(data.space, plane_id.to_string());
         assert_eq!(data.identifier, identifier);
         assert_eq!(
-            (data.source.as_str(), data.key.as_deref()),
+            (data.kind.as_str(), data.key.as_deref()),
             ("files", Some("file"))
         );
-        assert_eq!(
-            data.authority.as_deref(),
-            Some("dp-01"),
-            "self-signed: itself"
-        );
+        assert_eq!(data.issuer.as_deref(), Some("dp-01"), "self-signed: itself");
         let der = certificate.der().to_vec();
         assert_eq!(
             data.x5t_s256.as_deref(),

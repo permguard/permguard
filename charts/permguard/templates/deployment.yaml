@@ -6,8 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 {{- if $plane.enabled }}
 {{- $tls := $plane.tls | default dict }}
 {{- $hostListener := $plane.hostListener | default dict }}
-{{- $spaces := get (dict "control-plane" (ternary (list "host" "control" "authority") (list "host" "control") (eq (toString (dig "authority" "enabled" false $plane)) "true")) "platform-plane" (list "host" "platform") "audit-plane" (list "host" "audit") "inventory-plane" (list "host" "inventory")) $component }}
-{{- $attestations := dict "attestations" $plane.attestations "spaces" $spaces }}
+{{- $spaces := get (dict "control-plane" (ternary (list "host" "control" "authority") (list "host" "control") $.Values.authorityPlane.enabled) "platform-plane" (list "host" "platform") "audit-plane" (list "host" "audit") "inventory-plane" (list "host" "inventory")) $component }}
+{{- $credentials := dict "credentials" $plane.credentials "spaces" $spaces }}
 {{- $perReplica := include "permguard.perReplica" (dict "root" $ "plane" $plane) }}
 apiVersion: apps/v1
 kind: {{ include "permguard.workloadKind" (dict "root" $ "plane" $plane) }}
@@ -61,6 +61,10 @@ spec:
         {{- include "permguard.metricsAnnotations" (dict "root" $ "telemetryPort" $plane.ports.telemetry) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "permguard.serviceAccountName" $ }}
+      # No Service links: Kubernetes would name a variable after every Service of the namespace,
+      # `PERMGUARD_<SERVICE>_PORT` and the like under a release named `permguard`, and the server
+      # refuses at start a `PERMGUARD_*` variable that is not one of its settings.
+      enableServiceLinks: false
       {{- with $.Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -93,7 +97,7 @@ spec:
               mountPath: /var/lib/permguard
       {{- end }}
       {{- if $provisions }}
-        {{- include "permguard.identityInit" (dict "root" $ "resources" $plane.resources "extraEnv" $plane.extraEnv "extraVolumeMounts" $plane.extraVolumeMounts "publicTls" $tls.secretName "hostTls" $hostListener.enabled "attestations" $attestations "shared" (eq (toString (dig "backend" "files" ($plane.storage | default dict))) "postgresql-s3")) | nindent 8 }}
+        {{- include "permguard.identityInit" (dict "root" $ "resources" $plane.resources "extraEnv" $plane.extraEnv "extraVolumeMounts" $plane.extraVolumeMounts "publicTls" $tls.secretName "hostTls" $hostListener.enabled "credentials" $credentials "shared" (eq (toString (dig "backend" "files" ($plane.storage | default dict))) "postgresql-s3")) | nindent 8 }}
       {{- end }}
       containers:
         - name: {{ $component }}
@@ -129,7 +133,7 @@ spec:
             - name: telemetry
               containerPort: {{ $plane.ports.telemetry }}
               protocol: TCP
-            {{- if dig "authority" "enabled" false $plane }}
+            {{- if and (eq $component "control-plane") $.Values.authorityPlane.enabled }}
             - name: authority
               containerPort: {{ $plane.ports.authority }}
               protocol: TCP
@@ -167,7 +171,7 @@ spec:
               readOnly: true
             {{- end }}
             {{- include "permguard.platformAnchorMount" $ | nindent 12 }}
-            {{- include "permguard.attestationMounts" $attestations | nindent 12 }}
+            {{- include "permguard.credentialMounts" $credentials | nindent 12 }}
             {{- with $plane.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -206,7 +210,7 @@ spec:
             secretName: {{ $hostListener.tls.secretName }}
         {{- end }}
         {{- include "permguard.platformAnchorVolume" $ | nindent 8 }}
-        {{- include "permguard.attestationVolumes" $attestations | nindent 8 }}
+        {{- include "permguard.credentialVolumes" $credentials | nindent 8 }}
         {{- with $plane.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -276,6 +280,17 @@ spec:
   selector:
     matchLabels:
       {{- include "permguard.selectorLabels" (dict "root" . "component" "all-in-one") | nindent 6 }}
+  {{- if include "permguard.persists" (dict "root" . "plane" .Values.allInOne) }}
+  # One claim and one writer of it, held by the volume's LOCK, as for a plane over one claim.
+  strategy:
+    type: Recreate
+  {{- else }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   template:
     metadata:
       labels:
@@ -285,6 +300,8 @@ spec:
         {{- include "permguard.metricsAnnotations" (dict "root" . "telemetryPort" .Values.allInOne.ports.telemetry) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "permguard.serviceAccountName" . }}
+      # No Service links, as for every Plane: the server refuses an unknown `PERMGUARD_*` variable.
+      enableServiceLinks: false
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -293,7 +310,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: 30
       {{- $image := dict "root" . "repository" .Values.allInOne.repository "digest" .Values.allInOne.digest }}
-      {{- $attestations := dict "attestations" .Values.allInOne.attestations "spaces" (list "host" "platform" "authority" "audit" "inventory" "control" "data") }}
+      {{- $credentials := dict "credentials" .Values.allInOne.credentials "spaces" (list "host" "platform" "authority" "audit" "inventory" "control" "data") }}
       {{- $persists := include "permguard.persists" (dict "root" . "plane" .Values.allInOne) }}
       {{- $provisions := include "permguard.provisionsIdentity" (dict "assurance" .Values.allInOne.assurance) }}
       {{- if or $persists $provisions .Values.imageVerification.enabled }}
@@ -315,7 +332,7 @@ spec:
               mountPath: /var/lib/permguard
       {{- end }}
       {{- if $provisions }}
-        {{- include "permguard.identityInit" (dict "root" . "resources" .Values.allInOne.resources "extraEnv" .Values.allInOne.extraEnv "extraVolumeMounts" .Values.allInOne.extraVolumeMounts "publicTls" .Values.allInOne.tls.secretName "hostTls" .Values.allInOne.hostListener.enabled "attestations" $attestations) | nindent 8 }}
+        {{- include "permguard.identityInit" (dict "root" . "resources" .Values.allInOne.resources "extraEnv" .Values.allInOne.extraEnv "extraVolumeMounts" .Values.allInOne.extraVolumeMounts "publicTls" .Values.allInOne.tls.secretName "hostTls" .Values.allInOne.hostListener.enabled "credentials" $credentials) | nindent 8 }}
       {{- end }}
       containers:
         - name: all-in-one
@@ -345,8 +362,10 @@ spec:
               containerPort: {{ .Values.allInOne.ports.dataHttp }}
             - name: telemetry
               containerPort: {{ .Values.allInOne.ports.telemetry }}
+            {{- if .Values.authorityPlane.enabled }}
             - name: authority
               containerPort: {{ .Values.allInOne.ports.authority }}
+            {{- end }}
             - name: platform
               containerPort: {{ .Values.allInOne.ports.platform }}
             - name: audit
@@ -381,7 +400,7 @@ spec:
               readOnly: true
             {{- end }}
             {{- include "permguard.platformAnchorMount" . | nindent 12 }}
-            {{- include "permguard.attestationMounts" $attestations | nindent 12 }}
+            {{- include "permguard.credentialMounts" $credentials | nindent 12 }}
             {{- with .Values.allInOne.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -410,7 +429,7 @@ spec:
             secretName: {{ .Values.allInOne.hostListener.tls.secretName }}
         {{- end }}
         {{- include "permguard.platformAnchorVolume" . | nindent 8 }}
-        {{- include "permguard.attestationVolumes" $attestations | nindent 8 }}
+        {{- include "permguard.credentialVolumes" $credentials | nindent 8 }}
         {{- with .Values.allInOne.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

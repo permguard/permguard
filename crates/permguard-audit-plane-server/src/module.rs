@@ -64,7 +64,7 @@ fn listening(config: &permguard_core::Config) -> bool {
 }
 
 /// What the discovery document says after `plane` and `state`: the identifier the Plane's
-/// attestation proves, the transports it serves, and, with an HTTP listener, where its reads are.
+/// credential proves, the transports it serves, and, with an HTTP listener, where its reads are.
 fn document_rest(config: &permguard_core::Config, plane: &AuditPlane) -> String {
     let grpc = grpc_planes(config)
         .iter()
@@ -211,7 +211,8 @@ impl PlaneModule for AuditPlaneModule {
                  record: name the Platform Plane (`platform`)"
             );
         }
-        Ok(())
+        permguard_host::credential::check_at_start(config, &permguard_host::credential::AUDIT_PLANE)
+            .map_err(anyhow::Error::msg)
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {
