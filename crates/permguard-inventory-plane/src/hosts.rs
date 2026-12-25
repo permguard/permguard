@@ -139,7 +139,7 @@ pub(crate) mod suite {
     fn kept(host_id: [u8; 16], sequence: u64) -> Kept {
         let report = Report {
             host: format!(
-                "permguard://acme.com/global/eu-west-1/host/{}",
+                "permguard://acme.com/global/eu-west-1/platform/host/{}",
                 crate::views::uuid(&host_id)
             ),
             host_id,
@@ -170,7 +170,8 @@ pub(crate) mod suite {
 
     fn ack(sequence: u64) -> Ack {
         Ack {
-            inventory_plane: "permguard://acme.com/global/eu-west-1/inventory-plane".to_owned(),
+            inventory_plane: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
+                .to_owned(),
             host_id: [1; 16],
             sequence,
             digest: [0; 32],

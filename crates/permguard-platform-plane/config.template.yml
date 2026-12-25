@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The Platform Plane (`req1-iam-community.md` Platform Plane): one per partition,
-# `permguard://{org}/{partition}/{region}/platform-plane`, the installation's entry point for
+# `permguard://{org}/{partition}/{region}/platform/platform-plane`, the installation's entry point for
 # discovery. It names, from this file, the partition's one Authority Plane, one Audit Plane and one
 # Inventory Plane, and publishes them read only, without a token, at
 # `GET /.well-known/permguard-platform` and `GET /platform/v1`, the same document at both. It is
@@ -28,7 +28,7 @@ runtime:
 # Every Host names its Platform Plane, this one's Host included.
 platform:
   url: "https://platform.acme.com:11443"
-  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
   # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
   anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
@@ -88,7 +88,7 @@ platformPlane:
   public:
     # One HTTPS listener, port 11443 unless stated; no gRPC.
     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
-  # The Identity Sources of `administration` that prove the partition's Hosts and Planes, each by
+  # The Identity Sources of type `administration` that prove the partition's Hosts and Planes, each by
   # its name at the Authority Plane and its kind, `x509` (a private CA or an external PKI) or
   # `spiffe` (a trust domain): one or more, required, but under `autogenerate`, where it is the
   # development CA's, `{ name: local, kind: x509 }`. Published by name and kind only. A Host whose
@@ -101,18 +101,18 @@ platformPlane:
       - { name: acme-spire, kind: spiffe }
   # The partition's Authority Plane, Permguard's or another product's, named the same way.
   authority:
-    identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/authority-plane"
     # Its public listener, the issuer its tokens name.
     url: "https://ap.acme.com:8443"
   audit:
-    identifier: "permguard://acme.com/global/eu-west-1/audit-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
     # Its Peer API, where Hosts ship, and its public listener, where readers read.
     peer: "https://audit.acme.internal:5445"
     url: "https://audit.acme.com:9443"
     # After a change of Audit Plane, the ones before it, newest first, read only.
     history: []
   inventory:
-    identifier: "permguard://acme.com/global/eu-west-1/inventory-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
     peer: "https://inventory.acme.internal:5445"
     url: "https://inventory.acme.com:10443"
     history: []

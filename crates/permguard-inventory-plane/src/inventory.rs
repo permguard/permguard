@@ -465,13 +465,11 @@ impl Inventory {
         ))
     }
 
-    /// The Control and Data Planes that hold or serve `tenant`, their Hosts, and its usage.
+    /// The Control and Data Planes that hold or serve `tenant`, their Hosts, and its usage:
+    /// `platform` when it names none, otherwise `platform` or an Account ID, anything else
+    /// `invalid_argument` before anything is authorized.
     pub fn tenant(&self, actor: &Actor, tenant: &str) -> Result<TenantView, Refusal> {
-        let parsed = Tenant::parse(tenant).ok_or_else(|| {
-            Refusal::invalid(
-                "a tenant is `administration`, `application` or a UUID in lower case with hyphens",
-            )
-        })?;
+        let parsed = Tenant::named(Some(tenant)).map_err(Refusal::Api)?;
         self.authorization.authorize(
             actor,
             operations::INVENTORY_READ,
@@ -482,7 +480,7 @@ impl Inventory {
             .hosts
             .all()
             .map_err(|error| Refusal::unavailable(&error.0))?;
-        Ok(views::tenant(tenant, &hosts))
+        Ok(views::tenant(&parsed.to_string(), &hosts))
     }
 
     /// One Host's last report, its endpoints, its last contact and its liveness.
@@ -609,7 +607,7 @@ impl Inventory {
     }
 
     /// The report is the token's Host's, and what it names reads: every space a Plane of this
-    /// partition run in a space, each tenant in its form, each address `https`.
+    /// partition, under `platform`, run in a space, each tenant in its form, each address `https`.
     fn check(&self, reporter: &Reporter, report: &Report) -> Result<(), Refusal> {
         if Identifier::parse(&report.host).ok().as_ref() != Some(&reporter.host) {
             return Err(bound(&reporter.host, "its `host`"));
@@ -638,7 +636,7 @@ impl Inventory {
                     | Kind::InventoryPlane
                     | Kind::ControlPlane
                     | Kind::DataPlane
-            ) || identifier.tenant().is_some()
+            ) || identifier.tenant() != Tenant::Platform
             {
                 return Err(Refusal::invalid(format!(
                     "`{}` is no Plane a Host runs in a space",
@@ -691,7 +689,7 @@ impl Inventory {
     /// A `host_id`, read as the name of a Host of this partition is.
     fn host_identifier(&self, host_id: &str) -> Result<Identifier, Refusal> {
         Identifier::parse(&format!(
-            "permguard://{}/{}/{}/host/{host_id}",
+            "permguard://{}/{}/{}/platform/host/{host_id}",
             self.own.org(),
             self.own.partition(),
             self.own.region()
@@ -702,7 +700,7 @@ impl Inventory {
     /// A region, read as the segment of an identifier is.
     fn region(&self, region: &str) -> Result<(), Refusal> {
         Identifier::parse(&format!(
-            "permguard://{}/{}/{region}/inventory-plane",
+            "permguard://{}/{}/{region}/platform/inventory-plane",
             self.own.org(),
             self.own.partition()
         ))

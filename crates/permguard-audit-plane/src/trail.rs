@@ -49,8 +49,9 @@ pub struct TrailKey {
 
 impl TrailKey {
     /// The trail `name` of the Host `host_id`, written by the space `plane_id`: its class one of
-    /// [`CLASSES`] and its resource a resource's text. Answers the tenant and the zone its
-    /// resource names: `administration` for `host` and `plane/<plane>`, which name none.
+    /// [`CLASSES`] and its resource a resource's text. Answers the tenant it is filed under and
+    /// the zone its resource names: the tenant is [`Resource::filed_under`], `platform` for `host`
+    /// and `plane/<plane>`, which name none (D-007).
     pub fn parse(
         host_id: [u8; 16],
         plane_id: Option<[u8; 16]>,
@@ -64,7 +65,7 @@ impl TrailKey {
         }
         let parsed = Resource::parse(resource)
             .map_err(|error| format!("the trail's resource `{resource}`: {error}"))?;
-        let tenant = parsed.tenant().unwrap_or(Tenant::Administration);
+        let tenant = parsed.filed_under();
         let zone = parsed.zone_id().map(ToOwned::to_owned);
         Ok((
             Self {
@@ -104,6 +105,13 @@ impl TrailKey {
         self.name
             .split_once(':')
             .map_or("", |(_, resource)| resource)
+    }
+
+    /// Whether its resource names a tenant: false for `host` and `plane/<plane>`, filed under
+    /// `platform` and read by no principal of type `application` (D-007), and for a resource
+    /// that does not read, which [`TrailKey::parse`] never keeps: failing closed.
+    pub fn names_tenant(&self) -> bool {
+        Resource::parse(self.resource()).is_ok_and(|resource| resource.tenant().is_some())
     }
 }
 
@@ -146,7 +154,8 @@ impl Start {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trail {
     pub key: TrailKey,
-    /// The tenant its resource names.
+    /// The tenant it is filed under: the one its resource names, `platform` for the Host's and a
+    /// Plane's ([`Resource::filed_under`]).
     pub tenant: Tenant,
     /// The zone its resource names, when it names one.
     pub zone: Option<String>,

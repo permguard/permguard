@@ -34,6 +34,7 @@
 //! | fork                 | a batch that does not continue the trail is refused and kept in the quarantine with its digest |
 //! | verified             | every seal under the Host's registered `host.operations` keys, every record chained; a record past the last seal names a registered key |
 //! | read by tenant       | a tenant's trails whole, with their seals: never a trail filtered for it    |
+//! | filed, not reached   | the Host's trails and a Plane's are filed under `platform`, read only with `audit.read` on `plane/audit` too, never by a caller of type `application` ([`store::Reach`], D-007) |
 //! | liveness             | per Host, `live`, `stale` after three `audit.ship_interval`, `dead` after `audit.host_dead_after` |
 //!
 //! The Audit Plane never reaches into a Host: every batch comes on a connection the Host opened.

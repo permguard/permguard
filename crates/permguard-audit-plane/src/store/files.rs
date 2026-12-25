@@ -34,7 +34,8 @@ use permguard_host::storage::journal::Options;
 use permguard_host::storage::{format, write};
 
 use super::{
-    Keep, Position, Quarantined, Query, Quota, Registered, Session, Stated, Store, StoreError,
+    Keep, Position, Quarantined, Query, Quota, Reach, Registered, Session, Stated, Store,
+    StoreError,
 };
 use crate::Refusal;
 use crate::trail::{KeptRecord, KeptSeal, Trail};
@@ -335,6 +336,7 @@ impl Store for FileStore {
     fn trails(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Trail>, StoreError> {
@@ -343,7 +345,9 @@ impl Store for FileStore {
             .trails
             .iter()
             .filter(|(digest, (held, _))| {
-                &held.trail.tenant == tenant && after.is_none_or(|after| digest.as_str() > after)
+                &held.trail.tenant == tenant
+                    && reach.admits(&held.trail)
+                    && after.is_none_or(|after| digest.as_str() > after)
             })
             .take(limit)
             .map(|(_, (held, _))| held.trail.clone())
@@ -405,6 +409,7 @@ impl Store for FileStore {
     fn query(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         query: &Query,
         after: Option<&Position>,
         limit: usize,
@@ -412,7 +417,10 @@ impl Store for FileStore {
         let state = self.state();
         let mut found = Vec::new();
         for (digest, (held, dir)) in &state.trails {
-            if &held.trail.tenant != tenant || !query.admits_trail(&held.trail) {
+            if &held.trail.tenant != tenant
+                || !reach.admits(&held.trail)
+                || !query.admits_trail(&held.trail)
+            {
                 continue;
             }
             for record in Self::records_of(held, dir, held.trail.first_seq, usize::MAX)? {

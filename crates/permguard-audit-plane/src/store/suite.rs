@@ -13,15 +13,16 @@ use permguard_host::audit::record::{AuditRecord, digest_of, genesis};
 use permguard_objects::digest::Digest;
 
 use super::{
-    Keep, Position, Quarantined, Query, Quota, Reason, Registered, Session, Stated, StatedHead,
-    Store, StoreError,
+    Keep, Position, Quarantined, Query, Quota, Reach, Reason, Registered, Session, Stated,
+    StatedHead, Store, StoreError,
 };
 use crate::trail::{KeptRecord, Start, Trail, TrailKey};
 
 const HOST: [u8; 16] = [1; 16];
 const OTHER_HOST: [u8; 16] = [3; 16];
 const SPACE: [u8; 16] = [2; 16];
-const ZONE: &str = "plane/control/tenant/application/profile/native/zone/z1";
+const ZONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
+const ACCOUNT_ZONE: &str = "plane/control/tenant/1048293746102938/profile/native/zone/z9";
 
 /// A record of `name` at `seq` and `at`, chained to `previous`.
 fn record(name: &str, resource: &str, seq: u64, at: u64, previous: Digest) -> KeptRecord {
@@ -136,36 +137,87 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     kept(store, &stale);
     assert_eq!(store.trail(&digest).unwrap().unwrap().last_seq, 3);
 
-    // The trails of a tenant, and no other's.
+    // The trails of a tenant, and no other's: the Host's, whose resource names no tenant, filed
+    // under `platform` and opened only to a read of every trail filed there (D-007).
     let host = trail("host", 2, 500);
     kept(store, &host);
-    let application = store.trails(&Tenant::Application, None, 10).unwrap();
-    assert_eq!(application.len(), 1);
-    assert_eq!(application[0].digest(), digest);
-    let administration = store.trails(&Tenant::Administration, None, 10).unwrap();
-    assert_eq!(administration.len(), 1);
-    assert_eq!(store.host_trails(&HOST).unwrap().len(), 2);
+    let account = trail(ACCOUNT_ZONE, 1, 2_000);
+    kept(store, &account);
+    let account_id = Tenant::parse("1048293746102938").unwrap();
+    assert_eq!(host.trail.tenant, Tenant::Platform);
+    let named = store
+        .trails(&Tenant::Platform, Reach::Named, None, 10)
+        .unwrap();
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].digest(), digest);
+    let filed = store
+        .trails(&Tenant::Platform, Reach::Filed, None, 10)
+        .unwrap();
+    let mut both = vec![digest.clone(), host.trail.digest()];
+    both.sort();
+    assert_eq!(filed.iter().map(Trail::digest).collect::<Vec<_>>(), both);
+    for reach in [Reach::Named, Reach::Filed] {
+        let of_account = store.trails(&account_id, reach, None, 10).unwrap();
+        assert_eq!(
+            of_account,
+            std::slice::from_ref(&account.trail),
+            "{reach:?}"
+        );
+    }
+    assert_eq!(store.host_trails(&HOST).unwrap().len(), 3);
     assert!(store.host_trails(&OTHER_HOST).unwrap().is_empty());
 
     // The query across a tenant's trails: by time, then trail and sequence, after a position.
     let all = store
-        .query(&Tenant::Application, &Query::default(), None, 100)
+        .query(
+            &Tenant::Platform,
+            Reach::Named,
+            &Query::default(),
+            None,
+            100,
+        )
         .unwrap();
     assert_eq!(all.len(), 4);
+    assert!(all.iter().all(|(trail, _)| trail.digest() == digest));
     let ats: Vec<u64> = all.iter().map(|(_, record)| record.at).collect();
     assert!(ats.windows(2).all(|pair| pair[0] <= pair[1]), "{ats:?}");
+    let every = store
+        .query(
+            &Tenant::Platform,
+            Reach::Filed,
+            &Query::default(),
+            None,
+            100,
+        )
+        .unwrap();
+    assert_eq!(every.len(), 6);
+    assert_eq!(every[0].0.digest(), host.trail.digest());
+    assert_eq!(
+        store
+            .query(&account_id, Reach::Named, &Query::default(), None, 100)
+            .unwrap()
+            .len(),
+        1
+    );
     let after = Position {
         at: all[1].1.at,
         trail: digest.clone(),
         seq: all[1].1.seq,
     };
     let rest = store
-        .query(&Tenant::Application, &Query::default(), Some(&after), 100)
+        .query(
+            &Tenant::Platform,
+            Reach::Named,
+            &Query::default(),
+            Some(&after),
+            100,
+        )
         .unwrap();
     assert_eq!(rest.len(), 2);
     let timed = store
         .query(
-            &Tenant::Application,
+            &Tenant::Platform,
+            Reach::Named,
             &Query {
                 from: Some(1_001),
                 to: Some(1_002),
@@ -179,7 +231,8 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     assert!(
         store
             .query(
-                &Tenant::Application,
+                &Tenant::Platform,
+                Reach::Filed,
                 &Query {
                     zone: Some("z2".to_owned()),
                     ..Query::default()
@@ -264,9 +317,10 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     assert_eq!(store.contacts(Some(&HOST), 10).unwrap(), [(OTHER_HOST, 30)]);
 
     // Registrations: the Host's and each space's, replaced by the next, found by space.
-    let registered = |plane_id: Option<[u8; 16]>, generation: u64| Registered {
+    let registered = |plane_id: Option<[u8; 16]>, generation: u64| {
+        Registered {
         identifier:
-            "permguard://acme.com/global/eu-west-1/host/01010101-0101-0101-0101-010101010101"
+            "permguard://acme.com/global/eu-west-1/platform/host/01010101-0101-0101-0101-010101010101"
                 .to_owned(),
         host_id: HOST,
         host_key: "thumbprint".to_owned(),
@@ -278,6 +332,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
         epoch: 0,
         earlier: None,
         at: 40,
+    }
     };
     store
         .register(&registered(None, 1), &|| Ok(()))

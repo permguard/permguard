@@ -45,14 +45,14 @@ use permguard_host::membership::registration::testing::{
 use crate::plane::{AuditPlane, Settings, liveness};
 use crate::reads::{QueryArgs, RecordsArgs};
 use crate::store::files::FileStore;
-use crate::store::{Quota, Session, Store};
+use crate::store::{Quota, Reach, Session, Store};
 use crate::{Refusal, Standing};
 
 const START: i64 = 1_800_000_000;
-const ZONE: &str = "plane/control/tenant/application/profile/native/zone/z1";
-const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
-const SUCCESSOR: &str = "permguard://cluster.local/global/default/audit-plane/2027";
-const ISSUER: &str = "permguard://cluster.local/global/default/authority-plane";
+const ZONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const SUCCESSOR: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
+const ISSUER: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
 
 const REGISTRY: &[ActionSchema] = &[
     ActionSchema {
@@ -88,7 +88,10 @@ const REGISTRY: &[ActionSchema] = &[
 ];
 
 fn identifier(path: &str) -> Identifier {
-    Identifier::parse(&format!("permguard://cluster.local/global/default/{path}")).expect("parses")
+    Identifier::parse(&format!(
+        "permguard://cluster.local/global/local-region/platform/{path}"
+    ))
+    .expect("parses")
 }
 
 fn scratch(tag: &str) -> std::path::PathBuf {
@@ -138,6 +141,29 @@ fn record_naming(audit: &str, history: &[&str]) -> PlatformRecord {
     .expect("sealed")
 }
 
+/// mario, an administrator: a person of type `administration` in the pool `default` of `platform`.
+const MARIO: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario";
+/// lucia, a person of type `application` in the pool `default` of `platform`.
+const LUCIA: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/lucia";
+
+/// The `permguard_tenant` the Authority Plane issues `subject`, as step 7 requires it: the tenant
+/// of a pool object's `sub` and its record's type, here each person's; none for a Host or a Plane.
+fn claim_of(subject: &str) -> Option<TenantClaim> {
+    let identifier = Identifier::parse(subject).expect("parses");
+    TenantClaim::required_for(&identifier)
+        .expect("a caller")
+        .map(|id| TenantClaim {
+            id,
+            r#type: match subject {
+                MARIO => TenantType::Administration,
+                LUCIA => TenantType::Application,
+                other => panic!("no record gives `{other}` a type"),
+            },
+        })
+}
+
 /// A token's call: `subject` holding `operations` on `selector`, expiring at `expires_at`.
 fn actor(subject: &str, operations: &[&str], selector: &str, expires_at: u64) -> Actor {
     actor_at(subject, operations, selector, expires_at, 0)
@@ -152,19 +178,7 @@ fn actor_at(
     list_index: u64,
 ) -> Actor {
     let principal = Principal::of_subject(ISSUER, subject).expect("a principal");
-    let tenant = subject
-        .split("/authority-plane/tenants/")
-        .nth(1)
-        .and_then(|rest| rest.split('/').next())
-        .and_then(Tenant::parse)
-        .map(|id| TenantClaim {
-            id,
-            r#type: if id == Tenant::Administration {
-                TenantType::Administration
-            } else {
-                TenantType::Application
-            },
-        });
+    let tenant = claim_of(subject);
     Actor::Authenticated(ActorContext::of_token(
         principal,
         TokenGrant {
@@ -187,17 +201,12 @@ fn actor_at(
 }
 
 fn space_subject() -> String {
-    "permguard://cluster.local/global/default/control-plane/billing".to_owned()
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing".to_owned()
 }
 
 /// An administrator reading every tenant's records and the Hosts.
 fn auditor() -> Actor {
-    actor(
-        "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario",
-        &["audit.read"],
-        "plane/audit/*",
-        u64::MAX,
-    )
+    actor(MARIO, &["audit.read"], "plane/audit/*", u64::MAX)
 }
 
 /// What the Audit Plane acts as when it learns the revocations.
@@ -339,7 +348,7 @@ fn world_of(
     let root = scratch(tag);
     let host = TestHost::of(
         root.join("registrant"),
-        "permguard://cluster.local/global/default",
+        "permguard://cluster.local/global/local-region",
     );
     let host_id = host.identity.host_id();
     let volume = Volume::claim(&root.join("host"), AssuranceProfile::Development).expect("claimed");
@@ -499,7 +508,7 @@ impl World {
     /// The Host's own identifier, `…/host/<host_id>`.
     fn host_subject(&self) -> String {
         format!(
-            "permguard://cluster.local/global/default/host/{}",
+            "permguard://cluster.local/global/local-region/platform/host/{}",
             uuid_text(&self.host_id)
         )
     }
@@ -716,7 +725,7 @@ fn the_file_store_keeps_the_contract() {
     .expect("reopens");
     assert_eq!(
         reopened
-            .trails(&Tenant::Application, None, 10)
+            .trails(&Tenant::Platform, Reach::Named, None, 10)
             .unwrap()
             .len(),
         1
@@ -743,7 +752,7 @@ fn the_store_on_postgresql_keeps_the_contract() {
     );
     assert!(
         other
-            .trails(&Tenant::Application, None, 10)
+            .trails(&Tenant::Platform, Reach::Filed, None, 10)
             .unwrap()
             .is_empty()
     );
@@ -765,41 +774,46 @@ fn sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant() {
     // Nothing twice: the next pass ships what came since, here nothing.
     assert_eq!(w.pass(&record).shipped, 0);
 
+    // Both trails are filed under `platform`: the zone's, and the Host's own, whose resource
+    // names no tenant (D-007); an administrator reads both.
     let page = w
         .plane
-        .trails(&auditor(), "application", None, None)
+        .trails(&auditor(), "platform", None, None)
         .expect("read");
-    assert_eq!(page.trails.len(), 1);
-    let trail = &page.trails[0];
-    assert_eq!(trail.resource, ZONE);
+    assert_eq!(page.trails.len(), 2);
+    let trail = page
+        .trails
+        .iter()
+        .find(|trail| trail.resource == ZONE)
+        .expect("the zone's trail");
     assert_eq!(
         trail.plane_id.as_deref(),
         Some(uuid_text(&w.space).as_str())
     );
     assert!(trail.last_checkpoint.is_some(), "sealed");
-    let host = w
-        .plane
-        .trails(&auditor(), "administration", None, None)
-        .expect("read");
-    assert_eq!(host.trails.len(), 1);
-    assert_eq!(host.trails[0].plane_id, None, "the Host's own");
+    let host = page
+        .trails
+        .iter()
+        .find(|trail| trail.plane_id.is_none())
+        .expect("the Host's own");
+    assert_eq!(host.resource, permguard_host::audit::HOST);
 
     let records = w
         .plane
         .trail_records(
             &auditor(),
-            "application",
+            "platform",
             &trail.digest,
             &RecordsArgs::default(),
         )
         .expect("read");
     assert_eq!(records.records.len(), 1);
-    assert_eq!(records.records[0].tenant, "application");
+    assert_eq!(records.records[0].tenant, "platform");
     assert_eq!(records.records[0].zone.as_deref(), Some("z1"));
     // The export verifies on its own: every seal under the keys the Host registered, chained.
     let export = w
         .plane
-        .export(&auditor(), "application", &trail.digest)
+        .export(&auditor(), "platform", &trail.digest)
         .expect("exported");
     let keys = permguard_host::audit::checkpoint::Keys::from_document(&w.keys_document()).unwrap();
     use base64::Engine as _;
@@ -811,23 +825,65 @@ fn sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant() {
     }
     // A trail of another tenant is not found under this one.
     assert_eq!(
-        code_of(w.plane.export(&auditor(), "administration", &trail.digest)),
+        code_of(
+            w.plane
+                .export(&auditor(), "1048293746102938", &trail.digest)
+        ),
         codes::common::NOT_FOUND
     );
+    assert!(
+        w.plane
+            .trails(&auditor(), "1048293746102938", None, None)
+            .expect("read")
+            .trails
+            .is_empty()
+    );
+    // A tenant is `platform` or an Account ID: the tenants of before are refused before anything
+    // is read.
+    for before in [
+        "administration",
+        "application",
+        "0198f2aa-0000-7000-8000-000000000010",
+    ] {
+        assert_eq!(
+            code_of(w.plane.trails(&auditor(), before, None, None)),
+            codes::common::INVALID_ARGUMENT,
+            "{before}"
+        );
+    }
     // The query across the tenant's trails, and the Hosts' liveness.
     let query = w
         .plane
-        .query(&auditor(), "application", &QueryArgs::default())
+        .query(&auditor(), "platform", &QueryArgs::default())
         .expect("queried");
-    assert_eq!(query.records.len(), 1);
+    assert_eq!(
+        query
+            .records
+            .iter()
+            .filter(|record| record.trail == trail.digest)
+            .count(),
+        1
+    );
+    assert!(
+        query
+            .records
+            .iter()
+            .any(|record| record.trail == host.digest),
+        "the Host's records, to an administrator"
+    );
     let hosts = w.plane.hosts(&auditor(), None, None).expect("read");
     assert_eq!(hosts.hosts.len(), 1);
     assert_eq!(hosts.hosts[0].state, "live");
     assert_eq!(hosts.hosts[0].trails.len(), 2);
 }
 
-/// SEC-022 at the Audit Plane: a principal of `application` reads its own tenant's records, never
-/// another's, and never the Hosts, which only administrators read.
+/// SEC-022 at the Audit Plane, D-007: a principal of type `application` reads its own tenant's
+/// records, never another's, and never the Hosts, which only administrators read. With
+/// `audit.read` on `plane/audit/tenant/platform/*` it reads what it read on `tenant/application`
+/// before: the zone's trail, and nothing of the Host's or a Plane's, though they are filed under
+/// `platform` too. They are read with `audit.read` on `plane/audit` itself, the platform read: an
+/// administrator holding only the tenant's selector reads what lucia reads, one holding
+/// `plane/audit/*` both.
 #[test]
 fn a_tenants_principal_reads_its_own_records_only() {
     let record = record_naming(AUDIT, &[]);
@@ -836,21 +892,113 @@ fn a_tenants_principal_reads_its_own_records_only() {
     w.write();
     w.pass(&record);
     let lucia = actor(
-        "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/lucia",
+        LUCIA,
         &["audit.read"],
-        "plane/audit/tenant/application/*",
+        "plane/audit/tenant/platform/*",
+        u64::MAX,
+    );
+    let own = w
+        .plane
+        .trails(&lucia, "platform", None, None)
+        .expect("read")
+        .trails;
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].resource, ZONE);
+    let mario = actor(
+        MARIO,
+        &["audit.read"],
+        "plane/audit/tenant/platform/*",
         u64::MAX,
     );
     assert_eq!(
         w.plane
-            .trails(&lucia, "application", None, None)
+            .trails(&mario, "platform", None, None)
             .expect("read")
-            .trails
-            .len(),
-        1
+            .trails,
+        own,
+        "the tenant's selector reaches the tenant's trails, whatever the type"
+    );
+    let every = w
+        .plane
+        .trails(&auditor(), "platform", None, None)
+        .expect("read")
+        .trails;
+    assert_eq!(every.len(), 2);
+    let host = every
+        .iter()
+        .find(|trail| trail.plane_id.is_none())
+        .expect("the Host's own trail");
+    // lucia holding `plane/audit/*` still reads no record without a tenant.
+    let wide = actor(LUCIA, &["audit.read"], "plane/audit/*", u64::MAX);
+    assert_eq!(
+        w.plane
+            .trails(&wide, "platform", None, None)
+            .expect("read")
+            .trails,
+        own
     );
     assert_eq!(
-        code_of(w.plane.trails(&lucia, "administration", None, None)),
+        code_of(w.plane.export(&wide, "platform", &host.digest)),
+        codes::common::NOT_FOUND
+    );
+
+    // The Host's trail is not found for lucia, by any read, and no page of hers names it.
+    assert_eq!(
+        code_of(
+            w.plane
+                .trail_records(&lucia, "platform", &host.digest, &RecordsArgs::default())
+        ),
+        codes::common::NOT_FOUND
+    );
+    assert_eq!(
+        code_of(w.plane.export(&lucia, "platform", &host.digest)),
+        codes::common::NOT_FOUND
+    );
+    let queried = w
+        .plane
+        .query(&lucia, "platform", &QueryArgs::default())
+        .expect("queried")
+        .records;
+    assert_eq!(queried.len(), 1);
+    assert!(queried.iter().all(|record| record.trail == own[0].digest));
+    let as_host = w
+        .plane
+        .query(
+            &lucia,
+            "platform",
+            &QueryArgs {
+                host_id: Some(uuid_text(&w.host_id)),
+                ..QueryArgs::default()
+            },
+        )
+        .expect("queried")
+        .records;
+    assert!(as_host.iter().all(|record| record.trail != host.digest));
+    // A page at a time, the same: one trail, no token to more.
+    let paged = w
+        .plane
+        .trails(&lucia, "platform", Some(1), None)
+        .expect("read");
+    assert_eq!(paged.trails.len(), 1);
+    assert_eq!(paged.trails[0].resource, ZONE);
+    assert!(paged.next_page_token.is_empty());
+    // mario holding only the tenant's selector does not either; with `plane/audit/*` he reads the
+    // Host's trail whole.
+    assert_eq!(
+        code_of(w.plane.export(&mario, "platform", &host.digest)),
+        codes::common::NOT_FOUND
+    );
+    assert!(
+        !w.plane
+            .export(&auditor(), "platform", &host.digest)
+            .expect("exported")
+            .records
+            .is_empty()
+    );
+
+    // Another tenant's, and the Hosts, are refused her.
+    assert_eq!(
+        code_of(w.plane.trails(&lucia, "1048293746102938", None, None)),
         codes::common::FORBIDDEN
     );
     assert_eq!(
@@ -889,11 +1037,12 @@ fn sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing() {
     assert_eq!(w.plane.standing(), Standing::ReadOnly);
     assert_eq!(
         w.plane
-            .trails(&auditor(), "application", None, None)
+            .trails(&auditor(), "platform", None, None)
             .unwrap()
             .trails
             .len(),
-        1
+        2,
+        "the zone's trail and the Host's own"
     );
     let ship = actor(
         &w.host_subject(),
@@ -917,7 +1066,7 @@ fn sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing() {
     let other = world("not-named", SUCCESSOR, record_naming(AUDIT, &[]));
     assert_eq!(other.plane.standing(), Standing::NotNamed);
     assert_eq!(
-        code_of(other.plane.trails(&auditor(), "application", None, None)),
+        code_of(other.plane.trails(&auditor(), "platform", None, None)),
         codes::common::PLANE_NOT_READY
     );
     assert_eq!(
@@ -954,7 +1103,7 @@ fn sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes()
     );
     assert!(
         w.plane
-            .trails(&auditor(), "application", None, None)
+            .trails(&auditor(), "platform", None, None)
             .unwrap()
             .trails
             .is_empty(),
@@ -978,7 +1127,7 @@ fn sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes()
         trail: format!("operations:{}", permguard_host::audit::HOST),
         host_id: fresh.host_id,
         plane_id: None,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         zone: None,
         records: Vec::new(),
         seals: Vec::new(),
@@ -1013,10 +1162,11 @@ impl Store for Slow {
     fn trails(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<crate::trail::Trail>, crate::store::StoreError> {
-        self.inner.trails(tenant, after, limit)
+        self.inner.trails(tenant, reach, after, limit)
     }
     fn host_trails(
         &self,
@@ -1045,12 +1195,13 @@ impl Store for Slow {
     fn query(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         query: &crate::store::Query,
         after: Option<&crate::store::Position>,
         limit: usize,
     ) -> Result<Vec<(crate::trail::Trail, crate::trail::KeptRecord)>, crate::store::StoreError>
     {
-        self.inner.query(tenant, query, after, limit)
+        self.inner.query(tenant, reach, query, after, limit)
     }
     fn keep(
         &self,
@@ -1182,7 +1333,7 @@ fn a_record_for_another_audit_plane_or_a_batch_from_another_shipper_is_refused()
         trail: format!("operations:{}", permguard_host::audit::HOST),
         host_id: fresh.host_id,
         plane_id: None,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         zone: None,
         records: Vec::new(),
         seals: Vec::new(),
@@ -1233,11 +1384,16 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
     fork.pass(&record);
     let page = fork
         .plane
-        .trails(&auditor(), "administration", None, None)
+        .trails(&auditor(), "platform", None, None)
         .unwrap();
+    let own = page
+        .trails
+        .iter()
+        .find(|trail| trail.plane_id.is_none())
+        .expect("the Host's own trail");
     let kept = fork
         .plane
-        .export(&auditor(), "administration", &page.trails[0].digest)
+        .export(&auditor(), "platform", &own.digest)
         .unwrap();
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -1252,7 +1408,7 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
             trail: forged.trail.clone(),
             host_id: fork.host_id,
             plane_id: None,
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             zone: None,
             records: vec![forged.encode().unwrap()],
             seals: Vec::new(),
@@ -1514,7 +1670,7 @@ fn handed_over(w: &World, from: &str, checkpoint: &Digest, handover: bool) -> Ba
         trail: second.trail,
         host_id: w.host_id,
         plane_id: None,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         zone: None,
         records: vec![first_bytes, second_bytes],
         seals: vec![seal],
@@ -1539,14 +1695,14 @@ fn sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover() {
     assert_eq!(ack.through, Some(6));
     let trail = &w
         .plane
-        .trails(&auditor(), "administration", None, None)
+        .trails(&auditor(), "platform", None, None)
         .unwrap()
         .trails[0];
     let page = w
         .plane
         .trail_records(
             &auditor(),
-            "administration",
+            "platform",
             &trail.digest,
             &RecordsArgs::default(),
         )
@@ -1572,7 +1728,7 @@ fn sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover() {
         Shipper::Host,
         &handed_over(
             &stranger,
-            "permguard://cluster.local/global/default/audit-plane/elsewhere",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/elsewhere",
             &checkpoint,
             true,
         ),
@@ -1746,7 +1902,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
     let world = world("sec-019-register", AUDIT, record_naming(AUDIT, &[]));
     let host = TestHost::of(
         scratch("sec-019-host"),
-        "permguard://cluster.local/global/default",
+        "permguard://cluster.local/global/local-region",
     );
     let now = world.now();
     let expires = now + 600;
@@ -1764,7 +1920,8 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         credential,
         key,
     };
-    let data_uri = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
+    let data_uri =
+        "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
     let (credential, key) = host.issue("data-plane", data_uri);
     let data = TestSpace {
         identifier: Identifier::parse(data_uri).unwrap(),
@@ -1928,7 +2085,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     let world = world("sec-003-revoked", AUDIT, record_naming(AUDIT, &[]));
     let host = TestHost::of(
         scratch("sec-003-host"),
-        "permguard://cluster.local/global/default",
+        "permguard://cluster.local/global/local-region",
     );
     let now = world.now();
     let expires = now + 600;
@@ -1946,7 +2103,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         credential,
         key,
     };
-    let inventory_uri = "permguard://cluster.local/global/default/inventory-plane";
+    let inventory_uri = "permguard://cluster.local/global/local-region/platform/inventory-plane";
     let (credential, key) = host.issue("inventory-plane", inventory_uri);
     let inventory = TestSpace {
         identifier: Identifier::parse(inventory_uri).unwrap(),
@@ -2000,12 +2157,12 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
 
     let initiator = initiator();
     let elsewhere = Identifier::parse(&format!(
-        "permguard://acme.com/global/eu-west-1/host/{}",
+        "permguard://acme.com/global/eu-west-1/platform/host/{}",
         host.identity.host_id_text()
     ))
     .unwrap();
     let stranger = Identifier::parse(
-        "permguard://cluster.local/global/default/host/0198f2aa-0000-7000-8000-0000000000ff",
+        "permguard://cluster.local/global/local-region/platform/host/0198f2aa-0000-7000-8000-0000000000ff",
     )
     .unwrap();
     let revoked = Revoked {
@@ -2100,7 +2257,7 @@ fn first_record(w: &World, keyed: bool) -> Batch {
         trail: record.trail.clone(),
         host_id: w.host_id,
         plane_id: None,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         zone: None,
         records: vec![record.encode().unwrap()],
         seals: Vec::new(),
@@ -2155,7 +2312,7 @@ fn sec_003_a_revoked_host_and_its_spaces_ship_nothing_more() {
             .all(|(_, refusal)| refusal.code == codes::common::FORBIDDEN),
         "{pass:?}"
     );
-    for tenant in ["application", "administration"] {
+    for tenant in ["platform", "1048293746102938"] {
         assert!(
             w.plane
                 .trails(&auditor(), tenant, None, None)
@@ -2317,16 +2474,18 @@ fn a_host_over_its_quarantine_quota_has_its_next_batches_refused_never_another_h
                 .all(|(_, refusal)| refusal.code == codes::stream::QUOTA_EXHAUSTED),
         "{pass:?}"
     );
-    let page = w
-        .plane
-        .trails(&auditor(), "application", None, None)
-        .unwrap();
+    let page = w.plane.trails(&auditor(), "platform", None, None).unwrap();
+    let zone = page
+        .trails
+        .iter()
+        .find(|trail| trail.resource == ZONE)
+        .expect("the zone's trail");
     let records = w
         .plane
         .trail_records(
             &auditor(),
-            "application",
-            &page.trails[0].digest,
+            "platform",
+            &zone.digest,
             &RecordsArgs::default(),
         )
         .unwrap();
@@ -2508,7 +2667,7 @@ fn sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_
     );
     assert!(
         w.plane
-            .trails(&auditor(), "administration", None, None)
+            .trails(&auditor(), "platform", None, None)
             .unwrap()
             .trails
             .is_empty(),
@@ -2684,7 +2843,7 @@ fn the_audit_planes_writes_hold_with_the_backup_barrier() {
                 .all(|(_, refusal)| refusal.code == codes::common::UNAVAILABLE),
         "{pass:?}"
     );
-    for tenant in ["application", "administration"] {
+    for tenant in ["platform", "1048293746102938"] {
         assert!(
             w.plane
                 .trails(&auditor(), tenant, None, None)
@@ -3427,8 +3586,8 @@ fn sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint() {
 /// records it wrote for that one are bound by the handover too.
 #[test]
 fn sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one() {
-    const BETWEEN: &str = "permguard://cluster.local/global/default/audit-plane/2027";
-    const ACTIVE: &str = "permguard://cluster.local/global/default/audit-plane/2028";
+    const BETWEEN: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
+    const ACTIVE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2028";
     let record = record_naming(AUDIT, &[]);
     let w = world("handover-two", AUDIT, record.clone());
     w.register();
@@ -3480,18 +3639,21 @@ fn sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused() {
         );
     };
 
-    let mut other_tenant = first_record(&w, true);
-    other_tenant.tenant = "application".to_owned();
-    refused(
-        &other_tenant,
-        "another tenant than the trail's resource names",
-    );
+    // The Host's trail is filed under `platform`: an Account ID, or a tenant of before, is not it.
+    for tenant in ["1048293746102938", "administration", "application"] {
+        let mut other_tenant = first_record(&w, true);
+        other_tenant.tenant = tenant.to_owned();
+        refused(
+            &other_tenant,
+            "another tenant than the trail's resource names",
+        );
+    }
 
     let mut other_zone = first_record(&w, true);
     other_zone.zone = Some("01a1a166-5743-7014-b7bf-197ed0437363".to_owned());
     refused(&other_zone, "a zone the trail's resource does not name");
 
-    let zone = "plane/control/tenant/application/profile/native/zone/z1";
+    let zone = "plane/control/tenant/platform/profile/native/zone/z1";
     for resource in [
         zone.replace("profile/native", "profile/other"),
         zone.replace("profile/native/", ""),
@@ -3499,7 +3661,7 @@ fn sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused() {
     ] {
         let mut batch = first_record(&w, true);
         batch.trail = format!("security:{resource}");
-        batch.tenant = "application".to_owned();
+        batch.tenant = "platform".to_owned();
         batch.zone = Some("z1".to_owned());
         refused(&batch, &resource);
     }
@@ -3532,7 +3694,7 @@ fn a_heartbeats_answer_says_what_is_kept_and_a_reported_rollback_shows_on_the_ho
         })
         .collect();
     heads.push(TrailHead {
-        trail: "operations:plane/control/tenant/application".to_owned(),
+        trail: "operations:plane/control/tenant/platform".to_owned(),
         plane_id: Some(w.space),
         last_seq: Some(3),
         checkpoint: None,
@@ -3841,7 +4003,7 @@ fn across_a_rotation(
         trail: format!("operations:{}", permguard_host::audit::HOST),
         host_id: w.host_id,
         plane_id: None,
-        tenant: "administration".to_owned(),
+        tenant: "platform".to_owned(),
         zone: None,
         records: vec![three, four, handover.clone(), six],
         seals: vec![before, after],
@@ -3874,12 +4036,12 @@ fn sec_047_a_handover_across_a_rotation_carries_the_earlier_epoch_to_verify_what
     assert_eq!(ack.through, Some(6));
     let trail = &w
         .plane
-        .trails(&auditor(), "administration", None, None)
+        .trails(&auditor(), "platform", None, None)
         .unwrap()
         .trails[0];
     let export = w
         .plane
-        .export(&auditor(), "administration", &trail.digest)
+        .export(&auditor(), "platform", &trail.digest)
         .unwrap();
     assert_eq!(export.records.len(), 4);
     assert_eq!(export.checkpoints.len(), 2);
@@ -3916,7 +4078,7 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
     let old = w.ring.epoch() - 1;
     let stranger = permguard_host::membership::registration::testing::TestHost::of(
         scratch("earlier-stranger"),
-        "permguard://cluster.local/global/default",
+        "permguard://cluster.local/global/local-region",
     );
     let (by_another, _) = earlier_epoch(&w, old, &stranger.identity, None);
     assert_eq!(
@@ -4002,7 +4164,7 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
     let fingerprint = "ab".repeat(32);
     let host = |host_id: &[u8; 16]| {
         Identifier::parse(&format!(
-            "permguard://cluster.local/global/default/host/{}",
+            "permguard://cluster.local/global/local-region/platform/host/{}",
             uuid_text(host_id)
         ))
         .unwrap()

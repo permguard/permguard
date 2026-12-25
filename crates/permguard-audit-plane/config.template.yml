@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The Audit Plane (`req1-iam-community.md` Audit Plane): one active per partition, the one the
-# Platform Plane names, `permguard://{org}/{partition}/{region}/audit-plane`. It keeps the audit
+# Platform Plane names, `permguard://{org}/{partition}/{region}/platform/audit-plane`. It keeps the audit
 # trails every Host of the partition ships, verified under the keys each Host registered, and
 # answers them by tenant on its public listener, port 9443. It is not ready while the Platform
 # Plane's document names it neither as the partition's Audit Plane nor in its `history`; in the
@@ -28,7 +28,7 @@ runtime:
 # Every Host names its Platform Plane: the Audit Plane reads there whether it is the partition's.
 platform:
   url: "https://platform.acme.com:11443"
-  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
   # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
   anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
@@ -44,7 +44,7 @@ credential:
   # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
   # spiffe:
   #   socket: unix:///run/spire/sockets/agent.sock
-  #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+  #   id: spiffe://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 # The revocation and DPoP bounds this Host keeps: the status lists and keys read every `refresh`,
 # degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed every
@@ -136,5 +136,5 @@ auditPlane:
   # every other read still asks a token. With one stated, the listener asks a client certificate
   # without requiring one.
   # recovery:
-  #   - host: "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+  #   - host: "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
   #     fingerprint: "sha256:<the SHA-256 of the recovery principal's certificate, in hex>"

@@ -6,7 +6,7 @@
 use super::*;
 use permguard_core::planes::settings::{PlaneSettingKeys, platform_plane_settings};
 
-const PLANES: &str = "permguard://acme.com/global/eu-west-1";
+const PLANES: &str = "permguard://acme.com/global/eu-west-1/platform";
 
 fn scratch(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("pg-platform-plane-{tag}-{}", std::process::id()));
@@ -114,7 +114,7 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),
-        "permguard://pluto.com/global/eu-west-1/platform-plane",
+        "permguard://pluto.com/global/eu-west-1/platform/platform-plane",
     )
     .expect("the credential");
     let said = startup_check(&config, Some(&parsed)).expect_err("another partition");
@@ -126,8 +126,8 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
 
 /// ARCH-009, Configuration, the source: under `autogenerate`, before provisioning wrote its
 /// credential, the Platform Plane's section is checked against the identifier the development
-/// credential will carry, `permguard://cluster.local/global/default/platform-plane`: a section naming
-/// another org's Planes is refused at start, never left to serve no route.
+/// credential will carry, `permguard://cluster.local/global/local-region/platform/platform-plane`:
+/// a section naming another org's Planes is refused at start, never left to serve no route.
 #[test]
 fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
     let dir = scratch("autogenerate");
@@ -161,14 +161,14 @@ fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
         "public:
   http: { addr: 0.0.0.0:11443 }
 authority:
-  identifier: permguard://cluster.local/global/default/authority-plane
+  identifier: permguard://cluster.local/global/local-region/platform/authority-plane
   url: https://localhost:8443
 audit:
-  identifier: permguard://cluster.local/global/default/audit-plane
+  identifier: permguard://cluster.local/global/local-region/platform/audit-plane
   peer: https://localhost:5445
   url: https://localhost:9443
 inventory:
-  identifier: permguard://cluster.local/global/default/inventory-plane
+  identifier: permguard://cluster.local/global/local-region/platform/inventory-plane
   peer: https://localhost:5445
   url: https://localhost:10443
 ",

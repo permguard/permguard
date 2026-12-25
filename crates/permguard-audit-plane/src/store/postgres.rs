@@ -26,7 +26,8 @@ use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure, Row, ToSql, Unit};
 
 use super::{
-    Keep, Position, Quarantined, Query, Quota, Registered, Session, Stated, Store, StoreError,
+    Keep, Position, Quarantined, Query, Quota, Reach, Registered, Session, Stated, Store,
+    StoreError,
 };
 use crate::Refusal;
 use crate::trail::{KeptRecord, KeptSeal, Trail};
@@ -126,17 +127,19 @@ impl Store for PostgresStore {
     fn trails(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Trail>, StoreError> {
         let tenant = tenant.to_string();
+        let named = reach == Reach::Named;
         let after = after.unwrap_or("");
         let limit = signed(limit as u64)?;
         let rows = self.read(|unit| {
             Ok(unit.query(
                 "SELECT trail FROM permguard_audit_plane_trails WHERE plane_id = $1 AND tenant = $2 \
-                 AND digest > $3 ORDER BY digest LIMIT $4",
-                &[&self.plane(), &tenant, &after, &limit],
+                 AND (NOT $3 OR names_tenant) AND digest > $4 ORDER BY digest LIMIT $5",
+                &[&self.plane(), &tenant, &named, &after, &limit],
             )?)
         })?;
         rows.iter()
@@ -205,11 +208,13 @@ impl Store for PostgresStore {
     fn query(
         &self,
         tenant: &Tenant,
+        reach: Reach,
         query: &Query,
         after: Option<&Position>,
         limit: usize,
     ) -> Result<Vec<(Trail, KeptRecord)>, StoreError> {
         let tenant = tenant.to_string();
+        let named = reach == Reach::Named;
         let host = query.host_id.map(|id| id.to_vec());
         let space = query.plane_id.map(|id| id.to_vec());
         let from = query.from.map(signed).transpose()?;
@@ -236,6 +241,7 @@ impl Store for PostgresStore {
                    AND ($7::bigint IS NULL OR r.at >= $7) \
                    AND ($8::bigint IS NULL OR r.at <= $8) \
                    AND (r.at, r.trail, r.seq) > ($9, $10, $11) \
+                   AND (NOT $13 OR t.names_tenant) \
                  ORDER BY r.at, r.trail, r.seq LIMIT $12",
                 &[
                     &self.plane(),
@@ -250,6 +256,7 @@ impl Store for PostgresStore {
                     &after_trail,
                     &after_seq,
                     &limit,
+                    &named,
                 ],
             )?)
         })?;
@@ -270,6 +277,7 @@ impl Store for PostgresStore {
         let space = trail.key.plane_id.map(|id| id.to_vec());
         let last_seq = signed(trail.last_seq)?;
         let seals = signed(trail.seals)?;
+        let names_tenant = trail.key.names_tenant();
         let mut records = Vec::with_capacity(keep.records.len());
         for record in &keep.records {
             records.push((signed(record.seq)?, signed(record.at)?, &record.bytes));
@@ -309,8 +317,8 @@ impl Store for PostgresStore {
             }
             unit.execute(
                 "INSERT INTO permguard_audit_plane_trails (plane_id, tenant, digest, host_id, \
-                 space, class, zone, last_seq, seals, trail) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                 space, class, zone, last_seq, seals, trail, names_tenant) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
                  ON CONFLICT (plane_id, tenant, digest) DO UPDATE SET last_seq = $8, seals = $9, \
                  trail = $10",
                 &[
@@ -324,6 +332,7 @@ impl Store for PostgresStore {
                     &last_seq,
                     &seals,
                     &text,
+                    &names_tenant,
                 ],
             )?;
             Ok(())
