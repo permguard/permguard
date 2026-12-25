@@ -31,12 +31,12 @@ authority:
   identifier: {PLANES}/authority-plane
   url: https://ap.acme.com:8443
 audit:
-  identifier: {PLANES}/audit-plane
+  identifier: {PLANES}/audit-plane/default
   peer: https://audit.acme.internal:5445
   url: https://audit.acme.com:9443
   history: []
 inventory:
-  identifier: {PLANES}/inventory-plane
+  identifier: {PLANES}/inventory-plane/default
   peer: https://inventory.acme.internal:5445
   url: https://inventory.acme.com:10443
 ",
@@ -164,11 +164,11 @@ authority:
   identifier: permguard://cluster.local/global/local-region/platform/authority-plane
   url: https://localhost:8443
 audit:
-  identifier: permguard://cluster.local/global/local-region/platform/audit-plane
+  identifier: permguard://cluster.local/global/local-region/platform/audit-plane/default
   peer: https://localhost:5445
   url: https://localhost:9443
 inventory:
-  identifier: permguard://cluster.local/global/local-region/platform/inventory-plane
+  identifier: permguard://cluster.local/global/local-region/platform/inventory-plane/default
   peer: https://localhost:5445
   url: https://localhost:10443
 ",

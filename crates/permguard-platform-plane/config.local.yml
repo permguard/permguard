@@ -55,14 +55,14 @@ platformPlane:
     identifier: "permguard://cluster.local/global/local-region/platform/authority-plane"
     url: "https://localhost:8443"
   audit:
-    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane/default"
     # Its Peer API, where Hosts ship: the one the Host `task run:audit` starts binds, two ports
     # above that Host; and its public listener, where readers read.
     peer: "https://audit-plane.localhost:5465"
     url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
-    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane/default"
     peer: "https://inventory-plane.localhost:5475"
     url: "https://inventory-plane.localhost:10443"
     history: []

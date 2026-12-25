@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Audit Plane (`req1-iam-community.md` Audit Plane): one active per partition, the one its
-//! Platform Plane names, `…/audit-plane`, keeping the audit trails every Host of the partition
+//! Platform Plane names, `…/audit-plane/<name>`, keeping the audit trails every Host of the partition
 //! ships, its own and each space's, whatever cluster they serve.
 //!
 //! ```text

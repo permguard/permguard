@@ -75,6 +75,10 @@ platform:
   anchor: tls/ca.pem
 
 controlPlane:
+  # Its name, the last segment of its identifier, `…/platform/control-plane/default`: under `autogenerate`
+  # the Host names the Plane's development credential by it, and keeps it on the volume; left
+  # out, the Host generates a UUID v7 once (`req1-iam-community.md` Names).
+  name: default
   public:
     http:
       enabled: true

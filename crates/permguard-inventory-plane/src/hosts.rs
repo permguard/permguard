@@ -170,7 +170,7 @@ pub(crate) mod suite {
 
     fn ack(sequence: u64) -> Ack {
         Ack {
-            inventory_plane: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
+            inventory_plane: "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"
                 .to_owned(),
             host_id: [1; 16],
             sequence,

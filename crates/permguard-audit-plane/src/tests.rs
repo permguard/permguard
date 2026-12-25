@@ -50,7 +50,7 @@ use crate::{Refusal, Standing};
 
 const START: i64 = 1_800_000_000;
 const ZONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
-const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const SUCCESSOR: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
 const ISSUER: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
 
@@ -2103,7 +2103,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         credential,
         key,
     };
-    let inventory_uri = "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    let inventory_uri = "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
     let (credential, key) = host.issue("inventory-plane", inventory_uri);
     let inventory = TestSpace {
         identifier: PermguardId::parse(inventory_uri).unwrap(),

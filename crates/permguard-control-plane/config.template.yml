@@ -238,6 +238,11 @@ platform:
   anchor: /etc/permguard/credentials/chain.pem
 
 controlPlane:
+  # Its name, the last segment of `…/platform/control-plane/<name>`, read under `autogenerate` only,
+  # where the Host issues the Plane's development credential: stated, kept on the volume; left
+  # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
+  # identifier its credential proves names it.
+  # name: default
   # The plane's own credential (target), as the Host's `credential`: the certificate whose URI
   # SAN is its identifier, or its SVID.
   # credential:

@@ -80,7 +80,7 @@ authority:
   identifier: {PARTITION}/authority-plane
   url: https://ap.acme.com:8443
 audit:
-  identifier: {PARTITION}/audit-plane
+  identifier: {PARTITION}/audit-plane/default
   peer: https://audit.acme.internal:5445
   url: https://audit.acme.com:9443
   history: []
@@ -315,7 +315,7 @@ impl Bench {
 fn initiator() -> permguard_core::authz::Principal {
     permguard_core::authz::Principal::of_subject(
         format!("{PARTITION}/authority-plane"),
-        &format!("{PARTITION}/inventory-plane"),
+        &format!("{PARTITION}/inventory-plane/default"),
     )
     .expect("the Inventory Plane")
 }
@@ -873,7 +873,7 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
     assert_eq!(region.region, "eu-west-1");
     assert_eq!(
         region.shared[0].identifier,
-        format!("{PARTITION}/inventory-plane"),
+        format!("{PARTITION}/inventory-plane/default"),
         "a shared Plane under its region, never under a tenant"
     );
     let billing = region
