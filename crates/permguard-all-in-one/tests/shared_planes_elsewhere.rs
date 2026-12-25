@@ -44,7 +44,8 @@ const PLATFORM_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/platform-plane";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 
@@ -149,8 +150,8 @@ fn configure_shared(dir: &Path, ports: Ports) {
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [authority, audit, inventory]\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
-             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
-             inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
+             inventoryPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
             common = common(ports),
             host = free_port(),
             peer = ports.shared_peer,
@@ -169,7 +170,7 @@ fn configure_control(dir: &Path, ports: Ports) {
             "{common}host:\n  addr: 127.0.0.1:{admin}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n  public_url: https://cp-host.example:{peer}\n\
              runtime:\n  planes: [control]\n\
-             controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control}, public_url: \"https://cp.example:{control}\" }}\n",
+             controlPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{control}, public_url: \"https://cp.example:{control}\" }}\n",
             common = common(ports),
             admin = ports.control_admin,
             peer = ports.control_peer,

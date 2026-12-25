@@ -147,14 +147,14 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
-             controlPlane:\n  public:\n    {}\n\
+             controlPlane:\n  name: default\n  public:\n    {}\n\
              \x20 decisions: {{ enabled: \"true\" }}\n\
              \x20 events: {{ enabled: \"true\" }}\n\
-             dataPlane:\n  public:\n    {}\n\
+             dataPlane:\n  name: default\n  public:\n    {}\n\
              \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
              \x20 events:\n    enabled: \"true\"\n\
-             auditPlane:\n  public:\n    {}\n\
-             inventoryPlane:\n  public:\n    {}\n",
+             auditPlane:\n  name: default\n  public:\n    {}\n\
+             inventoryPlane:\n  name: default\n  public:\n    {}\n",
             public(control),
             public(data),
             public(audit),
@@ -283,9 +283,9 @@ fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Val
     if let Some((contract, schema)) = schema {
         permguard_conformance::schema::Document::load(contract).check_json(schema, &configuration);
         assert!(
-            configuration["identifier"]
-                .as_str()
-                .is_some_and(|identifier| identifier.ends_with(plane.name())),
+            configuration["identifier"].as_str().is_some_and(
+                |identifier| identifier.ends_with(&format!("{}/default", plane.name()))
+            ),
             "{configuration}"
         );
     }

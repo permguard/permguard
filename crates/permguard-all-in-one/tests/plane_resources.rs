@@ -32,7 +32,8 @@ use permguard_client::tls::{Secret, TlsOptions};
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The development Control Plane.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The development Data Plane.
 const DATA_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/data-plane/default";
@@ -113,8 +114,8 @@ fn configure(dir: &Path) -> Ports {
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
-             controlPlane:\n  public:\n    {}\n\
-             dataPlane:\n  public:\n    {}\n",
+             controlPlane:\n  name: default\n  public:\n    {}\n\
+             dataPlane:\n  name: default\n  public:\n    {}\n",
             free_port(),
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none"),

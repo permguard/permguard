@@ -41,7 +41,8 @@ use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 
 use support::hosts::{self, ADMINISTRATOR, AUTHORITY, Answered, Cli, PREFIX, Scratch};
 
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 const BILLING: &str =
@@ -107,8 +108,8 @@ fn first_config(ports: Ports, control: bool) -> String {
          \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
          {platform}\
          authorityPlane:\n  public:\n{authority}\
-         auditPlane:\n  public:\n{audit}\
-         inventoryPlane:\n  public:\n{inventory}\
+         auditPlane:\n  name: default\n  public:\n{audit}\
+         inventoryPlane:\n  name: default\n  public:\n{inventory}\
          {billing}",
         host = hosts::free_port(),
         operations = ports.operations,

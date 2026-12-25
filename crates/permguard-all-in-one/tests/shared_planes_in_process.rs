@@ -47,7 +47,8 @@ use permguard_host::spaces::PlaneId;
 const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 
@@ -113,10 +114,10 @@ fn configure(dir: &Path) -> Ports {
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
-             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
-             controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
-             dataPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{data} }}\n\
-             inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
+             controlPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
+             dataPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{data} }}\n\
+             inventoryPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
             host = free_port(),
             platform = support::platform(
                 ports.platform,
@@ -413,12 +414,12 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     // its own identifier, with the keys of its key sets; none of the Audit or Platform Plane.
     let audit = registry(&dir, Kind::AuditPlane);
     let enrolled = &audit.hosts[&host_id];
-    assert_eq!(enrolled.identifier, host.to_string());
+    assert_eq!(enrolled.identifier.as_str(), host.to_string());
     assert_eq!(enrolled.revoked_at, None);
     for (plane_id, identifier) in &registering {
         let held = &audit.spaces[&space_key(&host_id, &plane_id.to_string())];
         assert_eq!(held.host_id, host_id, "{identifier}");
-        assert_eq!(held.identifier, identifier.to_string());
+        assert_eq!(held.identifier.as_str(), identifier.to_string());
         assert_eq!(
             held.generation_kind, "claim",
             "{identifier}: a Host on a volume"
@@ -456,7 +457,10 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
                 .is_ok_and(|kept| kept.coordinators.contains_key(INVENTORY_PLANE))
     });
     let inventory = registry(&dir, Kind::InventoryPlane);
-    assert_eq!(inventory.hosts[&host_id].identifier, host.to_string());
+    assert_eq!(
+        inventory.hosts[&host_id].identifier.as_str(),
+        host.to_string()
+    );
     assert!(inventory.spaces.is_empty());
     // SEC-047: the Host enrolled and registered at the Audit and the Inventory Plane its Platform
     // Plane names, and nowhere else; what it keeps is what each acknowledged.

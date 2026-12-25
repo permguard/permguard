@@ -40,7 +40,8 @@ const PAYMENTS: &str =
 const PAYMENTS_SVID: &str = "spiffe://localhost/payments";
 const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const AUDIT_SVID: &str = "spiffe://localhost/planes/audit";
-const INVENTORY: &str = "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
+const INVENTORY: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 const INVENTORY_SVID: &str = "spiffe://localhost/planes/inventory";
 
 /// The ports the first Host listens on.
@@ -93,8 +94,8 @@ fn second_config(platform: u16, second: &Second<'_>) -> String {
         "{host}controlPlane:\n\
          \x20 - credential: {payments}\n\
          \x20   public:\n      {listener}\n\
-         auditPlane:\n  credential: {audit}\n  public:\n    {audit_listener}\n\
-         inventoryPlane:\n  credential: {inventory}\n  public:\n    {inventory_listener}\n",
+         auditPlane:\n  name: default\n  credential: {audit}\n  public:\n    {audit_listener}\n\
+         inventoryPlane:\n  name: default\n  credential: {inventory}\n  public:\n    {inventory_listener}\n",
         host = hosts::host_config(
             hosts::free_port(),
             None,

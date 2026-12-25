@@ -20,7 +20,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/default";
 const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
 
 fn binary() -> Command {
@@ -119,7 +120,7 @@ fn configure(dir: &Path) -> Ports {
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
-             controlPlane:\n  public:\n    {control}\n",
+             controlPlane:\n  name: default\n  public:\n    {control}\n",
             host = free_port(),
             operations = ports.operations,
             platform = support::platform(

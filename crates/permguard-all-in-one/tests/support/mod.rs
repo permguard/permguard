@@ -38,7 +38,7 @@ pub fn platform(port: u16, authority: &str, shared: &Shared<'_>) -> String {
     let peer = shared.peer;
     let plane = |name: &str, (host, port): (&str, u16)| {
         format!(
-            "  {name}:\n    identifier: permguard://cluster.local/global/local-region/platform/{name}-plane\n    \
+            "  {name}:\n    identifier: permguard://cluster.local/global/local-region/platform/{name}-plane/default\n    \
              peer: https://{name}-plane.localhost:{peer}\n    url: https://{host}:{port}\n    \
              history: []\n"
         )

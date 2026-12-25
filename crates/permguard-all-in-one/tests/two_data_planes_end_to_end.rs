@@ -38,7 +38,8 @@ const PAYMENTS_DP: &str =
 const DEVELOPER: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 
@@ -236,7 +237,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     };
     let billing_config = |control: bool| {
         format!(
-            "{}authorityPlane:\n  public:\n    {}\n{}auditPlane:\n  public:\n{}inventoryPlane:\n  public:\n{}",
+            "{}authorityPlane:\n  public:\n    {}\n{}auditPlane:\n  name: default\n  public:\n{}inventoryPlane:\n  name: default\n  public:\n{}",
             hosts::host_config(
                 clusters[0].operations,
                 Some(billing_peer),

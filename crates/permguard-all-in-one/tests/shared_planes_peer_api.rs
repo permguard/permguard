@@ -48,7 +48,8 @@ use permguard_host::spaces::PlaneId;
 const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 /// The sequence of the test's report: past any the Host's own reporting reaches in a run.
@@ -124,10 +125,10 @@ fn configure(dir: &Path) -> Ports {
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
-             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
-             controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
-             dataPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{data} }}\n\
-             inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
+             controlPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
+             dataPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{data} }}\n\
+             inventoryPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
             host = free_port(),
             peer = ports.peer,
             authority = ports.authority,
@@ -450,7 +451,8 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     // 1. `audit.ship` with no batch, under the Host's registration: heard, the same on both
     // transports; another boot refused until it registers.
     let heartbeat = |boot_id: [u8; 16]| Heartbeat {
-        audit_plane: AUDIT_PLANE.to_owned(),
+        audit_plane: permguard_core::identifier::PermguardId::parse(AUDIT_PLANE)
+            .expect("the Audit Plane"),
         host_id: host_bytes,
         boot_id,
         generation,

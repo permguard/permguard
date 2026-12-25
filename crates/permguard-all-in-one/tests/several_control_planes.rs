@@ -933,7 +933,8 @@ fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() 
 }
 
 /// The development Control Plane, the one a single `controlPlane` mapping runs.
-const LOCAL_CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
+const LOCAL_CONTROL: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/default";
 const DEVELOPER: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer";
 
 /// A client trusting the volume's local CA, presenting the certificate `stem` provisioning wrote,
@@ -1043,7 +1044,7 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
-             controlPlane:\n  public:\n    {control}\n\
+             controlPlane:\n  name: default\n  public:\n    {control}\n\
              dataPlane:\n{billing}{payments}",
             host = free_port(),
             platform = support::platform(

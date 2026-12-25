@@ -31,7 +31,8 @@ const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The tenant's first Control Plane's exact identity: it applies to the unnamed Control Plane the
 /// development configuration runs, before the prefix `…/control-plane/` of the further ones.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/default";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// How often the revocations are read, and how long a coordinator may go without.
 const REFRESH: Duration = Duration::from_secs(2);
 const MAX_STALENESS: Duration = Duration::from_secs(40);
@@ -85,8 +86,8 @@ fn configure(dir: &Path) -> u16 {
              {platform_sections}\
              revocation:\n  refresh: {refresh}s\n  max_staleness: {max_staleness}s\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
-             controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
-             dataPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{data} }}\n",
+             controlPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
+             dataPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{data} }}\n",
             host = free_port(),
             admin = free_port(),
             platform_sections =

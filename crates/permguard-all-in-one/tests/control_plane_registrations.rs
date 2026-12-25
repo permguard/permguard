@@ -120,7 +120,7 @@ fn configure(dir: &Path, ports: Ports, planes: bool) {
             "[platform, authority, control, data]",
             format!(
                 "peer:\n  addr: 127.0.0.1:{}\n\
-                 controlPlane:\n  credential: {{ cert: tls/billing.pem, key: tls/billing.key }}\n  \
+                 controlPlane:\n  name: default\n  credential: {{ cert: tls/billing.pem, key: tls/billing.key }}\n  \
                  public:\n    http: {{ addr: 127.0.0.1:{} }}\n\
                  dataPlane:\n{}{}",
                 ports.peer,
@@ -418,7 +418,7 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     // SEC-019: the Host enrolled there with its own token, under its own identifier, and each
     // Data Plane registered on it, under its own identifier, with its `data.attest` key.
     let held = registry(&dir);
-    assert_eq!(held.hosts[&host_id].identifier, host.to_string());
+    assert_eq!(held.hosts[&host_id].identifier.as_str(), host.to_string());
     assert_eq!(held.hosts[&host_id].revoked_at, None);
     assert_eq!(
         held.spaces
