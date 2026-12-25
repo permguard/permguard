@@ -197,7 +197,7 @@ mod tests {
             Idempotency::new(
                 key,
                 "POST",
-                "/authority/v1/tenants/administration/identities/lucia/permissions",
+                "/authority/v1/tenants/platform/identities/lucia/permissions",
                 "",
                 &actor(issuer, audience),
             )
@@ -251,7 +251,7 @@ mod tests {
         }
         assert_eq!(
             one.request_line(),
-            "POST\n/authority/v1/tenants/administration/identities/lucia/permissions\n"
+            "POST\n/authority/v1/tenants/platform/identities/lucia/permissions\n"
         );
     }
 }
