@@ -21,7 +21,7 @@ REPO_DIR := $(patsubst %/,%,$(dir $(realpath $(firstword $(MAKEFILE_LIST)))))
 profile = $(if $(RELEASE),--release)
 scope = $(if $(PKG),-p $(PKG),--workspace)
 
-.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations check-metrics check-literals fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors check-vocabulary notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
+.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations check-metrics check-literals fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors check-vocabulary check-identifiers notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
 
 build: ## Build every Permguard crate.
 	cargo build $(scope) $(profile) $(ARGS)
@@ -33,6 +33,7 @@ check: ## Run lint, structural checks, and tests.
 	$(MAKE) check-systems
 	$(MAKE) check-headers
 	$(MAKE) check-vocabulary
+	$(MAKE) check-identifiers
 	$(MAKE) check-notices
 	$(MAKE) check-boundaries
 	$(MAKE) check-durability
@@ -253,6 +254,9 @@ check-headers: ## Check that every source file carries the licence header.
 
 check-vocabulary: ## Check that no file names a name the CHANGELOG lists as replaced, outside the CHANGELOG; vocabulary.json allows the words that keep another meaning.
 	cargo test -p permguard-conformance --test vocabulary --locked
+
+check-identifiers: ## Check that no crate but permguard-id writes, tests or splits a Permguard ID by hand, outside test code; identifiers.json allows a template of one, each with its reason.
+	cargo test -p permguard-conformance --test identifiers --locked
 
 check-traceability: ## Check that every section and finding of the blueprint is traced to code and tests (WP-7.13).
 	cargo test -p permguard-conformance --test traceability

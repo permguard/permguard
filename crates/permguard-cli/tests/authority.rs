@@ -394,8 +394,8 @@ fn platform_document(port: u16) -> Vec<u8> {
             url: format!("https://localhost:{port}"),
             issuer: ISSUER.to_owned(),
         },
-        shared("audit-plane"),
-        shared("inventory-plane"),
+        shared("audit-plane/default"),
+        shared("inventory-plane/default"),
     )
     .expect("a document");
     permguard_host::platform::document::encode(&record).expect("encoded")
@@ -1086,7 +1086,7 @@ fn platform_show_prints_the_document_the_platform_plane_publishes() {
     assert_eq!(shown["authority"]["issuer"], ISSUER, "{shown}");
     assert_eq!(
         shown["audit"]["identifier"],
-        format!("{AUTHORITY_PLANE_ROOT}/audit-plane"),
+        format!("{AUTHORITY_PLANE_ROOT}/audit-plane/default"),
         "{shown}"
     );
     assert_eq!(

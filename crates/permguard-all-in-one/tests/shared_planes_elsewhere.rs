@@ -44,9 +44,10 @@ const PLATFORM_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/platform-plane";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
-    "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -149,8 +150,8 @@ fn configure_shared(dir: &Path, ports: Ports) {
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [authority, audit, inventory]\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
-             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
-             inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
+             inventoryPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
             common = common(ports),
             host = free_port(),
             peer = ports.shared_peer,
@@ -169,7 +170,7 @@ fn configure_control(dir: &Path, ports: Ports) {
             "{common}host:\n  addr: 127.0.0.1:{admin}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n  public_url: https://cp-host.example:{peer}\n\
              runtime:\n  planes: [control]\n\
-             controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control}, public_url: \"https://cp.example:{control}\" }}\n",
+             controlPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{control}, public_url: \"https://cp.example:{control}\" }}\n",
             common = common(ports),
             admin = ports.control_admin,
             peer = ports.control_peer,
@@ -279,9 +280,7 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
 /// The permissions of the specification's table the test needs.
 fn attach_permissions(dir: &Path, ports: Ports) {
     let host_prefix = format!("{PREFIX}/host/");
-    // The tenant's first Control Plane, unnamed, which this Host runs, and the further ones below
-    // the prefix: the same permissions for both, as the bootstrap bundle records them.
-    let control_first = format!("{PREFIX}/control-plane");
+    // Every Control Plane, each named, below the one prefix the bootstrap bundle records (D-019).
     let control_prefix = format!("{PREFIX}/control-plane/");
     for (identifier, resource, scope) in [
         (
@@ -293,16 +292,6 @@ fn attach_permissions(dir: &Path, ports: Ports) {
             host_prefix.as_str(),
             INVENTORY_PLANE,
             "host-member@plane/inventory/*",
-        ),
-        (
-            control_first.as_str(),
-            AUDIT_PLANE,
-            "audit-member@plane/audit/*",
-        ),
-        (
-            control_first.as_str(),
-            AUTHORITY_PLANE,
-            "key-reporter@plane/authority",
         ),
         (
             control_prefix.as_str(),

@@ -133,10 +133,10 @@ import { withBase } from 'vitepress'
 
 ```bash
 permguard authority identities permissions attach hosts \
-  --resource permguard://acme.com/global/eu-west-1/platform/inventory-plane \
+  --resource permguard://acme.com/global/eu-west-1/platform/inventory-plane/default \
   --permission "host-member@plane/inventory/*"
 permguard authority identities permissions attach mario \
-  --resource permguard://acme.com/global/eu-west-1/platform/inventory-plane \
+  --resource permguard://acme.com/global/eu-west-1/platform/inventory-plane/default \
   --permission "inventory-reader@plane/inventory/*"
 ```
 
@@ -152,7 +152,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">The command line proves the Inventory Plane's credential, <code>…/inventory-plane</code>, under the platform anchor before it sends anything. In development the all-in-one gives every Host its permissions at its first start.</p>
+    <p class="pgx-anatomy__note">The command line proves the Inventory Plane's credential, <code>…/inventory-plane/default</code>, under the platform anchor before it sends anything. In development the all-in-one gives every Host its permissions at its first start.</p>
   </section>
 
   <section class="pgx-section" id="report">
@@ -214,11 +214,11 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
       ],
       "clusters": [
         {
-          "control_plane": "permguard://cluster.local/global/local-region/platform/control-plane",
+          "control_plane": "permguard://cluster.local/global/local-region/platform/control-plane/default",
           "tenants": [],
           "spaces": [
             {
-              "identifier": "permguard://cluster.local/global/local-region/platform/control-plane",
+              "identifier": "permguard://cluster.local/global/local-region/platform/control-plane/default",
               "host_id": "01a27eec-d520-728c-a2fc-cc3c6983ec39",
               "plane_id": "01a27eec-d520-7373-9048-e42dbef46c6d",
               "endpoint": "https://localhost:6443",

@@ -80,7 +80,7 @@ authority:
   identifier: {PARTITION}/authority-plane
   url: https://ap.acme.com:8443
 audit:
-  identifier: {PARTITION}/audit-plane
+  identifier: {PARTITION}/audit-plane/default
   peer: https://audit.acme.internal:5445
   url: https://audit.acme.com:9443
   history: []
@@ -316,7 +316,7 @@ impl Bench {
 fn initiator() -> permguard_core::authz::Principal {
     permguard_core::authz::Principal::of_subject(
         format!("{PARTITION}/authority-plane"),
-        &format!("{PARTITION}/inventory-plane"),
+        &format!("{PARTITION}/inventory-plane/default"),
     )
     .expect("the Inventory Plane")
 }
@@ -387,7 +387,7 @@ fn billing(sequence: u64, decisions: u64) -> Vec<u8> {
 /// and serves nothing, `infrastructure_mismatch`; with no record held, nothing either.
 #[test]
 fn sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing() {
-    let bench = Bench::new("inventory-plane/elsewhere", "inventory-plane");
+    let bench = Bench::new("inventory-plane/elsewhere", "inventory-plane/default");
     let inventory = bench.inventory();
     assert_eq!(inventory.standing(), Standing::Unnamed);
     let refused = inventory
@@ -402,7 +402,7 @@ fn sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing() {
 
     let unread = Bench {
         platform: Arc::new(HeldPlatform::in_memory(id("platform-plane"))),
-        ..Bench::new("inventory-plane", "inventory-plane")
+        ..Bench::new("inventory-plane/default", "inventory-plane/default")
     };
     let inventory = unread.inventory();
     assert_eq!(inventory.standing(), Standing::Unread);
@@ -420,14 +420,14 @@ fn sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing() {
 /// as they were; the successor takes them.
 #[test]
 fn sec_047_an_inventory_plane_in_history_serves_reads_only() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let inventory = bench.inventory();
     inventory
         .report(&bench.host(), &billing(1, 10))
         .expect("taken while named");
     bench
         .platform
-        .offer(record("inventory-plane/2027", &["inventory-plane"]));
+        .offer(record("inventory-plane/2027", &["inventory-plane/default"]));
     assert_eq!(inventory.standing(), Standing::History);
     let refused = inventory
         .report(&bench.host(), &billing(2, 20))
@@ -469,7 +469,7 @@ fn sec_047_an_inventory_plane_in_history_serves_reads_only() {
 /// and nothing of it is kept.
 #[test]
 fn sec_047_a_report_is_checked_against_its_token_at_commit() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let now = permguard_core::time::unix_now();
     let host = bench.host();
     // The token verified at acceptance; the step that keeps it reads its standing an hour later,
@@ -490,7 +490,7 @@ fn sec_047_a_report_is_checked_against_its_token_at_commit() {
 /// name, only a Host reports, only with `inventory.report`, and nothing refused is kept.
 #[test]
 fn sec_047_a_report_is_the_hosts_its_token_names() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let inventory = bench.inventory();
     let mut other = report(4, BOOT, 1, vec![]);
     other.host = format!("{PARTITION}/host/{OTHER}");
@@ -604,7 +604,7 @@ fn sec_047_a_report_is_the_hosts_its_token_names() {
 /// neither, and a heartbeat stands only for the report held.
 #[test]
 fn reports_are_ordered_by_generation_boot_and_sequence_and_taken_once() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let inventory = bench.inventory();
     let host = bench.host();
     let first = billing(5, 10);
@@ -719,7 +719,7 @@ impl permguard_core::Recorder for Gauges {
 /// without a contact, `dead` after `inventory.host_dead_after`, live again at the next contact.
 #[test]
 fn a_hosts_endpoints_last_contact_and_liveness_are_kept() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let now = permguard_core::time::unix_now();
     let host = bench.host();
     bench
@@ -786,7 +786,7 @@ fn a_hosts_endpoints_last_contact_and_liveness_are_kept() {
 /// usage is the differences of its counters between reports, summed across boots.
 #[test]
 fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let inventory = bench.inventory();
     let host = bench.host();
     inventory.report(&host, &billing(1, 10)).expect("taken");
@@ -804,7 +804,7 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
                 Some("control-plane/billing"),
                 5,
             ),
-            space("inventory-plane", 4, None, 0),
+            space("inventory-plane/default", 4, None, 0),
         ],
     );
     // A shared Plane serves the whole partition, never a tenant.
@@ -874,7 +874,7 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
     assert_eq!(region.region, "eu-west-1");
     assert_eq!(
         region.shared[0].identifier,
-        format!("{PARTITION}/inventory-plane"),
+        format!("{PARTITION}/inventory-plane/default"),
         "a shared Plane under its region, never under a tenant"
     );
     let billing = region
@@ -909,7 +909,7 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
 #[test]
 fn arch_007_no_usage_allows_or_refuses_a_report() {
     for decisions in [0, i64::MAX.unsigned_abs()] {
-        let bench = Bench::new("inventory-plane", "inventory-plane");
+        let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
         let ack = bench
             .inventory()
             .report(&bench.host(), &billing(1, decisions))
@@ -972,7 +972,7 @@ fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
 /// is revoked here it is refused again (Revocation, Host compromised).
 #[test]
 fn sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let host = TestHost::new(scratch("enrolling").path().to_path_buf());
     let host_id = host.identity.host_id_text();
     let actor = bench.host_of(&host_id);
@@ -1063,7 +1063,7 @@ fn enrolled_host(inventory: &Inventory, bench: &Bench, host: &TestHost) -> (Acto
 /// enrolled here, changes nothing.
 #[test]
 fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and_enrollments() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let host = TestHost::new(scratch("revoked").path().to_path_buf());
     let inventory = bench.inventory();
     let (actor, sent) = enrolled_host(&inventory, &bench, &host);
@@ -1133,7 +1133,7 @@ fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and
 /// `unavailable`, retryably; once they are read, it takes them.
 #[test]
 fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let host = TestHost::new(scratch("degraded").path().to_path_buf());
     let now = permguard_core::time::unix_now();
     let clock = Arc::new(permguard_host::time::ManualClock::at(
@@ -1192,7 +1192,7 @@ fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_n
 /// caller without `inventory.read` is refused before the Plane says anything of its standing.
 #[test]
 fn the_inventory_plane_authorizes_before_it_answers_whether_it_is_named() {
-    let bench = Bench::new("inventory-plane/elsewhere", "inventory-plane");
+    let bench = Bench::new("inventory-plane/elsewhere", "inventory-plane/default");
     let inventory = bench.inventory();
     assert_eq!(inventory.standing(), Standing::Unnamed);
     let host = bench.host();
@@ -1228,7 +1228,7 @@ fn the_inventory_plane_authorizes_before_it_answers_whether_it_is_named() {
 /// while it holds, nothing written, taken once it is lowered.
 #[test]
 fn the_inventory_planes_reports_hold_with_the_backup_barrier() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let now = permguard_core::time::unix_now();
     let (registrar, barrier) = coordinator_on(&bench.coordinator, SPACE);
     let inventory = bench.of(
@@ -1287,7 +1287,7 @@ impl permguard_host::operations::mutation::Projection for Late {
 /// and the Host is not enrolled.
 #[test]
 fn sec_047_no_enrollment_commits_past_the_expiry_of_its_token() {
-    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let host = TestHost::new(scratch("late").path().to_path_buf());
     let now = permguard_core::time::unix_now();
     let clock = Arc::new(permguard_host::time::ManualClock::at(

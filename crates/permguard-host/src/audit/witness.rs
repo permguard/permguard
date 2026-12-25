@@ -132,13 +132,13 @@ impl Witness {
         if self.on_this_host() {
             return false;
         }
-        let active = record.audit().identifier.to_string();
+        let active = &record.audit().identifier;
         let Ok(shipped) = self.shipped.load() else {
             return false;
         };
         mark.heads.iter().all(|(trail, seq)| {
             shipped.of(mark.shipper, trail).is_some_and(|acked| {
-                acked.audit_plane == active && acked.through.is_some_and(|through| through >= *seq)
+                acked.audit_plane == *active && acked.through.is_some_and(|through| through >= *seq)
             })
         })
     }
@@ -268,7 +268,8 @@ pub mod testing {
             held.0.insert(
                 (shipper, format!("{}:{resource}", class.as_str())),
                 Acked {
-                    audit_plane: audit_plane.to_owned(),
+                    audit_plane: permguard_core::identifier::PermguardId::parse(audit_plane)
+                        .expect("an Audit Plane"),
                     through: last.map(|record| record.seq),
                     seal: None,
                 },

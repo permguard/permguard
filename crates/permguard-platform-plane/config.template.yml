@@ -105,14 +105,14 @@ platformPlane:
     # Its public listener, the issuer its tokens name.
     url: "https://ap.acme.com:8443"
   audit:
-    identifier: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
     # Its Peer API, where Hosts ship, and its public listener, where readers read.
     peer: "https://audit.acme.internal:5445"
     url: "https://audit.acme.com:9443"
     # After a change of Audit Plane, the ones before it, newest first, read only.
     history: []
   inventory:
-    identifier: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"
     peer: "https://inventory.acme.internal:5445"
     url: "https://inventory.acme.com:10443"
     history: []

@@ -92,7 +92,7 @@ peer:
 # `ship_interval` without a batch or a heartbeat, `dead` after `host_dead_after`; and the
 # quarantine of the batches it refused, kept as evidence within its quotas. The Host of this
 # process registers here in process, at start and every `ship_interval`, each space with its own
-# token: attach its permissions at the Authority Plane, `…/host/` toward `…/audit-plane` as
+# token: attach its permissions at the Authority Plane, `…/host/` toward `…/audit-plane/<name>` as
 # `host-member@plane/audit/*`.
 audit:
   ship_interval: 60s
@@ -109,6 +109,11 @@ audit:
 #   report_interval: "60s"             # the default
 
 auditPlane:
+  # Its name, the last segment of `…/platform/audit-plane/<name>`, read under `autogenerate` only,
+  # where the Host issues the Plane's development credential: stated, kept on the volume; left
+  # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
+  # identifier its credential proves names it.
+  # name: default
   # Its own credential: its identifier, which every batch and registration names, and the
   # certificate its listener serves.
   credential:

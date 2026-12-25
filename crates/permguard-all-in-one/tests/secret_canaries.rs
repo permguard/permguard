@@ -192,10 +192,12 @@ host:
       - {{ operations: [decision.evaluate], selector: \"plane/data/*\" }}
 runtime: {{ planes: [platform, control, data] }}
 {platform}controlPlane:
+  name: default
   public:
     http: {{ enabled: true, addr: 127.0.0.1:{control} }}
     grpc: {{ enabled: true, addr: 127.0.0.1:{control} }}
 dataPlane:
+  name: default
   public:
     http: {{ enabled: true, addr: 127.0.0.1:{data} }}
     grpc: {{ enabled: true, addr: 127.0.0.1:{data} }}

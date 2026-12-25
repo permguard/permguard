@@ -109,7 +109,7 @@ A captured answer, from an all-in-one whose ports were moved:
 {
   "audit": {
     "history": [],
-    "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane/default",
     "peer": "https://audit-plane.localhost:25445",
     "url": "https://audit-plane.localhost:29443"
   },
@@ -121,7 +121,7 @@ A captured answer, from an all-in-one whose ports were moved:
   "digest": "sha256:3de92e7e6f590fda65005534b4d1fc6144c5ff6cb2b40f746d773c9569e2d24d",
   "inventory": {
     "history": [],
-    "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane/default",
     "peer": "https://inventory-plane.localhost:25445",
     "url": "https://inventory-plane.localhost:30543"
   },

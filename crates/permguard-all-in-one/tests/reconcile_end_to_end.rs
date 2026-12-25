@@ -54,9 +54,10 @@ const PLATFORM_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/platform-plane";
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const INVENTORY_PLANE: &str =
-    "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 /// The Audit Plane that succeeds `AUDIT_PLANE`, a name under its kind (Platform Plane).
 const SUCCESSOR: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
 const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
@@ -202,7 +203,7 @@ fn configure_successor(dir: &Path, ports: Ports) {
             "{common}host:\n  addr: 127.0.0.1:{host}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [audit]\n\
-             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n",
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n",
             common = common(ports),
             host = free_port(),
             peer = ports.successor_peer,
@@ -260,8 +261,8 @@ fn configure_shared(dir: &Path, ports: Ports) {
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [authority, audit, inventory]\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
-             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
-             inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
+             inventoryPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
             common = common(ports),
             host = free_port(),
             peer = ports.shared_peer,
@@ -283,7 +284,7 @@ fn configure_control(dir: &Path, ports: Ports) {
              tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [control]\n\
-             controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
+             controlPlane:\n  name: default\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
              tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: credential }} }}\n",
             common = common(ports),
@@ -773,9 +774,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     // The permissions of the specification's table, and the administrator's: zones and fences on the
     // Control Plane, and the trails at the Audit Plane, which reconcile reads (D-635).
     let host_prefix = format!("{PREFIX}/host/");
-    // The tenant's first Control Plane, unnamed, which this Host runs, and the further ones below
-    // the prefix: the same permissions for both, as the bootstrap bundle records them.
-    let control_first = format!("{PREFIX}/control-plane");
+    // Every Control Plane, each named, below the one prefix the bootstrap bundle records (D-019).
     let control_prefix = format!("{PREFIX}/control-plane/");
     for (identifier, resource, scope) in [
         (
@@ -787,16 +786,6 @@ fn restored_through(name: &str, handover: bool) -> Restored {
             host_prefix.as_str(),
             INVENTORY_PLANE,
             "host-member@plane/inventory/*",
-        ),
-        (
-            control_first.as_str(),
-            AUDIT_PLANE,
-            "audit-member@plane/audit/*",
-        ),
-        (
-            control_first.as_str(),
-            AUTHORITY_PLANE,
-            "key-reporter@plane/authority",
         ),
         (
             control_prefix.as_str(),
@@ -936,7 +925,6 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         world._successor = Some(start(&successor_dir, true));
         for (identifier, scope) in [
             (host_prefix.as_str(), "host-member@plane/audit/*"),
-            (control_first.as_str(), "audit-member@plane/audit/*"),
             (control_prefix.as_str(), "audit-member@plane/audit/*"),
             (AUTHORITY_PLANE, "audit-member@plane/audit/*"),
             (INVENTORY_PLANE, "audit-member@plane/audit/*"),
@@ -1358,9 +1346,9 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [authority, audit, inventory, control]\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
-             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n{recovery}\
-             inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory}, public_url: \"https://inventory-plane.localhost:{inventory}\", tls: {{ cert: tls/inventory-plane.pem, key: tls/inventory-plane.key }} }}\n\
-             controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n{recovery}\
+             inventoryPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{inventory}, public_url: \"https://inventory-plane.localhost:{inventory}\", tls: {{ cert: tls/inventory-plane.pem, key: tls/inventory-plane.key }} }}\n\
+             controlPlane:\n  name: default\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
              tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: credential }} }}\n",
             common = common(ports),

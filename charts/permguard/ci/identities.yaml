@@ -3,7 +3,7 @@
 
 # The identities every render names (`req1-iam-community.md` Platform Plane, Configure), for the
 # chart's CI shapes: the Platform Plane every Host reads, the anchor its credential chains to, the
-# Identity Source that proves the partition's Hosts and Planes, the first Control Plane's identifier the
+# Identity Source that proves the partition's Hosts and Planes, the Control Plane's identifier the
 # data plane groups follow, and each workload's credential by reference. All are placeholders; a
 # deployment names its own partition, sources, Secrets and keys.
 platform:
@@ -15,7 +15,7 @@ platformPlane:
     sources:
       - { name: acme-ca, kind: x509 }
 controlPlane:
-  identifier: permguard://acme.com/global/eu-west-1/platform/control-plane
+  identifier: permguard://acme.com/global/eu-west-1/platform/control-plane/default
   credentials:
     host: { secretName: control-plane-host, key: "pkcs11:control-plane-host" }
     control: { secretName: control-plane, key: "pkcs11:control-plane" }

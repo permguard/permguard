@@ -40,7 +40,8 @@ use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource}
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane the tokens are asked for.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The applications of the platform the test's authority attests, of type `administration`.
 const ATTESTED: &str =
     "permguard://cluster.local/global/local-region/platform/identity-pool/default/application/";
@@ -235,9 +236,9 @@ fn configure(dir: &Path) -> Ports {
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
-             controlPlane:\n  public:\n    {}\n\
+             controlPlane:\n  name: default\n  public:\n    {}\n\
              \x20 credential: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
-             dataPlane:\n  public:\n    {}\n\
+             dataPlane:\n  name: default\n  public:\n    {}\n\
              \x20 credential: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),

@@ -82,11 +82,11 @@ permguard remote trust [OPTIONS] --identity <FINGERPRINT> <NAME>
 | `remote remove` | removes a remote by name                                                                       |
 | `remote trust`  | pins a remote again to its Host identity, after its operator reset that identity               |
 
-| Argument or flag           | Meaning                                                                                            |
-| -------------------------- | -------------------------------------------------------------------------------------------------- |
-| `<IDENTIFIER>`             | `add`: the Control Plane, `permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]` |
-| `--url <URL>`              | `add`: where it is reached, `https://host[:port][/prefix]`, instead of resolving the identifier    |
-| `--identity <FINGERPRINT>` | `add`, `trust`: the Host identity to pin, as `permguard host identity provision` printed it        |
+| Argument or flag           | Meaning                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------ |
+| `<IDENTIFIER>`             | `add`: the Control Plane, `permguard://<org>/<partition>/<region>/<tenant>/control-plane/<name>` |
+| `--url <URL>`              | `add`: where it is reached, `https://host[:port][/prefix]`, instead of resolving the identifier  |
+| `--identity <FINGERPRINT>` | `add`, `trust`: the Host identity to pin, as `permguard host identity provision` printed it      |
 
 ```sh
 permguard remote add origin permguard://acme.com/global/eu-west-1/platform/control-plane/billing
@@ -99,7 +99,7 @@ The remote is reached at its `--url`, else where its identifier resolves (see [C
 What it prints, from a run against an all-in-one whose Control Plane listens on port 26443:
 
 ```text
-Remote added. `origin` -> permguard://cluster.local/global/local-region/platform/control-plane at https://localhost:26443 (its proof verified)
+Remote added. `origin` -> permguard://cluster.local/global/local-region/platform/control-plane/default at https://localhost:26443 (its proof verified)
   pinned to sha256:5b594ec2e7feacba3095bd642fb1fd3cbe4888391161da15edbdab2ac48255e6
 ```
 
@@ -139,12 +139,12 @@ permguard clone [OPTIONS] <REFERENCE> [DIRECTORY]
 permguard checkout [OPTIONS] <REFERENCE>
 ```
 
-| Argument or flag | Meaning                                                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `<REFERENCE>`    | `clone`: `permguard://…/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]` |
-| `<REFERENCE>`    | `checkout`: `<remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`, or the full reference            |
-| `[DIRECTORY]`    | `clone`: where to clone; the ledger name by default                                                                            |
-| `--url <URL>`    | `clone`: where the Control Plane is reached, instead of resolving its identifier; kept as `origin`'s                           |
+| Argument or flag | Meaning                                                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `<REFERENCE>`    | `clone`: `permguard://…/<tenant>/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]` |
+| `<REFERENCE>`    | `checkout`: `<remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`, or the full reference          |
+| `[DIRECTORY]`    | `clone`: where to clone; the ledger name by default                                                                          |
+| `--url <URL>`    | `clone`: where the Control Plane is reached, instead of resolving its identifier; kept as `origin`'s                         |
 
 | Part               | Meaning                                                                                | Example                                                                |
 | ------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |

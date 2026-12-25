@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use permguard_core::BoxFuture;
 use permguard_core::authz::Resource;
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
 use permguard_objects::cbor::Value;
@@ -104,8 +104,9 @@ impl Destination {
 /// One `audit.ship` batch: one trail's records and seals, in its order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {
-    /// The Audit Plane it is shipped to, which refuses a batch naming another.
-    pub audit_plane: String,
+    /// The Audit Plane it is shipped to, which refuses a batch naming another; absent in a batch
+    /// the Audit Plane keeps, written as an empty text.
+    pub audit_plane: Option<PermguardId>,
     /// `<class>:<resource>`.
     pub trail: String,
     pub host_id: [u8; 16],
@@ -128,6 +129,19 @@ pub struct Batch {
     pub handover: Option<Vec<u8>>,
 }
 
+/// An Audit Plane's identifier as a message carries it: `…/platform/audit-plane/<name>`, named, in
+/// its canonical form; anything else, another kind or an unnamed one, is refused on read.
+fn audit_plane(text: &str, what: &str) -> Result<PermguardId, RecordError> {
+    PermguardId::parse(text)
+        .ok()
+        .filter(|identifier| identifier.kind() == Kind::AuditPlane)
+        .ok_or_else(|| {
+            RecordError(format!(
+                "{what} names `{text}`, which is not an Audit Plane's identifier"
+            ))
+        })
+}
+
 fn bounded(bytes: &[u8], bound: usize, what: &str) -> Result<(), RecordError> {
     if bytes.len() > bound {
         return Err(RecordError(format!("{what} is out of its bound")));
@@ -143,7 +157,15 @@ impl Batch {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let mut pairs = vec![
             (Value::Int(1), uint(VERSION)?),
-            (Value::Int(2), Value::Text(self.audit_plane.clone())),
+            (
+                Value::Int(2),
+                Value::Text(
+                    self.audit_plane
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                ),
+            ),
             (Value::Int(3), Value::Text(self.trail.clone())),
             (Value::Int(4), Value::Bytes(self.host_id.to_vec())),
         ];
@@ -176,8 +198,13 @@ impl Batch {
                 "an audit.ship batch of version {version}; this build reads {VERSION}"
             )));
         }
+        let named = map.text(2)?;
         let batch = Self {
-            audit_plane: map.text(2)?,
+            audit_plane: if named.is_empty() {
+                None
+            } else {
+                Some(audit_plane(&named, "an audit.ship batch")?)
+            },
             trail: map.text(3)?,
             host_id: map.id(4)?,
             plane_id: map.optional_id(5)?,
@@ -201,7 +228,7 @@ impl Batch {
 /// What the Audit Plane answers: what it keeps of the trail now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ack {
-    pub audit_plane: String,
+    pub audit_plane: PermguardId,
     pub trail: String,
     /// The sequence of the last record kept; absent while it keeps none.
     pub through: Option<u64>,
@@ -214,7 +241,7 @@ pub struct Ack {
 impl Ack {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let mut pairs = vec![
-            (Value::Int(1), Value::Text(self.audit_plane.clone())),
+            (Value::Int(1), Value::Text(self.audit_plane.to_string())),
             (Value::Int(2), Value::Text(self.trail.clone())),
         ];
         if let Some(through) = self.through {
@@ -233,7 +260,7 @@ impl Ack {
         bounded(bytes, MAX_ACK_BYTES, "an audit.ship acknowledgement")?;
         let mut map = Labelled::read(bytes, "an audit.ship acknowledgement")?;
         let ack = Self {
-            audit_plane: map.text(1)?,
+            audit_plane: audit_plane(&map.text(1)?, "an audit.ship acknowledgement")?,
             trail: map.text(2)?,
             through: map.optional_uint(3)?,
             seal: map.optional_fixed(4)?,
@@ -266,7 +293,7 @@ pub struct TrailHead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heartbeat {
     /// The Audit Plane it is sent to, which refuses one naming another.
-    pub audit_plane: String,
+    pub audit_plane: PermguardId,
     pub host_id: [u8; 16],
     pub boot_id: [u8; 16],
     /// The claim generation on a volume, the lease generation on a shared Host.
@@ -352,7 +379,7 @@ impl Heartbeat {
         };
         let mut pairs = vec![
             (Value::Int(1), uint(VERSION)?),
-            (Value::Int(2), Value::Text(self.audit_plane.clone())),
+            (Value::Int(2), Value::Text(self.audit_plane.to_string())),
             (Value::Int(3), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(4), Value::Bytes(self.boot_id.to_vec())),
             generation,
@@ -392,7 +419,7 @@ impl Heartbeat {
                 "an audit.ship heartbeat of version {version}; this build reads {VERSION}"
             )));
         }
-        let audit_plane = map.text(2)?;
+        let audit_plane = audit_plane(&map.text(2)?, "an audit.ship heartbeat")?;
         let host_id = map.id(3)?;
         let boot_id = map.id(4)?;
         let generation = match (map.optional_uint(5)?, map.optional_uint(6)?) {
@@ -474,7 +501,7 @@ impl Heartbeat {
 /// it acknowledged (`audit_rollback`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeartbeatAck {
-    pub audit_plane: String,
+    pub audit_plane: PermguardId,
     pub host_id: [u8; 16],
     /// The Audit Plane's clock, seconds.
     pub received_at: u64,
@@ -504,7 +531,7 @@ impl HeartbeatAck {
             ));
         }
         let mut pairs = vec![
-            (Value::Int(1), Value::Text(self.audit_plane.clone())),
+            (Value::Int(1), Value::Text(self.audit_plane.to_string())),
             (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(3), uint(self.received_at)?),
         ];
@@ -538,7 +565,7 @@ impl HeartbeatAck {
             "an audit.ship heartbeat acknowledgement",
         )?;
         let mut map = Labelled::read(bytes, "an audit.ship heartbeat acknowledgement")?;
-        let audit_plane = map.text(1)?;
+        let audit_plane = audit_plane(&map.text(1)?, "an audit.ship heartbeat acknowledgement")?;
         let host_id = map.id(2)?;
         let received_at = map.uint(3)?;
         let entries = map.optional_array(4)?.unwrap_or_default();
@@ -571,7 +598,7 @@ impl HeartbeatAck {
 /// the last seal it kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acked {
-    pub audit_plane: String,
+    pub audit_plane: PermguardId,
     pub through: Option<u64>,
     /// The seal's file name in the trail, and its envelope's digest.
     pub seal: Option<(String, [u8; 32])>,
@@ -623,7 +650,7 @@ impl Shipped {
             if let Some(plane_id) = shipper.plane_id() {
                 entry.push((Value::Int(2), Value::Bytes(plane_id.to_vec())));
             }
-            entry.push((Value::Int(3), Value::Text(acked.audit_plane.clone())));
+            entry.push((Value::Int(3), Value::Text(acked.audit_plane.to_string())));
             if let Some(through) = acked.through {
                 entry.push((Value::Int(4), uint(through)?));
             }
@@ -663,7 +690,7 @@ impl Shipped {
             let mut map = Labelled::from_value(entry, "an audit.ship acknowledgement kept")?;
             let trail = map.text(1)?;
             let shipper = map.optional_id(2)?.map_or(Shipper::Host, Shipper::Space);
-            let audit_plane = map.text(3)?;
+            let audit_plane = audit_plane(&map.text(3)?, "an audit.ship acknowledgement kept")?;
             let through = map.optional_uint(4)?;
             let seal = match (map.optional_text(5)?, map.optional_fixed::<32>(6)?) {
                 (None, None) => None,
@@ -867,7 +894,7 @@ impl Shipping {
             let Some(acked) = shipped.of(shipper, &trail) else {
                 continue;
             };
-            if acked.audit_plane == toward {
+            if acked.audit_plane.as_str() == toward {
                 continue;
             }
             let from = acked.through.map_or(0, |seq| seq + 1);
@@ -904,7 +931,7 @@ impl Shipping {
         plane: &dyn AuditPlane,
     ) -> Result<Pass, String> {
         let destination = Destination::of(record);
-        let toward = destination.audit_plane.to_string();
+        let toward = destination.audit_plane.clone();
         let mut shipped = self.shipped.load()?;
         let mut pass = Pass::default();
         let mut due = Vec::new();
@@ -1076,7 +1103,12 @@ impl Shipping {
             .history
             .iter()
             .map(|former| former.identifier.to_string())
-            .filter(|former| shipped.0.values().all(|acked| acked.audit_plane != *former))
+            .filter(|former| {
+                shipped
+                    .0
+                    .values()
+                    .all(|acked| acked.audit_plane.as_str() != former)
+            })
             .collect();
         Ok(pass)
     }
@@ -1190,14 +1222,20 @@ impl Shipping {
         let is_handover = |record: &AuditRecord| {
             record.action == super::HANDOVER
                 && record.facts.get(super::HANDOVER_AUDIT_PLANE)
-                    == Some(&FactValue::Text(acked.audit_plane.clone()))
+                    == Some(&FactValue::Text(acked.audit_plane.to_string()))
                 && record.facts.get(super::HANDOVER_CHECKPOINT)
                     == Some(&FactValue::Text(checkpoint.clone()))
         };
         let mut records = self.records_from(apart, class, &resource, from)?;
         if !records.iter().any(|(_, _, _, record)| is_handover(record)) {
             self.engine
-                .hand_over(apart, class, &resource, &acked.audit_plane, &checkpoint)
+                .hand_over(
+                    apart,
+                    class,
+                    &resource,
+                    acked.audit_plane.as_str(),
+                    &checkpoint,
+                )
                 .map_err(|error| format!("the handover of {trail}: {error}"))?;
             records = self.records_from(apart, class, &resource, from)?;
         }
@@ -1380,7 +1418,7 @@ impl Shipping {
         }
         let (tenant, zone) = tenant_and_zone(&trail.resource)?;
         let batch = Batch {
-            audit_plane: destination.audit_plane.to_string(),
+            audit_plane: Some(destination.audit_plane.clone()),
             trail: trail.trail.clone(),
             host_id: self.host_id,
             plane_id: trail.shipper.plane_id(),

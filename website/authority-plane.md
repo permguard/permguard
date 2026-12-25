@@ -246,16 +246,16 @@ permguard authority identity-sources disable acme-spire --type administration
 | `hosts`         | none, the Hosts  | `…/platform/host/`                           | `acme-ca`, `acme-spire` |
 | `orders`        | `administration` | `…/identity-pool/default/application/orders` | `acme-ca`               |
 
-| Identity        | Destination (`resource`)  | Permissions for that destination                                                                              |
-| --------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `mario`         | `…/authority-plane`       | `authority-admin@plane/authority`                                                                             |
-| `mario`         | `…/control-plane/billing` | `zone-manager@plane/control/*`, `membership-manager@plane/control/tenant/platform/*`                          |
-| `lucia`         | `…/control-plane/billing` | `ledger-manager@plane/control/tenant/platform/profile/native/*`, `ledger-pusher@` the same                    |
-| `billing-dp-01` | `…/control-plane/billing` | `data-plane-member@plane/control/tenant/platform/profile/native/zone/<zone id>/*`, the same on `plane/data/…` |
-| `billing-dp-01` | `…/audit-plane`           | `audit-member@plane/audit/*`                                                                                  |
-| `hosts`         | `…/audit-plane`           | `host-member@plane/audit/*`                                                                                   |
-| `hosts`         | `…/inventory-plane`       | `host-member@plane/inventory/*`                                                                               |
-| `orders`        | `…/data-plane/`           | `evaluator@plane/data/tenant/platform/profile/native/zone/<zone id>/*`                                        |
+| Identity        | Destination (`resource`)    | Permissions for that destination                                                                              |
+| --------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `mario`         | `…/authority-plane`         | `authority-admin@plane/authority`                                                                             |
+| `mario`         | `…/control-plane/billing`   | `zone-manager@plane/control/*`, `membership-manager@plane/control/tenant/platform/*`                          |
+| `lucia`         | `…/control-plane/billing`   | `ledger-manager@plane/control/tenant/platform/profile/native/*`, `ledger-pusher@` the same                    |
+| `billing-dp-01` | `…/control-plane/billing`   | `data-plane-member@plane/control/tenant/platform/profile/native/zone/<zone id>/*`, the same on `plane/data/…` |
+| `billing-dp-01` | `…/audit-plane/default`     | `audit-member@plane/audit/*`                                                                                  |
+| `hosts`         | `…/audit-plane/default`     | `host-member@plane/audit/*`                                                                                   |
+| `hosts`         | `…/inventory-plane/default` | `host-member@plane/inventory/*`                                                                               |
+| `orders`        | `…/data-plane/`             | `evaluator@plane/data/tenant/platform/profile/native/zone/<zone id>/*`                                        |
 
 </div>
     <div class="pgx-principles">

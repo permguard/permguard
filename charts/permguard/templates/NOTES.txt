@@ -13,6 +13,11 @@ The all-in-one runtime:
 {{- end }}
   permguard inspect
 
+Its Planes' names, kept in the ConfigMap {{ include "permguard.fullname" . }}-names: no upgrade changes them.
+{{- range $kind, $name := include "permguard.planeNames" . | fromJson }}
+  {{ printf "%-16s" $kind }} {{ $name }}
+{{- end }}
+
 Forward each port to itself, as above: every Plane names the address it listens on inside the Pod,
 and a token's DPoP proof names the URL the caller dials, so a forward to another host port is
 refused `invalid_dpop_proof`. To reach a Plane on another port, set `allInOne.ports` to it.
@@ -31,14 +36,14 @@ Its decisions are recorded only on a volume that persists: set `persistence.enab
 {{- else -}}
 The planes, each with a service of its own:
 {{ if .Values.controlPlane.enabled }}
-  control  {{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.http }}  (Peer API {{ .Values.controlPlane.ports.peer }}{{ with .Values.controlPlane.identifier }}, {{ . }}{{ end }})
+  control  {{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.http }}  (Peer API {{ .Values.controlPlane.ports.peer }}, {{ include "permguard.controlPlaneIdentifier" . }})
 {{- end }}
 {{- if .Values.platformPlane.enabled }}
   platform {{ include "permguard.fullname" . }}-platform-plane:{{ .Values.platformPlane.ports.http }}
 {{- end }}
 {{- range $kind, $plane := dict "audit" .Values.auditPlane "inventory" .Values.inventoryPlane }}
 {{- if $plane.enabled }}
-  {{ printf "%-8s" $kind }} {{ include "permguard.fullname" $ }}-{{ $kind }}-plane:{{ $plane.ports.http }}  (Peer API {{ $plane.ports.peer }})
+  {{ printf "%-8s" $kind }} {{ include "permguard.fullname" $ }}-{{ $kind }}-plane:{{ $plane.ports.http }}  (Peer API {{ $plane.ports.peer }}, {{ (get (include "permguard.platformNames" $ | fromJson) $kind).identifier }})
 {{- end }}
 {{- end }}
 {{- $groups := list }}

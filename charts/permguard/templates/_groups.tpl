@@ -152,7 +152,7 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
 {{/*
 The Control Plane a group follows (`req1-iam-community.md` Run a Plane with its credential), its
 own `control` over `dataPlane.control`, and both left empty this release's Control Plane: its
-Service's Peer API and `controlPlane.identifier`. `{"url", "identifier"}` as JSON, both empty when
+Service's Peer API and its identifier (`permguard.controlPlaneIdentifier`). `{"url", "identifier"}` as JSON, both empty when
 it follows none.
 */}}
 {{- define "permguard.groupControl" -}}
@@ -164,7 +164,7 @@ it follows none.
 {{- $url = include "permguard.serviceUrl" (dict "root" $root "name" "control-plane" "port" $root.Values.controlPlane.ports.peer) -}}
 {{- end -}}
 {{- if and $root.Values.controlPlane.enabled (not $identifier) -}}
-{{- $identifier = toString $root.Values.controlPlane.identifier -}}
+{{- $identifier = include "permguard.controlPlaneIdentifier" $root -}}
 {{- end -}}
 {{- dict "url" $url "identifier" $identifier | toJson -}}
 {{- end -}}

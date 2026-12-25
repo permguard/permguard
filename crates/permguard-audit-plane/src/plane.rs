@@ -427,13 +427,17 @@ impl AuditPlane {
         self.authorize(actor, SHIP, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
         self.writable()?;
-        if batch.audit_plane != self.own.to_string() {
+        if batch.audit_plane.as_ref() != Some(&self.own) {
             return Err(Refusal::api(
                 ErrorClass::Validation,
                 codes::iam::INFRASTRUCTURE_MISMATCH,
                 format!(
                     "the batch is for `{}`, and this is `{}`",
-                    batch.audit_plane, self.own
+                    batch
+                        .audit_plane
+                        .as_ref()
+                        .map_or("no Audit Plane", PermguardId::as_str),
+                    self.own
                 ),
             ));
         }
@@ -458,7 +462,7 @@ impl AuditPlane {
         self.authorize(actor, SHIP, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
         self.writable()?;
-        if heartbeat.audit_plane != self.own.to_string() {
+        if heartbeat.audit_plane != self.own {
             self.platform.want();
             return Err(Refusal::api(
                 ErrorClass::Validation,
@@ -605,7 +609,7 @@ impl AuditPlane {
                 .map_err(Refusal::unavailable)
         })??;
         Ok(HeartbeatAck {
-            audit_plane: self.own.to_string(),
+            audit_plane: self.own.clone(),
             host_id: heartbeat.host_id,
             received_at: now,
             kept,
@@ -696,7 +700,7 @@ impl AuditPlane {
             ingest::keys_of(self.store.as_ref(), &batch.host_id).map_err(Refusal::unavailable)?;
         let judged = ingest::judge(
             self.store.as_ref(),
-            &self.own.to_string(),
+            &self.own,
             &self.history(),
             batch,
             held.as_ref(),

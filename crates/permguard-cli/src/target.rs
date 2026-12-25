@@ -176,15 +176,11 @@ pub fn plane(
         .ok_or_else(|| {
             Failure::usage(format!(
                 "{key} is `{}` (from the {}), which is not a `{}` identifier: \
-                 permguard://<org>/<partition>/<region>/<tenant>/{}{}",
+                 permguard://<org>/<partition>/<region>/<tenant>/{}/<name>",
                 named.value,
                 named.origin,
                 plane.kind(),
-                plane.kind(),
-                match plane {
-                    Plane::Control => "[/<name>]",
-                    Plane::Data => "/<name>",
-                }
+                plane.kind()
             ))
         })?;
     trace.say(format!("{key} = {identifier} [{}]", named.origin));

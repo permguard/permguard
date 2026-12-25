@@ -121,8 +121,8 @@ fn configure(dir: &Path) -> Ports {
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
-             controlPlane:\n  public:\n    {control}\n\
-             dataPlane:\n  public:\n    {data}\n",
+             controlPlane:\n  name: default\n  public:\n    {control}\n\
+             dataPlane:\n  name: default\n  public:\n    {data}\n",
             host = free_port(),
             operations = ports.operations,
             platform = support::platform(

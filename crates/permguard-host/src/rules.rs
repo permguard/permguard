@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use permguard_authority_contract::published::{MapRule, RuleForm};
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{PermguardId, PermguardIdPrefix};
 
 use crate::spiffe::{SCHEME as SPIFFE_SCHEME, SpiffeId};
 
@@ -320,11 +320,9 @@ fn check_target(rule: &MapRule, names: &[&str], own: &PermguardId) -> Result<(),
     {
         return Err(format!(
             "the rule's identifier `{}` is outside this Authority Plane's trust domain and \
-             partition, `{}{}/{}/`",
+             partition, `{}`",
             rule.permguard,
-            permguard_core::identifier::SCHEME,
-            own.org(),
-            own.partition()
+            PermguardIdPrefix::for_partition(own.org(), own.partition())
         ));
     }
     for segment in &segments {

@@ -37,7 +37,7 @@ platform:
   identifier: permguard://acme.com/global/eu-west-1/platform/platform-plane
   anchor: { secretName: platform-anchor }
 controlPlane:
-  identifier: permguard://acme.com/global/eu-west-1/platform/control-plane
+  identifier: permguard://acme.com/global/eu-west-1/platform/control-plane/default
   tls: { secretName: control-plane-tls }
   credentials:
     host: { secretName: control-plane-host, key: \"pkcs11:control-plane-host\" }
@@ -2837,7 +2837,7 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
         == [
             "reclaim",
             "--space",
-            "permguard://acme.com/global/eu-west-1/platform/control-plane",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/default",
             "run"
         ]));
     // An automated operator on the coordinator (D-962): a workload of type `administration` proved by
@@ -2929,7 +2929,7 @@ fn the_drain_controllers_assignments_are_in_the_bundle_toward_each_groups_contro
             "subject": identifier,
             "sources": ["acme-ca"],
             "permissions": [{
-                "resource": format!("{base}/control-plane"),
+                "resource": format!("{base}/control-plane/default"),
                 "assignments": [
                     "membership.read@plane/control/tenant/platform/profile/native/zone/z1/*",
                     "membership.read@plane/data/tenant/platform/profile/native/zone/z1/*",
@@ -3340,7 +3340,7 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential()
         config["dataPlane"]["control"],
         json!({
             "url": "https://permguard-control-plane:5445",
-            "identifier": "permguard://acme.com/global/eu-west-1/platform/control-plane"
+            "identifier": "permguard://acme.com/global/eu-west-1/platform/control-plane/default"
         })
     );
     assert!(
@@ -3423,9 +3423,10 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential()
             .get("control")
             .is_none()
     );
-    // A Control Plane, the tenant's first without a name or a further one with it, under the
-    // tenant `platform`: anything else is refused by the schema.
+    // A Control Plane, always named, under the tenant `platform`: anything else is refused by the
+    // schema, an unnamed one too (D-019).
     for identifier in [
+        "permguard://acme.com/global/eu-west-1/platform/control-plane",
         "permguard://acme.com/global/eu-west-1/platform/data-plane/main",
         "permguard://acme.com/global/eu-west-1/control-plane/main",
         "permguard://acme.com/global/eu-west-1/1048293746102938/control-plane",
@@ -3438,14 +3439,105 @@ fn a_group_follows_its_control_plane_and_each_replica_takes_its_own_credential()
             "/control/identifier",
         );
     }
-    refused(
-        "controlPlane: { identifier: \"\" }\n",
-        "follows the Control Plane \"\"",
+    // Left empty, this release's Control Plane: the platform's base and `controlPlane.name`.
+    let named = render(&format!(
+        "controlPlane: {{ identifier: \"\", name: billing }}\n{values}"
+    ));
+    assert_eq!(
+        named.config("permguard-data-plane-billing")["dataPlane"]["control"]["identifier"],
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
     );
     refused_as_unknown(
         "dataPlane:\n  groups:\n    - name: billing\n      selector: plane/data/*\n      join: { secret: billing-invitations }\n",
         "join",
     );
+}
+
+/// `req1-iam-community.md` Names (D-019): the Control, Audit and Inventory Plane the release names
+/// are instances, always named, `default` as shipped, by values or, left empty, by a UUID v7 the
+/// chart generates at the first install and keeps in `<release>-names`, a ConfigMap kept on
+/// uninstall that every upgrade reads back, so a name never changes. The refusal of a name stated
+/// against the one kept needs that ConfigMap in a cluster (`lookup`), which `helm template` has not.
+#[test]
+fn every_plane_the_release_names_is_named_and_a_generated_name_is_kept() {
+    let names = |rendered: &Rendered| {
+        let config_map = rendered.get("ConfigMap", "permguard-names");
+        assert_eq!(
+            config_map["metadata"]["annotations"]["helm.sh/resource-policy"],
+            "keep"
+        );
+        config_map["data"].clone()
+    };
+    let shipped = render("");
+    assert_eq!(
+        names(&shipped),
+        json!({ "control-plane": "default", "audit-plane": "default", "inventory-plane": "default" })
+    );
+
+    let generated = render(
+        "controlPlane: { identifier: \"\", name: \"\" }\nauditPlane: { name: \"\" }\ninventoryPlane: { name: \"\" }\n",
+    );
+    let data = names(&generated);
+    let v7 = |name: &Value| {
+        let name = name.as_str().expect("a name");
+        // `Name` reads a UUID-shaped name only as a UUID v7 in its one spelling, lower case.
+        assert!(
+            permguard_core::identifier::Name::parse(name).is_ok_and(|name| name.is_uuid()),
+            "{name}"
+        );
+        name.to_owned()
+    };
+    let control = v7(&data["control-plane"]);
+    let audit = v7(&data["audit-plane"]);
+    let inventory = v7(&data["inventory-plane"]);
+    assert!(control != audit && audit != inventory && control != inventory);
+    let base = "permguard://acme.com/global/eu-west-1/platform";
+    let hosts = generated.identity("hosts");
+    let toward: Vec<&str> = hosts["permissions"]
+        .as_array()
+        .expect("permissions")
+        .iter()
+        .map(|permission| permission["resource"].as_str().expect("a resource"))
+        .collect();
+    assert_eq!(
+        toward,
+        [
+            format!("{base}/audit-plane/{audit}"),
+            format!("{base}/inventory-plane/{inventory}"),
+            format!("{base}/control-plane/{control}"),
+        ]
+    );
+
+    // A name is a UUID v7 or a chosen name, never shaped as a UUID otherwise, never `tenants`.
+    for (values, why) in [
+        (
+            "controlPlane: { identifier: \"\", name: tenants }\n",
+            "controlPlane.name is \"tenants\"",
+        ),
+        (
+            "auditPlane: { name: 0198f2aa-0000-4000-8000-000000000001 }\n",
+            "auditPlane.name is \"0198f2aa-0000-4000-8000-000000000001\"",
+        ),
+        (
+            "controlPlane: { identifier: \"permguard://acme.com/global/eu-west-1/platform/control-plane/tenants\" }\n",
+            "controlPlane.identifier is",
+        ),
+    ] {
+        refused(values, why);
+    }
+    for (values, key) in [
+        ("inventoryPlane: { name: Billing }\n", "name"),
+        (
+            "controlPlane: { identifier: \"\", name: \"billing-\" }\n",
+            "name",
+        ),
+        (
+            "controlPlane: { identifier: permguard://acme.com/global/eu-west-1/platform/control-plane }\n",
+            "identifier",
+        ),
+    ] {
+        refused_by_schema(values, key);
+    }
 }
 
 /// `req1-iam-community.md` Run a Plane with its credential, The key is the identity: every Host's
@@ -3593,7 +3685,7 @@ inventoryPlane:
         assert_eq!(
             platform["platformPlane"][kind],
             json!({
-                "identifier": format!("permguard://acme.com/global/eu-west-1/platform/{kind}-plane"),
+                "identifier": format!("permguard://acme.com/global/eu-west-1/platform/{kind}-plane/default"),
                 "peer": format!("https://permguard-{kind}-plane:5445"),
                 "url": format!("https://permguard-{kind}-plane:{port}"),
                 "history": []
@@ -3664,11 +3756,11 @@ inventoryPlane:
     };
     render(&named(""));
     refused(
-        &named(", identifier: permguard://other.com/global/eu-west-1/platform/audit-plane"),
+        &named(", identifier: permguard://other.com/global/eu-west-1/platform/audit-plane/default"),
         "the Platform Plane names a audit-plane of its own org and partition",
     );
     for identifier in [
-        "permguard://acme.com/dedicated/eu-west-1/platform/audit-plane",
+        "permguard://acme.com/dedicated/eu-west-1/platform/audit-plane/default",
         "permguard://acme.com/global/eu-west-1/audit-plane",
     ] {
         refused_by_schema(
@@ -3677,11 +3769,11 @@ inventoryPlane:
         );
     }
     render(&named(
-        ", identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane/2027, history: [ { identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane, url: \"https://old:9443\" } ]",
+        ", identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane/2027, history: [ { identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane/default, url: \"https://old:9443\" } ]",
     ));
     refused(
         &named(
-            ", history: [ { identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane, url: \"https://old:9443\" } ]",
+            ", history: [ { identifier: permguard://acme.com/global/eu-west-1/platform/audit-plane/default, url: \"https://old:9443\" } ]",
         ),
         "never the current one",
     );
@@ -3944,7 +4036,7 @@ fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastr
     let bundle = rendered.bundle();
     let base = "permguard://acme.com/global/eu-west-1/platform";
     let toward = |plane: &str, assignments: &[&str]| json!({ "resource": format!("{base}/{plane}"), "assignments": assignments });
-    let audit_member = toward("audit-plane", &["audit-member@plane/audit/*"]);
+    let audit_member = toward("audit-plane/default", &["audit-member@plane/audit/*"]);
     let key_reporter = toward("authority-plane", &["key-reporter@plane/authority"]);
     let prefix = |name: &str, path: &str, permissions: Vec<Value>| {
         json!({
@@ -3970,19 +4062,18 @@ fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastr
             "tenant": "platform",
             "identities": [
                 prefix("hosts", "host/", vec![
-                    toward("audit-plane", &["host-member@plane/audit/*"]),
-                    toward("inventory-plane", &["host-member@plane/inventory/*"]),
-                    toward("control-plane", &["hosts.enroll@plane/control/*"]),
+                    toward("audit-plane/default", &["host-member@plane/audit/*"]),
+                    toward("inventory-plane/default", &["host-member@plane/inventory/*"]),
+                    toward("control-plane/default", &["hosts.enroll@plane/control/*"]),
                 ]),
                 prefix("control-planes", "control-plane/", vec![audit_member.clone(), key_reporter.clone()]),
                 prefix("data-planes", "data-plane/", vec![audit_member.clone()]),
                 exact("authority-plane", "authority-plane", vec![audit_member.clone()]),
-                exact("inventory-plane", "inventory-plane", vec![audit_member.clone(), key_reporter.clone()]),
-                exact("audit-plane", "audit-plane", vec![key_reporter.clone()]),
-                // The tenant's first Control Plane, which the prefix does not cover (D-005).
-                exact("control-plane", "control-plane", vec![audit_member.clone(), key_reporter.clone()]),
+                exact("inventory-plane", "inventory-plane/default", vec![audit_member.clone(), key_reporter.clone()]),
+                exact("audit-plane", "audit-plane/default", vec![key_reporter.clone()]),
+                // No exact Control Plane: every one is named, and the prefix covers each (D-019).
                 exact("billing", "data-plane/billing", vec![
-                    toward("control-plane", &[
+                    toward("control-plane/default", &[
                         "data-plane-member@plane/control/tenant/platform/profile/native/zone/z1/*",
                         "data-plane-member@plane/data/tenant/platform/profile/native/zone/z1/*",
                     ]),
@@ -4135,7 +4226,7 @@ fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
     let base = "permguard://acme.com/global/eu-west-1/platform";
     let host = "0198f2aa-0000-7000-8000-000000000001";
     let spiffe_only = format!(
-        "dataPlane: {{ enabled: false }}\nplatformPlane:\n  infrastructure:\n    sources:\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com, bundle: {{ url: \"https://spire.acme.com:8443\" }} }}\n    anchor: {{ pem: \"root\", hosts: [{host}] }}\n    svids:\n      \"{base}/audit-plane\": spiffe://acme.com/global/eu-west-1/platform/audit-plane\n      \"{base}/inventory-plane\": spiffe://acme.com/global/eu-west-1/platform/inventory-plane\n      \"{base}/control-plane\": spiffe://acme.com/global/eu-west-1/platform/control-plane\n"
+        "dataPlane: {{ enabled: false }}\nplatformPlane:\n  infrastructure:\n    sources:\n      - {{ name: acme-spire, kind: spiffe, trust_domain: acme.com, bundle: {{ url: \"https://spire.acme.com:8443\" }} }}\n    anchor: {{ pem: \"root\", hosts: [{host}] }}\n    svids:\n      \"{base}/audit-plane/default\": spiffe://acme.com/global/eu-west-1/platform/audit-plane/default\n      \"{base}/inventory-plane/default\": spiffe://acme.com/global/eu-west-1/platform/inventory-plane/default\n"
     );
     let rendered = render(&spiffe_only);
     let bundle = rendered.bundle();
@@ -4175,38 +4266,32 @@ fn d29_a_spiffe_only_partition_proves_its_trust_root_by_the_source_anchor() {
     assert_eq!(audit["sources"], json!(["acme-spire"]));
     assert_eq!(
         audit["subject"],
-        "spiffe://acme.com/global/eu-west-1/platform/audit-plane"
+        "spiffe://acme.com/global/eu-west-1/platform/audit-plane/default"
     );
 
     // No SPIFFE ID for a Plane, and no `x509` source to prove it by its certificate.
     refused(
         &spiffe_only.replace(
-            &format!("      \"{base}/audit-plane\": spiffe://acme.com/global/eu-west-1/platform/audit-plane\n"),
+            &format!("      \"{base}/audit-plane/default\": spiffe://acme.com/global/eu-west-1/platform/audit-plane/default\n"),
             "",
         ),
-        &format!("the bootstrap bundle proves {base}/audit-plane by an x509 source"),
+        &format!("the bootstrap bundle proves {base}/audit-plane/default by an x509 source"),
     );
-    // The tenant's first Control Plane, which no prefix covers: required when this release runs
-    // it, left out when it runs a further one and nothing proves the first (D-005).
-    let no_first = spiffe_only.replace(
-        &format!("      \"{base}/control-plane\": spiffe://acme.com/global/eu-west-1/platform/control-plane\n"),
-        "",
-    );
-    refused(
-        &no_first,
-        &format!("the bootstrap bundle proves {base}/control-plane by an x509 source"),
-    );
+    // No Control Plane is proved exactly, whatever this release runs: the prefix covers every one,
+    // each named (D-019).
     let further = render(&format!(
-        "{no_first}controlPlane: {{ identifier: {base}/control-plane/billing }}\n"
+        "{spiffe_only}controlPlane: {{ identifier: {base}/control-plane/billing }}\n"
     ));
-    assert!(
-        !further
-            .bundle()
-            .to_string()
-            .contains(&format!("\"{base}/control-plane\"")),
-        "{:#}",
-        further.bundle()
-    );
+    for rendered in [&rendered, &further] {
+        let bundle = rendered.bundle().to_string();
+        assert!(
+            !bundle.contains(
+                "\"subject\":\"permguard://acme.com/global/eu-west-1/platform/control-plane"
+            ),
+            "{bundle}"
+        );
+        assert!(!bundle.contains("\"name\":\"control-plane\""), "{bundle}");
+    }
     refused_by_schema(
         &spiffe_only.replace("hosts: [", "hosts: [not-a-uuid, "),
         "hosts",
@@ -4334,7 +4419,7 @@ fn d29_the_infrastructures_sources_are_checked_at_render() {
         "dataPlane.groups[billing].credentials.host is an SVID, of kind spiffe, and platformPlane.infrastructure.sources names no source of that kind",
     );
     render(svid_group);
-    let spiffe_only = "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-spire, kind: spiffe }\n    anchor: { pem: \"root\" }\n    svids:\n      \"permguard://acme.com/global/eu-west-1/platform/audit-plane\": spiffe://acme.com/global/eu-west-1/platform/audit-plane\n      \"permguard://acme.com/global/eu-west-1/platform/inventory-plane\": spiffe://acme.com/global/eu-west-1/platform/inventory-plane\n      \"permguard://acme.com/global/eu-west-1/platform/data-plane/default\": spiffe://acme.com/global/eu-west-1/platform/data-plane/default\n      \"permguard://acme.com/global/eu-west-1/platform/control-plane\": spiffe://acme.com/global/eu-west-1/platform/control-plane\n";
+    let spiffe_only = "platformPlane:\n  infrastructure:\n    sources:\n      - { name: acme-spire, kind: spiffe }\n    anchor: { pem: \"root\" }\n    svids:\n      \"permguard://acme.com/global/eu-west-1/platform/audit-plane/default\": spiffe://acme.com/global/eu-west-1/platform/audit-plane/default\n      \"permguard://acme.com/global/eu-west-1/platform/inventory-plane/default\": spiffe://acme.com/global/eu-west-1/platform/inventory-plane/default\n      \"permguard://acme.com/global/eu-west-1/platform/data-plane/default\": spiffe://acme.com/global/eu-west-1/platform/data-plane/default\n      \"permguard://acme.com/global/eu-west-1/platform/control-plane/default\": spiffe://acme.com/global/eu-west-1/platform/control-plane/default\n";
     refused(
         spiffe_only,
         "dataPlane.groups[default].credentials.host is a certificate, of kind x509, and platformPlane.infrastructure.sources names no source of that kind",

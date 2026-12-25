@@ -31,7 +31,8 @@ use permguard_client::tls::{Secret, TlsOptions};
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane the developer's token is asked for.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The platform's identity pool, where the development people are.
 const POOL: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default";
 
@@ -95,8 +96,8 @@ fn configure(dir: &Path) -> (u16, u16) {
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
-             controlPlane:\n  public:\n    {}\n\
-             dataPlane:\n  public:\n    {}\n",
+             controlPlane:\n  name: default\n  public:\n    {}\n\
+             dataPlane:\n  name: default\n  public:\n    {}\n",
             support::platform(free_port(), &format!("https://localhost:{authority}"), &support::SHARED),
             public(authority, "none"),
             public(control, "credential"),

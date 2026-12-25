@@ -135,7 +135,7 @@ platformPlane:
   inventory: { peer: "https://inventory.permguard-e2e.invalid:5445", url: "https://inventory.permguard-e2e.invalid:10443" }
 controlPlane:
   repository: "${control_plane%:*}"
-  identifier: ${partition}/control-plane
+  identifier: ${partition}/control-plane/default
   assurance: { profile: development }
   # Its Authority Plane's listener serves this credential, proved under the anchor.
   credentials: { authority: { secretName: authority-plane } }

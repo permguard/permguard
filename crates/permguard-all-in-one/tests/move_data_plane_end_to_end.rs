@@ -27,7 +27,7 @@ const PAYMENTS: &str =
     "permguard://cluster.local/global/local-region/platform/control-plane/payments";
 const DATA_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
-const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 const MEMBER: &str = "data-plane-member@plane/control/tenant/platform/profile/native/*";
 const MANAGER: [&str; 2] = [
     "membership-manager@plane/control/tenant/platform/*",

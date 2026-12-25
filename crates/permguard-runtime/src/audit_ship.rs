@@ -348,7 +348,7 @@ pub async fn pass(
     // the same, its heartbeat stating the loss.
     if pass.shipped == 0 && pass.behind == pass.rolled_back.len() {
         let heartbeat = Heartbeat {
-            audit_plane: destination.audit_plane.to_string(),
+            audit_plane: destination.audit_plane.clone(),
             host_id: shipped.host_id,
             boot_id,
             generation,
@@ -459,7 +459,7 @@ pub async fn stop(
         .append(&event, None)
         .map_err(|error| format!("recording the close: {error}"))?;
     let heartbeat = Heartbeat {
-        audit_plane: destination.audit_plane.to_string(),
+        audit_plane: destination.audit_plane.clone(),
         host_id: shipped.host_id,
         boot_id,
         generation,
@@ -513,7 +513,7 @@ mod tests {
             Box::pin(async move {
                 *self.0.lock().expect("held") += 1;
                 Ok(Ack {
-                    audit_plane: destination.audit_plane.to_string(),
+                    audit_plane: destination.audit_plane.clone(),
                     trail: batch.trail.clone(),
                     through: None,
                     seal: None,
@@ -530,7 +530,7 @@ mod tests {
             Box::pin(async move {
                 *self.0.lock().expect("held") += 1;
                 Ok(HeartbeatAck {
-                    audit_plane: destination.audit_plane.to_string(),
+                    audit_plane: destination.audit_plane.clone(),
                     host_id: heartbeat.host_id,
                     received_at: 0,
                     kept: Vec::new(),
@@ -585,7 +585,7 @@ mod tests {
             peer: "https://audit-plane.localhost:5445".to_owned(),
         };
         let heartbeat = |boot_id, generation| Heartbeat {
-            audit_plane: AUDIT.to_owned(),
+            audit_plane: destination.audit_plane.clone(),
             host_id: [1; 16],
             boot_id,
             generation,
@@ -600,7 +600,7 @@ mod tests {
             generation,
         };
         let batch = Batch {
-            audit_plane: AUDIT.to_owned(),
+            audit_plane: Some(destination.audit_plane.clone()),
             trail: "operations:host".to_owned(),
             host_id: [1; 16],
             plane_id: Some(SPACE),

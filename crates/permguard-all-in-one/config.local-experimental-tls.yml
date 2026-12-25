@@ -110,12 +110,12 @@ platformPlane:
     identifier: "permguard://cluster.local/global/local-region/platform/authority-plane"
     url: "https://localhost:8443"
   audit:
-    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane/default"
     peer: "https://audit-plane.localhost:5445"
     url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
-    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane/default"
     peer: "https://inventory-plane.localhost:5445"
     url: "https://inventory-plane.localhost:10443"
     history: []
@@ -123,9 +123,13 @@ platformPlane:
 # The Audit Plane: where every Host of the partition ships its trails, its own and each space's, by
 # `audit.ship`, and registers its keys, and where a tenant's trails are read under `audit.read`. Not
 # ready unless the Platform Plane names it; one in the record's `history` serves reads only. Its
-# listener serves its credential, `…/audit-plane`, the identifier every batch and registration
+# listener serves its credential, `…/audit-plane/default`, the identifier every batch and registration
 # names.
 auditPlane:
+  # Its name, the last segment of its identifier, `…/platform/audit-plane/default`: under `autogenerate`
+  # the Host names the Plane's development credential by it, and keeps it on the volume; left
+  # out, the Host generates a UUID v7 once (`req1-iam-community.md` Names).
+  name: default
   public:
     http:
       enabled: true
@@ -145,8 +149,12 @@ auditPlane:
 # with its own token, and where administrators read the partition under `inventory.read`, a platform
 # operation. Not ready unless the Platform Plane names it; one in the record's `history` serves reads
 # only. Advisory: nothing reads it to authorize. Its listener serves its credential,
-# `…/inventory-plane`, which a reader proves under the platform anchor before it sends anything.
+# `…/inventory-plane/default`, which a reader proves under the platform anchor before it sends anything.
 inventoryPlane:
+  # Its name, the last segment of its identifier, `…/platform/inventory-plane/default`: under `autogenerate`
+  # the Host names the Plane's development credential by it, and keeps it on the volume; left
+  # out, the Host generates a UUID v7 once (`req1-iam-community.md` Names).
+  name: default
   public:
     http:
       enabled: true
@@ -185,6 +193,10 @@ authorityPlane:
         key: tls/authority-plane.key
 
 controlPlane:
+  # Its name, the last segment of its identifier, `…/platform/control-plane/default`: under `autogenerate`
+  # the Host names the Plane's development credential by it, and keeps it on the volume; left
+  # out, the Host generates a UUID v7 once (`req1-iam-community.md` Names).
+  name: default
   public:
     http:
       enabled: true
@@ -223,6 +235,10 @@ controlPlane:
     enabled: "true"
     # Events arrive over the Host's `events.ship`: no producer key file is configured (WP-6.2b).
 dataPlane:
+  # Its name, the last segment of its identifier, `…/platform/data-plane/default`: under `autogenerate`
+  # the Host names the Plane's development credential by it, and keeps it on the volume; left
+  # out, the Host generates a UUID v7 once (`req1-iam-community.md` Names).
+  name: default
   public:
     http:
       enabled: true

@@ -1033,8 +1033,9 @@ fn a_damaged_space_layout_is_not_restored() {
     assert!(!plan.exists());
 }
 
-const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
-const INVENTORY: &str = "permguard://cluster.local/global/local-region/platform/inventory-plane";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+const INVENTORY: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
 
 /// The Audit Plane's and the Inventory Plane's state in their spaces on `volume`, written by
 /// their own stores on a volume: a Host's registration, its contact, a trail of it kept under its

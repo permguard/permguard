@@ -215,7 +215,7 @@
         "properties": {
           "identifier": {
             "type": "string",
-            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/platform/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Without a name, or with one only as a successor: `…/audit-plane/<name>`."
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/platform/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Always named: `…/audit-plane/<name>` or `…/inventory-plane/<name>`, `default` as shipped."
           },
           "peer": {
             "type": "string",

@@ -50,7 +50,12 @@ use crate::{Refusal, Standing};
 
 const START: i64 = 1_800_000_000;
 const ZONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
-const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+
+/// `text`, an Audit Plane's identifier, as a message carries it.
+fn audit_id(text: &str) -> permguard_core::identifier::PermguardId {
+    permguard_core::identifier::PermguardId::parse(text).expect("an Audit Plane's identifier")
+}
 const SUCCESSOR: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/2027";
 const ISSUER: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
 
@@ -638,7 +643,7 @@ impl World {
     /// A heartbeat of this Host's boot and generation 1, for `audit_plane`, stating `trails`.
     fn heartbeat_of(&self, audit_plane: &str, trails: Vec<TrailHead>) -> Heartbeat {
         Heartbeat {
-            audit_plane: audit_plane.to_owned(),
+            audit_plane: audit_id(audit_plane),
             host_id: self.host_id,
             boot_id: self.host.identity.boot_id(),
             generation: Generation::Claim(1),
@@ -1123,7 +1128,7 @@ fn sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes()
     let stream = fresh.plane.stream(&opening).expect("opened");
     fresh.wall.jump(10 + 60);
     let batch = Batch {
-        audit_plane: AUDIT.to_owned(),
+        audit_plane: Some(audit_id(AUDIT)),
         trail: format!("operations:{}", permguard_host::audit::HOST),
         host_id: fresh.host_id,
         plane_id: None,
@@ -1329,7 +1334,7 @@ fn a_record_for_another_audit_plane_or_a_batch_from_another_shipper_is_refused()
     let as_space = actor(&space_subject(), &["audit.ship"], "plane/audit/*", u64::MAX);
     let stream = fresh.plane.stream(&as_space).expect("opened");
     let batch = Batch {
-        audit_plane: AUDIT.to_owned(),
+        audit_plane: Some(audit_id(AUDIT)),
         trail: format!("operations:{}", permguard_host::audit::HOST),
         host_id: fresh.host_id,
         plane_id: None,
@@ -1404,7 +1409,7 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
     let refused = fork.ship_as(
         Shipper::Host,
         &Batch {
-            audit_plane: AUDIT.to_owned(),
+            audit_plane: Some(audit_id(AUDIT)),
             trail: forged.trail.clone(),
             host_id: fork.host_id,
             plane_id: None,
@@ -1666,7 +1671,7 @@ fn handed_over(w: &World, from: &str, checkpoint: &Digest, handover: bool) -> Ba
     };
     let seal = w.ring.seal(&mut sealed).expect("sealed");
     Batch {
-        audit_plane: SUCCESSOR.to_owned(),
+        audit_plane: Some(audit_id(SUCCESSOR)),
         trail: second.trail,
         host_id: w.host_id,
         plane_id: None,
@@ -2103,7 +2108,8 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         credential,
         key,
     };
-    let inventory_uri = "permguard://cluster.local/global/local-region/platform/inventory-plane";
+    let inventory_uri =
+        "permguard://cluster.local/global/local-region/platform/inventory-plane/default";
     let (credential, key) = host.issue("inventory-plane", inventory_uri);
     let inventory = TestSpace {
         identifier: PermguardId::parse(inventory_uri).unwrap(),
@@ -2253,7 +2259,7 @@ fn first_record(w: &World, keyed: bool) -> Batch {
         record.key = None;
     }
     Batch {
-        audit_plane: AUDIT.to_owned(),
+        audit_plane: Some(audit_id(AUDIT)),
         trail: record.trail.clone(),
         host_id: w.host_id,
         plane_id: None,
@@ -3999,7 +4005,7 @@ fn across_a_rotation(
         }
     };
     Batch {
-        audit_plane: SUCCESSOR.to_owned(),
+        audit_plane: Some(audit_id(SUCCESSOR)),
         trail: format!("operations:{}", permguard_host::audit::HOST),
         host_id: w.host_id,
         plane_id: None,
@@ -4181,7 +4187,10 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
                     fingerprint: "cd".repeat(32),
                 },
                 permguard_core::planes::settings::RecoveryPrincipal {
-                    host: host(&[0x11; 16]),
+                    // Another Host, never registered here: a UUID v7 like every `host_id`.
+                    host: host(&[
+                        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x11,
+                    ]),
                     fingerprint: fingerprint.clone(),
                 },
             ],

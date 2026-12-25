@@ -45,7 +45,8 @@ use serde_json::{Value, json};
 const AUTHORITY_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// A Control Plane an assignment is attached toward.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const CONTROL_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/default";
 /// The platform's identity pool, where the development people are.
 const POOL: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default";
 /// A workload of the platform's identity pool, of type `application`, which the local CA's source

@@ -2816,6 +2816,74 @@ mod shipping {
     const ZONE_ONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
     const ZONE_TWO: &str = "plane/control/tenant/platform/profile/native/zone/z2";
 
+    /// D-023: every `audit.ship` message names its Audit Plane by a typed identifier, spelled on
+    /// the wire as before; a decode refuses one that is unnamed, of another kind or malformed. A
+    /// batch the Audit Plane keeps names none, written as an empty text, and reads back as none.
+    #[test]
+    fn an_audit_ship_message_names_an_audit_plane_or_is_refused() {
+        let named = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+        let batch = |audit_plane: Option<PermguardId>| Batch {
+            audit_plane,
+            trail: "operations:host".to_owned(),
+            host_id: [1; 16],
+            plane_id: None,
+            tenant: "platform".to_owned(),
+            zone: None,
+            records: Vec::new(),
+            seals: Vec::new(),
+            anchor: None,
+            handover: None,
+        };
+        let shipped = batch(Some(PermguardId::parse(named).expect("named")));
+        let bytes = shipped.encode().expect("encodes");
+        assert!(
+            bytes
+                .windows(named.len())
+                .any(|window| window == named.as_bytes()),
+            "the wire spelling is the canonical text"
+        );
+        assert_eq!(Batch::decode(&bytes).expect("decodes"), shipped);
+        let kept = batch(None);
+        assert_eq!(
+            Batch::decode(&kept.encode().expect("encodes")).expect("decodes"),
+            kept
+        );
+        let ack = |audit_plane: &str| {
+            let good = Ack {
+                audit_plane: PermguardId::parse(named).expect("named"),
+                trail: "operations:host".to_owned(),
+                through: None,
+                seal: None,
+                received_at: 1,
+            }
+            .encode()
+            .expect("encodes");
+            // The same bytes, the identifier's text replaced, padded to its length with spaces: a
+            // CBOR text of the same length keeps the encoding valid.
+            let at = good
+                .windows(named.len())
+                .position(|window| window == named.as_bytes())
+                .expect("written");
+            let mut bytes = good.clone();
+            let padded = format!("{audit_plane:<width$}", width = named.len());
+            bytes[at..at + named.len()].copy_from_slice(padded.as_bytes());
+            Ack::decode(&bytes)
+        };
+        assert!(ack(named).is_ok());
+        for refused in [
+            "permguard://cluster.local/global/local-region/platform/audit-plane",
+            "permguard://cluster.local/global/local-region/platform/data-plane/default",
+            "permguard://cluster.local/global/local-region/platform/audit-plane/Default",
+        ] {
+            let error = ack(refused).expect_err(refused);
+            assert!(
+                error.0.contains("not an Audit Plane's identifier"),
+                "{refused}: {}",
+                error.0
+            );
+        }
+    }
+
     /// The registry of these tests: a numbered security mutation of the Control Plane, as the
     /// process's numbered actions are, an ordinary one, and the Host's own.
     const REGISTRY: &[ActionSchema] = &[
@@ -2931,12 +2999,12 @@ mod shipping {
                 .lock()
                 .expect("held")
                 .push((shipper, batch.clone()));
-            if batch.audit_plane != self.identifier
+            if batch.audit_plane.as_ref().map(PermguardId::as_str) != Some(self.identifier.as_str())
                 || destination.audit_plane.to_string() != self.identifier
             {
                 return Err(refused(
                     permguard_core::codes::iam::INFRASTRUCTURE_MISMATCH,
-                    format!("a batch for {}", batch.audit_plane),
+                    format!("a batch for {:?}", batch.audit_plane),
                 ));
             }
             let expected_space = match shipper {
@@ -3030,7 +3098,7 @@ mod shipping {
                 trail.seals += 1;
             }
             Ok(Ack {
-                audit_plane: self.identifier.clone(),
+                audit_plane: PermguardId::parse(&self.identifier).expect("an Audit Plane"),
                 trail: batch.trail,
                 through: trail.through,
                 seal: trail.seal.as_ref().map(|digest| *digest.raw()),
@@ -3056,7 +3124,7 @@ mod shipping {
         ) -> BoxFuture<'a, Result<crate::audit::ship::HeartbeatAck, Refusal>> {
             Box::pin(async move {
                 Ok(crate::audit::ship::HeartbeatAck {
-                    audit_plane: self.identifier.clone(),
+                    audit_plane: PermguardId::parse(&self.identifier).expect("an Audit Plane"),
                     host_id: heartbeat.host_id,
                     received_at: 0,
                     kept: Vec::new(),
@@ -3289,7 +3357,8 @@ mod shipping {
         assert_eq!(rolled.plane_id, Some(f.space));
         assert_eq!(rolled.acknowledged, Some(0), "what it acknowledged before");
         let kept = |through| crate::audit::ship::HeartbeatAck {
-            audit_plane: AUDIT.to_owned(),
+            audit_plane: permguard_core::identifier::PermguardId::parse(AUDIT)
+                .expect("an Audit Plane"),
             host_id: stamp().host_id,
             received_at: 0,
             kept: vec![crate::audit::ship::TrailKept {
@@ -3315,9 +3384,10 @@ mod shipping {
         assert!(
             f.shipping
                 .rolled_back(&crate::audit::ship::HeartbeatAck {
-                    audit_plane:
-                        "permguard://cluster.local/global/local-region/platform/audit-plane/2027"
-                            .to_owned(),
+                    audit_plane: permguard_core::identifier::PermguardId::parse(
+                        "permguard://cluster.local/global/local-region/platform/audit-plane/2027",
+                    )
+                    .expect("an Audit Plane"),
                     ..kept(None)
                 })
                 .expect("read")
@@ -3385,7 +3455,7 @@ mod shipping {
             .of(Shipper::Space(f.space), &format!("security:{ZONE_ONE}"))
             .expect("acknowledged");
         assert_eq!(
-            acked.audit_plane,
+            acked.audit_plane.as_str(),
             "permguard://cluster.local/global/local-region/platform/audit-plane/default"
         );
         assert_eq!(acked.through, Some(0));
@@ -3621,8 +3691,8 @@ mod shipping {
             .into_iter()
             .map(|(_, batch)| {
                 assert_eq!(
-                    batch.audit_plane,
-                    "permguard://cluster.local/global/local-region/platform/audit-plane/2027"
+                    batch.audit_plane.as_ref().map(|id| id.as_str()),
+                    Some("permguard://cluster.local/global/local-region/platform/audit-plane/2027")
                 );
                 (batch.trail, batch.handover.is_some())
             })
@@ -3835,9 +3905,10 @@ mod shipping {
         shipped.0.insert(
             (Shipper::Host, "operations:host".to_owned()),
             crate::audit::ship::Acked {
-                audit_plane:
-                    "permguard://cluster.local/global/local-region/platform/audit-plane/default"
-                        .to_owned(),
+                audit_plane: permguard_core::identifier::PermguardId::parse(
+                    "permguard://cluster.local/global/local-region/platform/audit-plane/default",
+                )
+                .expect("an Audit Plane"),
                 through: Some(4),
                 seal: Some(("2027-01-15.4.cose".to_owned(), [3; 32])),
             },
@@ -3845,9 +3916,10 @@ mod shipping {
         shipped.0.insert(
             (Shipper::Space([7; 16]), "security:plane/control".to_owned()),
             crate::audit::ship::Acked {
-                audit_plane:
-                    "permguard://cluster.local/global/local-region/platform/audit-plane/default"
-                        .to_owned(),
+                audit_plane: permguard_core::identifier::PermguardId::parse(
+                    "permguard://cluster.local/global/local-region/platform/audit-plane/default",
+                )
+                .expect("an Audit Plane"),
                 through: None,
                 seal: None,
             },

@@ -160,12 +160,12 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
             "    http: {{ addr: 127.0.0.1:{platform}, public_url: \"https://localhost:{platform}\" }}\n",
             "  authority: {{ identifier: \"{id}/authority-plane\", url: \"https://localhost:{authority}\" }}\n",
             "  audit:\n",
-            "    identifier: \"{id}/audit-plane\"\n",
+            "    identifier: \"{id}/audit-plane/default\"\n",
             "    peer: \"https://audit-plane.localhost:{audit}\"\n",
             "    url: \"https://audit-plane.localhost:{audit}\"\n",
             "    history: []\n",
             "  inventory:\n",
-            "    identifier: \"{id}/inventory-plane\"\n",
+            "    identifier: \"{id}/inventory-plane/default\"\n",
             "    peer: \"https://inventory-plane.localhost:{inventory}\"\n",
             "    url: \"https://inventory-plane.localhost:{inventory}\"\n",
             "    history: []\n",
@@ -442,7 +442,7 @@ fn configure(binaries: &Binaries, server: &Server) -> Result<(), String> {
         ("tls.ca_file", ca),
         (
             "control-plane.identifier",
-            format!("{PARTITION}/control-plane"),
+            format!("{PARTITION}/control-plane/default"),
         ),
         (
             "control-plane.endpoint",
@@ -481,7 +481,7 @@ pub fn apply(
     languages: &str,
 ) -> Result<(), String> {
     let directory = &server.directory;
-    let control = format!("{PARTITION}/control-plane");
+    let control = format!("{PARTITION}/control-plane/default");
     configure(binaries, server)?;
     let run = |person: Person, rest: &[&str]| -> Result<String, String> {
         let mut args = as_person(server, person);

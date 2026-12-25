@@ -175,7 +175,7 @@ log:
 # The revocation and DPoP bounds every Plane keeps: the status lists and keys read every
 # `refresh`, degraded mode past `max_staleness`, which is longer. The Control, Audit and Inventory
 # Planes also read the Hosts the Authority Plane revoked every `refresh`, each with its own token:
-# give `…/control-plane`, `…/control-plane/`, `…/audit-plane` and `…/inventory-plane`
+# give `…/control-plane/`, `…/audit-plane/<name>` and `…/inventory-plane/<name>`
 # `key-reporter@plane/authority` toward `…/authority-plane`, or past `max_staleness` each fails
 # closed (the Control Plane's Host admits no enrollment and no lease, the Audit and Inventory
 # Planes no write). A development Authority Plane gives them at its first start. A replica's DPoP
@@ -322,12 +322,12 @@ platformPlane:
     identifier: "permguard://cluster.local/global/local-region/platform/authority-plane"
     url: "https://localhost:8443"
   audit:
-    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane/default"
     peer: "https://audit-plane.localhost:5445"
     url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
-    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane/default"
     peer: "https://inventory-plane.localhost:5445"
     url: "https://inventory-plane.localhost:10443"
     history: []
@@ -335,15 +335,20 @@ platformPlane:
 # The Audit Plane: where every Host of the partition ships its trails, its own and each space's, by
 # `audit.ship`, and registers its keys, and where a tenant's trails are read under `audit.read`. Not
 # ready unless the Platform Plane names it; one in the record's `history` serves reads only. Its
-# listener serves its credential, `…/audit-plane`, the identifier every batch and registration
+# listener serves its credential, `…/audit-plane/<name>`, the identifier every batch and registration
 # names. This process's Host enrolls and registers its spaces' keys here in process, at start and
 # every `audit.ship_interval`, each with its own token; every `revocation.refresh` the Audit Plane
 # reads the Authority Plane's revocations and reports the keys of a revoked Host enrolled here
 # (`key-reporter@plane/authority`).
 auditPlane:
-  # Its own credential (target), the credential its space proves who it is with, `…/audit-plane`
-  # (`…/audit-plane/<name>` for a successor), and the certificate its listener serves; the
-  # development one under `autogenerate`.
+  # Its name, the last segment of `…/platform/audit-plane/<name>`, read under `autogenerate` only,
+  # where the Host issues the Plane's development credential: stated, kept on the volume; left
+  # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
+  # identifier its credential proves names it.
+  # name: default
+  # Its own credential (target), the credential its space proves who it is with, `…/audit-plane/<name>`
+  # (`default` in the shipped configurations, a successor another name), and the certificate its
+  # listener serves; the development one under `autogenerate`.
   # credential:
   #   cert: /etc/permguard/credentials/audit-plane.pem
   #   key: /etc/permguard/credentials/audit-plane.key
@@ -367,12 +372,17 @@ auditPlane:
 # with its own token, and where administrators read the partition under `inventory.read`, a platform
 # operation. Not ready unless the Platform Plane names it; one in the record's `history` serves reads
 # only. Advisory: nothing reads it to authorize. Its listener serves its credential,
-# `…/inventory-plane`, which a reader proves under the platform anchor before it sends anything.
+# `…/inventory-plane/<name>`, which a reader proves under the platform anchor before it sends anything.
 # This process's Host enrolls here in process, with its own token.
 inventoryPlane:
-  # Its own credential (target), the credential its space proves who it is with, `…/inventory-plane`
-  # (`…/inventory-plane/<name>` for a successor), and the certificate its listener serves; the
-  # development one under `autogenerate`.
+  # Its name, the last segment of `…/platform/inventory-plane/<name>`, read under `autogenerate` only,
+  # where the Host issues the Plane's development credential: stated, kept on the volume; left
+  # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
+  # identifier its credential proves names it.
+  # name: default
+  # Its own credential (target), the credential its space proves who it is with,
+  # `…/inventory-plane/<name>` (`default` in the shipped configurations, a successor another name),
+  # and the certificate its listener serves; the development one under `autogenerate`.
   # credential:
   #   cert: /etc/permguard/credentials/inventory-plane.pem
   #   key: /etc/permguard/credentials/inventory-plane.key
@@ -444,6 +454,11 @@ authorityPlane:
 #     public:
 #       http: { enabled: true, addr: 0.0.0.0:6453 }
 controlPlane:
+  # Its name, the last segment of `…/platform/control-plane/<name>`, read under `autogenerate` only,
+  # where the Host issues the Plane's development credential: stated, kept on the volume; left
+  # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
+  # identifier its credential proves names it.
+  # name: default
   # The plane's own credential (target), as the Host's `credential`: the certificate whose URI
   # SAN is its identifier, or its SVID.
   # credential:
@@ -526,6 +541,11 @@ controlPlane:
   #     context: ["ip", "time"]
 
 dataPlane:
+  # Its name, the last segment of `…/platform/data-plane/<name>`, read under `autogenerate` only,
+  # where the Host issues the Plane's development credential: stated, kept on the volume; left
+  # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
+  # identifier its credential proves names it.
+  # name: default
   # The plane's own credential (target), as the Host's `credential`: the certificate whose URI
   # SAN is its identifier, or its SVID.
   # credential:

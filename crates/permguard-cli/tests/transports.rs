@@ -49,7 +49,7 @@ fn permguard() -> Command {
     command
         .env(
             "PERMGUARD_CONTROL_PLANE",
-            "permguard://cluster.local/global/local-region/platform/control-plane",
+            "permguard://cluster.local/global/local-region/platform/control-plane/default",
         )
         .env(
             "PERMGUARD_DATA_PLANE",
@@ -109,7 +109,7 @@ fn pki(dir: &Path) -> Pki {
         (signed, key)
     };
     let (signed, server_key) =
-        plane("permguard://cluster.local/global/local-region/platform/control-plane");
+        plane("permguard://cluster.local/global/local-region/platform/control-plane/default");
     let (data_signed, data_key) =
         plane("permguard://cluster.local/global/local-region/platform/data-plane/default");
     let write = |name: &str, text: &str| {
@@ -285,8 +285,8 @@ fn serve_platform(pki: &Pki, authority: &str) -> SocketAddr {
             url: authority.to_owned(),
             issuer: authority.to_owned(),
         },
-        shared("audit-plane"),
-        shared("inventory-plane"),
+        shared("audit-plane/default"),
+        shared("inventory-plane/default"),
     )
     .expect("a document");
     let published = document::encode(&record).expect("encoded");
@@ -2492,7 +2492,7 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 "remote",
                 "add",
                 &format!("r{scheme}"),
-                "permguard://cluster.local/global/local-region/platform/control-plane",
+                "permguard://cluster.local/global/local-region/platform/control-plane/default",
                 "--url",
                 &endpoint,
             ],
@@ -3368,7 +3368,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 "remote".into(),
                 "add".into(),
                 "origin".into(),
-                "permguard://cluster.local/global/local-region/platform/control-plane".into(),
+                "permguard://cluster.local/global/local-region/platform/control-plane/default".into(),
                 "--url".into(),
                 endpoint.clone(),
             ],
@@ -3376,7 +3376,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 "--platform-anchor".into(),
                 ca.into(),
                 "clone".into(),
-                "permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main-ledger".into(),
+                "permguard://cluster.local/global/local-region/platform/control-plane/default/tenants/platform/profile/native/zones/acme/ledgers/main-ledger".into(),
                 dir.join(format!("clone-{code}-{grpc}"))
                     .to_str()
                     .unwrap()
@@ -3685,7 +3685,7 @@ fn sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anythin
             let message = failure["message"].as_str().unwrap_or_default();
             assert!(
                 message.contains(
-                    "permguard://cluster.local/global/local-region/platform/control-plane"
+                    "permguard://cluster.local/global/local-region/platform/control-plane/default"
                 ) && message.contains(
                     "permguard://cluster.local/global/local-region/platform/data-plane/default"
                 ),

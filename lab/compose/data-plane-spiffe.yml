@@ -60,7 +60,7 @@ dataPlane:
   # Host joins it at start, inside the grants the lab's administrator made there.
   control:
     url: "https://control-plane:5445"
-    identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/control-plane/default"
   # The decision interface, mutual TLS, under a server certificate of the lab's authority that
   # names the service and the Data Plane's identifier: an application shows its certificate and its
   # token bound to it. Its public URL is the service's name.

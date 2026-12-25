@@ -53,6 +53,10 @@ audit:
   host_dead_after: 15m
 
 auditPlane:
+  # Its name, the last segment of its identifier, `…/platform/audit-plane/default`: under `autogenerate`
+  # the Host names the Plane's development credential by it, and keeps it on the volume; left
+  # out, the Host generates a UUID v7 once (`req1-iam-community.md` Names).
+  name: default
   public:
     http:
       addr: 127.0.0.1:9443

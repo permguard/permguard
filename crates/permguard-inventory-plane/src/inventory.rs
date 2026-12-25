@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, PermguardId, Tenant};
+use permguard_core::identifier::{Kind, Name, PermguardId, Segment, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass};
 use permguard_host::authz::Authorization;
@@ -687,26 +687,20 @@ impl Inventory {
         Ok(identifier)
     }
 
-    /// A `host_id`, read as the name of a Host of this partition is.
+    /// A `host_id`, read as the name of a Host of this partition is: a UUID v7.
     fn host_identifier(&self, host_id: &str) -> Result<PermguardId, Refusal> {
-        PermguardId::parse(&format!(
-            "permguard://{}/{}/{}/platform/host/{host_id}",
-            self.own.org(),
-            self.own.partition(),
-            self.own.region()
-        ))
-        .map_err(|_| Refusal::invalid("a `host_id` is a UUID in lower case with hyphens"))
+        Name::parse(host_id)
+            .and_then(|name| {
+                PermguardId::instance(self.own.scope(), Tenant::Platform, Kind::Host, &name)
+            })
+            .map_err(|_| Refusal::invalid("a `host_id` is a UUID v7 in lower case with hyphens"))
     }
 
     /// A region, read as the segment of an identifier is.
     fn region(&self, region: &str) -> Result<(), Refusal> {
-        PermguardId::parse(&format!(
-            "permguard://{}/{}/{region}/platform/inventory-plane",
-            self.own.org(),
-            self.own.partition()
-        ))
-        .map(|_| ())
-        .map_err(|_| Refusal::invalid("a region is a segment of an identifier"))
+        Segment::parse(region)
+            .map(|_| ())
+            .ok_or_else(|| Refusal::invalid("a region is a segment of an identifier"))
     }
 
     /// Runs `decide` on what is kept of `host_id` and keeps what it answers, in one step that first

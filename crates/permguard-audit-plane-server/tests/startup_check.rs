@@ -63,13 +63,13 @@ fn an_audit_plane_does_not_start_with_another_kind_s_credential() {
     let refused = module
         .startup_check(&listening_as(
             &dir,
-            "permguard://acme.com/global/eu-west-1/platform/inventory-plane",
+            "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default",
         ))
         .expect_err("another kind's identifier is refused");
     assert_eq!(
         refused.to_string(),
         format!(
-            "{}: its URI SAN `permguard://acme.com/global/eu-west-1/platform/inventory-plane` is not the \
+            "{}: its URI SAN `permguard://acme.com/global/eu-west-1/platform/inventory-plane/default` is not the \
              identifier of the Audit Plane",
             dir.join("audit-plane.pem").display()
         )
@@ -79,7 +79,7 @@ fn an_audit_plane_does_not_start_with_another_kind_s_credential() {
     module
         .startup_check(&listening_as(
             &dir,
-            "permguard://acme.com/global/eu-west-1/platform/audit-plane",
+            "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
         ))
         .expect("its own kind's identifier starts it");
 }

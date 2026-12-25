@@ -262,7 +262,7 @@ fn security_seq_of(record: &AuditRecord) -> Option<(u64, u64)> {
 #[allow(clippy::too_many_lines)]
 pub(crate) fn judge(
     store: &dyn Store,
-    own: &str,
+    own: &PermguardId,
     history: &[String],
     batch: &Batch,
     held: Option<&Trail>,
@@ -393,7 +393,7 @@ pub(crate) fn judge(
                         unverified(&batch.trail, "the handover is no handover record");
                     return Ok(Judged::Quarantine(reason, refusal));
                 };
-                from_before(own, history, &audit_plane)?;
+                from_before(own.as_str(), history, &audit_plane)?;
                 if read.record.seq < first.record.seq {
                     let (reason, refusal) = unverified(
                         &batch.trail,
@@ -408,7 +408,7 @@ pub(crate) fn judge(
                 }
             } else if let Some((audit_plane, checkpoint)) = handover_of(&first.record) {
                 // A handover binds what follows to this Audit Plane, only from one before it.
-                from_before(own, history, &audit_plane)?;
+                from_before(own.as_str(), history, &audit_plane)?;
                 Start::Handover {
                     audit_plane,
                     checkpoint,
@@ -445,7 +445,9 @@ pub(crate) fn judge(
         .filter(|item| held.is_none_or(|held| item.record.seq > held.last_seq))
     {
         match item.record.audit_plane.as_deref() {
-            Some(named) if named == own || (handed && history.iter().any(|h| h == named)) => {
+            Some(named)
+                if named == own.as_str() || (handed && history.iter().any(|h| h == named)) =>
+            {
                 trail.bound = true;
             }
             Some(named) => {
@@ -687,7 +689,7 @@ pub(crate) fn judge(
         })
     });
     let ack = Ack {
-        audit_plane: own.to_owned(),
+        audit_plane: own.clone(),
         trail: batch.trail.clone(),
         through,
         seal,

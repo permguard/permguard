@@ -137,8 +137,8 @@ fn a_malformed_authority_operation_stops_the_start_where_the_authority_plane_run
              runtime:\n  planes: [control, data]\n\
              {}\
              authorityPlane:\n  operations: [control.x]\n\
-             controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
-             dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
+             controlPlane:\n  name: default\n  public:\n    http: 127.0.0.1:0\n\
+             dataPlane:\n  name: default\n  public:\n    http: 127.0.0.1:0\n",
             support::platform(free_port(), "https://sts.example", &support::SHARED),
         ),
     );
@@ -164,8 +164,8 @@ fn the_composed_runtime_starts_serves_and_stops() {
              log:\n  level: info\n  format: json\n\
              telemetry:\n  addr: 127.0.0.1:0\n\
              {}\
-             controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
-             dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
+             controlPlane:\n  name: default\n  public:\n    http: 127.0.0.1:0\n\
+             dataPlane:\n  name: default\n  public:\n    http: 127.0.0.1:0\n",
             support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
@@ -325,8 +325,8 @@ fn an_optional_data_plane_whose_port_is_held_fails_with_its_duties_stopped() {
              telemetry:\n  addr: 127.0.0.1:0\n\
              runtime:\n  planes: [platform, authority, control, data]\n  optional_planes: [data]\n\
              {}\
-             controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
-             dataPlane:\n  public:\n    http: 127.0.0.1:{port}\n",
+             controlPlane:\n  name: default\n  public:\n    http: 127.0.0.1:0\n\
+             dataPlane:\n  name: default\n  public:\n    http: 127.0.0.1:{port}\n",
             support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )

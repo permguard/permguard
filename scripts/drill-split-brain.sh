@@ -70,12 +70,12 @@ platformPlane:
     identifier: "permguard://cluster.local/global/local-region/platform/authority-plane"
     url: "https://localhost:${authority_port}"
   audit:
-    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/audit-plane/default"
     peer: "https://audit-plane.localhost:1"
     url: "https://audit-plane.localhost:1"
     history: []
   inventory:
-    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane"
+    identifier: "permguard://cluster.local/global/local-region/platform/inventory-plane/default"
     peer: "https://inventory-plane.localhost:1"
     url: "https://inventory-plane.localhost:1"
     history: []

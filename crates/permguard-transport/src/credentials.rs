@@ -342,7 +342,7 @@ fn load(served: &ServedCredential) -> Result<Read> {
     let unnamed = matches!(served.source, Served::Files { .. })
         && !uris
             .iter()
-            .any(|named| named.starts_with(permguard_core::identifier::SCHEME));
+            .any(|named| permguard_core::identifier::has_scheme(named));
     if !unnamed && uris != [uri.as_str()] {
         bail!(
             "{}: its URI SANs are {uris:?}, and a credential holds one, `{uri}`",

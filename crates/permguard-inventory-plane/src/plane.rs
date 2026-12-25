@@ -6,7 +6,7 @@
 //!
 //! | From                                 | Here                                                      |
 //! | ------------------------------------ | --------------------------------------------------------- |
-//! | its credential                      | its identifier, `…/inventory-plane[/<name>]`              |
+//! | its credential                      | its identifier, `…/inventory-plane/<name>`                |
 //! | the Host's registration              | its space, `spaces/<plane_id>/data/hosts/` on a volume, the authorization |
 //! | the shared backend, when one is named | its Hosts' rows, by its plane id ([`InventoryStores`])   |
 //! | the Host's platform record           | whether it is the one named, one in `history`, or neither: not ready |

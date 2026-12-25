@@ -683,7 +683,7 @@ pub enum Command {
     )]
     Clone {
         /// The ledger to clone, by its reference:
-        /// `permguard://…/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`.
+        /// `permguard://…/<tenant>/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`.
         reference: String,
         /// Where to clone; defaults to the ledger name.
         directory: Option<std::path::PathBuf>,
@@ -1265,7 +1265,7 @@ pub enum RemoteAction {
     Add {
         /// The name this remote is known by.
         name: String,
-        /// The Control Plane's identifier: `permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]`.
+        /// The Control Plane's identifier: `permguard://<org>/<partition>/<region>/<tenant>/control-plane/<name>`.
         identifier: String,
         /// Where it is reached, `https://host[:port][/prefix]`, instead of resolving the identifier.
         #[arg(long, value_name = "URL")]

@@ -1,0 +1,11 @@
+{
+  "note": "What `task check:identifiers` allows outside `crates/permguard-id` (`req1-iam-community.md` The crate `permguard-id`; D-022): a text that is no Permguard ID but a template of one, by its file, the function it sits in and its form, `write`, `scheme` or `split`, each with its reason. An entry that allows nothing fails the check.",
+  "allowed": [
+    {
+      "source": "crates/permguard-host/src/rules.rs",
+      "item": "check_target",
+      "form": "scheme",
+      "reason": "A mapping rule's `permguard` is a template, `permguard://acme.com/global/{region}/platform/{kind}/{name}`, written by the operator: its placeholders are no segment the parser reads, so its literal segments are checked here, and the text it writes is read by `PermguardId::parse` (D-WP06b-1-12)."
+    }
+  ]
+}
