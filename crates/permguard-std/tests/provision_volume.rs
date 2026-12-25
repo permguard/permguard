@@ -29,6 +29,9 @@ fn config(pairs: &[(&str, &str)]) -> Config {
         [
             permguard_core::planes::settings::SETTING_CONTROL_NAME,
             permguard_core::planes::settings::SETTING_DATA_NAME,
+            permguard_core::planes::settings::CONTROL_CREDENTIAL.cert,
+            permguard_core::planes::settings::CONTROL_CREDENTIAL.key,
+            permguard_core::config::SETTING_RUNTIME_PLANES,
         ]
         .map(str::to_owned),
         Layers::new().with_file(
@@ -351,6 +354,58 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
             .expect("the Control Plane's name is kept"),
         format!("{generated}\n"),
         "a name generated once is read back, never generated again"
+    );
+}
+
+#[test]
+fn test_a_kind_whose_every_listed_space_states_its_credential_is_given_none_and_named_nothing() {
+    // A `controlPlane` list runs one space per entry, each read from its own configuration: when
+    // each states its credential, provisioning makes no development credential for the kind and
+    // names no Control Plane, so a Host on `postgresql-s3`, where a Plane nothing names is refused,
+    // starts. One entry stating none still wants one, and is refused there unless named.
+    let root = volume("listed");
+    let shared = [
+        (permguard_core::config::SETTING_RUNTIME_PLANES, "control"),
+        (
+            permguard_core::config::SETTING_STORAGE_BACKEND,
+            "postgresql-s3",
+        ),
+    ];
+    let entry = |name: &str| {
+        let mut pairs = shared.to_vec();
+        let (cert, key) = (format!("tls/{name}.pem"), format!("tls/{name}.key"));
+        pairs.extend([
+            (
+                permguard_core::planes::settings::CONTROL_CREDENTIAL.cert,
+                cert.as_str(),
+            ),
+            (
+                permguard_core::planes::settings::CONTROL_CREDENTIAL.key,
+                key.as_str(),
+            ),
+        ]);
+        generating(&root, &pairs)
+    };
+    let listed = generating(&root, &shared)
+        .with_plane_instances("control", vec![entry("billing"), entry("payments")]);
+    prepare(&listed).expect("the volume is prepared");
+    assert!(
+        !root.join("tls/control-plane.pem").exists(),
+        "no credential made"
+    );
+    assert!(
+        !root.join("operations/state/names/control-plane").exists(),
+        "no Control Plane named"
+    );
+
+    let unstated = generating(&root, &shared).with_plane_instances(
+        "control",
+        vec![entry("billing"), generating(&root, &shared)],
+    );
+    let refused = prepare(&unstated).expect_err("an entry with no credential, named nothing");
+    assert!(
+        format!("{refused:#}").contains("PERMGUARD_CONTROL_NAME is required on `postgresql-s3`"),
+        "{refused:#}"
     );
 }
 

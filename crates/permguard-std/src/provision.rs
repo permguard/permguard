@@ -249,12 +249,32 @@ fn credentials_wanted(config: &Config) -> Result<Vec<credential::Space>> {
         let Some(space) = credential::Space::of_plane(plane) else {
             continue;
         };
-        if hosted(plane)
-            && permguard_core::credential::Credential::stated(space.keys, |key| {
-                config.setting(key)
-            })?
-            .is_none()
-        {
+        if !hosted(plane) {
+            continue;
+        }
+        let states_one = |config: &Config| -> Result<bool> {
+            Ok(
+                permguard_core::credential::Credential::stated(space.keys, |key| {
+                    config.setting(key)
+                })?
+                .is_some(),
+            )
+        };
+        // A kind whose section is a list runs one space per entry, each read from its own
+        // configuration: a development credential is made only when one of them states none, as
+        // for a section given as a mapping. One every entry's credential replaces is never made,
+        // nor its Plane named.
+        let every_one_stated = match config.plane_instances(plane) {
+            [] => states_one(config)?,
+            instances => {
+                let mut stated = true;
+                for instance in instances {
+                    stated &= states_one(instance)?;
+                }
+                stated
+            }
+        };
+        if !every_one_stated {
             wanted.push(space);
         }
     }
