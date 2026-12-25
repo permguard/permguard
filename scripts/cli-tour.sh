@@ -33,11 +33,11 @@ NAME="${NAME:-permguard-tour}"
 TMP="${TMPDIR:-/tmp}"
 WORK="${WORK:-$(mktemp -d "${TMP%/}/permguard-tour.XXXXXX")}"
 # The development partition: what the all-in-one attests its Planes as, all of the tenant
-# `platform`, the tenant's first Control Plane without a name and the Data Plane `default`; its
-# people and workloads are in the identity pool `default`.
+# `platform`, each Plane that is an instance named `default`, its Control, Data, Audit and Inventory
+# Plane; its people and workloads are in the identity pool `default`.
 PARTITION=permguard://cluster.local/global/local-region/platform
 PLATFORM="${PARTITION}/platform-plane"
-CONTROL_PLANE="${PARTITION}/control-plane"
+CONTROL_PLANE="${PARTITION}/control-plane/default"
 DATA_PLANE="${PARTITION}/data-plane/default"
 ADMINISTRATOR="${PARTITION}/identity-pool/default/identity/administrator"
 BILLING="${PARTITION}/identity-pool/default/workload/billing"

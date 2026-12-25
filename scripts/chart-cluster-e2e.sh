@@ -106,8 +106,8 @@ attest() { # name, identifier, DNS name
 attest platform-plane "${platform}" "${release}-permguard-platform-plane"
 attest authority-plane "${partition}/authority-plane" "${release}-permguard-control-plane"
 attest control-plane "${control_plane}" "${release}-permguard-control-plane"
-attest audit-plane "${partition}/audit-plane" "${release}-permguard-audit-plane"
-attest inventory-plane "${partition}/inventory-plane" "${release}-permguard-inventory-plane"
+attest audit-plane "${partition}/audit-plane/default" "${release}-permguard-audit-plane"
+attest inventory-plane "${partition}/inventory-plane/default" "${release}-permguard-inventory-plane"
 # Each group's Data Plane, its replica 0 by its ordinal.
 for group in eu us; do
     pki_issue "${work}" "data-${group}" "URI:${partition}/data-plane/${group},DNS:localhost" serverAuth,clientAuth
@@ -306,7 +306,7 @@ base() {
 pg() { base --credential-cert /tmp/work/administrator.pem --credential-key /tmp/work/administrator.key "$@"; }
 
 step "every Host reads its platform record from the release's Platform Plane, proved under the anchor"
-pg platform show | jq -e --arg a "${partition}/audit-plane" '.audit.identifier == $a' >/dev/null ||
+pg platform show | jq -e --arg a "${partition}/audit-plane/default" '.audit.identifier == $a' >/dev/null ||
     fail "the Platform Plane does not name the release's Audit Plane"
 pg platform show | jq -e '.infrastructure.sources == [{"name": "e2e", "kind": "x509"}]' >/dev/null ||
     fail "the Platform Plane does not name the run's authority as the infrastructure's source"

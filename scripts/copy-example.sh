@@ -65,7 +65,7 @@ languages="${languages:-cedar,rego}"
 
 printf 'Next:\n'
 printf '  task cli -- -w %s init %s --language %s\n' "${destination}" "${example}" "${languages}"
-printf '  task cli -- -w %s remote add origin permguard://cluster.local/global/local-region/platform/control-plane\n' "${destination}"
+printf '  task cli -- -w %s remote add origin permguard://cluster.local/global/local-region/platform/control-plane/default\n' "${destination}"
 printf '  task cli -- -w %s validate\n' "${destination}"
 
 if [ "${example}" = "dogwood-session-access" ]; then

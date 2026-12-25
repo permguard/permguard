@@ -17,7 +17,7 @@ Every split profile starts in the order the platform needs, each step waiting on
 |    3 | `authority-plane`                | The Authority Plane, alone on its Host, its first administrator bootstrapped offline before it serves |
 |    4 | `lab-permissions`                | The administrator: the permissions of the Hosts and Planes, its own, the two applications             |
 |    5 | `audit-plane`, `inventory-plane` | The Audit and Inventory Planes, each on its Host                                                      |
-|    6 | `control-plane`                  | The Control Plane's Host, `…/control-plane`, the partition's first                                    |
+|    6 | `control-plane`                  | The Control Plane's Host, `…/control-plane/default`, the partition's first                            |
 |    7 | `lab-catalog`                    | The administrator: the zones, ledgers and policies, each Data Plane's own identity                    |
 |    8 | the Data Planes                  | Each Data Plane's Host, `…/data-plane/<service>`                                                      |
 |    9 | `lab-enroll`                     | The administrator grants each Data Plane at its Control Plane; each joins at start                    |

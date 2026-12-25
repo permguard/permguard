@@ -1,8 +1,8 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab's Control Plane Host (TD-3): `…/platform/control-plane`, the tenant's first
-# Control Plane, without a name, which every Data Plane of a profile follows, started once the partition's Platform, Authority, Audit and Inventory
+# The Compose lab's Control Plane Host (TD-3): `…/platform/control-plane/default`, the tenant's
+# first Control Plane, named `default` as every shipped configuration names it, which every Data Plane of a profile follows, started once the partition's Platform, Authority, Audit and Inventory
 # Planes serve. Its Host enrolls at each of them with `hosts.enroll`, and its space registers its
 # keys under `members.join`; the Data Planes join it at its Peer API, inside the grants the lab's
 # administrator makes there.

@@ -83,7 +83,7 @@ permguard config set auth.client.platform_anchor $TLS/ca.pem
 permguard config set tls.ca_file $TLS/ca.pem
 permguard config set credential.cert $TLS/administrator.pem
 permguard config set credential.key $TLS/administrator.key
-permguard config set control-plane.identifier permguard://cluster.local/global/local-region/platform/control-plane
+permguard config set control-plane.identifier permguard://cluster.local/global/local-region/platform/control-plane/default
 permguard config set data-plane.identifier permguard://cluster.local/global/local-region/platform/data-plane/default
 
 permguard platform show       # the Authority, Audit and Inventory Plane the Platform Plane names
@@ -97,7 +97,7 @@ Attach to it what this walkthrough does on the Control Plane and the Data Plane,
 
 ```bash
 permguard authority identities permissions attach administrator \
-  --resource permguard://cluster.local/global/local-region/platform/control-plane \
+  --resource permguard://cluster.local/global/local-region/platform/control-plane/default \
   --permission "zone-manager@plane/control/*" \
   --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
   --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*" \
@@ -125,11 +125,11 @@ task cli -- config set auth.client.platform_anchor $TLS/ca.pem
 task cli -- config set tls.ca_file $TLS/ca.pem
 task cli -- config set credential.cert $TLS/administrator.pem
 task cli -- config set credential.key $TLS/administrator.key
-task cli -- config set control-plane.identifier permguard://cluster.local/global/local-region/platform/control-plane
+task cli -- config set control-plane.identifier permguard://cluster.local/global/local-region/platform/control-plane/default
 task cli -- config set data-plane.identifier permguard://cluster.local/global/local-region/platform/data-plane/default
 
 task cli -- authority identities permissions attach administrator \
-  --resource permguard://cluster.local/global/local-region/platform/control-plane \
+  --resource permguard://cluster.local/global/local-region/platform/control-plane/default \
   --permission "zone-manager@plane/control/*" \
   --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
   --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*" \
@@ -148,7 +148,7 @@ task cli -- ledgers create main-ledger --zone acme
 
 ```bash
 permguard -w examples/basics init basics --language cedar,rego    # adopts the existing manifest.yml
-permguard -w examples/basics remote add origin permguard://cluster.local/global/local-region/platform/control-plane
+permguard -w examples/basics remote add origin permguard://cluster.local/global/local-region/platform/control-plane/default
 permguard -w examples/basics validate                              # Cedar + Rego parse, schema, identities
 permguard -w examples/basics checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger      # bind + resolve GUIDs
 permguard -w examples/basics plan
@@ -160,7 +160,7 @@ permguard -w examples/basics apply -m "lab policies"               # negotiate �
 
 ```bash
 task cli -- -w examples/basics init basics --language cedar,rego    # adopts the existing manifest.yml
-task cli -- -w examples/basics remote add origin permguard://cluster.local/global/local-region/platform/control-plane
+task cli -- -w examples/basics remote add origin permguard://cluster.local/global/local-region/platform/control-plane/default
 task cli -- -w examples/basics validate                              # Cedar + Rego parse, schema, identities
 task cli -- -w examples/basics checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger      # bind + resolve GUIDs
 task cli -- -w examples/basics plan
@@ -495,14 +495,14 @@ Two ways — pick either.
 **Clone** (one command, fetches everything into a fresh directory):
 
 ```bash
-permguard -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-clone
+permguard -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/default/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-clone
 ```
 
 <details>
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-task cli -- -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-clone
+task cli -- -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/default/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-clone
 ```
 
 </details>
@@ -513,7 +513,7 @@ task cli -- -w /tmp clone permguard://cluster.local/global/local-region/platform
 mkdir -p /tmp/lab-b
 permguard -w /tmp/lab-b init lab-b --language cedar,rego
 rm /tmp/lab-b/manifest.yml                    # the manifest arrives from the ledger
-permguard -w /tmp/lab-b remote add origin permguard://cluster.local/global/local-region/platform/control-plane
+permguard -w /tmp/lab-b remote add origin permguard://cluster.local/global/local-region/platform/control-plane/default
 permguard -w /tmp/lab-b checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialized by alias
 ```
@@ -525,7 +525,7 @@ ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialize
 mkdir -p /tmp/lab-b
 task cli -- -w /tmp/lab-b init lab-b --language cedar,rego
 rm /tmp/lab-b/manifest.yml                    # the manifest arrives from the ledger
-task cli -- -w /tmp/lab-b remote add origin permguard://cluster.local/global/local-region/platform/control-plane
+task cli -- -w /tmp/lab-b remote add origin permguard://cluster.local/global/local-region/platform/control-plane/default
 task cli -- -w /tmp/lab-b checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialized by alias
 ```
@@ -662,14 +662,14 @@ cursor for either of them.
 Every flow above also rides gRPC — the scheme of the address is the transport, and the identifier, the proof and the token stay the same:
 
 ```bash
-permguard -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-grpc --url grpcs://localhost:6443
+permguard -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/default/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-grpc --url grpcs://localhost:6443
 ```
 
 <details>
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-task cli -- -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-grpc --url grpcs://localhost:6443
+task cli -- -w /tmp clone permguard://cluster.local/global/local-region/platform/control-plane/default/tenants/platform/profile/native/zones/acme/ledgers/main-ledger lab-grpc --url grpcs://localhost:6443
 ```
 
 </details>

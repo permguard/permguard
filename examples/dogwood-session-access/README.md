@@ -115,7 +115,7 @@ id=permguard://cluster.local/global/local-region/platform
 task cli -- config set auth.client.platform $id/platform-plane
 task cli -- config set auth.client.platform_anchor $v/tls/ca.pem
 task cli -- config set tls.ca_file $v/tls/ca.pem
-task cli -- config set control-plane.identifier $id/control-plane
+task cli -- config set control-plane.identifier $id/control-plane/default
 task cli -- config set data-plane.identifier $id/data-plane/default
 ```
 
@@ -126,7 +126,7 @@ The zone is the tenant `platform`'s, since no `--tenant` names another.
 task cli -- config set credential.cert $v/tls/administrator.pem
 task cli -- config set credential.key $v/tls/administrator.key
 task cli -- authority identities permissions attach administrator \
-  --resource $id/control-plane --permission "zone-manager@plane/control/*"
+  --resource $id/control-plane/default --permission "zone-manager@plane/control/*"
 task cli -- zones create acme
 ```
 
@@ -139,7 +139,7 @@ task cli -- config set credential.key $v/tls/developer.key
 task cli -- ledgers create --zone acme agent-governance
 
 task cli -- -w examples/dogwood-session-access init
-task cli -- -w examples/dogwood-session-access remote add origin $id/control-plane
+task cli -- -w examples/dogwood-session-access remote add origin $id/control-plane/default
 task cli -- -w examples/dogwood-session-access validate
 task cli -- -w examples/dogwood-session-access \
   checkout origin/tenants/platform/profile/native/zones/acme/ledgers/agent-governance

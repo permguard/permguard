@@ -55,8 +55,8 @@ templates="${LAB_TEMPLATES:-/opt/permguard/lab}"
 # The lab's trust domain and partition, Community's defaults (`req1-iam-community.md` Workload
 # identifiers): the org `cluster.local`, the partition `global`, the region `local-region`, and the
 # tenant `platform`, the only one Community runs Planes, Hosts and principals under. Every
-# identifier below is under it: the tenant's first Control Plane without a name, each Data Plane by
-# the service that runs it, and the people, workloads and applications in the identity pool
+# identifier below is under it: the Control, Audit and Inventory Planes named `default`, as every
+# shipped configuration names them, each Data Plane by the service that runs it, and the people, workloads and applications in the identity pool
 # `default`, each of the type its identity record gives it. A SPIFFE ID is the identifier's path
 # under the trust domain, `spiffe://cluster.local/global/local-region/platform/<kind>/<name>`.
 org=cluster.local
@@ -64,9 +64,9 @@ partition="permguard://${org}/global/local-region/platform"
 spiffe_partition="spiffe://${org}/global/local-region/platform"
 platform_plane="${partition}/platform-plane"
 authority_plane="${partition}/authority-plane"
-audit_plane="${partition}/audit-plane"
-inventory_plane="${partition}/inventory-plane"
-control_plane="${partition}/control-plane"
+audit_plane="${partition}/audit-plane/default"
+inventory_plane="${partition}/inventory-plane/default"
+control_plane="${partition}/control-plane/default"
 pool="${partition}/identity-pool/default"
 administrator="${pool}/identity/administrator"
 lab_client="${pool}/workload/lab-client"
@@ -145,9 +145,9 @@ cmd_ca() {
     install -m 0640 "${dir}/spire-root.key" "${lab}/spire/root.key"
     # The bootstrap bundle (`req1-iam-community.md` The contract of an Authority Plane), of the
     # tenant `platform`: the lab's CA as the Identity Source `local` of type `administration`, the
-    # identities of the Hosts and of each Plane, admitting it, the tenant's first Control Plane by
-    # an exact identity beside the prefix of the further ones (D-005), whose permissions the
-    # administrator gives at runtime, and the first administrator, a person of type
+    # identities of the Hosts and of each Plane, admitting it, every Control Plane, `default`
+    # included, by the one prefix `control-planes` (D-019), whose permissions the administrator
+    # gives at runtime, and the first administrator, a person of type
     # `administration` proved by its certificate, given `authority-admin`.
     {
         printf 'version: 1\ntenant: platform\nidentity_sources:\n  - name: local\n    type: administration\n    kind: x509\n'
@@ -157,9 +157,11 @@ cmd_ca() {
         printf '  - { name: hosts, identifier: "%s/host/", sources: [ local ] }\n' "${partition}"
         printf '  - { name: control-planes, identifier: "%s/control-plane/", sources: [ local ] }\n' "${partition}"
         printf '  - { name: data-planes, identifier: "%s/data-plane/", sources: [ local ] }\n' "${partition}"
-        for plane in authority-plane audit-plane inventory-plane control-plane; do
-            printf '  - { name: %s, identifier: "%s/%s", subject: "%s/%s", sources: [ local ] }\n' \
-                "${plane}" "${partition}" "${plane}" "${partition}" "${plane}"
+        # The shared Planes' exact identities; the prefix `control-planes` covers every Control
+        # Plane, `default` included, and no Control Plane has an exact one.
+        for plane in "authority-plane ${authority_plane}" "audit-plane ${audit_plane}" "inventory-plane ${inventory_plane}"; do
+            printf '  - { name: %s, identifier: "%s", subject: "%s", sources: [ local ] }\n' \
+                "${plane%% *}" "${plane#* }" "${plane#* }"
         done
         printf '  - name: administrator\n    type: administration\n    identifier: "%s"\n    subject: "%s"\n    sources: [ local ]\n' \
             "${administrator}" "${administrator}"
@@ -723,8 +725,6 @@ member_permissions() {
     give "${partition}/host/" "${inventory_plane}" "host-member@plane/inventory/*"
     give "${partition}/control-plane/" "${audit_plane}" "audit-member@plane/audit/*"
     give "${partition}/control-plane/" "${authority_plane}" "key-reporter@plane/authority"
-    give "${control_plane}" "${audit_plane}" "audit-member@plane/audit/*"
-    give "${control_plane}" "${authority_plane}" "key-reporter@plane/authority"
     give "${partition}/data-plane/" "${audit_plane}" "audit-member@plane/audit/*"
     give "${authority_plane}" "${audit_plane}" "audit-member@plane/audit/*"
     give "${inventory_plane}" "${audit_plane}" "audit-member@plane/audit/*"
