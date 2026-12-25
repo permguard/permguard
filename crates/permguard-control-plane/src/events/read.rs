@@ -954,11 +954,11 @@ mod tests {
 
         let catalog = FileCatalog::new(&root);
         let zone = catalog
-            .create_zone("acme", permguard_core::identifier::Tenant::Application)
+            .create_zone("acme", permguard_core::identifier::Tenant::Platform)
             .expect("the zone is created");
         let ledger = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "agent-governance",
             )
@@ -983,7 +983,7 @@ mod tests {
         let by_name = canonical(
             Some(&catalog),
             Scope::Tenant {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: "acme".to_owned(),
                 ledger: "agent-governance".to_owned(),
             },
@@ -992,7 +992,7 @@ mod tests {
         let by_id = canonical(
             Some(&catalog),
             Scope::Tenant {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
             },
@@ -1007,7 +1007,7 @@ mod tests {
         assert_eq!(
             by_name,
             Scope::Tenant {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: zone_id,
                 ledger: ledger_id
             },
@@ -1028,7 +1028,7 @@ mod tests {
             let refused = canonical(
                 Some(&catalog),
                 Scope::Tenant {
-                    tenant: permguard_core::identifier::Tenant::Application,
+                    tenant: permguard_core::identifier::Tenant::Platform,
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
                 },
@@ -1044,7 +1044,7 @@ mod tests {
     #[test]
     fn without_a_catalog_the_scope_is_left_as_it_was_given() {
         let scope = Scope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "agent-governance".to_owned(),
         };
@@ -1077,7 +1077,7 @@ mod scope_tests {
         let resolved = canonical(
             Some(&catalog),
             Scope::Stream {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: "acme".to_owned(),
                 ledger: "agent-governance".to_owned(),
                 class: "data-plane".to_owned(),
@@ -1090,7 +1090,7 @@ mod scope_tests {
         assert_eq!(
             resolved,
             Scope::Stream {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: zone_id,
                 ledger: ledger_id,
                 class: "data-plane".to_owned(),
@@ -1115,7 +1115,7 @@ mod scope_tests {
         let (catalog, zone_id, ledger_id) = catalog("deleted-ledger");
         catalog
             .delete_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone_id.clone()),
                 &Selector::Id(ledger_id.clone()),
             )
@@ -1124,7 +1124,7 @@ mod scope_tests {
         let resolved = canonical(
             Some(&catalog),
             Scope::Tenant {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
             },
@@ -1133,7 +1133,7 @@ mod scope_tests {
         assert_eq!(
             resolved,
             Scope::Tenant {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone: zone_id,
                 ledger: ledger_id
             }
@@ -1144,7 +1144,7 @@ mod scope_tests {
                 canonical(
                     Some(&catalog),
                     Scope::Tenant {
-                        tenant: permguard_core::identifier::Tenant::Application,
+                        tenant: permguard_core::identifier::Tenant::Platform,
                         zone: "acme".to_owned(),
                         ledger: "agent-governance".to_owned(),
                     },

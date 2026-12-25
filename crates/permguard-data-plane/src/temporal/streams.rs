@@ -1231,7 +1231,7 @@ mod tests {
         producer.carry(
             &permguard_core::authz::Resource::ledger(
                 crate::PLANE,
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "acme",
                 "main",
             ),

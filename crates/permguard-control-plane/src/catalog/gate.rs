@@ -17,7 +17,7 @@
 //!
 //! Every gate of this Plane builds its resource through [`zone_resource`] and
 //! [`ledger_resource`], so the tenant a call names reaches every check through one door. The
-//! tenant is the call's, [`ZoneRef`], `application` when the call names none: a zone read is
+//! tenant is the call's, [`ZoneRef`], `platform` when the call names none: a zone read is
 //! checked to be of that tenant, and one of another answers as one that does not exist. Once the
 //! call is authorized, the fence of its tenant is read and must serve it (Tenants).
 
@@ -31,7 +31,7 @@ use permguard_host::composition::Authorization;
 use crate::fences::Fences;
 use crate::refusal::Refusal;
 
-/// A zone as a call names it: the tenant the call names, `application` when it names none, and
+/// A zone as a call names it: the tenant the call names, `platform` when it names none, and
 /// the zone by id or by name. A zone of another tenant is, to that call, a zone that does not
 /// exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,17 +46,17 @@ impl<'a> ZoneRef<'a> {
     }
 }
 
-/// A zone a call names with no tenant: `application`'s, as a call that leaves the tenant out
+/// A zone a call names with no tenant: `platform`'s, as a call that leaves the tenant out
 /// names (Tenants).
 impl<'a> From<&'a str> for ZoneRef<'a> {
     fn from(zone: &'a str) -> Self {
-        Self::new(Tenant::Application, zone)
+        Self::new(Tenant::Platform, zone)
     }
 }
 
 impl<'a> From<&'a String> for ZoneRef<'a> {
     fn from(zone: &'a String) -> Self {
-        Self::new(Tenant::Application, zone)
+        Self::new(Tenant::Platform, zone)
     }
 }
 
@@ -285,8 +285,8 @@ impl Gate<'_> {
     /// resource, never on the token's selector.
     fn fenced(&self, actor: &Actor, operation: &str, tenant: Tenant) -> Result<(), Refusal> {
         let call = match self.step {
-            Step::Ordinary => FencedCall::of(operation, actor.tenant_type()),
-            Step::Listing => FencedCall::listing(actor.tenant_type()),
+            Step::Ordinary => FencedCall::of(operation, actor.tenant_type(), actor.object_kind()),
+            Step::Listing => FencedCall::listing(actor.tenant_type(), actor.object_kind()),
             Step::Deletion => FencedCall::Deletion,
         };
         self.fences.check(tenant, call)
@@ -346,7 +346,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
@@ -384,16 +384,16 @@ mod tests {
     #[test]
     fn sec_048_a_call_names_its_zone_and_ledger_in_the_native_form() {
         assert_eq!(
-            zone_resource(Tenant::Application, ZONE).to_string(),
-            format!("plane/control/tenant/application/profile/native/zone/{ZONE}")
+            zone_resource(Tenant::Platform, ZONE).to_string(),
+            format!("plane/control/tenant/platform/profile/native/zone/{ZONE}")
         );
         assert_eq!(
-            ledger_resource(Tenant::Application, ZONE, LEDGER).to_string(),
-            format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}")
+            ledger_resource(Tenant::Platform, ZONE, LEDGER).to_string(),
+            format!("plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}")
         );
         assert_eq!(
-            Resource::parse(&ledger_resource(Tenant::Application, ZONE, LEDGER).to_string()),
-            Ok(ledger_resource(Tenant::Application, ZONE, LEDGER))
+            Resource::parse(&ledger_resource(Tenant::Platform, ZONE, LEDGER).to_string()),
+            Ok(ledger_resource(Tenant::Platform, ZONE, LEDGER))
         );
     }
 
@@ -413,7 +413,7 @@ mod tests {
         };
         let elsewhere = holding(
             operations::CATALOG_READ,
-            "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000011/*",
+            "plane/control/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000011/*",
         );
         for reach in [Reach::Zone, Reach::Within] {
             let refused = gate
@@ -425,10 +425,10 @@ mod tests {
             .ledger(&elsewhere, operations::CATALOG_READ, ZONE, LEDGER)
             .expect_err("another zone's grant");
         assert_eq!(status(refused), 403);
-        // Another tenant's element covers nothing of `application`'s zone.
+        // Another tenant's element covers nothing of `platform`'s zone.
         let other_tenant = holding(
             operations::CATALOG_READ,
-            "plane/control/tenant/0198f2aa-0000-7000-8000-0000000000aa/profile/native/*",
+            "plane/control/tenant/2000000000000170/profile/native/*",
         );
         let refused = gate
             .zone(&other_tenant, operations::CATALOG_READ, ZONE, Reach::Zone)
@@ -460,21 +460,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let catalog = FileCatalog::new(&root);
         let billing = catalog
-            .create_zone("billing", permguard_core::identifier::Tenant::Application)
+            .create_zone("billing", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let people = catalog
-            .create_zone("people", permguard_core::identifier::Tenant::Application)
+            .create_zone("people", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let main = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(billing.id.clone()),
                 "main",
             )
             .expect("a ledger");
         let other = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(billing.id.clone()),
                 "other",
             )
@@ -492,7 +492,7 @@ mod tests {
         let on_zone = holding(
             read,
             &format!(
-                "plane/control/tenant/application/profile/native/zone/{}/*",
+                "plane/control/tenant/platform/profile/native/zone/{}/*",
                 billing.id
             ),
         );
@@ -518,7 +518,7 @@ mod tests {
         let on_ledger = holding(
             read,
             &format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                "plane/control/tenant/platform/profile/native/zone/{}/ledger/{}",
                 billing.id, main.id
             ),
         );
@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(status(refused), 403);
         for whole in [
             "plane/control/*",
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/profile/native/*",
         ] {
             let refused = gate
                 .zone(&holding(read, whole), read, "nowhere", Reach::Zone)
@@ -568,9 +568,12 @@ mod tests {
                 .expect_err("unknown");
             assert_eq!(status(refused), 404, "{whole}");
         }
-        let administration = holding(read, "plane/control/tenant/administration/profile/native/*");
+        let theirs = holding(
+            read,
+            "plane/control/tenant/2000000000000078/profile/native/*",
+        );
         let refused = gate
-            .zone(&administration, read, "nowhere", Reach::Zone)
+            .zone(&theirs, read, "nowhere", Reach::Zone)
             .expect_err("unknown");
         assert_eq!(status(refused), 403);
         let _ = std::fs::remove_dir_all(&root);
@@ -578,7 +581,7 @@ mod tests {
 
     /// SEC-023, Tenants on the volume (At rest, by directory): a call whose route names no tenant
     /// opens only the tenants its caller's token reaches, never another's: a caller of
-    /// `application` finds its zone, by name and by id, with another tenant's directory unreadable;
+    /// `platform` finds its zone, by name and by id, with another tenant's directory unreadable;
     /// a caller that reaches every tenant finds a zone by id whatever another tenant's directory
     /// answers; and a name two tenants it reaches hold names no zone, the call naming it by id.
     #[cfg(unix)]
@@ -593,16 +596,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = FileCatalog::new(&root);
-        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let theirs = Tenant::parse("2000000000000170").expect("a tenant");
         let billing = catalog
-            .create_zone("billing", Tenant::Application)
+            .create_zone("billing", Tenant::Platform)
             .expect("a zone");
         catalog
-            .create_ledger(
-                Tenant::Application,
-                &Selector::Id(billing.id.clone()),
-                "main",
-            )
+            .create_ledger(Tenant::Platform, &Selector::Id(billing.id.clone()), "main")
             .expect("a ledger");
         // Another tenant's zone of the same name: names are unique within a tenant only.
         let their_billing = catalog.create_zone("billing", theirs).expect("their zone");
@@ -619,7 +618,7 @@ mod tests {
         };
         let mine = holding(
             operations::CATALOG_READ,
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/profile/native/*",
         );
         let everyone = holding(operations::CATALOG_READ, "plane/control/*");
 
@@ -656,7 +655,7 @@ mod tests {
         let (found, _) = gate
             .ledger_in_its_tenant(&everyone, operations::CATALOG_READ, &billing.id, "main")
             .expect("by id, the tenant that holds it answers");
-        assert_eq!(found.tenant, Tenant::Application);
+        assert_eq!(found.tenant, Tenant::Platform);
         if unreadable {
             // Their zone, asked by a caller that reaches them, is not answered as absent.
             assert!(

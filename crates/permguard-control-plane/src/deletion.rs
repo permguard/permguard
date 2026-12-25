@@ -14,7 +14,7 @@
 //! | leaves the tenant's tombstone            | a security mutation: the fence's last generation and every participant's record |
 //! | then removes the tenant's data           | its deleted zones' ledgers, the runs it received, then every `tenants/<tenant>/` of its space, under `data/` and `secrets/`, whole, the event indexes over those runs with it; on the shared backend what its deleted zones held |
 //!
-//! The fixed tenants, `administration` and `application`, are never deleted (`invalid_argument`).
+//! The fixed tenant, `platform`, is never deleted (`invalid_argument`).
 //! The tombstone refuses every zone created under the tenant from then (`tenant_deleted`), and
 //! `zones create` takes the same mutation domain, so a zone created during the deletion stops it.
 //! The fence stays, `deleting`, with its participants: a replica that comes back after the
@@ -346,7 +346,7 @@ mod tests {
     use super::*;
     use crate::fences::Report as Round;
 
-    const TENANT: &str = "0198f2aa-0000-7000-8000-000000000077";
+    const TENANT: &str = "2000000000000077";
 
     fn scratch(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -371,8 +371,9 @@ mod tests {
             .round(
                 "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
                 &Round {
-                    data_plane: "permguard://cluster.local/global/default/data-plane/dp-01"
-                        .to_owned(),
+                    data_plane:
+                        "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
+                            .to_owned(),
                     plane_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
                     expire_after: Some(600),
                     acknowledged: vec![(tenant, generation, cleaned)],
@@ -387,7 +388,7 @@ mod tests {
     /// `deletion_incomplete`; the run leaves its tombstone, which keeps the fence's generation and
     /// every participant's record and refuses every new zone of it (`tenant_deleted`), and
     /// removes the tenant's directory, `data/tenants/<tenant>/`, whole, its zones' tombstones
-    /// included; the fixed tenants are never deleted.
+    /// included; the fixed tenant `platform` is never deleted.
     #[test]
     fn sec_039_a_tenant_is_deleted_only_when_complete_and_never_comes_back_by_a_zone() {
         let root = scratch("run");
@@ -407,7 +408,7 @@ mod tests {
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([1; 16]),
             permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/control-plane/billing",
+                "permguard://cluster.local/global/local-region/platform/control-plane/billing",
             )
             .expect("an identifier"),
         )
@@ -420,7 +421,7 @@ mod tests {
             space_dir.join(format!("data/tenants/{tenant}")),
             space_dir.join(format!("secrets/tenants/{tenant}")),
         ];
-        let kept = space_dir.join("data/tenants/application/zones");
+        let kept = space_dir.join("data/tenants/platform/zones");
         std::fs::create_dir_all(theirs[0].join("zones")).expect("made");
         std::fs::create_dir_all(&kept).expect("made");
         // The zone root the space minted for each tenant, as `zone.secrets` asks it (D-617).
@@ -432,7 +433,7 @@ mod tests {
             [9; 16],
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),
         );
-        for minted in [tenant, Tenant::Application] {
+        for minted in [tenant, Tenant::Platform] {
             coordinator
                 .distributed(
                     minted,
@@ -442,7 +443,7 @@ mod tests {
                 )
                 .expect("a zone key under the tenant's root");
         }
-        let kept_root = space_dir.join("secrets/tenants/application/zone-root/v1");
+        let kept_root = space_dir.join("secrets/tenants/platform/zone-root/v1");
         assert!(theirs[1].join("zone-root/v1").is_file() && kept_root.is_file());
         let job = TenantJob {
             catalog: Arc::clone(&catalog) as Arc<dyn Catalog>,
@@ -581,16 +582,17 @@ mod tests {
         );
         // A run again finds the tombstone held: nothing more to remove.
         assert!(job.run(&scope, "again").expect("ran").entries.is_empty());
-        // The fixed tenants are never deleted.
-        for fixed in [Tenant::Administration, Tenant::Application] {
-            assert_eq!(
-                code(
-                    job.run(&Resource::plane_tenant(crate::PLANE, fixed), "plan")
-                        .expect_err("refused")
-                ),
-                codes::common::INVALID_ARGUMENT
-            );
-        }
+        // The fixed tenant is never deleted.
+        assert_eq!(
+            code(
+                job.run(
+                    &Resource::plane_tenant(crate::PLANE, Tenant::Platform),
+                    "plan"
+                )
+                .expect_err("refused")
+            ),
+            codes::common::INVALID_ARGUMENT
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

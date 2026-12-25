@@ -29,7 +29,7 @@ fn actor() -> Actor {
     Actor::Authenticated(ActorContext::new(
         Principal::of_subject(
             "https://authority.test",
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/operator",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/operator",
         )
         .expect("a principal"),
         Authentication::Certificate,
@@ -85,7 +85,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         &facade,
         &actor,
         "delivery",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         &Idempotency::keyed("request-zone"),
     )
     .await
@@ -146,7 +146,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     // Nothing of it was made: the ledger is held, and no tombstone says it is gone.
     catalog
         .get_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &Selector::Id(zone.id.clone()),
             &Selector::Id(first.id.clone()),
         )
@@ -154,7 +154,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     assert!(
         catalog
             .ledger_tombstone(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &zone.id,
                 &first.id
             )
@@ -179,7 +179,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         &facade,
         &actor,
         "billing",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         &Idempotency::keyed("request-zone-2"),
     )
     .await

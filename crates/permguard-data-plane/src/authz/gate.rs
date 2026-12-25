@@ -129,7 +129,7 @@ fn gated(
     // A mirror its coordinator fences: served only as the fence it holds of it serves the call.
     if let Some(authority) = &found.authority {
         let now = permguard_core::time::unix_now();
-        let call = FencedCall::of(operation, actor.tenant_type());
+        let call = FencedCall::of(operation, actor.tenant_type(), actor.object_kind());
         match permguard_mirror::fences::serves(
             root,
             authority,
@@ -307,7 +307,7 @@ mod tests {
     fn mirror(root: &Path, zone: &str, ledger: &str) {
         let path = at(
             root,
-            Tenant::Application,
+            Tenant::Platform,
             &format!("{zone}-id"),
             &format!("{ledger}-id"),
         );
@@ -315,7 +315,7 @@ mod tests {
         store::record(
             &path,
             &store::Identity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
                 authority: Some(AUTHORITY.to_owned()),
                 zone_id: format!("{zone}-id"),
@@ -334,7 +334,7 @@ mod tests {
     fn token(name: &str, operation: &str, selector: &str) -> Actor {
         token_of(
             &format!(
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{name}"
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/{name}"
             ),
             None,
             operation,
@@ -388,7 +388,7 @@ mod tests {
             actor,
             Some(root),
             TIMEOUT,
-            Tenant::Application,
+            Tenant::Platform,
             zone,
             ledger,
         )
@@ -407,7 +407,7 @@ mod tests {
             actor,
             Some(root),
             TIMEOUT,
-            Tenant::Application,
+            Tenant::Platform,
             zone,
             ledger,
         )
@@ -420,7 +420,7 @@ mod tests {
         ledger: &str,
         at: std::time::Instant,
     ) -> Option<(String, String)> {
-        located_at(root, Tenant::Application, zone, ledger, at)
+        located_at(root, Tenant::Platform, zone, ledger, at)
             .map(|found| (found.zone_id, found.ledger_id))
     }
 
@@ -478,8 +478,8 @@ mod tests {
     #[test]
     fn sec_022_a_decision_request_finds_its_zone_in_the_tenant_it_names() {
         let root = scratch("tenant-named");
-        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
-        mirror_of(&root, Tenant::Application, "app");
+        let theirs = Tenant::parse("2000000000000077").expect("a tenant");
+        mirror_of(&root, Tenant::Platform, "app");
         mirror_of(&root, theirs, "their");
         confirmed(&root, Vec::new());
         let everywhere = Authorization::public_only(&[PublicGrant::new(
@@ -498,7 +498,7 @@ mod tests {
             )
         };
         assert_eq!(
-            ask(&everywhere, Tenant::Application).expect("authorized"),
+            ask(&everywhere, Tenant::Platform).expect("authorized"),
             Some(("app-zone".to_owned(), "app-ledger".to_owned()))
         );
         assert_eq!(
@@ -511,9 +511,9 @@ mod tests {
         );
         let on_application = Authorization::public_only(&[PublicGrant::new(
             &[operations::DECISION_EVALUATE],
-            Selector::parse("plane/data/tenant/application/profile/native/*").expect("a selector"),
+            Selector::parse("plane/data/tenant/platform/profile/native/*").expect("a selector"),
         )]);
-        assert!(ask(&on_application, Tenant::Application).is_ok());
+        assert!(ask(&on_application, Tenant::Platform).is_ok());
         // Refused, as a ledger the grant does not cover is: `401` to an anonymous caller.
         assert_eq!(
             ask(&on_application, theirs)
@@ -522,7 +522,7 @@ mod tests {
             401
         );
         // A tenant that holds no such zone: one this plane does not hold, to that request.
-        let none = Tenant::parse("0198f2aa-0000-7000-8000-000000000078").expect("a tenant");
+        let none = Tenant::parse("2000000000000078").expect("a tenant");
         assert_eq!(ask(&everywhere, none).expect("a whole-plane grant"), None);
         assert!(ask(&on_application, none).is_err());
         let _ = std::fs::remove_dir_all(&root);
@@ -535,8 +535,8 @@ mod tests {
     #[test]
     fn sec_022_a_submission_finds_its_zone_in_the_tenant_it_names() {
         let root = scratch("tenant-submitted");
-        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
-        mirror_of(&root, Tenant::Application, "app");
+        let theirs = Tenant::parse("2000000000000077").expect("a tenant");
+        mirror_of(&root, Tenant::Platform, "app");
         mirror_of(&root, theirs, "their");
         confirmed(&root, Vec::new());
         let everywhere = Authorization::public_only(&[PublicGrant::new(
@@ -555,7 +555,7 @@ mod tests {
             )
         };
         assert_eq!(
-            ask(&everywhere, Tenant::Application).expect("authorized"),
+            ask(&everywhere, Tenant::Platform).expect("authorized"),
             Some(("app-zone".to_owned(), "app-ledger".to_owned()))
         );
         assert_eq!(
@@ -564,34 +564,42 @@ mod tests {
         );
         let on_application = Authorization::public_only(&[PublicGrant::new(
             &[operations::EVENT_SUBMIT],
-            Selector::parse("plane/data/tenant/application/profile/native/*").expect("a selector"),
+            Selector::parse("plane/data/tenant/platform/profile/native/*").expect("a selector"),
         )]);
-        assert!(ask(&on_application, Tenant::Application).is_ok());
+        assert!(ask(&on_application, Tenant::Platform).is_ok());
         assert_eq!(
             ask(&on_application, theirs)
                 .expect_err("another tenant's ledger")
                 .http_status(),
             401
         );
-        let none = Tenant::parse("0198f2aa-0000-7000-8000-000000000078").expect("a tenant");
+        let none = Tenant::parse("2000000000000078").expect("a tenant");
         assert_eq!(ask(&everywhere, none).expect("a whole-plane grant"), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The tenant a decision request names is read in its canonical form, `application` when it
+    /// The tenant a decision request names is read in its canonical form, `platform` when it
     /// names none (`Tenant::named`, shared with the Control Plane's reads).
     #[test]
     fn a_decision_requests_tenant_is_read_in_its_canonical_form() {
-        assert_eq!(Tenant::named(None).expect("absent"), Tenant::Application);
-        assert_eq!(Tenant::named(Some("")).expect("empty"), Tenant::Application);
+        assert_eq!(Tenant::named(None).expect("absent"), Tenant::Platform);
+        assert_eq!(Tenant::named(Some("")).expect("empty"), Tenant::Platform);
         assert_eq!(
-            Tenant::named(Some("administration")).expect("named"),
-            Tenant::Administration
+            Tenant::named(Some("platform")).expect("named"),
+            Tenant::Platform
+        );
+        assert_eq!(
+            Tenant::named(Some("2000000000000077")).expect("named"),
+            Tenant::parse("2000000000000077").expect("an Account ID")
         );
         for refused in [
-            "Application",
+            "Platform",
+            "administration",
+            "application",
             "tenant",
-            "0198F2AA-0000-7000-8000-000000000077",
+            "200000000000077",
+            "0200000000000077",
+            "0198f2aa-0000-7000-8000-000000000077",
         ] {
             let error = Tenant::named(Some(refused)).expect_err("no tenant");
             assert_eq!(
@@ -654,7 +662,7 @@ mod tests {
         let caller = token(
             "billing",
             operations::DECISION_EVALUATE,
-            "plane/data/tenant/application/profile/native/*",
+            "plane/data/tenant/platform/profile/native/*",
         );
         let closed = Authorization::closed();
         let ask = || evaluation_at(&closed, &caller, &root, Some("acme"), Some("main"));
@@ -686,7 +694,7 @@ mod tests {
         let native = token(
             "admin",
             operations::DECISION_EVALUATE,
-            "plane/data/tenant/application/profile/native/*",
+            "plane/data/tenant/platform/profile/native/*",
         );
         let unserved = |authorization: &Authorization, actor: &Actor| {
             evaluation_at(authorization, actor, &root, Some("acme"), Some("new"))
@@ -703,7 +711,7 @@ mod tests {
         let zone = token(
             "billing",
             operations::DECISION_EVALUATE,
-            "plane/data/tenant/application/profile/native/zone/billing-id/*",
+            "plane/data/tenant/platform/profile/native/zone/billing-id/*",
         );
         let missed = unserved(&closed, &zone).expect_err("one zone does not cover the miss");
         mirror(&root, "people", "main");
@@ -712,7 +720,7 @@ mod tests {
         assert_eq!(missed.code(), codes::common::FORBIDDEN);
         assert_eq!(missed, foreign, "the same denial, byte for byte");
 
-        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        let theirs = Tenant::parse("2000000000000077").expect("a tenant");
         mirror_of(&root, theirs, "their");
         let in_theirs = |ledger: &str| {
             evaluation(
@@ -744,7 +752,7 @@ mod tests {
                 let hex = authority.repeat(32);
                 let path = at(
                     &root,
-                    Tenant::Application,
+                    Tenant::Platform,
                     &format!("{authority}-zone"),
                     &format!("{authority}-ledger"),
                 );
@@ -752,7 +760,7 @@ mod tests {
                 store::record(
                     &path,
                     &store::Identity {
-                        tenant: permguard_core::identifier::Tenant::Application,
+                        tenant: permguard_core::identifier::Tenant::Platform,
                         task: Some(format!("m/{authority}")),
                         authority: Some(hex.clone()),
                         zone_id: format!("{authority}-zone"),
@@ -789,7 +797,7 @@ mod tests {
         let on_b = Authorization::public_only(&[PublicGrant::new(
             &[operations::DECISION_EVALUATE],
             Selector::parse(
-                "plane/data/tenant/application/profile/native/zone/b-zone/ledger/b-ledger",
+                "plane/data/tenant/platform/profile/native/zone/b-zone/ledger/b-ledger",
             )
             .expect("a selector"),
         )]);
@@ -825,7 +833,7 @@ mod tests {
     fn sec_048_a_call_is_authorized_under_its_mirrors_tenant_and_ids() {
         const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
         const LEDGER: &str = "0198f2aa-0000-7000-8000-000000000020";
-        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let tenant = Tenant::parse("2000000000000170").expect("a tenant");
         let root = scratch("ids");
         let path = at(&root, tenant, ZONE, LEDGER);
         std::fs::create_dir_all(&path).expect("created");
@@ -858,14 +866,12 @@ mod tests {
             )
         };
         let ask = |selector: &str, zone: &str| ask_in(tenant, selector, zone);
-        // Named under `application`, the zone is one this plane does not hold, even to a grant
+        // Named under `platform`, the zone is one this plane does not hold, even to a grant
         // on its ids there.
         assert_eq!(
             ask_in(
-                Tenant::Application,
-                &format!(
-                    "plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"
-                ),
+                Tenant::Platform,
+                &format!("plane/data/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
                 ZONE
             )
             .expect_err("not held in application")
@@ -888,8 +894,8 @@ mod tests {
             format!(
                 "plane/data/tenant/{tenant}/profile/native/zone/{ZONE}/ledger/0198f2aa-0000-7000-8000-000000000021"
             ),
-            // `application`'s grant on these very ids: another tenant's zone.
-            format!("plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
+            // `platform`'s grant on these very ids: another tenant's zone.
+            format!("plane/data/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
         ] {
             assert_eq!(
                 ask(&elsewhere, ZONE).expect_err(&elsewhere).http_status(),
@@ -936,7 +942,7 @@ mod tests {
         confirmed(
             &root,
             vec![permguard_mirror::fences::HeldFence {
-                tenant: Tenant::Application,
+                tenant: Tenant::Platform,
                 state: permguard_core::fence::FenceState::Suspended,
                 generation: 1,
             }],
@@ -948,13 +954,13 @@ mod tests {
         );
         // SEC-066: the tenant's own workload is stopped as everyone else is.
         let workload = token_of(
-            "permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
             Some(permguard_core::authz::TenantClaim {
-                id: Tenant::Application,
+                id: Tenant::Platform,
                 r#type: permguard_core::identifier::TenantType::Application,
             }),
             operations::DECISION_EVALUATE,
-            "plane/data/tenant/application/*",
+            "plane/data/tenant/platform/*",
         );
         let refused = evaluation_at(&closed, &workload, &root, Some("acme"), Some("main"))
             .expect_err("its tenant suspended");
@@ -987,7 +993,7 @@ mod tests {
     fn sec_038_a_partitioned_data_plane_serves_until_its_mirrors_expire() {
         let root = scratch("partitioned");
         mirror(&root, "acme", "main");
-        let path = at(&root, Tenant::Application, "acme-id", "main-id");
+        let path = at(&root, Tenant::Platform, "acme-id", "main-id");
         let ids = ("acme-id".to_owned(), "main-id".to_owned());
         let hour = std::time::Duration::from_secs(3_600);
         let an_hour_ago = std::time::SystemTime::now() - hour;
@@ -1014,10 +1020,10 @@ mod tests {
             Some(ids.clone())
         );
         assert!(
-            unexpired(Some(&root), Tenant::Application, &ids, Some(2 * hour)).is_ok(),
+            unexpired(Some(&root), Tenant::Platform, &ids, Some(2 * hour)).is_ok(),
             "within expire_after"
         );
-        let refused = unexpired(Some(&root), Tenant::Application, &ids, Some(hour / 2))
+        let refused = unexpired(Some(&root), Tenant::Platform, &ids, Some(hour / 2))
             .expect_err("past expire_after");
         assert_eq!(
             (refused.code(), refused.http_status()),
@@ -1033,20 +1039,19 @@ mod tests {
         mirror(&root, "acme", "main");
         let ids = ("acme-id".to_owned(), "main-id".to_owned());
         let bound = Some(std::time::Duration::from_secs(86_400));
-        let refused =
-            unexpired(Some(&root), Tenant::Application, &ids, bound).expect_err("no marker");
+        let refused = unexpired(Some(&root), Tenant::Platform, &ids, bound).expect_err("no marker");
         assert_eq!(
             refused.code(),
             permguard_core::codes::pdp_native::LEDGER_EXPIRED
         );
         assert!(
-            unexpired(Some(&root), Tenant::Application, &ids, None).is_ok(),
+            unexpired(Some(&root), Tenant::Platform, &ids, None).is_ok(),
             "no bound set: nothing to date"
         );
-        let path = at(&root, Tenant::Application, "acme-id", "main-id");
+        let path = at(&root, Tenant::Platform, "acme-id", "main-id");
         store::touch_synced(&path, std::time::SystemTime::now());
         assert!(
-            unexpired(Some(&root), Tenant::Application, &ids, bound).is_ok(),
+            unexpired(Some(&root), Tenant::Platform, &ids, bound).is_ok(),
             "dated now"
         );
     }
@@ -1058,26 +1063,25 @@ mod tests {
     fn sec_038_past_expire_after_every_call_on_the_zone_is_refused() {
         let root = scratch("expired");
         mirror(&root, "acme", "main");
-        let path = at(&root, Tenant::Application, "acme-id", "main-id");
+        let path = at(&root, Tenant::Platform, "acme-id", "main-id");
         let ids = ("acme-id".to_owned(), "main-id".to_owned());
         let bound = Some(std::time::Duration::from_secs(60));
         let started = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
         store::touch_synced(&path, started);
         assert!(
-            unexpired(Some(&root), Tenant::Application, &ids, bound).is_ok(),
+            unexpired(Some(&root), Tenant::Platform, &ids, bound).is_ok(),
             "30s old, within 60s"
         );
         // The answer came late, the round started long ago: its age is the round's.
         let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
         store::touch_synced(&path, long_ago);
-        let refused =
-            unexpired(Some(&root), Tenant::Application, &ids, bound).expect_err("expired");
+        let refused = unexpired(Some(&root), Tenant::Platform, &ids, bound).expect_err("expired");
         assert_eq!(
             refused.code(),
             permguard_core::codes::pdp_native::LEDGER_EXPIRED
         );
         assert!(
-            unexpired(Some(&root), Tenant::Application, &ids, None).is_ok(),
+            unexpired(Some(&root), Tenant::Platform, &ids, None).is_ok(),
             "no bound set"
         );
     }
@@ -1099,7 +1103,7 @@ mod tests {
         let public = Authorization::public_only(&[PublicGrant::new(
             &[operations::DECISION_EVALUATE],
             Selector::parse(
-                "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
+                "plane/data/tenant/platform/profile/native/zone/acme-id/ledger/main-id",
             )
             .expect("a selector"),
         )]);
@@ -1139,7 +1143,7 @@ mod tests {
         };
         let deciding = grant(
             operations::DECISION_EVALUATE,
-            "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
+            "plane/data/tenant/platform/profile/native/zone/acme-id/ledger/main-id",
         );
         let denied = submission_at(
             &deciding,
@@ -1152,7 +1156,7 @@ mod tests {
         assert_eq!(denied.http_status(), 401);
         let submitting = grant(
             operations::EVENT_SUBMIT,
-            "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
+            "plane/data/tenant/platform/profile/native/zone/acme-id/ledger/main-id",
         );
         assert_eq!(
             submission_at(
@@ -1199,7 +1203,7 @@ mod tests {
             &submitting,
             &Actor::Anonymous,
             &decider(&root),
-            Tenant::Application,
+            Tenant::Platform,
             &request,
         )
         .expect("admitted");
@@ -1214,13 +1218,13 @@ mod tests {
             &permissive,
             &sensor,
             &decider(&root),
-            Tenant::Application,
+            Tenant::Platform,
             &request,
         )
         .expect("admitted");
         assert_eq!(
             source,
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/sensor",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/sensor",
             "the principal, never the caller's word"
         );
         assert!(
@@ -1230,7 +1234,7 @@ mod tests {
                     reason: "test".to_owned()
                 },
                 &decider(&root),
-                Tenant::Application,
+                Tenant::Platform,
                 &request,
             )
             .is_err(),
@@ -1247,7 +1251,7 @@ mod tests {
         let billing = token(
             "billing",
             operations::DECISION_EVALUATE,
-            "plane/data/tenant/application/profile/native/zone/billing-id/*",
+            "plane/data/tenant/platform/profile/native/zone/billing-id/*",
         );
         assert!(
             evaluation_at(

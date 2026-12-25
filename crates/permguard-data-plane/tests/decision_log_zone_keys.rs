@@ -123,7 +123,7 @@ fn on_volume(
     let space = permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/data-plane/dp",
+            "permguard://cluster.local/global/local-region/platform/data-plane/dp",
         )
         .expect("an identifier"),
     )
@@ -223,13 +223,9 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
         keys.pseudonyms
             .as_ref()
             .expect("the zone's pseudonym key")
-            .fingerprint(
-                permguard_core::identifier::Tenant::Application,
-                &zone,
-                &zone
-            ),
+            .fingerprint(permguard_core::identifier::Tenant::Platform, &zone, &zone),
         ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator).fingerprint(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &zone,
             &zone
         ),

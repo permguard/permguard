@@ -190,40 +190,40 @@ mod tests {
 
         drop(
             fences
-                .hold_for_write(write(Tenant::Application, FencedCall::Other))
+                .hold_for_write(write(Tenant::Platform, FencedCall::Other))
                 .expect("open: served"),
         );
         // The call's check read `open`; the fence commits `suspended` before its write.
-        let generation = fence(Tenant::Application, FenceState::Suspended);
+        let generation = fence(Tenant::Platform, FenceState::Suspended);
         let refused = fences
-            .hold_for_write(write(Tenant::Application, FencedCall::Other))
+            .hold_for_write(write(Tenant::Platform, FencedCall::Other))
             .err()
             .expect("the fence read where the write commits refuses it");
         assert!(
             matches!(
                 refused,
                 CatalogError::Fenced(Fenced {
-                    tenant: Tenant::Application,
+                    tenant: Tenant::Platform,
                     state: FenceState::Suspended,
                     generation: held_at,
                 }) if held_at == generation
             ),
             "{refused:?}"
         );
-        fence(Tenant::Application, FenceState::Deleting);
+        fence(Tenant::Platform, FenceState::Deleting);
         assert!(
             fences
-                .hold_for_write(write(Tenant::Application, FencedCall::Other))
+                .hold_for_write(write(Tenant::Platform, FencedCall::Other))
                 .is_err()
         );
         drop(
             fences
-                .hold_for_write(write(Tenant::Application, FencedCall::Deletion))
+                .hold_for_write(write(Tenant::Platform, FencedCall::Deletion))
                 .expect("a deletion is served under `deleting`"),
         );
 
         // A write holding the fence keeps a change of it waiting until the write ends.
-        let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let other = Tenant::parse("2000000000000170").expect("a tenant");
         let (holding, held_now) = std::sync::mpsc::channel();
         let writer = {
             let fences = std::sync::Arc::clone(&fences);

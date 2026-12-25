@@ -750,13 +750,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let zone = "0198f2aa-0000-7000-8000-000000000010";
         let ledger = root
-            .join("tenants/application/zones")
+            .join("tenants/platform/zones")
             .join(zone)
             .join("ledgers/l1");
         std::fs::create_dir_all(&ledger).expect("a mirror");
         std::fs::write(ledger.join("object"), [0u8; 40]).expect("an object");
-        std::fs::write(root.join("tenants/application/ZONE_KEYS"), [0u8; 2]).expect("keys");
-        let other = "0198f2aa-0000-7000-8000-0000000000b1";
+        std::fs::write(root.join("tenants/platform/ZONE_KEYS"), [0u8; 2]).expect("keys");
+        let other = "2000000000000177";
         std::fs::create_dir_all(root.join("tenants").join(other)).expect("a tenant");
         std::fs::write(root.join("tenants").join(other).join("ZONE_KEYS"), [0u8; 3]).expect("keys");
 
@@ -765,10 +765,10 @@ mod tests {
             .expect("measured");
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(
-            held["application"].zones,
+            held["platform"].zones,
             std::collections::BTreeSet::from([zone.to_owned()])
         );
-        assert_eq!(held["application"].bytes, 42);
+        assert_eq!(held["platform"].bytes, 42);
         assert!(held[other].zones.is_empty());
         assert_eq!(held[other].bytes, 3);
     }
@@ -824,7 +824,7 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let tenant = Tenant::parse("2000000000000170").expect("a tenant");
         let (zone, ledger) = (
             "0198f2aa-0000-7000-8000-000000000010",
             "0198f2aa-0000-7000-8000-000000000020",
@@ -857,7 +857,7 @@ mod tests {
         // Another ledger, another tenant naming the same ids, a zone alone: none mirrored.
         for other in [
             Resource::ledger("data", tenant, zone, "0198f2aa-0000-7000-8000-000000000021"),
-            Resource::ledger("data", Tenant::Application, zone, ledger),
+            Resource::ledger("data", Tenant::Platform, zone, ledger),
             Resource::zone("data", tenant, zone),
         ] {
             assert_eq!(
@@ -1108,7 +1108,7 @@ mod tests {
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([2; 16]),
             permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/dp-01",
+                "permguard://cluster.local/global/local-region/platform/data-plane/dp-01",
             )
             .expect("an identifier"),
         )
@@ -1134,7 +1134,7 @@ mod tests {
             )),
         };
 
-        let deleted = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        let deleted = Tenant::parse("2000000000000077").expect("a tenant");
         let space_dir = root.join(space.directory());
         let held_by = |tenant: Tenant| {
             let data = space_dir.join(format!("data/tenants/{tenant}"));
@@ -1156,7 +1156,7 @@ mod tests {
             .expect("a root"),
             [9; 16],
         );
-        for tenant in [deleted, Tenant::Application] {
+        for tenant in [deleted, Tenant::Platform] {
             coordinator
                 .deliver(
                     &keys,
@@ -1191,7 +1191,7 @@ mod tests {
         ] {
             assert!(!gone.exists(), "{} removed whole", gone.display());
         }
-        for kept in held_by(Tenant::Application) {
+        for kept in held_by(Tenant::Platform) {
             assert!(kept.exists(), "another tenant's {} stays", kept.display());
         }
         let _ = std::fs::remove_dir_all(root);

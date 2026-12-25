@@ -4,7 +4,7 @@
     {
       "id": "01a27538-a76a-7ff6-9096-37fcb86dffd1",
       "name": "billing",
-      "tenant": "application",
+      "tenant": "platform",
       "created_at": 1797262976,
       "updated_at": 1797262976,
       "revision": 1

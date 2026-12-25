@@ -7,7 +7,7 @@
 //! resource: the ledger in this plane's tree, `plane/control/tenant/{tenant}/profile/native/zone/{zone_id}/ledger/{ledger_id}`,
 //! the resource `catalog.read` takes, by the ids the scope resolves to. The checks run in the
 //! catalog's order (WP-2.4), so authorization precedes any lookup that could say whether another
-//! tenant's ledger exists. Every read names its tenant, `application` when the call names none,
+//! tenant's ledger exists. Every read names its tenant, `platform` when the call names none,
 //! and reads that tenant's data alone: a zone of another tenant is, to it, one nothing holds.
 //!
 //! | Step                  | Check                                    | Refused as                     |
@@ -252,7 +252,7 @@ mod tests {
         Actor::Authenticated(ActorContext::new(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/auditor",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/auditor",
             )
             .expect("a principal"),
             Authentication::Certificate,
@@ -294,7 +294,7 @@ mod tests {
         assert!(admitted(&granted("plane/data/*"), &actor()).is_err());
     }
 
-    /// A catalog holding the zones `z1` and `z2` of `application`, each with the ledgers `l1` and
+    /// A catalog holding the zones `z1` and `z2` of `platform`, each with the ledgers `l1` and
     /// `l2`, and its ids by name.
     fn held() -> (
         std::sync::Arc<dyn permguard_core::catalog::Catalog>,
@@ -312,13 +312,13 @@ mod tests {
         let mut ids = std::collections::BTreeMap::new();
         for zone in ["zone-z1", "zone-z2"] {
             let created = catalog
-                .create_zone(zone, permguard_core::identifier::Tenant::Application)
+                .create_zone(zone, permguard_core::identifier::Tenant::Platform)
                 .expect("a zone");
             ids.insert(zone.to_owned(), created.id.clone());
             for ledger in ["ledger-l1", "ledger-l2"] {
                 let made = catalog
                     .create_ledger(
-                        permguard_core::identifier::Tenant::Application,
+                        permguard_core::identifier::Tenant::Platform,
                         &Named::Id(created.id.clone()),
                         ledger,
                     )
@@ -338,14 +338,14 @@ mod tests {
         let (z1, z2) = (&ids["zone-z1"], &ids["zone-z2"]);
         let (l1, l2) = (&ids["zone-z1/ledger-l1"], &ids["zone-z1/ledger-l2"]);
         let ledger = granted(&format!(
-            "plane/control/tenant/application/profile/native/zone/{z1}/ledger/{l1}"
+            "plane/control/tenant/platform/profile/native/zone/{z1}/ledger/{l1}"
         ));
         let read = |zone: &str, ledger_id: &str, authorization: &Authorization| {
             on_ledger(
                 authorization,
                 Some(&fences),
                 &actor(),
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 zone,
                 ledger_id,
             )
@@ -371,7 +371,7 @@ mod tests {
         // A zone the catalog does not hold is read under the tenant the read names.
         assert!(read("0198f2aa-0000-7000-8000-0000000000ff", l1, &ledger).is_err());
         let kept = granted(
-            "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-0000000000ff/*",
+            "plane/control/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-0000000000ff/*",
         );
         assert!(read("0198f2aa-0000-7000-8000-0000000000ff", l1, &kept).is_ok());
     }
@@ -384,13 +384,12 @@ mod tests {
     fn sec_022_a_read_names_its_tenant_and_reaches_no_other() {
         const ZONE: &str = "0198f2aa-0000-7000-8000-0000000000ff";
         let theirs =
-            permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000077")
-                .expect("a tenant");
-        let application = permguard_core::identifier::Tenant::Application;
+            permguard_core::identifier::Tenant::parse("2000000000000077").expect("a tenant");
+        let platform = permguard_core::identifier::Tenant::Platform;
         let mine = granted(&format!(
-            "plane/control/tenant/application/profile/native/zone/{ZONE}/*"
+            "plane/control/tenant/platform/profile/native/zone/{ZONE}/*"
         ));
-        assert!(admitted_in(&mine, &actor(), application).is_ok());
+        assert!(admitted_in(&mine, &actor(), platform).is_ok());
         assert_eq!(
             admitted_in(&mine, &actor(), theirs)
                 .expect_err("nothing of theirs")
@@ -398,27 +397,27 @@ mod tests {
             403
         );
         let fences = crate::fences::Fences::open_for_tests();
-        assert!(on_ledger(&mine, Some(&fences), &actor(), application, ZONE, "l1").is_ok());
+        assert!(on_ledger(&mine, Some(&fences), &actor(), platform, ZONE, "l1").is_ok());
         assert_eq!(
             on_ledger(&mine, Some(&fences), &actor(), theirs, ZONE, "l1")
                 .expect_err("the same ids, another tenant")
                 .http_status(),
             403
         );
-        // A whole-plane grant reaches every tenant, `administration`'s included.
+        // A whole-plane grant reaches every tenant, `platform` included.
         let plane = granted("plane/control/*");
         for tenant in [
-            application,
+            platform,
             theirs,
-            permguard_core::identifier::Tenant::Administration,
+            permguard_core::identifier::Tenant::parse("2000000000000078").expect("a tenant"),
         ] {
             assert!(admitted_in(&plane, &actor(), tenant).is_ok());
         }
-        // A principal of `application` naming another tenant reaches outside its own, whatever
-        // its elements say: `tenant_forbidden`.
+        // A principal of type `application` naming another tenant reaches outside its own,
+        // whatever its elements say: `tenant_forbidden`.
         let lucia = principal_of_application("plane/control/*");
         let closed = Authorization::closed();
-        assert!(admitted_in(&closed, &lucia, application).is_ok());
+        assert!(admitted_in(&closed, &lucia, platform).is_ok());
         let refused = admitted_in(&closed, &lucia, theirs).expect_err("outside its tenant");
         assert_eq!(
             (refused.code(), refused.http_status()),
@@ -426,18 +425,19 @@ mod tests {
         );
     }
 
-    /// A principal of the tenant `application`, its token holding `evidence.read` on `selector`.
+    /// A principal of type `application` of `platform`, its token holding `evidence.read` on
+    /// `selector`.
     fn principal_of_application(selector: &str) -> Actor {
         use permguard_core::authz::{AuthorizationDetail, Confirmation, TenantClaim, TokenGrant};
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/lucia",
+                "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/lucia",
             )
             .expect("a principal"),
             TokenGrant {
                 tenant: Some(TenantClaim {
-                    id: permguard_core::identifier::Tenant::Application,
+                    id: permguard_core::identifier::Tenant::Platform,
                     r#type: permguard_core::identifier::TenantType::Application,
                 }),
                 expires_at: u64::MAX,
@@ -468,7 +468,7 @@ mod tests {
                 &plane,
                 None,
                 &actor(),
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "z9",
                 "l9"
             )

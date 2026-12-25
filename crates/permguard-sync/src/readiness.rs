@@ -290,7 +290,7 @@ mod tests {
 
     fn mirror(root: &Path, authority: &str, zone: &str, synced: Option<SystemTime>) {
         let path = super::super::layout::Mirror {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone_id: format!("{zone}-id"),
             ledger_id: "main-id".to_owned(),
         }
@@ -299,7 +299,7 @@ mod tests {
         store::record(
             &path,
             &store::Identity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
                 authority: Some(authority.to_owned()),
                 zone_id: format!("{zone}-id"),

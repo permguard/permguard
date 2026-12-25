@@ -61,7 +61,7 @@ fn actor() -> Actor {
     Actor::Authenticated(ActorContext::new(
         Principal::of_subject(
             "https://authority.test",
-            "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/operator",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/operator",
         )
         .expect("a principal"),
         Authentication::Certificate,
@@ -121,7 +121,7 @@ impl Plane {
             facade,
             &actor,
             "delivery",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &Idempotency::keyed("request-1"),
         )
         .await
@@ -277,7 +277,7 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
             }
             let catalog = &plane.facade.catalog;
             let zones = catalog
-                .list_zones(permguard_core::identifier::Tenant::Application)
+                .list_zones(permguard_core::identifier::Tenant::Platform)
                 .expect("the zones read");
             assert_eq!(zones.len(), 1, "{point} pass {hit}: one zone");
             assert_eq!(
@@ -287,7 +287,7 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
             assert!(
                 catalog
                     .list_ledgers(
-                        permguard_core::identifier::Tenant::Application,
+                        permguard_core::identifier::Tenant::Platform,
                         &Selector::Id(zone.id.clone())
                     )
                     .expect("the ledgers read")
@@ -296,7 +296,7 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
             );
             let tombstone = catalog
                 .ledger_tombstone(
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     &zone.id,
                     &deleted,
                 )

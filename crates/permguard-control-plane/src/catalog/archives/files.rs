@@ -229,7 +229,7 @@ mod tests {
     use crate::catalog::archives::suite;
 
     const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
-    const APP: Tenant = Tenant::Application;
+    const APP: Tenant = Tenant::Platform;
 
     fn scratch(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(

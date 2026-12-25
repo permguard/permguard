@@ -254,7 +254,7 @@ impl Fixture {
         let root = scratch(tag);
         let resource = Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
         );
@@ -289,7 +289,7 @@ impl Fixture {
 
 fn tenant() -> Scope {
     Scope::Tenant {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
     }
@@ -345,7 +345,7 @@ fn pages_resume_across_runs_without_a_gap_or_a_repeat() {
 fn a_stream_read_names_one_host_run() {
     let fixture = Fixture::new("stream");
     let scope = Scope::Stream {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
         class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -358,7 +358,7 @@ fn a_stream_read_names_one_host_run() {
     // A run the consumer does not hold is no stream: `not_found`, never an empty page (WP-6.3c,
     // after the review).
     let unknown = Scope::Stream {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
         class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -492,7 +492,7 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
     let document = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
             0,
@@ -521,7 +521,7 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
     let narrowed = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
             0,
@@ -536,7 +536,7 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
     let after = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
             0,
@@ -565,7 +565,7 @@ fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
     let root = scratch("long-run");
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     );
@@ -646,7 +646,7 @@ fn the_signers_read_narrows_the_consumer_runs_by_class() {
     let none = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
             0,
@@ -661,7 +661,7 @@ fn the_signers_read_narrows_the_consumer_runs_by_class() {
     let one = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
             0,
@@ -695,7 +695,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
         // The ledger moves on: a run grows, and another opens.
         let resource = Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
         );
@@ -729,7 +729,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
 fn a_stream_read_of_another_class_never_names_a_host_run() {
     let fixture = Fixture::new("class");
     let scope = Scope::Stream {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
         class: "another-class".to_owned(),
@@ -758,7 +758,7 @@ fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
     let root = scratch("longer-run");
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     );
@@ -809,7 +809,7 @@ fn a_tenant_read_by_ids_nothing_held_is_unknown() {
     let facade = facade(&fixture);
     let anybody = permguard_core::authz::Actor::Anonymous;
     let never = Scope::Tenant {
-        tenant: permguard_core::identifier::Tenant::Application,
+        tenant: permguard_core::identifier::Tenant::Platform,
         zone: "00000000-0000-4000-8000-0000000000aa".to_owned(),
         ledger: "00000000-0000-4000-8000-0000000000bb".to_owned(),
     };
@@ -836,7 +836,7 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
     let asked = crate::events::facade::StreamsAsked::default();
     let refusal = |zone: &str, ledger: &str| match facade.signers_of(
         &anybody,
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         zone,
         ledger,
         0,
@@ -855,7 +855,7 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
         facade
             .signers_of(
                 &anybody,
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "00000000-0000-4000-8000-0000000000aa",
                 "00000000-0000-4000-8000-0000000000bb",
                 0,
@@ -875,7 +875,7 @@ fn a_carried_event_is_read_once_where_its_original_is_held() {
     let fixture = Fixture::new("carried");
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     );
@@ -943,7 +943,7 @@ fn a_carried_event_that_names_no_original_is_read_beside_it() {
     let fixture = Fixture::new("unnamed-copy");
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     );
@@ -987,7 +987,7 @@ fn the_type_index_names_positions_in_the_runs_under_the_zone_of_its_tenant() {
     assert_eq!(ids(&page), ["h-2-9-1", "h-2-9-3", "h-1-7-1", "h-1-7-2"]);
     let directory = fixture
         .data
-        .join("tenants/application/zones")
+        .join("tenants/platform/zones")
         .join(ZONE)
         .join("events")
         .join(LEDGER);
@@ -1039,8 +1039,7 @@ fn the_type_index_names_positions_in_the_runs_under_the_zone_of_its_tenant() {
 #[test]
 fn sec_023_a_typed_read_keeps_its_index_in_its_own_tenants_directory() {
     let fixture = Fixture::new("sec-023-index");
-    let other = permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000009")
-        .expect("a tenant");
+    let other = permguard_core::identifier::Tenant::parse("2000000000000009").expect("a tenant");
     let theirs = Resource::ledger("data", other, ZONE, LEDGER);
     fixture
         .held
@@ -1077,12 +1076,11 @@ fn sec_023_a_typed_read_keeps_its_index_in_its_own_tenants_directory() {
 fn sec_042_a_typed_read_without_an_index_is_bounded_and_reads_only_its_tenants_runs() {
     let resource = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     );
-    let other = permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000009")
-        .expect("a tenant");
+    let other = permguard_core::identifier::Tenant::parse("2000000000000009").expect("a tenant");
     let bound = permguard_stream::window::MAX_EXAMINED;
     // The one record of the type asked comes after more records than a page examines.
     let mut types: Vec<&str> = vec![LOGIN; bound + 2];

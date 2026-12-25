@@ -1023,7 +1023,7 @@ mod tests {
                 Ok(ListLedgersAnswer {
                     fences: None,
                     ledgers: vec![permguard_notp::ListedLedger {
-                        tenant: permguard_core::identifier::Tenant::Application,
+                        tenant: permguard_core::identifier::Tenant::Platform,
                         zone_id: "zone-id".into(),
                         zone_name: "acme".into(),
                         ledger_id: "ledger-id".into(),
@@ -1146,7 +1146,7 @@ mod tests {
             *reported.lock().expect("the log"),
             vec![vec![permguard_host::membership::record::ProgressResource {
                 resource:
-                    "plane/control/tenant/application/profile/native/zone/zone-id/ledger/ledger-id"
+                    "plane/control/tenant/platform/profile/native/zone/zone-id/ledger/ledger-id"
                         .to_owned(),
                 state: super::super::progress::VERIFIED.to_owned(),
                 frontier: Some(state.counter.to_string()),
@@ -1364,7 +1364,7 @@ mod tests {
     /// The task's mirror under `root`, and how a round's outcome names it.
     fn task_mirror(root: &std::path::Path) -> (std::path::PathBuf, String) {
         let mirror = super::super::layout::Mirror {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone_id: "zone-id".into(),
             ledger_id: "ledger-id".into(),
         };
@@ -1780,7 +1780,7 @@ mod tests {
             ledger_id: format!("{at:04}"),
         };
         let listed = |at: usize| permguard_notp::ListedLedger {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone_id: "z".into(),
             zone_name: "acme".into(),
             ledger_id: format!("{at:04}"),

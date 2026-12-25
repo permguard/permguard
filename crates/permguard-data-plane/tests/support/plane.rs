@@ -57,7 +57,7 @@ pub async fn start(volume: &Path) -> Plane {
     let space = permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
         permguard_core::identifier::Identifier::parse(
-            "permguard://cluster.local/global/default/control-plane/test",
+            "permguard://cluster.local/global/local-region/platform/control-plane/test",
         )
         .expect("an identifier"),
     )

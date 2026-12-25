@@ -58,7 +58,7 @@ impl permguard_host::composition::MemberKeys for Registered {
 fn ledger() -> Resource {
     Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         ZONE,
         LEDGER,
     )
@@ -442,11 +442,11 @@ fn a_session_reads_one_data_ledger_and_a_malformed_message_is_refused() {
     let fixture = fixture("scope");
     let origins = Request::Origins.encode().expect("encodes");
     for resource in [
-        "plane/data/tenant/application/profile/native/zone/zone-1".to_owned(),
+        "plane/data/tenant/platform/profile/native/zone/zone-1".to_owned(),
         "plane/data".to_owned(),
         Resource::ledger(
             "control",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             ZONE,
             LEDGER,
         )
@@ -561,7 +561,7 @@ fn sec_038_an_import_session_serves_no_history_of_a_fenced_tenant() {
     origins().expect("an open tenant's history is answered");
     for state in [FenceState::Suspended, FenceState::Deleting] {
         fences
-            .update(Tenant::Application, &mut |record: &mut FenceRecord| {
+            .update(Tenant::Platform, &mut |record: &mut FenceRecord| {
                 record.state = state;
                 record.generation += 1;
                 Ok(true)

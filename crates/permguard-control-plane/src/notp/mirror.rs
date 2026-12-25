@@ -348,7 +348,7 @@ impl Mirror {
             // A deleted zone keeps no tenant: a held ledger is checked under the tenant the
             // session names, the only one it reaches, or under any for a session over the whole
             // Plane, which reaches every tenant.
-            let tenant = session_tenant(session).0.unwrap_or(Tenant::Application);
+            let tenant = session_tenant(session).0.unwrap_or(Tenant::Platform);
             let mut gone_ledgers = Vec::new();
             for ids in held {
                 if !under.contains(&crate::catalog::ledger_resource(
@@ -445,7 +445,7 @@ mod tests {
             zone_name: "acme".to_owned(),
             ledger_id: format!("{at:06}"),
             ledger_name: format!("ledger-{at}"),
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
         }
     }
 
@@ -481,7 +481,7 @@ mod tests {
             zone_name: "z".repeat(63),
             ledger_id: format!("{at:036}"),
             ledger_name: "l".repeat(63),
-            tenant: Tenant::Application,
+            tenant: Tenant::Platform,
         };
         let budget = 64 * 1024;
         let page = bounded((0..MAX_LISTED_LEDGERS).map(long).collect(), budget);

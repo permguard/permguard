@@ -26,9 +26,9 @@ use std::sync::{Arc, Barrier};
 use super::super::StreamError;
 use super::store::Runs;
 
-const COMPONENT: &str = "tenants/application/c0ffee";
+const COMPONENT: &str = "tenants/platform/c0ffee";
 /// A resource of another tenant.
-const OTHER_TENANT: &str = "tenants/0198f2aa-0000-7000-8000-000000000099/beef";
+const OTHER_TENANT: &str = "tenants/2000000000000099/beef";
 const PRODUCER: &str = "0102030405060708090a0b0c0d0e0f10";
 const RUN: &str = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0";
 const OTHER_RUN: &str = "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0";
@@ -254,10 +254,7 @@ fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
     runs.release_reserve(COMPONENT, PRODUCER).expect("released");
     runs.keep_reserve(COMPONENT, PRODUCER);
     // Deleting a tenant removes its runs whole, and no other tenant's (Tenants on the volume).
-    assert!(
-        runs.remove_tenant("0198f2aa-0000-7000-8000-000000000099")
-            .expect("removed")
-    );
+    assert!(runs.remove_tenant("2000000000000099").expect("removed"));
     assert_eq!(runs.components().expect("listed"), [COMPONENT]);
     assert!(
         runs.peek(OTHER_TENANT, PRODUCER, RUN)
@@ -265,9 +262,7 @@ fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
             .is_none()
     );
     assert!(
-        !runs
-            .remove_tenant("0198f2aa-0000-7000-8000-000000000099")
-            .expect("answered"),
+        !runs.remove_tenant("2000000000000099").expect("answered"),
         "nothing left to remove"
     );
 }
@@ -365,7 +360,7 @@ fn a_run_is_located_in_its_tenant(runs: Arc<dyn Runs>) {
             std::time::Duration::from_secs(5),
         )),
     );
-    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+    let other = Tenant::parse("2000000000000099").expect("a tenant");
     let producer = [0x01; 16];
     let (ours, theirs) = ([0xa1; 16], [0xb1; 16]);
     let digest = |fill: &str| format!("sha256:{}", fill.repeat(64));
@@ -404,13 +399,13 @@ fn a_run_is_located_in_its_tenant(runs: Arc<dyn Runs>) {
             .expect("kept");
         resource
     };
-    let application = held(Tenant::Application, ours);
+    let platform = held(Tenant::Platform, ours);
     let another = held(other, theirs);
     assert_eq!(
         consumer
-            .locate(Tenant::Application, &producer, &ours)
+            .locate(Tenant::Platform, &producer, &ours)
             .expect("located"),
-        Some(application)
+        Some(platform)
     );
     assert_eq!(
         consumer.locate(other, &producer, &theirs).expect("located"),
@@ -418,14 +413,18 @@ fn a_run_is_located_in_its_tenant(runs: Arc<dyn Runs>) {
     );
     assert_eq!(
         consumer
-            .locate(Tenant::Application, &producer, &theirs)
+            .locate(Tenant::Platform, &producer, &theirs)
             .expect("read"),
         None,
         "the run of another tenant"
     );
     assert_eq!(
         consumer
-            .locate(Tenant::Administration, &producer, &ours)
+            .locate(
+                Tenant::parse("2000000000000098").expect("a tenant"),
+                &producer,
+                &ours
+            )
             .expect("read"),
         None,
         "a tenant that holds no run"

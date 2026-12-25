@@ -30,7 +30,7 @@ pub fn run(make: &dyn Fn() -> Arc<dyn FenceStore>) {
 }
 
 fn other() -> Tenant {
-    Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant")
+    Tenant::parse("2000000000000170").expect("a tenant")
 }
 
 fn suspend(record: &mut FenceRecord) -> Result<bool, Refused> {
@@ -40,26 +40,26 @@ fn suspend(record: &mut FenceRecord) -> Result<bool, Refused> {
 }
 
 fn a_tenant_never_fenced_is_open(store: &dyn FenceStore) {
-    assert_eq!(store.get(Tenant::Application).expect("read"), None);
+    assert_eq!(store.get(Tenant::Platform).expect("read"), None);
     assert!(store.list().expect("listed").is_empty());
     let updated = store
-        .update(Tenant::Application, &mut |record| {
-            assert_eq!(record, &FenceRecord::open(Tenant::Application));
+        .update(Tenant::Platform, &mut |record| {
+            assert_eq!(record, &FenceRecord::open(Tenant::Platform));
             Ok(false)
         })
         .expect("updated");
     assert!(!updated.changed);
-    assert_eq!(store.get(Tenant::Application).expect("read"), None);
+    assert_eq!(store.get(Tenant::Platform).expect("read"), None);
 }
 
 fn an_update_is_kept_and_listed(store: &dyn FenceStore) {
     store.update(other(), &mut suspend).expect("updated");
     let kept = store
-        .update(Tenant::Application, &mut suspend)
+        .update(Tenant::Platform, &mut suspend)
         .expect("updated");
     assert!(kept.changed);
     assert_eq!(kept.record.generation, 1);
-    let read = store.get(Tenant::Application).expect("read").expect("kept");
+    let read = store.get(Tenant::Platform).expect("read").expect("kept");
     assert_eq!(read, kept.record);
     let tenants: Vec<Tenant> = store
         .list()
@@ -68,14 +68,14 @@ fn an_update_is_kept_and_listed(store: &dyn FenceStore) {
         .map(|record| record.tenant)
         .collect();
     assert_eq!(tenants.len(), 2);
-    assert!(tenants.contains(&Tenant::Application) && tenants.contains(&other()));
+    assert!(tenants.contains(&Tenant::Platform) && tenants.contains(&other()));
 }
 
 fn a_refusal_writes_nothing(store: &dyn FenceStore) {
     store
-        .update(Tenant::Application, &mut suspend)
+        .update(Tenant::Platform, &mut suspend)
         .expect("updated");
-    let refused = store.update(Tenant::Application, &mut |record| {
+    let refused = store.update(Tenant::Platform, &mut |record| {
         record.generation = 99;
         Err(Refused::Revision { current: 1 })
     });
@@ -85,7 +85,7 @@ fn a_refusal_writes_nothing(store: &dyn FenceStore) {
     ));
     assert_eq!(
         store
-            .get(Tenant::Application)
+            .get(Tenant::Platform)
             .expect("read")
             .expect("kept")
             .generation,
@@ -98,7 +98,8 @@ fn a_round_is_kept_per_replica(store: &dyn FenceStore) {
     let round = |host: &str, at: u64| Round {
         host_id: host.to_owned(),
         plane_id: "p1".to_owned(),
-        data_plane: "permguard://cluster.local/global/default/data-plane/dp-01".to_owned(),
+        data_plane: "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
+            .to_owned(),
         at,
         expire_after: Some(60),
     };
@@ -124,7 +125,7 @@ fn updates_together_apply_one_after(store: &Arc<dyn FenceStore>) {
             std::thread::spawn(move || {
                 barrier.wait();
                 store
-                    .update(Tenant::Application, &mut |record| {
+                    .update(Tenant::Platform, &mut |record| {
                         record.generation += 1;
                         Ok(true)
                     })
@@ -137,7 +138,7 @@ fn updates_together_apply_one_after(store: &Arc<dyn FenceStore>) {
     }
     assert_eq!(
         store
-            .get(Tenant::Application)
+            .get(Tenant::Platform)
             .expect("read")
             .expect("kept")
             .generation,

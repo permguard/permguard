@@ -916,12 +916,12 @@ mod pressure_tests {
             Metrics::none(),
         );
         let one = crate::authz::gate::ledger_resource(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "zone",
             "one",
         );
         let two = crate::authz::gate::ledger_resource(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "zone",
             "two",
         );
@@ -1026,7 +1026,7 @@ mod pressure_tests {
         };
         let resource = |ledger: &str| {
             crate::authz::gate::ledger_resource(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 "zone",
                 ledger,
             )
@@ -1071,7 +1071,7 @@ mod pressure_tests {
             Metrics::none(),
         );
         let one = crate::authz::gate::ledger_resource(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "zone",
             "one",
         );
@@ -1210,7 +1210,7 @@ mod key_tests {
                     }
                 }),
                 // The tenant this suite records for already holds a witness.
-                tenants: Box::new(|| vec![permguard_core::identifier::Tenant::Application]),
+                tenants: Box::new(|| vec![permguard_core::identifier::Tenant::Platform]),
             },
             Bounds {
                 max_bytes: 1 << 30,
@@ -1222,18 +1222,14 @@ mod key_tests {
 
     fn decided<'a>(id: &'a str, keys: Option<Arc<RecordKeys>>) -> Decided<'a> {
         Decided {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             id,
             at: "2026-12-13T10:00:00Z".to_owned(),
             zone: "acme",
             ledger: "main-ledger",
             zone_id: "zone-1",
             ledger_id: "ledger-1",
-            scope: Some((
-                permguard_core::identifier::Tenant::Application,
-                ZONE,
-                LEDGER,
-            )),
+            scope: Some((permguard_core::identifier::Tenant::Platform, ZONE, LEDGER)),
             commit: "sha256:ec1773bf",
             counter: 3,
             profile: "default",
@@ -1288,18 +1284,10 @@ mod key_tests {
         let tags = ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone());
         let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone());
         (
-            tags.fingerprint(
-                permguard_core::identifier::Tenant::Application,
-                &ZONE,
-                &LEDGER,
-            )
-            .expect("a key"),
+            tags.fingerprint(permguard_core::identifier::Tenant::Platform, &ZONE, &LEDGER)
+                .expect("a key"),
             subjects
-                .fingerprint(
-                    permguard_core::identifier::Tenant::Application,
-                    &ZONE,
-                    &ZONE,
-                )
+                .fingerprint(permguard_core::identifier::Tenant::Platform, &ZONE, &ZONE)
                 .expect("a key"),
         )
     }

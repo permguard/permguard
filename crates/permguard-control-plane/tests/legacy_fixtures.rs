@@ -60,7 +60,7 @@ fn blob() -> Vec<u8> {
 fn ledger_directory(root: &Path) -> PathBuf {
     let catalog = FileCatalog::new(root);
     let zones = catalog
-        .list_zones(permguard_core::identifier::Tenant::Application)
+        .list_zones(permguard_core::identifier::Tenant::Platform)
         .expect("the zones list");
     assert_eq!(
         zones
@@ -71,14 +71,14 @@ fn ledger_directory(root: &Path) -> PathBuf {
     );
     let ledger = catalog
         .get_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &Selector::Id(zones[0].id.clone()),
             &Selector::parse("invoices"),
         )
         .expect("the ledger is in the catalog");
     permguard_host::spaces::tenants::zone_directory(
         root,
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         &zones[0].id,
     )
     .join("ledgers")
@@ -88,11 +88,11 @@ fn ledger_directory(root: &Path) -> PathBuf {
 fn build(root: &Path) {
     let catalog = FileCatalog::new(root);
     catalog
-        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .create_zone("billing", permguard_core::identifier::Tenant::Platform)
         .expect("the zone is created");
     catalog
         .create_ledger(
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             &Selector::parse("billing"),
             "invoices",
         )

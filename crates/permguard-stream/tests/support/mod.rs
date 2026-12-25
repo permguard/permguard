@@ -67,7 +67,7 @@ pub fn descriptor() -> Descriptor {
 pub fn ledger(n: u8) -> Resource {
     Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         format!("ledger-{n}"),
     )

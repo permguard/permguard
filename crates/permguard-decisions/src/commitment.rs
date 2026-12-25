@@ -245,10 +245,10 @@ mod tests {
         });
         let value = json!("HR");
         let one = scheme
-            .commit_in(Some(&(Tenant::Application, [1; 16], [2; 16])), &value)
+            .commit_in(Some(&(Tenant::Platform, [1; 16], [2; 16])), &value)
             .expect("it commits");
         let other = scheme
-            .commit_in(Some(&(Tenant::Application, [1; 16], [3; 16])), &value)
+            .commit_in(Some(&(Tenant::Platform, [1; 16], [3; 16])), &value)
             .expect("it commits");
         assert_ne!(one, other, "another ledger, another key");
         assert!(one.starts_with("hmac-sha256:v1:") && !one.ends_with("unavailable"));

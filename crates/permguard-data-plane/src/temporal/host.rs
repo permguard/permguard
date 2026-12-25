@@ -280,10 +280,10 @@ impl HostLedger {
         let runs = read_runs(&directory)?;
         let (index, loaded) = Index::detached(directory.join(INDEXES_DIR))?;
         let mut held = Self {
-            // The key of the ledger's event runs on the Host: `application`'s until the streams
+            // The key of the ledger's event runs on the Host: `platform`'s until the streams
             // are filed by the zone's tenant (WP-40), as the Control Plane keys what it receives.
             resource: crate::authz::gate::ledger_resource(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 zone,
                 ledger,
             ),

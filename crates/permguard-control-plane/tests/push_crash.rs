@@ -204,7 +204,7 @@ impl Plane {
             store: Arc::new(FileObjectStore::new(
                 root.join("zones")
                     .join("tenants")
-                    .join("application")
+                    .join("platform")
                     .join("zones")
                     .join(ZONE)
                     .join("ledgers")
@@ -241,11 +241,7 @@ impl Plane {
                 bucket,
                 permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
             )
-            .ledger(
-                permguard_core::identifier::Tenant::Application,
-                ZONE,
-                LEDGER,
-            ),
+            .ledger(permguard_core::identifier::Tenant::Platform, ZONE, LEDGER),
             mutations: MutationHandle::over(
                 Arc::new(permguard_host_postgres::testing::engine(database)),
                 permguard_control_plane::store::REFS_DOMAIN,
@@ -266,7 +262,7 @@ impl Plane {
         Engine {
             store: &*self.store,
             identity: LedgerIdentity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone_id: ZONE.into(),
                 ledger_id: LEDGER.into(),
             },

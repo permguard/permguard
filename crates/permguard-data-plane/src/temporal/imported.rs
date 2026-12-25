@@ -189,10 +189,10 @@ impl Imported {
                     Arc::new(Mutex::new(Ledger {
                         zone: zone.to_owned(),
                         ledger: ledger.to_owned(),
-                        // As the runs it imports are keyed: `application`'s until the streams
+                        // As the runs it imports are keyed: `platform`'s until the streams
                         // are filed by the zone's tenant (WP-40).
                         resource: crate::authz::gate::ledger_resource(
-                            permguard_core::identifier::Tenant::Application,
+                            permguard_core::identifier::Tenant::Platform,
                             zone,
                             ledger,
                         ),

@@ -192,7 +192,7 @@ fn descriptor() -> Descriptor {
 fn ledger(n: u8) -> Resource {
     Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::Application,
+        permguard_core::identifier::Tenant::Platform,
         "zone-a",
         format!("ledger-{n}"),
     )
@@ -296,7 +296,7 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     assert_eq!(key.stream_type, "decisions");
     assert_eq!(
         key.resource,
-        "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-1"
+        "plane/data/tenant/platform/profile/native/zone/zone-a/ledger/ledger-1"
     );
     assert_eq!(key.producer_host_id, [7; 16]);
     assert_eq!(key.resource_component().len(), 64);
@@ -305,7 +305,7 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
             .key(
                 &Resource::zone(
                     "data",
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     "zone-a"
                 ),
                 [7; 16]
@@ -317,7 +317,7 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
             .key(
                 &Resource::ledger(
                     "control",
-                    permguard_core::identifier::Tenant::Application,
+                    permguard_core::identifier::Tenant::Platform,
                     "zone-a",
                     "l"
                 ),
@@ -3799,7 +3799,7 @@ fn an_unverifiable_batch_stores_nothing() {
     );
     // Another resource than the task's.
     let shipping = Shipping {
-        resource: "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-9",
+        resource: "plane/data/tenant/platform/profile/native/zone/zone-a/ledger/ledger-9",
         ..shipping
     };
     assert_eq!(
@@ -5026,10 +5026,10 @@ fn the_consumer_answers_its_runs_records_and_batches() {
             .expect("read"),
         None
     );
-    let application = permguard_core::identifier::Tenant::Application;
+    let platform = permguard_core::identifier::Tenant::Platform;
     assert_eq!(
         consumer
-            .locate(application, &host.identity.host_id(), &second_run)
+            .locate(platform, &host.identity.host_id(), &second_run)
             .expect("located"),
         Some(ledger(1))
     );
@@ -5037,7 +5037,7 @@ fn the_consumer_answers_its_runs_records_and_batches() {
     assert_eq!(
         consumer
             .locate(
-                permguard_core::identifier::Tenant::Administration,
+                permguard_core::identifier::Tenant::parse("2000000000000099").expect("a tenant"),
                 &host.identity.host_id(),
                 &second_run
             )
@@ -5047,13 +5047,13 @@ fn the_consumer_answers_its_runs_records_and_batches() {
     );
     assert_eq!(
         consumer
-            .locate(application, &host.identity.host_id(), &[9; 16])
+            .locate(platform, &host.identity.host_id(), &[9; 16])
             .expect("read"),
         None
     );
     assert_eq!(
         consumer
-            .locate(application, &[7; 16], &second_run)
+            .locate(platform, &[7; 16], &second_run)
             .expect("read"),
         None,
         "the run of another producer"
@@ -9032,9 +9032,9 @@ fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fence
         "never sent again"
     );
     use permguard_host::composition::StreamAppender as _;
-    let application = permguard_core::identifier::Tenant::Application;
+    let platform = permguard_core::identifier::Tenant::Platform;
     assert!(
-        !producer.holds_tenant(application).expect("answered"),
+        !producer.holds_tenant(platform).expect("answered"),
         "the spool holds no run of the tenant once dropped"
     );
     // Suspended: refused `tenant_fenced`, kept for a later pass, nothing acknowledged.
@@ -9054,7 +9054,7 @@ fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fence
         "nothing of a suspended tenant's run is acknowledged"
     );
     assert!(
-        producer.holds_tenant(application).expect("answered"),
+        producer.holds_tenant(platform).expect("answered"),
         "a run of the suspended tenant waits in the spool"
     );
 }
@@ -10158,13 +10158,12 @@ fn arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile() {
     let component = key.consumer_component();
     let parts: Vec<&str> = component.split('/').collect();
     assert_eq!(parts.len(), 3, "{component}");
-    assert_eq!(&parts[..2], ["tenants", "application"]);
+    assert_eq!(&parts[..2], ["tenants", "platform"]);
     assert_eq!(parts[2], key.resource_component());
     assert!(!component.contains("profile") && !component.contains("native"));
     let other = Resource::ledger(
         "data",
-        permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000099")
-            .expect("a tenant"),
+        permguard_core::identifier::Tenant::parse("2000000000000099").expect("a tenant"),
         "zone-a",
         "ledger-1",
     );
@@ -10172,7 +10171,7 @@ fn arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile() {
     assert!(
         other
             .consumer_component()
-            .starts_with("tenants/0198f2aa-0000-7000-8000-000000000099/"),
+            .starts_with("tenants/2000000000000099/"),
         "another tenant's runs never share a directory"
     );
 }
@@ -10199,7 +10198,7 @@ fn sec_023_a_resources_runs_are_read_from_its_own_directory_alone() {
         .find(|dir| dir.file_name().is_some_and(|name| name == "tenants"))
         .expect("the consumer files by tenant")
         .to_path_buf();
-    let other = tenants.join("0198f2aa-0000-7000-8000-000000000009");
+    let other = tenants.join("2000000000000009");
     std::fs::create_dir_all(other.join("a-resource")).expect("another tenant's runs");
     std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000)).expect("locked");
     let runs = consumer.runs(&ledger(1));

@@ -117,7 +117,7 @@ working_dir: /var/lib/permguard/control-plane
 # `inventory` is refused at start.
 # platform:
 #   url: "https://platform.acme.com:11443"
-#   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+#   identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
 #   anchor: /etc/permguard/credentials/chain.pem
 #   refresh: "5m"                      # the default
 
@@ -234,7 +234,7 @@ log:
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:
   url: "https://localhost:11443"
-  identifier: "permguard://cluster.local/global/default/platform-plane"
+  identifier: "permguard://cluster.local/global/local-region/platform/platform-plane"
   anchor: /etc/permguard/credentials/chain.pem
 
 controlPlane:

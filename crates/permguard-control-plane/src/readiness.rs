@@ -277,11 +277,11 @@ mod tests {
     fn catalog(root: &Path) -> (Arc<dyn Catalog>, PathBuf) {
         let catalog = permguard_std::catalog::FileCatalog::new(root.join("zones"));
         let zone = catalog
-            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let ledger = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "policies",
             )
@@ -289,7 +289,7 @@ mod tests {
         let directory = root
             .join("zones")
             .join("tenants")
-            .join("application")
+            .join("platform")
             .join("zones")
             .join(&zone.id)
             .join("ledgers")

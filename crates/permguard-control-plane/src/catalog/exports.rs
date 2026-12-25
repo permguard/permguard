@@ -415,11 +415,11 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let zone = catalog
-            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
         let ledger = catalog
             .create_ledger(
-                permguard_core::identifier::Tenant::Application,
+                permguard_core::identifier::Tenant::Platform,
                 &Selector::Id(zone.id.clone()),
                 "release",
             )
@@ -427,7 +427,7 @@ pub mod tests {
         let store = crate::store::FileObjectStore::new(
             root.join("zones")
                 .join("tenants")
-                .join("application")
+                .join("platform")
                 .join("zones")
                 .join(&zone.id)
                 .join("ledgers")

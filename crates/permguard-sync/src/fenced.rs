@@ -236,8 +236,9 @@ mod tests {
         let plane_id = "0198f2aa-0000-7000-8000-0000000000dd";
         let context = super::super::round::Context {
             expire_after: Some(std::time::Duration::from_secs(600)),
-            data_plane: "permguard://cluster.local/global/default/data-plane/billing-dp-01"
-                .to_owned(),
+            data_plane:
+                "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01"
+                    .to_owned(),
             plane_id: plane_id.to_owned(),
             cleanup: None,
             tasks: None,
@@ -256,7 +257,7 @@ mod tests {
         assert_eq!(report.plane_id, plane_id);
         assert_eq!(
             report.data_plane,
-            "permguard://cluster.local/global/default/data-plane/billing-dp-01"
+            "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01"
         );
         assert_eq!(report.expire_after, Some(600));
         assert!(
@@ -279,11 +280,11 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&scratch);
-        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        let tenant = Tenant::parse("2000000000000077").expect("a tenant");
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([2; 16]),
             permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/dp-01",
+                "permguard://cluster.local/global/local-region/platform/data-plane/dp-01",
             )
             .expect("an identifier"),
         )
@@ -332,14 +333,14 @@ mod tests {
             mirror
         };
         let held = mirror(tenant);
-        mirror(Tenant::Application);
+        mirror(Tenant::Platform);
         let theirs = [
             root.join(format!("tenants/{tenant}")),
             space_dir.join(format!("secrets/tenants/{tenant}")),
         ];
         let kept = [
-            root.join("tenants/application"),
-            space_dir.join("secrets/tenants/application"),
+            root.join("tenants/platform"),
+            space_dir.join("secrets/tenants/platform"),
         ];
         for dir in [&theirs[1], &kept[1]] {
             std::fs::create_dir_all(dir).expect("made");
@@ -393,7 +394,7 @@ mod tests {
             assert!(dir.is_dir(), "another tenant's {} stays", dir.display());
         }
         assert!(
-            root.join("tenants/application/ZONE_KEYS").is_file()
+            root.join("tenants/platform/ZONE_KEYS").is_file()
                 && permguard_mirror::held::mirrors(&root).len() == 1,
             "another tenant's mirror and zone keys stay"
         );
