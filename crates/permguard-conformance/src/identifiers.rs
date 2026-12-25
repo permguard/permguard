@@ -370,10 +370,11 @@ fn is_crate_name(name: &str) -> bool {
 /// `permguard://<org>/…`, or a whole identifier written as it is builds nothing.
 fn builds_after_scheme(text: &str) -> bool {
     text.match_indices(SCHEME).any(|(at, _)| {
-        text[at + SCHEME.len()..]
+        let written: String = text[at + SCHEME.len()..]
             .chars()
             .take_while(|character| !matches!(character, ' ' | '`' | '"' | '\'' | '\n'))
-            .any(|character| character == '{')
+            .collect();
+        written.contains('{') && !written.contains('<')
     })
 }
 
