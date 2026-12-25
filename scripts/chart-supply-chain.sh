@@ -154,13 +154,19 @@ verdict() {
 }
 
 # The verifier's refusal of the case of `namespace` says `reason`: refused for the policy, not for a
-# transient failure that happened to exit the same way.
+# transient failure that happened to exit the same way. The init container restarts after each
+# refusal, and while it does the kubelet serves neither its last log nor its current one, so the
+# log is read again for a while; a refusal that never says `reason` still fails.
 refused_for() { # namespace, reason
     local namespace="$1" reason="$2" pod log
     pod="$(pod_of "${namespace}")"
-    log="$({ kubectl --namespace "${namespace}" logs "${pod}" -c verify-image --previous 2>/dev/null ||
-        kubectl --namespace "${namespace}" logs "${pod}" -c verify-image 2>/dev/null; } || true)"
-    grep -q -- "${reason}" <<<"${log}" || fail "${namespace}: refused, but not for \`${reason}\`: ${log}"
+    for _ in $(seq 30); do
+        log="$({ kubectl --namespace "${namespace}" logs "${pod}" -c verify-image --previous 2>/dev/null ||
+            kubectl --namespace "${namespace}" logs "${pod}" -c verify-image 2>/dev/null; } || true)"
+        grep -q -- "${reason}" <<<"${log}" && return
+        sleep 2
+    done
+    fail "${namespace}: refused, but not for \`${reason}\`: ${log}"
 }
 
 never_ready() { # namespace
