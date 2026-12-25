@@ -907,8 +907,8 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
 /// SEC-023 and SEC-042 on `postgresql-s3`: the Authority Plane's state is kept by its space, as a
 /// volume keeps it under `spaces/<plane_id>/data/` (`req1-iam-community.md` Tenants on the volume,
 /// Every backend; CL Storage backends): two spaces over one database share no identity, token,
-/// list, table item or revision; a token is kept under the tenant its `sub` names, a workload's
-/// under `administration`; and a tenant's listing reads that tenant's rows only.
+/// list, table item or revision; a token is kept under the tenant its `sub` names, a Plane's
+/// under `platform`; and a tenant's listing reads that tenant's rows only.
 #[test]
 fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgresql() {
     use permguard_core::identifier::Tenant;
@@ -954,18 +954,14 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
             removed: Vec::new(),
         }
     };
+    let account = crate::test_account();
     identities
         .change(None, billing(Tenant::Platform), "t", 1)
         .expect("created");
     elsewhere
-        .change(None, billing(Tenant::Platform), "t", 1)
+        .change(None, billing(account), "t", 1)
         .expect("one name in each space");
-    assert!(
-        identities
-            .of_tenant(Tenant::Platform)
-            .expect("read")
-            .is_empty()
-    );
+    assert!(identities.of_tenant(account).expect("read").is_empty());
     assert_eq!(
         elsewhere
             .all()
@@ -973,7 +969,7 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
             .iter()
             .map(|identity| identity.tenant)
             .collect::<Vec<_>>(),
-        [Tenant::Platform]
+        [account]
     );
     assert_eq!(
         (
@@ -997,7 +993,9 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     };
     let principal = tokens
         .issue(
-            draft("permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia"),
+            draft(&format!(
+                "permguard://acme.com/global/eu-west-1/{account}/identity-pool/default/identity/lucia"
+            )),
             now,
         )
         .expect("issued");
@@ -1022,8 +1020,8 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     assert_eq!(
         filed,
         [
+            (principal.jti.to_vec(), account.to_string()),
             (workload.jti.to_vec(), "platform".to_owned()),
-            (principal.jti.to_vec(), "platform".to_owned()),
         ]
     );
     let apart = PostgresTokens::new(database.clone(), other);
