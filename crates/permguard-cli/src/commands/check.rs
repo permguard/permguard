@@ -255,7 +255,7 @@ fn apply_store(payload: &mut Value, target: &target::Target) -> Result<(), Failu
             target.origin
         ));
     }
-    // The tenant of the store named, `application` when the flags left it out, the workspace's
+    // The tenant of the store named, `platform` when the flags left it out, the workspace's
     // when the workspace named it: the zone is looked for among that tenant's alone.
     if store.is_some() {
         payload["tenant"] = Value::String(target.tenant.to_string());
@@ -280,7 +280,7 @@ fn store_of(payload: &Value) -> String {
             .to_owned()
     };
     let tenant = match field("tenant") {
-        named if named.is_empty() => "application".to_owned(),
+        named if named.is_empty() => "platform".to_owned(),
         named => named,
     };
 
@@ -383,10 +383,10 @@ mod tests {
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/local",
+                "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: Some("acme".to_owned()),
             ledger: Some("main-ledger".to_owned()),
             ids: None,
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(payload["zone"], "acme");
         assert_eq!(payload["ledger"], "main-ledger");
         assert_eq!(
-            payload["tenant"], "application",
+            payload["tenant"], "platform",
             "the store's tenant goes with it"
         );
 
@@ -406,10 +406,10 @@ mod tests {
         let ignored = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/local",
+                "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: None,
             ledger: None,
             ids: None,
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(untouched["zone"], "from-file");
         assert!(
             untouched.get("tenant").is_none(),
-            "the document's own tenant, absent, is `application`'s"
+            "the document's own tenant, absent, is `platform`'s"
         );
     }
 
@@ -430,13 +430,12 @@ mod tests {
     #[test]
     fn the_tenant_beside_the_zone_names_the_store() {
         let theirs =
-            permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000077")
-                .expect("a tenant");
-        let mut payload = serde_json::json!({"tenant": "application", "zone": "z", "ledger": "l"});
+            permguard_core::identifier::Tenant::parse("2000000000000077").expect("a tenant");
+        let mut payload = serde_json::json!({"tenant": "platform", "zone": "z", "ledger": "l"});
         let flags = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/local",
+                "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
             tenant: theirs,
@@ -451,15 +450,12 @@ mod tests {
         assert_eq!(
             (&payload["tenant"], &payload["zone"], &payload["ledger"]),
             (
-                &serde_json::json!("0198f2aa-0000-7000-8000-000000000077"),
+                &serde_json::json!("2000000000000077"),
                 &serde_json::json!("delivery"),
                 &serde_json::json!("release")
             )
         );
-        assert_eq!(
-            store_of(&payload),
-            "0198f2aa-0000-7000-8000-000000000077/delivery/release"
-        );
+        assert_eq!(store_of(&payload), "2000000000000077/delivery/release");
     }
 
     /// BUG-0007: a workspace's ledger is asked by its ids, so a rename keeps answering from it and
@@ -470,10 +466,10 @@ mod tests {
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/local",
+                "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: Some("wsz".to_owned()),
             ledger: Some("ren1".to_owned()),
             ids: Some(("zone-guid".to_owned(), "ledger-guid".to_owned())),
@@ -492,10 +488,10 @@ mod tests {
         let nothing = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
             identifier: permguard_core::identifier::Identifier::parse(
-                "permguard://cluster.local/global/default/data-plane/local",
+                "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: None,
             ledger: None,
             ids: None,

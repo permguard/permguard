@@ -150,7 +150,7 @@ mod tests {
 
     use super::*;
 
-    const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
     fn id(text: &str) -> Identifier {
         Identifier::parse(text).expect("an identifier")
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(resolved.by, "entry permguard://acme.com/global/");
         assert_eq!(
             address(
-                &id("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"),
+                &id("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"),
                 None,
                 &entries
             )
@@ -204,7 +204,7 @@ mod tests {
         // Segment by segment: `…/control-plane/bill` is no prefix of `…/billing`.
         let mut partial = BTreeMap::new();
         partial.insert(
-            "permguard://acme.com/global/eu-west-1/control-plane/bill/".to_owned(),
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/bill/".to_owned(),
             "https://wrong".to_owned(),
         );
         assert_eq!(

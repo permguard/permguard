@@ -136,13 +136,13 @@ fn coordinator(status: &str) -> Router {
         "epoch": 1,
         "revision": 1,
         "coordinator": space(
-            "permguard://cluster.local/global/default/control-plane/billing",
+            "permguard://cluster.local/global/local-region/platform/control-plane/billing",
             "0198f2aa-0000-7000-8000-000000000025",
             "0198f2aa-0000-7000-8000-000000000001",
             "sha256:11",
         ),
         "member": space(
-            "permguard://cluster.local/global/default/data-plane/billing-1",
+            "permguard://cluster.local/global/local-region/platform/data-plane/billing-1",
             "0198f2aa-0000-7000-8000-000000000026",
             &host_id,
             &pin,
@@ -156,7 +156,7 @@ fn coordinator(status: &str) -> Router {
         "last_session_at": null,
     }], "next_page_token": "" });
     let frontier = json!({
-        "resource": "plane/data/tenant/application/profile/native/zone/acme/ledger/main",
+        "resource": "plane/data/tenant/platform/profile/native/zone/acme/ledger/main",
         "producer": [],
         "consumer": [
             { "producer": producer, "run": "0a0b0a0b0a0b0a0b0a0b0a0b0a0b0a0b", "acked": 12, "oldest_retained": 1 },

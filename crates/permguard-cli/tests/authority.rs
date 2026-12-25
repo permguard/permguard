@@ -32,23 +32,28 @@ use serde_json::Value;
 /// The issuer every token names: where a Host would reach the Authority Plane.
 const ISSUER: &str = "https://localhost:8443";
 /// The Authority Plane's identifier, the one URI SAN of its credential.
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-/// Its region, where the workloads the tests give permissions to are named.
-const AUTHORITY_PLANE_ROOT: &str = "permguard://cluster.local/global/default";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+/// The platform's root in its region, where the Planes and the identity pool of the workloads the
+/// tests give permissions to are named.
+const AUTHORITY_PLANE_ROOT: &str = "permguard://cluster.local/global/local-region/platform";
 /// The Data Plane the workloads' tokens are asked for.
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
+const DATA_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/default";
 /// The Identity Source of the test's operators' CA, of `administration`.
 const OPERATORS: &str = "operators";
 
 /// The administrator, as `authority bootstrap` gives one: `authority-admin@plane/authority`.
-const ADMIN: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/admin";
+const ADMIN: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/admin";
 
 /// An operator proved by a certificate `acme-ca` issued (`req1-iam-community.md` Example 3).
-const MARIO: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/mario";
+const MARIO: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario";
 
-/// The identifier of the workload `name` of the tenant `tenant`.
-fn workload(tenant: &str, name: &str) -> String {
-    format!("{AUTHORITY_PLANE}/tenants/{tenant}/workload/{name}")
+/// The identifier of the workload `name` of the platform's identity pool.
+fn workload(name: &str) -> String {
+    format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/workload/{name}")
 }
 
 /// The Authority Plane's credential under `dir`: a certificate whose one URI SAN is
@@ -188,7 +193,7 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
         IdentitiesChange, IdentityDirectory as _, IdentitySourceRegistry as _,
         IdentitySourcesChange,
     };
-    use permguard_core::identifier::Tenant;
+    use permguard_core::identifier::{Tenant, TenantType};
     // Laid out at version 1 first, as the Authority Plane's first start lays it out.
     permguard_host::storage::layout::Layout::open(
         volume,
@@ -216,12 +221,13 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
             None,
             IdentitiesChange {
                 written: vec![Identity {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: "admin".to_owned(),
+                    r#type: Some(TenantType::Administration),
                     identifier: Key::parse(ADMIN).expect("a key"),
                     subject: Some(ADMIN.to_owned()),
                     sources: vec![SourceRef {
-                        tenant: Tenant::Administration,
+                        tenant: Tenant::Platform,
                         name: OPERATORS.to_owned(),
                     }],
                     state: IdentityState::Active,
@@ -258,8 +264,9 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
             None,
             IdentitySourcesChange {
                 written: vec![IdentitySource {
-                    tenant: Tenant::Administration,
+                    tenant: Tenant::Platform,
                     name: OPERATORS.to_owned(),
+                    r#type: Some(TenantType::Administration),
                     kind: sources::X509.to_owned(),
                     state: SourceState::Active,
                     settings,
@@ -1165,20 +1172,21 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         ))
     };
     let name = format!("billing-{scheme}");
-    let identifier = workload("administration", &name);
+    let identifier = workload(&name);
 
     // An identity and the catalogue, over this transport (Manage identities and permissions):
     // one made, given a permission, read, explained and removed, every change answering its
     // revision and revocations.
-    let orders = format!("{AUTHORITY_PLANE_ROOT}/application/orders-{scheme}");
+    let orders =
+        format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/application/orders-{scheme}");
     let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
-    let zone_permission = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let zone_permission = "evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     let created = as_admin(&[
         "authority",
         "identities",
         "create",
         "orders",
-        "--tenant",
+        "--type",
         "administration",
         "--source",
         OPERATORS,
@@ -1197,8 +1205,6 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         "permissions",
         "attach",
         "orders",
-        "--tenant",
-        "administration",
         "--resource",
         &dataplanes,
         "--permission",
@@ -1209,14 +1215,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         attached["assignments"][0]["assignment"], zone_permission,
         "{attached}"
     );
-    let got = as_admin(&[
-        "authority",
-        "identities",
-        "get",
-        "orders",
-        "--tenant",
-        "administration",
-    ]);
+    let got = as_admin(&["authority", "identities", "get", "orders"]);
     assert_eq!(
         got["permissions"][0]["assignments"][0]["assignment"], zone_permission,
         "{got}"
@@ -1226,8 +1225,6 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         "identities",
         "explain",
         "orders",
-        "--tenant",
-        "administration",
         "--resource",
         &format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-01"),
     ]);
@@ -1237,14 +1234,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         catalogue.as_array().is_some_and(|listed| listed.len() > 10),
         "{catalogue}"
     );
-    let removed = as_admin(&[
-        "authority",
-        "identities",
-        "delete",
-        "orders",
-        "--tenant",
-        "administration",
-    ]);
+    let removed = as_admin(&["authority", "identities", "delete", "orders"]);
     assert_eq!(removed["changes"][0]["action"], "removed", "{removed}");
     let unknown = as_holder(
         &dir,
@@ -1265,7 +1255,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         "identities",
         "create",
         &name,
-        "--tenant",
+        "--type",
         "administration",
         "--source",
         OPERATORS,
@@ -1290,22 +1280,13 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
             "permissions",
             "attach",
             &name,
-            "--tenant",
-            "administration",
             "--resource",
             resource,
             "--permission",
             permission,
         ]);
     }
-    let admin = as_admin(&[
-        "authority",
-        "identities",
-        "get",
-        "admin",
-        "--tenant",
-        "administration",
-    ]);
+    let admin = as_admin(&["authority", "identities", "get", "admin"]);
     assert_eq!(admin["name"], "admin", "{admin}");
     // Its certificate: the operators' CA's, which Permguard never sees the key of.
     let holder = served.operators.issue(&dir, &identifier, &name);
@@ -1336,7 +1317,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         "decision.evaluate",
         &Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "zone",
             "ledger"
         )
@@ -1352,7 +1333,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         "create",
         "--file",
         acme_file.to_str().expect("a UTF-8 path"),
-        "--tenant",
+        "--type",
         "administration",
     ]);
     let elsewhere = acme.issue(&dir, &identifier, "elsewhere");
@@ -1418,7 +1399,8 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
     let whoami = || answered(&as_workload(&["authority", "whoami"]));
     let kept = whoami();
     assert_eq!(kept["subject"], identifier.as_str(), "{kept}");
-    assert_eq!(kept["tenant"]["id"], "administration", "{kept}");
+    assert_eq!(kept["tenant"]["id"], "platform", "{kept}");
+    assert_eq!(kept["tenant"]["type"], "administration", "{kept}");
     assert_eq!(kept["client_id"], identifier.as_str(), "{kept}");
     assert_eq!(kept["identity_source"]["name"], OPERATORS, "{kept}");
     assert_eq!(
@@ -1505,7 +1487,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
     let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
     for line in [
         format!("sub:         {identifier}"),
-        "tenant:      administration, type administration".to_owned(),
+        "tenant:      platform, type administration".to_owned(),
         format!("source:      {OPERATORS}, tls_client_auth"),
         format!("resource:    {DATA_PLANE}"),
         "permissions: evaluator@plane/data/*".to_owned(),
@@ -1574,15 +1556,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
     // revoked, the one `whoami --resource` asked toward the Data Plane, the one forgotten,
     // the one revoked elsewhere, the one the refused call obtained again, revoked in turn, and
     // the one `whoami` obtained once it was refused.
-    let listed = as_admin(&[
-        "authority",
-        "tokens",
-        "list",
-        "--tenant",
-        "administration",
-        "--identity",
-        &name,
-    ]);
+    let listed = as_admin(&["authority", "tokens", "list", "--identity", &name]);
     let tokens = listed.as_array().expect("a list of tokens");
     assert_eq!(tokens.len(), 7, "{listed}");
     let jti = jti_of(token.trim());
@@ -1625,23 +1599,9 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
     // old back (BUG-0340).
     let before = obtain("before-suspension");
     assert!(verifies(&before), "{scheme}");
-    as_admin(&[
-        "authority",
-        "identities",
-        "suspend",
-        &name,
-        "--tenant",
-        "administration",
-    ]);
+    as_admin(&["authority", "identities", "suspend", &name]);
     assert!(!verifies(&before), "{scheme}: suspended");
-    as_admin(&[
-        "authority",
-        "identities",
-        "resume",
-        &name,
-        "--tenant",
-        "administration",
-    ]);
+    as_admin(&["authority", "identities", "resume", &name]);
     assert!(
         !verifies(&before),
         "{scheme}: still refused after the resume"
@@ -1652,27 +1612,13 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
     );
 
     // The workload goes with its identity, and its certificate obtains nothing more.
-    as_admin(&[
-        "authority",
-        "identities",
-        "delete",
-        &name,
-        "--tenant",
-        "administration",
-    ]);
+    as_admin(&["authority", "identities", "delete", &name]);
     let gone = as_holder(
         &dir,
         &endpoint,
         &ca,
         &served.administrator,
-        &[
-            "authority",
-            "identities",
-            "get",
-            &name,
-            "--tenant",
-            "administration",
-        ],
+        &["authority", "identities", "get", &name],
     );
     assert_eq!(refusal(&gone)["code"], "not_found", "{gone:?}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1693,11 +1639,12 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
     let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
     let billing = format!("{AUTHORITY_PLANE_ROOT}/control-plane/billing");
     let payments = format!("{AUTHORITY_PLANE_ROOT}/control-plane/payments");
-    let applications = format!("{AUTHORITY_PLANE_ROOT}/application/tenants/application/");
-    let native = "evaluator@plane/data/tenant/application/profile/native/*";
+    let applications = format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/application/");
+    let native = "evaluator@plane/data/tenant/platform/profile/native/*";
     let member =
-        format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{zone}/*");
-    let platform_source = format!("administration/{OPERATORS}");
+        format!("data-plane-member@plane/control/tenant/platform/profile/native/zone/{zone}/*");
+    let platform_source =
+        format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/identity-source/{OPERATORS}");
     // The Authority Plane is reached over https alone.
     let scheme = "https";
     let endpoint = format!("{scheme}://localhost:{}", served.address.port());
@@ -1708,15 +1655,13 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         assert!(!output.status.success(), "{scheme} {args:?}: {output:?}");
         String::from_utf8_lossy(&output.stderr).into_owned()
     };
-    let attach = |name: &str, tenant: &str, resource: &str, permission: &str| {
+    let attach = |name: &str, resource: &str, permission: &str| {
         ok(&[
             "authority",
             "identities",
             "permissions",
             "attach",
             name,
-            "--tenant",
-            tenant,
             "--resource",
             resource,
             "--permission",
@@ -1731,41 +1676,33 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "identities",
         "create",
         "applications",
-        "--tenant",
+        "--type",
         "application",
         "--source",
         &platform_source,
         "--identifier",
         &applications,
     ]);
-    attach("applications", "application", &dataplanes, native);
+    attach("applications", &dataplanes, native);
     attach(
         "applications",
-        "application",
         &billing,
-        "ledger-reader@plane/control/tenant/application/profile/native/*",
+        "ledger-reader@plane/control/tenant/platform/profile/native/*",
     );
     ok(&[
         "authority",
         "identities",
         "create",
         "invoices",
-        "--tenant",
+        "--type",
         "application",
         "--source",
         &platform_source,
         "--subject",
         &invoices,
     ]);
-    attach("invoices", "application", &dataplanes, native);
-    let delete = [
-        "authority",
-        "identities",
-        "delete",
-        "invoices",
-        "--tenant",
-        "application",
-    ];
+    attach("invoices", &dataplanes, native);
+    let delete = ["authority", "identities", "delete", "invoices"];
     let widening = refused(&delete);
     assert!(
         widening.contains("assignment_widening"),
@@ -1796,22 +1733,18 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "identities",
         "create",
         &dp_name,
-        "--tenant",
-        "administration",
         "--source",
         OPERATORS,
         "--subject",
         &dp,
     ]);
-    attach(&dp_name, "administration", &billing, &member);
+    attach(&dp_name, &billing, &member);
     ok(&[
         "authority",
         "identities",
         "permissions",
         "detach",
         &dp_name,
-        "--tenant",
-        "administration",
         "--resource",
         &billing,
     ]);
@@ -1821,8 +1754,6 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "permissions",
         "attach",
         &dp_name,
-        "--tenant",
-        "administration",
         "--resource",
         &payments,
         "--permission",
@@ -1840,15 +1771,7 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
     assert_eq!(moved["answer"]["state"], "committed", "{moved}");
 
     // One assignment detached by its id: the one the move attached.
-    let listed = ok(&[
-        "authority",
-        "identities",
-        "permissions",
-        "list",
-        &dp_name,
-        "--tenant",
-        "administration",
-    ]);
+    let listed = ok(&["authority", "identities", "permissions", "list", &dp_name]);
     let id = listed["permissions"][0]["assignments"][0]["id"]
         .as_str()
         .expect("the assignment's id")
@@ -1860,19 +1783,9 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "detach",
         &dp_name,
         &id,
-        "--tenant",
-        "administration",
     ]);
     assert_eq!(detached["answer"]["state"], "committed", "{detached}");
-    let listed = ok(&[
-        "authority",
-        "identities",
-        "permissions",
-        "list",
-        &dp_name,
-        "--tenant",
-        "administration",
-    ]);
+    let listed = ok(&["authority", "identities", "permissions", "list", &dp_name]);
     assert!(
         listed["permissions"].as_array().is_some_and(Vec::is_empty),
         "{listed}"
@@ -1885,8 +1798,6 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "authority",
         "identities",
         "export",
-        "--tenant",
-        "administration",
         "--out",
         file.to_str().expect("a UTF-8 path"),
     ]);
@@ -1902,8 +1813,6 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "authority",
         "identities",
         "apply",
-        "--tenant",
-        "administration",
         "--file",
         file.to_str().expect("a UTF-8 path"),
         "--prune",
@@ -1930,8 +1839,6 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "authority",
         "identities",
         "apply",
-        "--tenant",
-        "administration",
         "--file",
         pruned_file.to_str().expect("a UTF-8 path"),
         "--prune",
@@ -1945,21 +1852,12 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         }),
         "{scheme}: {pruned}"
     );
-    let gone = refused(&[
-        "authority",
-        "identities",
-        "get",
-        &dp_name,
-        "--tenant",
-        "administration",
-    ]);
+    let gone = refused(&["authority", "identities", "get", &dp_name]);
     assert!(gone.contains("not_found"), "{scheme}: {gone}");
     let moved_on = refused(&[
         "authority",
         "identities",
         "apply",
-        "--tenant",
-        "administration",
         "--file",
         file.to_str().expect("a UTF-8 path"),
     ]);
@@ -1972,13 +1870,13 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
         "authority",
         "identities",
         "apply",
-        "--tenant",
-        "application",
         "--file",
         file.to_str().expect("a UTF-8 path"),
+        "--tenant",
+        "2000000000000077",
     ]);
     assert!(
-        other.contains("holds the identities of `administration`, not of `application`"),
+        other.contains("holds the identities of `platform`, not of `2000000000000077`"),
         "{other}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1994,9 +1892,9 @@ fn bundle(dir: &Path, file: &str, ca: &Path, name: &str, identifier: &str) -> Pa
     std::fs::write(
         &path,
         format!(
-            "version: 1\ntenant: administration\nidentity_sources:\n  - name: localhost-ca\n    \
-             kind: x509\n    anchor: {{ pem: {pem} }}\nidentities:\n  - name: {name}\n    \
-             identifier: {identifier}\n    subject: {identifier}\n    sources: [ localhost-ca ]\n    \
+            "version: 1\ntenant: platform\nidentity_sources:\n  - name: localhost-ca\n    \
+             type: administration\n    kind: x509\n    anchor: {{ pem: {pem} }}\nidentities:\n  - name: {name}\n    \
+             type: administration\n    identifier: {identifier}\n    subject: {identifier}\n    sources: [ localhost-ca ]\n    \
              permissions:\n      - resource: {AUTHORITY_PLANE}\n        assignments: [ \
              \"authority-admin@plane/authority\" ]\n"
         ),
@@ -2071,26 +1969,20 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
             ],
         )
     };
-    let mario = format!("{AUTHORITY_PLANE}/tenants/administration/identity/mario");
+    let mario = format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/identity/mario");
     let elsewhere = bootstrap(&bundle(
         &dir,
         "elsewhere",
         &ca,
         "mario",
-        "permguard://pluto.com/global/local/authority-plane/tenants/administration/identity/mario",
+        "permguard://pluto.com/global/local/platform/identity-pool/default/identity/mario",
     ));
     assert_eq!(elsewhere.status.code(), Some(64), "{elsewhere:?}");
     assert!(
         String::from_utf8_lossy(&elsewhere.stderr).contains("subject_outside_source"),
         "{elsewhere:?}"
     );
-    let ops = bootstrap(&bundle(
-        &dir,
-        "workload",
-        &ca,
-        "ops",
-        &workload("administration", "ops"),
-    ));
+    let ops = bootstrap(&bundle(&dir, "workload", &ca, "ops", &workload("ops")));
     assert_eq!(ops.status.code(), Some(64), "{ops:?}");
     assert!(
         String::from_utf8_lossy(&ops.stderr).contains("invalid_argument"),
@@ -2102,7 +1994,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     let given: Value = serde_json::from_slice(&given.stdout).expect("JSON");
     assert_eq!(
         given["sources"],
-        serde_json::json!(["administration/localhost-ca"]),
+        serde_json::json!(["platform/localhost-ca"]),
         "{given}"
     );
     assert_eq!(given["identities"], serde_json::json!(["mario"]), "{given}");
@@ -2121,7 +2013,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     assert!(again.status.success(), "{again:?}");
     let again = String::from_utf8_lossy(&again.stdout).into_owned();
     let revision = again
-        .strip_prefix("sources:     administration/localhost-ca\nidentities:  mario\nrevision:    ")
+        .strip_prefix("sources:     platform/localhost-ca\nidentities:  mario\nrevision:    ")
         .and_then(|rest| rest.strip_suffix('\n'))
         .and_then(|revision| revision.parse::<u64>().ok())
         .unwrap_or_else(|| panic!("the bootstrap's lines: {again}"));
@@ -2175,7 +2067,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     )
     .expect("the identities open");
     let held = identities
-        .get("administration/mario")
+        .get("platform/mario")
         .expect("read")
         .expect("mario's identity");
     assert_eq!(held.identifier.to_string(), mario);
@@ -2185,7 +2077,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>(),
-        ["administration/localhost-ca"]
+        ["platform/localhost-ca"]
     );
     assert_eq!(
         held.assignments
@@ -2210,7 +2102,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     let sources = LocalSources::new(table);
     let held = sources
         .get(&SourceRef {
-            tenant: permguard_core::identifier::Tenant::Administration,
+            tenant: permguard_core::identifier::Tenant::Platform,
             name: "localhost-ca".to_owned(),
         })
         .expect("read")
@@ -2309,16 +2201,18 @@ fn bootstrap_on_a_volume_reads_the_configured_credential_and_platform_anchor() {
         serde_json::to_string(&std::fs::read_to_string(ca).expect("the CA reads"))
             .expect("a JSON string")
     };
-    let mario = format!("{AUTHORITY_PLANE}/tenants/administration/identity/mario");
+    let mario = format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/identity/mario");
     // The bundle of the chart's trust root: `anchor`, holding `ca`, beside the people's source.
     let bundle = |file: &str, ca: &Path| {
         let path = dir.join(format!("{file}.yaml"));
         std::fs::write(
             &path,
             format!(
-                "version: 1\ntenant: administration\nidentity_sources:\n  - name: anchor\n    \
-                 kind: x509\n    anchor: {{ pem: {} }}\n  - name: localhost-ca\n    kind: x509\n    \
-                 anchor: {{ pem: {} }}\nidentities:\n  - name: mario\n    identifier: {mario}\n    \
+                "version: 1\ntenant: platform\nidentity_sources:\n  - name: anchor\n    \
+                 type: administration\n    kind: x509\n    anchor: {{ pem: {} }}\n  - name: \
+                 localhost-ca\n    type: administration\n    kind: x509\n    \
+                 anchor: {{ pem: {} }}\nidentities:\n  - name: mario\n    type: administration\n    \
+                 identifier: {mario}\n    \
                  subject: {mario}\n    sources: [ localhost-ca ]\n    permissions:\n      - \
                  resource: {AUTHORITY_PLANE}\n        assignments: [ \
                  \"authority-admin@plane/authority\" ]\n",
@@ -2372,7 +2266,7 @@ fn bootstrap_on_a_volume_reads_the_configured_credential_and_platform_anchor() {
     let given: Value = serde_json::from_slice(&given.stdout).expect("JSON");
     assert_eq!(
         given["sources"],
-        serde_json::json!(["administration/anchor", "administration/localhost-ca"]),
+        serde_json::json!(["platform/anchor", "platform/localhost-ca"]),
         "{given}"
     );
     assert_eq!(given["identities"], serde_json::json!(["mario"]), "{given}");
@@ -2423,7 +2317,7 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
         "create",
         "--file",
         file.to_str().expect("a UTF-8 path"),
-        "--tenant",
+        "--type",
         "administration",
     ]);
     assert_eq!(created["identity_source"]["state"], "active", "{created}");
@@ -2432,7 +2326,7 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
         "identities",
         "create",
         "mario",
-        "--tenant",
+        "--type",
         "administration",
         "--source",
         "acme-ca",
@@ -2450,8 +2344,6 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
         "permissions",
         "attach",
         "mario",
-        "--tenant",
-        "administration",
         "--resource",
         AUTHORITY_PLANE,
         "--permission",
@@ -2507,14 +2399,14 @@ fn whoami_fails_when_its_own_identity_cannot_be_read() {
     let encode = |value: serde_json::Value| {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
     };
-    let subject = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/billing";
+    let subject = "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing";
     let token = format!(
         "{}.{}.c2lnbmF0dXJl",
         encode(serde_json::json!({ "alg": "EdDSA", "typ": "at+jwt" })),
         encode(serde_json::json!({
             "jti": "j-1",
             "sub": subject,
-            "aud": "permguard://cluster.local/global/default/authority-plane",
+            "aud": "permguard://cluster.local/global/local-region/platform/authority-plane",
             "iss": ISSUER,
             "exp": 4_000_000_000_u64,
         }))
@@ -2642,8 +2534,14 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         String::from_utf8(output.stdout).expect("text")
     };
     let path = |file: &Path| file.to_str().expect("a UTF-8 path").to_owned();
+    // Every `identity-sources` command acts on the sources of one type of `platform`'s, and
+    // `identities create` gives the identity its type.
     fn with<'a>(args: &[&'a str]) -> Vec<&'a str> {
-        [args, &["--tenant", "administration"][..]].concat()
+        if args.get(1) == Some(&"identity-sources") || args.get(2) == Some(&"create") {
+            [args, &["--type", "administration"][..]].concat()
+        } else {
+            args.to_vec()
+        }
     }
     let source_revision = || {
         json(&with(&["authority", "identity-sources", "get", "acme-ca"]))["revision"]
@@ -2721,18 +2619,27 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
     let listed = terminal(&with(&["authority", "identity-sources", "list"]));
     let revision = source_revision();
     assert!(
-        listed.starts_with(&format!("TENANT administration  REVISION {revision}\n")),
+        listed.starts_with(&format!("TENANT platform  REVISION {revision}\n")),
         "{listed}"
     );
     assert_eq!(
         row(&listed, "NAME"),
-        ["NAME", "KIND", "STATE", "TRUST", "RULES", "IDENTITIES"],
+        [
+            "NAME",
+            "TYPE",
+            "KIND",
+            "STATE",
+            "TRUST",
+            "RULES",
+            "IDENTITIES"
+        ],
         "{listed}"
     );
     assert_eq!(
         row(&listed, "acme-ca"),
         [
             "acme-ca".to_owned(),
+            "administration".to_owned(),
             "x509".to_owned(),
             "active".to_owned(),
             format!("sha256:{}…", &anchor[..4]),
@@ -2741,7 +2648,7 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         ],
         "{listed}"
     );
-    assert_eq!(row(&listed, OPERATORS)[5], "1", "{listed}");
+    assert_eq!(row(&listed, OPERATORS)[6], "1", "{listed}");
     let operators = listed_json
         .as_array()
         .expect("the sources")
@@ -2749,10 +2656,10 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         .find(|source| source["name"] == OPERATORS)
         .expect("the operators' source");
     assert_eq!(operators["identities"], 1, "{listed_json}");
-    // Without --tenant, every tenant the caller manages, each under its own revision.
+    // Without --type, both types of `platform`'s the caller manages, under the tenant's revision.
     let every = terminal(&["authority", "identity-sources", "list"]);
     assert!(
-        every.contains(&format!("TENANT administration  REVISION {revision}\n")),
+        every.contains(&format!("TENANT platform  REVISION {revision}\n")),
         "{every}"
     );
     assert_eq!(
@@ -2769,6 +2676,7 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         terminal(&with(&["authority", "identity-sources", "get", "acme-ca"])),
         format!(
             "name:          acme-ca\n\
+             type:          administration\n\
              kind:          x509\n\
              state:         active\n\
              anchor:        sha256:{anchor}\n\
@@ -2827,7 +2735,8 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         "--out",
         &path(&again),
     ]));
-    assert_eq!(summary["tenant"], "administration", "{summary}");
+    assert_eq!(summary["tenant"], "platform", "{summary}");
+    assert_eq!(summary["type"], "administration", "{summary}");
     assert_eq!(summary["revision"], source_revision(), "{summary}");
     // apply --dry-run of what it exported: no change, nothing applied.
     let applied = terminal(&with(&[
@@ -2850,9 +2759,9 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
     assert_eq!(applied["answer"]["state"], "dry_run", "{applied}");
 
     // identities create: one line, the identities' revision it raised.
-    let orders = format!("{AUTHORITY_PLANE_ROOT}/application/orders");
+    let orders = format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/application/orders");
     let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
-    let zone = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let zone = "evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     let created = terminal(&with(&[
         "authority",
         "identities",
@@ -2928,6 +2837,7 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         terminal(&with(&["authority", "identities", "get", "orders"])),
         format!(
             "identity:     orders  {orders}\n\
+             type:         administration\n\
              subject:      {orders}\n\
              sources:      acme-ca\n\
              state:        active\n\
@@ -2945,18 +2855,32 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         &orders,
     ]));
     assert!(
-        listed.starts_with(&format!("TENANT administration  REVISION {revision}\n")),
+        listed.starts_with(&format!("TENANT platform  REVISION {revision}\n")),
         "{listed}"
     );
     assert_eq!(
         row(&listed, "NAME"),
-        ["NAME", "IDENTIFIER", "SOURCES", "STATE", "ASSIGNMENTS"],
+        [
+            "NAME",
+            "TYPE",
+            "IDENTIFIER",
+            "SOURCES",
+            "STATE",
+            "ASSIGNMENTS"
+        ],
         "{listed}"
     );
     assert_eq!(
         row(&listed, "orders"),
         [
-            "orders", &orders, "acme-ca", "active", "1", "longest", "match"
+            "orders",
+            "administration",
+            &orders,
+            "acme-ca",
+            "active",
+            "1",
+            "longest",
+            "match"
         ],
         "{listed}"
     );
@@ -2984,6 +2908,7 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         ])),
         format!(
             "identity:     orders  {orders}\n\
+             type:         administration\n\
              destination:  {dataplanes}  longest destination\n\
              permissions:  {zone}\n\
              operations:   decision.evaluate\n"
@@ -3096,9 +3021,9 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         "{holders}"
     );
     assert_eq!(
-        row(&holders, "administration"),
+        row(&holders, "platform"),
         [
-            "administration",
+            "platform",
             "admin",
             ADMIN,
             AUTHORITY_PLANE,
@@ -3114,13 +3039,7 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         terminal(&with(&["authority", "identities", "delete", "orders"])),
         format!(
             "identity orders deleted; revision {}; tokens revoked: 0\n",
-            json(&[
-                "authority",
-                "identities",
-                "list",
-                "--tenant",
-                "administration"
-            ])[0]["revision"]
+            json(&["authority", "identities", "list"])[0]["revision"]
         )
     );
 
@@ -3217,16 +3136,20 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         assert!(said.contains(code), "{args:?}: {said}");
     };
     let path = |file: &Path| file.to_str().expect("a UTF-8 path").to_owned();
-    fn with_tenant<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    // Every `identity-sources` command acts on the sources of one type of `platform`'s; the
+    // identities' commands take none.
+    fn with_type<'a>(args: &[&'a str]) -> Vec<&'a str> {
         let mut line = args.to_vec();
-        line.extend_from_slice(&["--tenant", "administration"]);
+        if args.get(1) == Some(&"identity-sources") {
+            line.extend_from_slice(&["--type", "administration"]);
+        }
         line
     }
 
     // Over REST, through the CLI: the operators' CA beside a root of the whole company.
     let root = Ca::new("acme root");
     let root_pem = root.write(&dir, "acme-root");
-    let created = ok(&with_tenant(&[
+    let created = ok(&with_type(&[
         "authority",
         "identity-sources",
         "create",
@@ -3234,7 +3157,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         &path(&authority_yaml(&dir, "acme-root", &root_pem)),
     ]));
     assert_eq!(created["answer"]["state"], "committed", "{created}");
-    let created = ok(&with_tenant(&[
+    let created = ok(&with_type(&[
         "authority",
         "identity-sources",
         "create",
@@ -3244,7 +3167,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     assert_eq!(created["identity_source"]["state"], "active", "{created}");
     // The same request again is a success that changes nothing, the tenant's revision kept;
     // another source under the name, `conflict`.
-    let again = ok(&with_tenant(&[
+    let again = ok(&with_type(&[
         "authority",
         "identity-sources",
         "create",
@@ -3262,7 +3185,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     assert_eq!(again["answer"]["tokens_revoked"], 0, "{again}");
     let revision = again["answer"]["revision"].as_u64().expect("a revision");
     refused(
-        &with_tenant(&[
+        &with_type(&[
             "authority",
             "identity-sources",
             "create",
@@ -3279,9 +3202,9 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         .filter_map(|source| Some((source["tenant"].as_str()?, source["name"].as_str()?)))
         .collect();
     for name in ["acme-ca", "acme-root", OPERATORS] {
-        assert!(names.contains(&("administration", name)), "{listed}");
+        assert!(names.contains(&("platform", name)), "{listed}");
     }
-    let got = ok(&with_tenant(&[
+    let got = ok(&with_type(&[
         "authority",
         "identity-sources",
         "get",
@@ -3298,7 +3221,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
 
     // A change made against a revision moved on is refused; disabled and enabled again.
     refused(
-        &with_tenant(&[
+        &with_type(&[
             "authority",
             "identity-sources",
             "disable",
@@ -3308,7 +3231,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         ]),
         "revision_conflict",
     );
-    let disabled = ok(&with_tenant(&[
+    let disabled = ok(&with_type(&[
         "authority",
         "identity-sources",
         "disable",
@@ -3320,14 +3243,14 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         disabled["identity_source"]["state"], "disabled",
         "{disabled}"
     );
-    let got = ok(&with_tenant(&[
+    let got = ok(&with_type(&[
         "authority",
         "identity-sources",
         "get",
         "acme-ca",
     ]));
     assert_eq!(got["identity_source"]["state"], "disabled", "{got}");
-    let enabled = ok(&with_tenant(&[
+    let enabled = ok(&with_type(&[
         "authority",
         "identity-sources",
         "enable",
@@ -3353,7 +3276,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
             "create",
             "--file",
             &path(&corporate),
-            "--tenant",
+            "--type",
             "application",
         ],
         "identity_source_forbidden",
@@ -3361,7 +3284,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
 
     // Exported to a new file, never over one; applied back: a dry run changes nothing.
     let exported_file = dir.join("administration-sources.yaml");
-    let exported = ok(&with_tenant(&[
+    let exported = ok(&with_type(&[
         "authority",
         "identity-sources",
         "export",
@@ -3369,8 +3292,9 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         &path(&exported_file),
     ]));
     assert_eq!(exported["identity_sources"], 3, "{exported}");
-    assert_eq!(exported["tenant"], "administration", "{exported}");
-    let again = run(&with_tenant(&[
+    assert_eq!(exported["tenant"], "platform", "{exported}");
+    assert_eq!(exported["type"], "administration", "{exported}");
+    let again = run(&with_type(&[
         "authority",
         "identity-sources",
         "export",
@@ -3378,7 +3302,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         &path(&exported_file),
     ]));
     assert_eq!(again.status.code(), Some(64), "{again:?}");
-    let dry = ok(&with_tenant(&[
+    let dry = ok(&with_type(&[
         "authority",
         "identity-sources",
         "apply",
@@ -3396,7 +3320,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     // Plane): each `apply` reads its own part and leaves the other; a file without its part, or
     // with any other field, is refused before anything is sent.
     let identities_file = dir.join("administration-identities.yaml");
-    ok(&with_tenant(&[
+    ok(&with_type(&[
         "authority",
         "identities",
         "export",
@@ -3420,7 +3344,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     )
     .expect("written");
     for part in ["identity-sources", "identities"] {
-        let dry = ok(&with_tenant(&[
+        let dry = ok(&with_type(&[
             "authority",
             part,
             "apply",
@@ -3434,7 +3358,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
             "{part}: {dry}"
         );
     }
-    let without = run(&with_tenant(&[
+    let without = run(&with_type(&[
         "authority",
         "identity-sources",
         "apply",
@@ -3453,7 +3377,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     )
     .expect("written");
     for part in ["identity-sources", "identities"] {
-        let unknown = run(&with_tenant(&[
+        let unknown = run(&with_type(&[
             "authority",
             part,
             "apply",
@@ -3470,10 +3394,10 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     // The source that proves the last administrator is never retired: `bootstrap` is the way
     // back. Another is, for good.
     refused(
-        &with_tenant(&["authority", "identity-sources", "retire", OPERATORS]),
+        &with_type(&["authority", "identity-sources", "retire", OPERATORS]),
         "admin_lockout",
     );
-    let retired = ok(&with_tenant(&[
+    let retired = ok(&with_type(&[
         "authority",
         "identity-sources",
         "retire",
@@ -3481,13 +3405,13 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     ]));
     assert_eq!(retired["identity_source"]["state"], "retired", "{retired}");
     refused(
-        &with_tenant(&["authority", "identity-sources", "enable", "acme-ca"]),
+        &with_type(&["authority", "identity-sources", "enable", "acme-ca"]),
         "retired",
     );
 
     // The export of before, applied back: a retired source is never brought back.
     refused(
-        &with_tenant(&[
+        &with_type(&[
             "authority",
             "identity-sources",
             "apply",
@@ -3512,7 +3436,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     )
     .expect("the Authority Plane over gRPC");
     let listed = grpc
-        .identity_sources("administration", None)
+        .identity_sources("platform", Some("administration"), None)
         .expect("listed over gRPC");
     let states: Vec<(&str, Option<&str>)> = listed
         .identity_sources
@@ -3541,7 +3465,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     assert_eq!(admitting(OPERATORS), Some(1), "{listed:?}");
     assert_eq!(admitting("acme-root"), Some(0), "{listed:?}");
     assert_eq!(
-        grpc.identity_source("administration", OPERATORS)
+        grpc.identity_source("platform", OPERATORS)
             .expect("got over gRPC")
             .identities,
         1
@@ -3553,21 +3477,17 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     );
     let narrow = IdentitySource {
         name: "acme-grpc".to_owned(),
+        r#type: Some("administration".to_owned()),
         kind: "x509".to_owned(),
         state: None,
         settings,
     };
     let set = grpc
-        .create_identity_source(
-            "grpc-set-1",
-            "administration",
-            &narrow,
-            &SourceTerms::default(),
-        )
+        .create_identity_source("grpc-set-1", "platform", &narrow, &SourceTerms::default())
         .expect("created over gRPC");
     assert_eq!(set.answer.state, "committed");
     let got = grpc
-        .identity_source("administration", "acme-grpc")
+        .identity_source("platform", "acme-grpc")
         .expect("got over gRPC");
     // A source is held and answered in the one form its certificates are written in, whatever
     // line ends the writer used: the test CA's, `\r\n` on Windows.
@@ -3577,7 +3497,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     let disabled = grpc
         .set_identity_source_enabled(
             "grpc-disable-1",
-            "administration",
+            "platform",
             "acme-grpc",
             false,
             &SourceTerms::default(),
@@ -3587,7 +3507,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     let stale = grpc
         .set_identity_source_enabled(
             "grpc-enable-1",
-            "administration",
+            "platform",
             "acme-grpc",
             true,
             &SourceTerms {
@@ -3609,25 +3529,27 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     let forbidden = grpc
         .create_identity_source(
             "grpc-set-2",
-            "application",
+            "platform",
             &IdentitySource {
                 name: "corporate-ca".to_owned(),
+                r#type: Some("application".to_owned()),
                 kind: "x509".to_owned(),
                 state: None,
                 settings: outside,
             },
             &SourceTerms::default(),
         )
-        .expect_err("a tenant's source maps nothing outside its tenant");
+        .expect_err("an `application` source maps nothing outside its tenant's pool");
     assert_eq!(
         forbidden.reason, "identity_source_forbidden",
         "{}",
         forbidden.detail
     );
     let document = grpc
-        .export_identity_sources("administration")
+        .export_identity_sources("platform", Some("administration"))
         .expect("exported over gRPC");
-    assert_eq!(document.tenant, "administration");
+    assert_eq!(document.tenant, "platform");
+    assert_eq!(document.r#type.as_deref(), Some("administration"));
     let mut pruned = document.clone();
     pruned
         .identity_sources
@@ -3652,6 +3574,193 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `req1-iam-community.md` CLI, D-014: every `identity-sources` command of `platform` but `list`
+/// names the type of its sources with `--type`, refused for a tenant named by an Account ID; a
+/// command acts only on the sources of that type, so `get`, `disable` and `apply --prune` never
+/// reach the other type's, and `list` without it shows both.
+#[test]
+fn the_identity_sources_commands_act_on_the_sources_of_one_type() {
+    let dir = scratch("identity-sources-typed");
+    let (ca, certificate, key) = pki(&dir);
+    let served = serve(&dir, &certificate, &key, true);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let run = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.administrator, args);
+    let ok = |args: &[&str]| answered(&run(args));
+    let refused = |args: &[&str], code: &str| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(64), "{args:?}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(said.contains(code), "{args:?}: {said}");
+        said
+    };
+    let path = |file: &Path| file.to_str().expect("a UTF-8 path").to_owned();
+
+    // `--type` is required for `platform`, the tenant when left out, and refused for an Account
+    // ID's, before anything is sent.
+    let said = refused(
+        &["authority", "identity-sources", "get", OPERATORS],
+        "usage",
+    );
+    assert!(said.contains("--type"), "{said}");
+    let said = refused(
+        &[
+            "authority",
+            "identity-sources",
+            "get",
+            OPERATORS,
+            "--tenant",
+            "2000000000000077",
+            "--type",
+            "administration",
+        ],
+        "usage",
+    );
+    assert!(said.contains("carry no type"), "{said}");
+    let said = refused(
+        &[
+            "authority",
+            "identity-sources",
+            "get",
+            OPERATORS,
+            "--tenant",
+            "administration",
+        ],
+        "usage",
+    );
+    assert!(said.contains("is not a tenant"), "{said}");
+
+    // A source of type `application` beside the operators' source of type `administration`.
+    let partners = Ca::new("partners");
+    let partners_pem = partners.write(&dir, "partners");
+    let created = ok(&[
+        "authority",
+        "identity-sources",
+        "create",
+        "--file",
+        &path(&authority_yaml(&dir, "partners", &partners_pem)),
+        "--type",
+        "application",
+    ]);
+    assert_eq!(
+        created["identity_source"]["type"], "application",
+        "{created}"
+    );
+    let got = ok(&[
+        "authority",
+        "identity-sources",
+        "get",
+        "partners",
+        "--type",
+        "application",
+    ]);
+    assert_eq!(got["identity_source"]["type"], "application", "{got}");
+
+    // Another type's source is none of this type's: not found, and left as it was.
+    for verb in ["get", "disable", "retire"] {
+        refused(
+            &[
+                "authority",
+                "identity-sources",
+                verb,
+                "partners",
+                "--type",
+                "administration",
+            ],
+            "not_found",
+        );
+    }
+    let typed = |listed: &Value| -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = listed
+            .as_array()
+            .expect("the sources")
+            .iter()
+            .map(|source| {
+                (
+                    source["name"].as_str().expect("a name").to_owned(),
+                    source["type"].as_str().expect("a type").to_owned(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let pair = |name: &str, kind: &str| (name.to_owned(), kind.to_owned());
+    assert_eq!(
+        typed(&ok(&["authority", "identity-sources", "list"])),
+        [
+            pair(OPERATORS, "administration"),
+            pair("partners", "application")
+        ],
+        "without --type, both types"
+    );
+    assert_eq!(
+        typed(&ok(&[
+            "authority",
+            "identity-sources",
+            "list",
+            "--type",
+            "application"
+        ])),
+        [pair("partners", "application")]
+    );
+
+    // The administration sources exported and applied back with --prune: the application source,
+    // in no file of that type, is neither changed nor retired.
+    let exported = dir.join("administration-sources.yaml");
+    let summary = ok(&[
+        "authority",
+        "identity-sources",
+        "export",
+        "--type",
+        "administration",
+        "--out",
+        &path(&exported),
+    ]);
+    assert_eq!(summary["type"], "administration", "{summary}");
+    let applied = ok(&[
+        "authority",
+        "identity-sources",
+        "apply",
+        "--type",
+        "administration",
+        "--file",
+        &path(&exported),
+        "--prune",
+    ]);
+    assert!(
+        applied["changes"].as_array().is_some_and(Vec::is_empty),
+        "{applied}"
+    );
+    let partners_now = ok(&[
+        "authority",
+        "identity-sources",
+        "get",
+        "partners",
+        "--type",
+        "application",
+    ]);
+    assert_eq!(
+        partners_now["identity_source"]["state"], "active",
+        "{partners_now}"
+    );
+    // A file of one type is never applied as the other's.
+    let said = refused(
+        &[
+            "authority",
+            "identity-sources",
+            "apply",
+            "--type",
+            "application",
+            "--file",
+            &path(&exported),
+        ],
+        "usage",
+    );
+    assert!(said.contains("administration"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// D-875 (settled), D-196; `req1-iam-community.md` Manage identities and permissions (dual
 /// control): under `operations.dual_control` a change of the Identity Sources is planned and
 /// refused `plan_approvals_missing` naming its plan; `authority plans get` shows it, its planner
@@ -3668,13 +3777,14 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
     let as_admin = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.administrator, args);
 
     // A second person of the administration, holding the administration of its sources.
-    let approver_identifier = format!("{AUTHORITY_PLANE}/tenants/administration/identity/approver");
+    let approver_identifier =
+        format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/identity/approver");
     answered(&as_admin(&[
         "authority",
         "identities",
         "create",
         "approver",
-        "--tenant",
+        "--type",
         "administration",
         "--source",
         OPERATORS,
@@ -3687,8 +3797,6 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
         "permissions",
         "attach",
         "approver",
-        "--tenant",
-        "administration",
         "--resource",
         AUTHORITY_PLANE,
         "--permission",
@@ -3707,7 +3815,7 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
         "create",
         "--file",
         file,
-        "--tenant",
+        "--type",
         "administration",
     ];
     let refused = refusal(&as_admin(&change));
@@ -3723,7 +3831,7 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
         "authority",
         "identity-sources",
         "list",
-        "--tenant",
+        "--type",
         "administration",
     ]));
     assert!(
@@ -3830,7 +3938,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
         full.extend_from_slice(args);
         cli(&dir, &full)
     };
-    let scoped = workload("administration", "scoped");
+    let scoped = workload("scoped");
     answered(&run(
         &served.administrator,
         &[
@@ -3838,7 +3946,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
             "identities",
             "create",
             "scoped",
-            "--tenant",
+            "--type",
             "administration",
             "--source",
             OPERATORS,
@@ -3854,8 +3962,6 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
             "permissions",
             "attach",
             "scoped",
-            "--tenant",
-            "administration",
             "--resource",
             &format!("{AUTHORITY_PLANE_ROOT}/data-plane/"),
             "--permission",
@@ -3969,16 +4075,16 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
     };
     // A workload of the tenant `application`, proved by the platform's operators' CA.
     let registered = |name: &str| {
-        let identifier = workload("application", name);
+        let identifier = workload(name);
         as_admin(&[
             "authority",
             "identities",
             "create",
             name,
-            "--tenant",
+            "--type",
             "application",
             "--source",
-            &format!("administration/{OPERATORS}"),
+            &format!("{AUTHORITY_PLANE_ROOT}/identity-pool/default/identity-source/{OPERATORS}"),
             "--subject",
             &identifier,
         ]);
@@ -3986,7 +4092,7 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
         (identifier, issued)
     };
     let (reader, reader_holder) = registered("reader");
-    let permission = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let permission = "evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
     as_admin(&[
         "authority",
@@ -3994,8 +4100,6 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
         "permissions",
         "attach",
         "reader",
-        "--tenant",
-        "application",
         "--resource",
         &dataplanes,
         "--permission",
@@ -4058,7 +4162,7 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
     assert_eq!(issued.authorization_details.len(), 1);
     assert_eq!(
         issued.authorization_details[0].selector,
-        "plane/authority/tenant/application"
+        "plane/authority/tenant/platform"
     );
     let token = issued.access_token;
     let jti = jti_of(&token);
@@ -4076,7 +4180,7 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
         )
         .expect("the Authority Plane's management");
         let own = authority
-            .whoami("application", None)
+            .whoami("platform", None)
             .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
         assert_eq!(own.identifier, reader, "{url}");
         assert!(
@@ -4084,40 +4188,40 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
             "{url}"
         );
         let there = authority
-            .whoami("application", Some(DATA_PLANE))
+            .whoami("platform", Some(DATA_PLANE))
             .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
         assert_eq!(there.destination, dataplanes, "{url}");
         assert_eq!(there.permissions, vec![permission.to_owned()], "{url}");
         let elsewhere = authority
-            .whoami("administration", None)
+            .whoami("2000000000000077", None)
             .expect_err("another tenant's identity");
-        assert_eq!(elsewhere.reason, "not_found", "{url}: {elsewhere:?}");
+        assert_eq!(elsewhere.reason, "tenant_unknown", "{url}: {elsewhere:?}");
         let refusals = [
             (
                 "its own identity by name",
-                authority.identity("application", "reader").map(drop),
+                authority.identity("platform", "reader").map(drop),
             ),
             (
                 "its own explanation",
                 authority
-                    .explain_identity("application", "reader", DATA_PLANE)
+                    .explain_identity("platform", "reader", DATA_PLANE)
                     .map(drop),
             ),
             (
                 "another's identity",
-                authority.identity("administration", "admin").map(drop),
+                authority.identity("platform", "admin").map(drop),
             ),
             (
                 "another's explanation",
                 authority
-                    .explain_identity("administration", "admin", AUTHORITY_PLANE)
+                    .explain_identity("platform", "admin", AUTHORITY_PLANE)
                     .map(drop),
             ),
             (
                 "the identities",
                 authority
                     .identities(
-                        "application",
+                        "platform",
                         &permguard_client::authority::IdentityFilter::default(),
                         None,
                     )
@@ -4125,14 +4229,14 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
             ),
             (
                 "the export",
-                authority.export_identities("application").map(drop),
+                authority.export_identities("platform").map(drop),
             ),
             ("the catalogue", authority.permissions(None).map(drop)),
             ("a permission", authority.permission("evaluator").map(drop)),
             ("the tokens", authority.tokens(None, None).map(drop)),
             (
                 "the Identity Sources",
-                authority.identity_sources("administration", None).map(drop),
+                authority.identity_sources("platform", None, None).map(drop),
             ),
             (
                 "its own token's revocation",
@@ -4262,7 +4366,7 @@ fn sec_056_a_management_command_toward_an_authority_plane_managed_elsewhere_send
             "identity-sources",
             "get",
             "acme-ca",
-            "--tenant",
+            "--type",
             "administration",
         ],
         &["authority", "permissions", "list"],

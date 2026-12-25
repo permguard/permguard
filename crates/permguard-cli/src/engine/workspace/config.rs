@@ -14,11 +14,15 @@ pub const CONFIG_PATH: &str = ".permguard/config";
 pub const HEAD_PATH: &str = ".permguard/HEAD";
 
 /// The `.permguard` layout this build reads and writes. Bumped only when the
-/// layout itself changes shape (v2: objects at rest are zlib-compressed);
-/// additive fields never bump it. A remote of before the identifier, or a tracked ledger of
-/// before its tenant, is no layout of this release: it does not parse, and the workspace is
-/// cloned again (`req1-iam-community.md` A structural change).
-pub const FORMAT_VERSION: u32 = 2;
+/// layout itself changes shape (v2: objects at rest are zlib-compressed; v3: remotes and the
+/// tracked ledger on Permguard IDs, the Control Plane's tenant in its identifier and the zone's
+/// tenant `platform` or an Account ID); additive fields never bump it. A workspace of an earlier
+/// layout is refused, never converted: it is cloned again by its reference in the new form
+/// (`req1-iam-community.md` Iteration 3: Permguard IDs).
+pub const FORMAT_VERSION: u32 = 3;
+
+/// The form a workspace of an earlier layout is cloned again by, as its refusal names it.
+const REFERENCE_FORM: &str = "permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>";
 
 /// One named remote (`req1-iam-community.md` Workspace remotes): the Control Plane's identifier,
 /// the address it is reached at when one was given, and the Host identity it is pinned to.
@@ -45,7 +49,7 @@ pub struct RemoteConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct LedgerConfig {
     pub remote: String,
-    /// The tenant the zone belongs to: `application` unless the zone was created under another.
+    /// The tenant the zone belongs to: `platform` unless the zone was created under an Account ID.
     pub tenant: String,
     /// As given: name or GUID.
     pub zone: String,
@@ -85,6 +89,14 @@ impl WorkspaceConfig {
                     .map_err(|_| "the workspace config is not UTF-8".to_owned())?;
                 let config: Self = toml::from_str(&text)
                     .map_err(|error| format!("the workspace config does not parse: {error}"))?;
+                if config.version < FORMAT_VERSION {
+                    return Err(format!(
+                        "this .permguard was written as layout v{}, before Permguard IDs; this \
+                         CLI speaks v{}. Clone the ledger again into a fresh directory, by its \
+                         reference {REFERENCE_FORM}",
+                        config.version, FORMAT_VERSION
+                    ));
+                }
                 if config.version != FORMAT_VERSION {
                     return Err(format!(
                         "this .permguard was written as layout v{}; this CLI speaks v{}. \

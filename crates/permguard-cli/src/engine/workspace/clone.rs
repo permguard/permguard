@@ -235,7 +235,8 @@ mod tests {
         let workspace = Workspace::open(&store);
         let mut config = WorkspaceConfig::new();
         let origin = RemoteConfig {
-            identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+            identifier: "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
+                .to_owned(),
             url: Some("https://plane.example:9443".to_owned()),
             tls_ca_file: None,
             identity: None,
@@ -243,7 +244,7 @@ mod tests {
         config.remotes.insert(ORIGIN.to_owned(), origin.clone());
         config.ledger = Some(super::super::config::LedgerConfig {
             remote: ORIGIN.to_owned(),
-            tenant: "application".to_owned(),
+            tenant: "platform".to_owned(),
             zone: "commerce".to_owned(),
             ledger: "orders".to_owned(),
             zone_id: "z-1".to_owned(),
@@ -255,7 +256,7 @@ mod tests {
             Tracked {
                 remote: ORIGIN.to_owned(),
                 origin: Some(origin),
-                tenant: "application".to_owned(),
+                tenant: "platform".to_owned(),
                 zone_id: "z-1".to_owned(),
                 ledger_id: "l-1".to_owned(),
             }

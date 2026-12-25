@@ -69,7 +69,7 @@ impl EngineRemote {
                 grace: std::time::Duration::from_secs(3600),
             },
             identity: LedgerIdentity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone_id: "zone-guid".into(),
                 ledger_id: "ledger-guid".into(),
             },
@@ -330,7 +330,8 @@ fn seeded(tag: &str, remote: &EngineRemote) -> (FsStore, u64) {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -340,7 +341,7 @@ fn seeded(tag: &str, remote: &EngineRemote) -> (FsStore, u64) {
     let _ = ws.checkout(
         remote,
         "origin",
-        "application",
+        "platform",
         "zone-guid",
         "ledger-guid",
         "main",

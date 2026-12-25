@@ -21,11 +21,11 @@ fn permguard() -> Command {
     command
         .env(
             "PERMGUARD_CONTROL_PLANE",
-            "permguard://cluster.local/global/default/control-plane/local",
+            "permguard://cluster.local/global/local-region/platform/control-plane",
         )
         .env(
             "PERMGUARD_DATA_PLANE",
-            "permguard://cluster.local/global/default/data-plane/local",
+            "permguard://cluster.local/global/local-region/platform/data-plane/default",
         );
     command
 }
@@ -590,7 +590,7 @@ fn a_failed_checkout_leaves_the_configuration_unchanged() {
         &dir,
         &[
             "checkout",
-            "nosuch/tenants/application/profile/native/zones/acme/ledgers/main",
+            "nosuch/tenants/platform/profile/native/zones/acme/ledgers/main",
         ],
     );
     assert!(!output.status.success(), "nothing listens there");
@@ -609,13 +609,36 @@ fn a_workspace_written_by_another_layout_is_refused_with_the_way_out() {
 
     let config = dir.join(".permguard/config");
     let text = std::fs::read_to_string(&config).expect("the config reads");
-    std::fs::write(&config, text.replace("version = 2", "version = 1")).expect("rewrites");
+    std::fs::write(&config, text.replace("version = 3", "version = 4")).expect("rewrites");
 
     let output = run(&dir, &["status"]);
     assert_eq!(output.status.code(), Some(64));
     let text = stderr(&output);
-    assert!(text.contains("layout v1"), "{text}");
+    assert!(text.contains("layout v4"), "{text}");
     assert!(text.contains("re-clone"), "{text}");
+}
+
+/// `req1-iam-community.md` Iteration 3: a workspace of the layout before Permguard IDs is refused,
+/// never converted, and the refusal names the reference it is cloned again by.
+#[test]
+fn a_workspace_of_before_permguard_ids_is_refused_with_the_new_form() {
+    let dir = scratch("layout-before-ids");
+    write_sources(&dir);
+    assert!(run(&dir, &["init", "cli-test"]).status.success());
+
+    let config = dir.join(".permguard/config");
+    let text = std::fs::read_to_string(&config).expect("the config reads");
+    assert!(text.contains("version = 3"), "{text}");
+    std::fs::write(&config, text.replace("version = 3", "version = 2")).expect("rewrites");
+
+    let output = run(&dir, &["status"]);
+    assert_eq!(output.status.code(), Some(64));
+    let text = stderr(&output);
+    assert!(text.contains("layout v2, before Permguard IDs"), "{text}");
+    assert!(
+        text.contains("permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>"),
+        "{text}"
+    );
 }
 
 // ---- objects ---------------------------------------------------------------------------------
@@ -772,7 +795,7 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
     )
     .expect("the anchor");
     let anchor = anchor.display().to_string();
-    let reference = "permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main";
+    let reference = "permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main";
     for url in ["https://127.0.0.1:1", "grpcs://127.0.0.1:1"] {
         for asked in [
             vec![
@@ -781,11 +804,11 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
                 "--platform-endpoint",
                 "https://127.0.0.1:1",
                 "--platform",
-                "permguard://cluster.local/global/default/platform-plane",
+                "permguard://cluster.local/global/local-region/platform/platform-plane",
                 "remote",
                 "add",
                 "origin",
-                "permguard://cluster.local/global/default/control-plane/local",
+                "permguard://cluster.local/global/local-region/platform/control-plane",
                 "--url",
                 url,
             ],
@@ -795,7 +818,7 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
                 "--platform-endpoint",
                 "https://127.0.0.1:1",
                 "--platform",
-                "permguard://cluster.local/global/default/platform-plane",
+                "permguard://cluster.local/global/local-region/platform/platform-plane",
                 "clone",
                 reference,
                 "unreachable-clone",
@@ -1244,14 +1267,11 @@ fn a_value_that_cannot_mean_anything_is_refused_before_any_network() {
         ),
         // `--tenant` names the tenant of `--zone`: never a tenant alone.
         (
-            vec!["check", "-f", "request.json", "--tenant", "application"],
+            vec!["check", "-f", "request.json", "--tenant", "platform"],
             "--zone",
         ),
-        (
-            vec!["test", "--remote", "--tenant", "application"],
-            "--zone",
-        ),
-        (vec!["events", "list", "--tenant", "application"], "--zone"),
+        (vec!["test", "--remote", "--tenant", "platform"], "--zone"),
+        (vec!["events", "list", "--tenant", "platform"], "--zone"),
     ];
     let mut cases = cases;
     for (flag, value, said) in [
@@ -1918,7 +1938,7 @@ fn an_event_export_is_verified_offline_in_every_output_format() {
         &archive,
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"platform","zone":"acme","ledger":"main"},
           "summary":{
             "scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":0,"scan_bounded":false}
@@ -1962,7 +1982,7 @@ fn event_verification_refuses_to_trust_proof_material_without_a_producer_key() {
         dir.join("events.json"),
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"platform","zone":"acme","ledger":"main"},
           "summary":{"scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":0,"scan_bounded":false}},
           "records":[],"envelopes":[],"inclusion":[]
@@ -2567,10 +2587,10 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
             "members",
             "grants",
             "--space",
-            "permguard://cluster.local/global/default/control-plane/billing",
+            "permguard://cluster.local/global/local-region/platform/control-plane/billing",
             "create",
             "--prefix",
-            "permguard://cluster.local/global/default/data-plane/",
+            "permguard://cluster.local/global/local-region/platform/data-plane/",
             "--selector",
             "plane/data/*",
             "--tasks",
@@ -2593,7 +2613,7 @@ fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
     // The certificate: a credential, read before its key.
     let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).issue(
-        "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/operator",
+        "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/operator",
     );
     std::fs::write(dir.join("cert.pem"), pem_of(&certificate)).expect("the certificate");
     let with = |reference: &str, extra: &[(&str, &str)]| {
@@ -2676,7 +2696,7 @@ fn a_failed_verification_exits_two() {
         dir.join("events.json"),
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"platform","zone":"acme","ledger":"main"},
           "summary":{"scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":1,"scan_bounded":false}},
           "records":[{"kind":"request","seq":1,"id":"e-1","at":"2026-01-01T00:00:00Z"}],
@@ -3104,7 +3124,7 @@ fn a_control_endpoint_named_for_the_run_is_refused_by_the_sync_commands() {
     // A workspace tracking a remote that nothing answers at: a refusal has to come first.
     std::fs::write(
         dir.join(".permguard/config"),
-        "version = 2\n\n[remotes.origin]\nurl = \"http://127.0.0.1:9\"\n\n[ledger]\nremote = \
+        "version = 3\n\n[remotes.origin]\nurl = \"http://127.0.0.1:9\"\n\n[ledger]\nremote = \
          \"origin\"\nzone = \"z\"\nledger = \"l\"\nzone-id = \"zone-guid\"\nledger-id = \
          \"ledger-guid\"\n",
     )
@@ -3201,11 +3221,11 @@ fn every_surface_reads_one_endpoint_grammar() {
                 "--platform-endpoint",
                 "https://127.0.0.1:1",
                 "--platform",
-                "permguard://cluster.local/global/default/platform-plane",
+                "permguard://cluster.local/global/local-region/platform/platform-plane",
                 "remote",
                 "add",
                 "probe",
-                "permguard://cluster.local/global/default/control-plane/local",
+                "permguard://cluster.local/global/local-region/platform/control-plane",
                 "--url",
                 &tls,
             ],
@@ -3509,7 +3529,7 @@ fn config_reports_the_flags_of_its_invocation() {
             &[],
             &[
                 "--platform",
-                "permguard://acme.com/global/eu-west-1/platform-plane",
+                "permguard://acme.com/global/eu-west-1/platform/platform-plane",
                 "-o",
                 "json",
                 "config",
@@ -3518,7 +3538,7 @@ fn config_reports_the_flags_of_its_invocation() {
             ]
         ),
         (
-            "permguard://acme.com/global/eu-west-1/platform-plane".to_owned(),
+            "permguard://acme.com/global/eu-west-1/platform/platform-plane".to_owned(),
             "flag".to_owned()
         )
     );
@@ -4343,8 +4363,8 @@ fn a_ledger_url_with_a_query_or_fragment_is_refused() {
     for written in [
         "http://127.0.0.1:1/shop/orders",
         "http://127.0.0.1:1/shop/orders?view=1",
-        "permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders?view=1",
-        "permguard://cluster.local/global/default/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders#top",
+        "permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/shop/ledgers/orders?view=1",
+        "permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/shop/ledgers/orders#top",
     ] {
         let output = run(&dir, &["-o", "json", "clone", written]);
         assert_eq!(
@@ -4875,7 +4895,7 @@ fn config_resolve_names_where_a_plane_is_reached() {
     for (key, url) in [
         ("permguard://cluster.local/global/", "http://127.0.0.1"),
         (
-            "permguard://cluster.local/global/default/control-plane/local",
+            "permguard://cluster.local/global/local-region/platform/control-plane",
             "http://127.0.0.1:1",
         ),
     ] {
@@ -4901,7 +4921,8 @@ fn config_resolve_names_where_a_plane_is_reached() {
     let listed = run(&dir, &["-o", "json", "config", "resolve", "list"]);
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
     assert_eq!(
-        listed["entries"][0]["key"], "permguard://cluster.local/global/default/control-plane/local",
+        listed["entries"][0]["key"],
+        "permguard://cluster.local/global/local-region/platform/control-plane",
         "the longest first: {listed}"
     );
     let shown = run(&dir, &["-o", "json", "config", "show"]);
@@ -4916,7 +4937,7 @@ fn config_resolve_names_where_a_plane_is_reached() {
     let reached = run(&dir, &["-v", "zones", "list"]);
     assert_eq!(reached.status.code(), Some(69), "{}", stderr(&reached));
     assert!(
-        stderr(&reached).contains("is reached at http://127.0.0.1:1 [entry permguard://cluster.local/global/default/control-plane/local]"),
+        stderr(&reached).contains("is reached at http://127.0.0.1:1 [entry permguard://cluster.local/global/local-region/platform/control-plane]"),
         "{}",
         stderr(&reached)
     );
@@ -4927,7 +4948,7 @@ fn config_resolve_names_where_a_plane_is_reached() {
             "config",
             "resolve",
             "remove",
-            "permguard://cluster.local/global/default/control-plane/local",
+            "permguard://cluster.local/global/local-region/platform/control-plane",
         ],
     );
     assert!(removed.status.success(), "{}", stderr(&removed));
@@ -4959,19 +4980,19 @@ fn config_resolve_names_where_a_plane_is_reached() {
 
 /// `req1-iam-community.md` CLI (`status` "prints the tracked reference, its tenant included"):
 /// offline, a workspace tracking a ledger of a zone created under another tenant than
-/// `application` prints the full reference under its remote's identifier, the tenant in it and
+/// `platform` prints the full reference under its remote's identifier, the tenant in it and
 /// beside it, and where the next `apply` reaches the remote.
 #[test]
 fn status_prints_the_tracked_reference_with_its_tenant() {
     let dir = scratch("status-tenant");
     let init = run(&dir, &["init", "status-tenant"]);
     assert!(init.status.success(), "{init:?}");
-    let tenant = "0198f2aa-0000-7000-8000-0000000000aa";
-    let control = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let tenant = "2000000000000170";
+    let control = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
     std::fs::write(
         dir.join(".permguard").join("config"),
         format!(
-            "version = 2\n\n[remotes.origin]\nidentifier = \"{control}\"\n\
+            "version = 3\n\n[remotes.origin]\nidentifier = \"{control}\"\n\
              url = \"https://localhost:6443\"\n\n[ledger]\nremote = \"origin\"\n\
              tenant = \"{tenant}\"\nzone = \"payroll\"\nledger = \"release\"\n"
         ),

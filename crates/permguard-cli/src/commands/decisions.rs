@@ -1296,7 +1296,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, proof, inclusion) = page(&key);
         let tenant = ReadScope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1321,7 +1321,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, _, inclusion) = page(&key);
         let tenant = ReadScope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1398,7 +1398,7 @@ mod host_verify {
             &bytes,
         )];
         let stream = ReadScope::Stream {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             pdp_id: "01".repeat(16),
             instance: "07".repeat(16),
         };
@@ -1414,7 +1414,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, proof, inclusion) = page(&key);
         let tenant = ReadScope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1444,7 +1444,7 @@ mod host_verify {
         let (mut records, proof, inclusion) = page(&key);
         records.push(records[1].clone());
         let tenant = ReadScope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1578,7 +1578,7 @@ mod host_verify {
 
     fn tenant() -> ReadScope {
         ReadScope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         }
@@ -1589,7 +1589,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, proof, inclusion) = page(&key);
         let stream = ReadScope::Stream {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             pdp_id: "01".repeat(16),
             instance: "07".repeat(16),
         };
@@ -1733,14 +1733,14 @@ mod archive_verify {
     fn scopes() -> [DecisionArchiveScope; 2] {
         [
             DecisionArchiveScope::Stream {
-                tenant: "application".to_owned(),
+                tenant: "platform".to_owned(),
                 pdp: "01".repeat(16),
                 instance: "07".repeat(16),
             },
             // A tenant view of markers, which carry no tenant, is bound by the ids its batches
             // sign (BUG-0142).
             DecisionArchiveScope::Tenant {
-                tenant: "application".to_owned(),
+                tenant: "platform".to_owned(),
                 zone: super::super::host_proof::testing::ZONE_ID.to_owned(),
                 ledger: super::super::host_proof::testing::LEDGER_ID.to_owned(),
             },
@@ -2078,7 +2078,7 @@ mod archive_verify {
         let key = Key::new("k1");
         let mut relabelled = archive(&key, scopes()[0].clone());
         relabelled.scope_binding = DecisionArchiveScope::Stream {
-            tenant: "application".to_owned(),
+            tenant: "platform".to_owned(),
             pdp: "02".repeat(16),
             instance: "07".repeat(16),
         };
@@ -2091,7 +2091,7 @@ mod archive_verify {
 
         let decision = |zone: &str, ledger: &str| serde_json::json!({"kind": "decision", "store": {"zone": zone, "ledger": ledger}});
         let tenant = |zone: &str, ledger: &str| DecisionArchiveScope::Tenant {
-            tenant: "application".to_owned(),
+            tenant: "platform".to_owned(),
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
         };
@@ -2124,7 +2124,7 @@ mod archive_verify {
         );
         let signed = |zone: &str, ledger: &str| {
             [format!(
-                "plane/data/tenant/application/profile/native/zone/{zone}/ledger/{ledger}"
+                "plane/data/tenant/platform/profile/native/zone/{zone}/ledger/{ledger}"
             )]
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>()

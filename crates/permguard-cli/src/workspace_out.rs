@@ -2014,7 +2014,8 @@ mod tests {
         let text = terminal(&RemoteListReport {
             remotes: vec![RemoteLine {
                 name: "origin".into(),
-                identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing".into(),
+                identifier: "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
+                    .into(),
                 url: Some("https://permguard.acme.com".into()),
                 identity: None,
             }],
@@ -2025,7 +2026,9 @@ mod tests {
         let added = terminal(&RemoteChangedReport {
             action: "added",
             name: "origin".into(),
-            identifier: Some("permguard://acme.com/global/eu-west-1/control-plane/billing".into()),
+            identifier: Some(
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing".into(),
+            ),
             url: Some("https://x".into()),
             identity: Some("sha256:21fe".into()),
         });
@@ -2195,12 +2198,12 @@ mod tests {
             languages: vec!["cedar".into()],
             remote: Some("origin".into()),
             reference: Some(
-                "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/acme/ledgers/main-ledger@main"
+                "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/acme/ledgers/main-ledger@main"
                     .into(),
             ),
             remote_url: Some("https://x".into()),
             remote_configured: true,
-            tenant: Some("application".into()),
+            tenant: Some("platform".into()),
             zone: Some("acme".into()),
             ledger: Some("main-ledger".into()),
             r#ref: "main".into(),
@@ -2213,9 +2216,7 @@ mod tests {
         });
         assert!(clean.contains("Clean."), "{clean}");
         assert!(
-            clean.contains(
-                "origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger"
-            ),
+            clean.contains("origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger"),
             "the tracked reference names its tenant: {clean}"
         );
 
@@ -2227,7 +2228,7 @@ mod tests {
             reference: None,
             remote_url: None,
             remote_configured: false,
-            tenant: Some("application".into()),
+            tenant: Some("platform".into()),
             zone: Some("acme".into()),
             ledger: Some("main-ledger".into()),
             r#ref: "main".into(),

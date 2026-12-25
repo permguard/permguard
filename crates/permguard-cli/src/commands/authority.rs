@@ -15,11 +15,12 @@ use permguard_client::authority::{
     Removal, SourceTerms,
 };
 use permguard_client::tls::Secret;
+use permguard_core::identifier::Tenant;
 
 use super::host::{Reserved, idempotency_key, rooted_file, volume_of};
 use crate::args::{
     AuthorityAction, AuthorityPlansAction, Globals, IdentitiesAction, IdentityPermissionsAction,
-    IdentitySourcesAction, PermissionsAction, PlanArgs, TokenAction, TokensAction,
+    IdentitySourcesAction, PermissionsAction, PlanArgs, SourcesOf, TokenAction, TokensAction,
 };
 use crate::authority_out::{
     AssignmentsView, AttachedView, BootstrappedView, Catalogue, ExplainedView, Exported, Holders,
@@ -227,9 +228,10 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
             permguard_core::codes::common::INVALID_ARGUMENT,
         ));
     };
+    // A Host's or a Plane's token carries no `permguard_tenant`: its identity is `platform`'s.
     let tenant = claims[permguard_authority_contract::claims::TENANT]["id"]
         .as_str()
-        .unwrap_or("administration");
+        .unwrap_or(crate::args::PLATFORM);
     let unread = |read: Failure| Failure {
         message: format!(
             "the permissions of {subject} toward {audience} could not be read from its own \
@@ -325,7 +327,7 @@ impl crate::output::Report for WhoamiReport {
         writeln!(out, "sub:         {}", text(&self.subject))?;
         let tenant = match (self.tenant["id"].as_str(), self.tenant["type"].as_str()) {
             (Some(id), Some(kind)) => format!("{id}, type {kind}"),
-            _ => "none: a workload".to_owned(),
+            _ => "none: a Host or a Plane".to_owned(),
         };
         writeln!(out, "tenant:      {tenant}")?;
         let source = match (
@@ -494,13 +496,15 @@ fn every_page<T>(
 }
 
 /// The Identity Sources `identity-sources list` reads, by tenant, each with its tenant's revision:
-/// `tenant`'s, or, when none is named, those of every tenant the caller manages, each tenant read
+/// `tenant`'s, or, when none is named, those of every tenant the caller manages, `platform`'s of
+/// `tenant_type` alone when it names one, each tenant read
 /// by its own listing so its sources and its revision come from one answer. Beside them, every two
 /// sources of that listing that hold together what one source alone may, as its first page
 /// answers them.
 fn sources_by_tenant(
     authority: &(dyn Management + Send + Sync),
     tenant: Option<String>,
+    tenant_type: Option<&str>,
 ) -> Result<(Vec<TenantSources>, Vec<IdentitySourceOverlap>), Failure> {
     let named = tenant.is_some();
     let mut overlaps = Vec::new();
@@ -509,7 +513,7 @@ fn sources_by_tenant(
         None => {
             let mut tenants: Vec<String> = Vec::new();
             for listed in every_page(|page| {
-                let listed = authority.identity_sources(EVERY_TENANT, page)?;
+                let listed = authority.identity_sources(EVERY_TENANT, tenant_type, page)?;
                 if page.is_none() {
                     overlaps = listed.overlaps;
                 }
@@ -528,7 +532,7 @@ fn sources_by_tenant(
             let mut revision = 0;
             let mut tenant_s = Vec::new();
             let sources = every_page(|page| {
-                let listed = authority.identity_sources(&tenant, page)?;
+                let listed = authority.identity_sources(&tenant, tenant_type, page)?;
                 if page.is_none() {
                     revision = listed.revision;
                     tenant_s = listed.overlaps;
@@ -574,10 +578,13 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
             status,
         } => {
             let tokens = every_page(|page| {
-                let listed = match tenant.as_deref().zip(identity.as_deref()) {
-                    Some((tenant, identity)) => {
-                        authority.identity_tokens(tenant, identity, status.as_deref(), page)?
-                    }
+                let listed = match identity.as_deref() {
+                    Some(identity) => authority.identity_tokens(
+                        tenant.as_deref().unwrap_or(crate::args::PLATFORM),
+                        identity,
+                        status.as_deref(),
+                        page,
+                    )?,
                     None => authority.tokens(status.as_deref(), page)?,
                 };
                 Ok((listed.tokens, listed.next_page_token))
@@ -814,19 +821,32 @@ fn pem_of(base: &Path, file: &Path, label: &str) -> Result<String, Failure> {
 struct ApplyFile {
     version: u32,
     tenant: String,
+    /// The type of `platform`'s sources an exported file holds.
+    #[serde(rename = "type")]
+    tenant_type: Option<String>,
     revision: Option<u64>,
     identity_sources: Option<Vec<IdentitySource>>,
     identities: Option<Vec<permguard_client::authority::IdentityDocument>>,
 }
 
 impl ApplyFile {
-    /// Its Identity Sources, as `identity-sources apply` sends them.
+    /// Its Identity Sources, as `identity-sources apply` sends them: of the type the file names,
+    /// or, in the bootstrap bundle, which names none, of the one type its sources each state.
     fn identity_sources(self) -> Option<IdentitySourcesDocument> {
+        let identity_sources = self.identity_sources?;
+        let tenant_type = self.tenant_type.or_else(|| {
+            let mut stated = identity_sources.iter().map(|source| source.r#type.as_ref());
+            let first = stated.next().flatten()?;
+            stated
+                .all(|other| other == Some(first))
+                .then(|| first.clone())
+        });
         Some(IdentitySourcesDocument {
             version: u64::from(self.version),
             tenant: self.tenant,
+            r#type: tenant_type,
             revision: self.revision,
-            identity_sources: self.identity_sources?,
+            identity_sources,
         })
     }
 
@@ -867,6 +887,26 @@ fn apply_file<T>(
     take(file).ok_or_else(|| Failure::usage(format!("{}: no `{part}`", path.display())))
 }
 
+/// The type `--type` names for the Identity Sources of `tenant` (`req1-iam-community.md` CLI):
+/// `platform`'s each carry one, which a call on one type names, `required` where the call acts on
+/// one type alone; the sources of an Account ID tenant carry none, so a type there is refused.
+fn sources_type(
+    tenant: &str,
+    tenant_type: Option<String>,
+    required: bool,
+) -> Result<Option<String>, Failure> {
+    match (crate::target::tenant(Some(tenant))?, tenant_type) {
+        (Tenant::Platform, None) if required => Err(Failure::usage(
+            "--type, `administration` or `application`, names the type of `platform`'s Identity \
+             Sources: required for the tenant `platform`",
+        )),
+        (Tenant::Account(_), Some(_)) => Err(Failure::usage(format!(
+            "--type is `platform`'s alone: the Identity Sources of `{tenant}` carry no type"
+        ))),
+        (_, tenant_type) => Ok(tenant_type),
+    }
+}
+
 /// Writes what `export` answered to a new file, the file claimed first so the answer has
 /// somewhere to go; `-o json` says what it wrote, and the terminal nothing, the file being the
 /// answer.
@@ -886,7 +926,28 @@ fn exported<T: serde::Serialize>(
     shown(&summary, Exported, globals, trace)
 }
 
-/// `authority identity-sources …`.
+/// The source `name` of `tenant`, of the type `of` names: one of another type is answered as no
+/// source at all, so a command on one type of `platform`'s sources never acts on the other's.
+fn source_of_type(
+    authority: &(dyn Management + Send + Sync),
+    tenant: &str,
+    name: &str,
+    tenant_type: Option<&str>,
+) -> Result<permguard_client::authority::IdentitySourceGot, Failure> {
+    let got = authority.identity_source(tenant, name).map_err(failed)?;
+    if let Some(wanted) = tenant_type
+        && got.identity_source.r#type.as_deref() != Some(wanted)
+    {
+        return Err(Failure::usage(format!(
+            "no Identity Source `{name}` of type `{wanted}` in `{tenant}`"
+        ))
+        .named("not_found", permguard_core::codes::common::NOT_FOUND));
+    }
+    Ok(got)
+}
+
+/// `authority identity-sources …`: each on a tenant's sources, and for `platform` on those of the
+/// one type `--type` names (`req1-iam-community.md` CLI).
 fn identity_sources(
     globals: &Globals,
     action: IdentitySourcesAction,
@@ -897,9 +958,42 @@ fn identity_sources(
         expected_revision,
         plan: plan.plan,
     };
+    // A change by name, `disable`, `enable` or `retire`, on a source of the type named.
+    let by_name = |name: &str,
+                   of: SourcesOf,
+                   verb: &'static str,
+                   change: &dyn Fn(
+        &str,
+        &str,
+    ) -> Result<
+        permguard_client::authority::IdentitySourceAnswer,
+        permguard_client::failure::Failure,
+    >|
+     -> Result<(), Failure> {
+        let tenant_type = sources_type(&of.tenant, of.tenant_type, true)?;
+        source_of_type(authority.as_ref(), &of.tenant, name, tenant_type.as_deref())?;
+        let changed = change(&of.tenant, name).map_err(failed)?;
+        shown(
+            &changed,
+            SourceChanged {
+                verb,
+                answer: changed.clone(),
+            },
+            globals,
+            trace,
+        )
+    };
     match action {
-        IdentitySourcesAction::List { tenant } => {
-            let (tenants, overlaps) = sources_by_tenant(authority.as_ref(), tenant)?;
+        IdentitySourcesAction::List {
+            tenant,
+            tenant_type,
+        } => {
+            let tenant_type = match &tenant {
+                Some(tenant) => sources_type(tenant, tenant_type, false)?,
+                None => tenant_type,
+            };
+            let (tenants, overlaps) =
+                sources_by_tenant(authority.as_ref(), tenant, tenant_type.as_deref())?;
             for overlap in &overlaps {
                 crate::trace::warn(overlap_warning(overlap));
             }
@@ -909,21 +1003,27 @@ fn identity_sources(
                 .collect();
             shown(&sources, SourceTable(tenants), globals, trace)?;
         }
-        IdentitySourcesAction::Get { name, tenant } => {
-            let got = authority.identity_source(&tenant, &name).map_err(failed)?;
+        IdentitySourcesAction::Get { name, of } => {
+            let tenant_type = sources_type(&of.tenant, of.tenant_type, true)?;
+            let got = source_of_type(
+                authority.as_ref(),
+                &of.tenant,
+                &name,
+                tenant_type.as_deref(),
+            )?;
             shown(&got, SourceView(got.clone()), globals, trace)?;
         }
         IdentitySourcesAction::Create {
             file,
-            tenant,
+            of,
             expected_revision,
             plan,
         } => {
-            let source = source_file(globals, &file)?;
+            let source = typed_source(globals, &file, &of)?;
             let created = authority
                 .create_identity_source(
                     &idempotency_key(),
-                    &tenant,
+                    &of.tenant,
                     &source,
                     &terms(expected_revision, plan),
                 )
@@ -940,15 +1040,16 @@ fn identity_sources(
         }
         IdentitySourcesAction::Update {
             file,
-            tenant,
+            of,
             expected_revision,
             plan,
         } => {
-            let source = source_file(globals, &file)?;
+            // The type is never changed: the Authority Plane refuses a source held of another.
+            let source = typed_source(globals, &file, &of)?;
             let updated = authority
                 .update_identity_source(
                     &idempotency_key(),
-                    &tenant,
+                    &of.tenant,
                     &source,
                     &terms(expected_revision, plan),
                 )
@@ -965,86 +1066,59 @@ fn identity_sources(
         }
         IdentitySourcesAction::Disable {
             name,
-            tenant,
+            of,
             expected_revision,
             plan,
         } => {
-            let disabled = authority
-                .set_identity_source_enabled(
+            let terms = terms(expected_revision, plan);
+            by_name(&name, of, "disabled", &|tenant, name| {
+                authority.set_identity_source_enabled(
                     &idempotency_key(),
-                    &tenant,
-                    &name,
+                    tenant,
+                    name,
                     false,
-                    &terms(expected_revision, plan),
+                    &terms,
                 )
-                .map_err(failed)?;
-            shown(
-                &disabled,
-                SourceChanged {
-                    verb: "disabled",
-                    answer: disabled.clone(),
-                },
-                globals,
-                trace,
-            )?;
+            })?;
         }
         IdentitySourcesAction::Enable {
             name,
-            tenant,
+            of,
             expected_revision,
             plan,
         } => {
-            let enabled = authority
-                .set_identity_source_enabled(
+            let terms = terms(expected_revision, plan);
+            by_name(&name, of, "enabled", &|tenant, name| {
+                authority.set_identity_source_enabled(
                     &idempotency_key(),
-                    &tenant,
-                    &name,
+                    tenant,
+                    name,
                     true,
-                    &terms(expected_revision, plan),
+                    &terms,
                 )
-                .map_err(failed)?;
-            shown(
-                &enabled,
-                SourceChanged {
-                    verb: "enabled",
-                    answer: enabled.clone(),
-                },
-                globals,
-                trace,
-            )?;
+            })?;
         }
         IdentitySourcesAction::Retire {
             name,
-            tenant,
+            of,
             expected_revision,
             plan,
         } => {
-            let retired = authority
-                .retire_identity_source(
-                    &idempotency_key(),
-                    &tenant,
-                    &name,
-                    &terms(expected_revision, plan),
-                )
-                .map_err(failed)?;
-            shown(
-                &retired,
-                SourceChanged {
-                    verb: "retired",
-                    answer: retired.clone(),
-                },
-                globals,
-                trace,
-            )?;
+            let terms = terms(expected_revision, plan);
+            by_name(&name, of, "retired", &|tenant, name| {
+                authority.retire_identity_source(&idempotency_key(), tenant, name, &terms)
+            })?;
         }
-        IdentitySourcesAction::Export { out, tenant } => {
+        IdentitySourcesAction::Export { out, of } => {
+            let tenant_type = sources_type(&of.tenant, of.tenant_type, true)?;
             exported(
                 globals,
                 &out,
-                || authority.export_identity_sources(&tenant),
+                || authority.export_identity_sources(&of.tenant, tenant_type.as_deref()),
                 |document| {
                     serde_json::json!({
                         "tenant": document.tenant,
+                        "type": document.r#type,
                         "revision": document.revision,
                         "identity_sources": document.identity_sources.len(),
                     })
@@ -1054,19 +1128,30 @@ fn identity_sources(
         }
         IdentitySourcesAction::Apply {
             file,
-            tenant,
+            of,
             prune,
             dry_run,
             plan,
         } => {
-            let document = apply_file(
+            let tenant_type = sources_type(&of.tenant, of.tenant_type, true)?;
+            let mut document = apply_file(
                 globals,
                 &file,
                 "Identity Sources",
-                &tenant,
+                &of.tenant,
                 "identity_sources",
                 ApplyFile::identity_sources,
             )?;
+            if document.r#type != tenant_type {
+                return Err(Failure::usage(format!(
+                    "{} holds the Identity Sources of type `{}`, not of type `{}`: a file is \
+                     applied to the sources of the type it holds",
+                    file.display(),
+                    document.r#type.as_deref().unwrap_or("none"),
+                    tenant_type.as_deref().unwrap_or("none")
+                )));
+            }
+            document.r#type = tenant_type;
             let applied = authority
                 .apply_identity_sources(
                     &idempotency_key(),
@@ -1082,7 +1167,7 @@ fn identity_sources(
             shown(
                 &applied,
                 SourcesApplied {
-                    tenant,
+                    tenant: of.tenant,
                     applied: applied.clone(),
                 },
                 globals,
@@ -1091,6 +1176,24 @@ fn identity_sources(
         }
     }
     Ok(ExitCode::from(EXIT_READY))
+}
+
+/// The source `file` holds, of the type `of` names, as `create` and `update` send it: a file that
+/// states another type is refused, never sent under either.
+fn typed_source(globals: &Globals, file: &Path, of: &SourcesOf) -> Result<IdentitySource, Failure> {
+    let tenant_type = sources_type(&of.tenant, of.tenant_type.clone(), true)?;
+    let mut source = source_file(globals, file)?;
+    if let Some(stated) = &source.r#type
+        && Some(stated) != tenant_type.as_ref()
+    {
+        return Err(Failure::usage(format!(
+            "{} states the type `{stated}`, not the type `{}` --type names: a source has one type",
+            file.display(),
+            tenant_type.as_deref().unwrap_or("none")
+        )));
+    }
+    source.r#type = tenant_type;
+    Ok(source)
 }
 
 /// `authority identities …`.
@@ -1121,6 +1224,7 @@ fn identities(
         IdentitiesAction::Create {
             name,
             tenant,
+            tenant_type,
             sources,
             subject,
             identifier,
@@ -1132,6 +1236,7 @@ fn identities(
                     &tenant,
                     &NewIdentity {
                         name,
+                        r#type: tenant_type,
                         description,
                         sources,
                         subject,
@@ -1736,7 +1841,7 @@ mod tests {
              endpoint_spiffe_id: spiffe://acme.com/spire/server\n  initial: acme.bundle\n  \
              max_age: 3600\n\
              map:\n  - spiffe: spiffe://acme.com/ns/payments/sa/{name}\n    \
-             permguard: permguard://acme.com/global/eu-west-1/data-plane/{name}\n",
+             permguard: permguard://acme.com/global/eu-west-1/platform/data-plane/{name}\n",
         )
         .expect("written");
         let read = source_file(&globals_in(&dir), Path::new("acme-spire.yml"))
@@ -1750,7 +1855,7 @@ mod tests {
         assert_eq!(read.settings["bundle"]["max_age"], 3600);
         assert_eq!(
             read.settings["map"][0]["permguard"],
-            "permguard://acme.com/global/eu-west-1/data-plane/{name}"
+            "permguard://acme.com/global/eu-west-1/platform/data-plane/{name}"
         );
         std::fs::write(
             dir.join("corp-idp.yml"),
