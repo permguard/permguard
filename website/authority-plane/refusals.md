@@ -61,7 +61,7 @@ These are the codes of identities, Identity Sources, permissions, tenants and me
 
 | Code                        | HTTP | gRPC                  | When                                                                                                                                                                                       |
 | --------------------------- | ---: | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tenant_forbidden`          |  403 | `PERMISSION_DENIED`   | a principal of type `application` reaches outside its tenant, or is given a permission its tenant may not hold; `zones create --tenant administration`                                     |
+| `tenant_forbidden`          |  403 | `PERMISSION_DENIED`   | a principal of type `application` reaches outside its tenant, or is given a permission its tenant may not hold; an identity of a type its tenant does not admit                            |
 | `tenant_unknown`            |  400 | `INVALID_ARGUMENT`    | a tenant the Authority Plane does not hold, when an identity is written or at `/token`                                                                                                     |
 | `tenant_fenced`             |  403 | `PERMISSION_DENIED`   | a call about a tenant its fence does not serve                                                                                                                                             |
 | `tenant_deleted`            |  409 | `FAILED_PRECONDITION` | `zones create` under a tenant whose tombstone the Control Plane holds                                                                                                                      |
@@ -77,7 +77,7 @@ These are the codes of identities, Identity Sources, permissions, tenants and me
 | `cluster_conflict`          |  409 | `FAILED_PRECONDITION` | a second Control Plane destination for a Data Plane's identity                                                                                                                             |
 | `barrier_unmet`             |  409 | `FAILED_PRECONDITION` | a moved Data Plane's new Control Plane, or a fence exclusion, without a barrier that holds                                                                                                 |
 | `plan_approvals_missing`    |  409 | `FAILED_PRECONDITION` | a change dual control holds, asked without an approved plan: the plan is named                                                                                                             |
-| `identity_source_forbidden` |  403 | `PERMISSION_DENIED`   | a tenant's Identity Source whose rules map outside that tenant's identifiers                                                                                                               |
+| `identity_source_forbidden` |  403 | `PERMISSION_DENIED`   | a tenant's Identity Source whose rules map outside that tenant's identity pool; a source of type `application` toward an identity of type `administration`, a Host or a Plane              |
 | `trust_widening`            |  409 | `FAILED_PRECONDITION` | a removal that would let a source the removed identity did not admit prove what it covered, without `--allow-widen`                                                                        |
 | `infrastructure_mismatch`   |  400 | `INVALID_ARGUMENT`    | a shared Plane other than the one the Platform Plane names, or one in its `history` asked to write; an identity of a Host or a Plane that admits a source the Platform Plane does not name |
 | `idempotency_conflict`      |  409 | `FAILED_PRECONDITION` | an idempotency key used again with another request                                                                                                                                         |
@@ -115,7 +115,7 @@ Filter on `event.name` to keep only what the SIEM needs.
 `authority.token_refused` is written by the Authority Plane for every token request it refuses.
 
 ```json
-{"timestamp":"2026-12-10T15:10:06.757135Z","level":"INFO","message":"a token request was refused","event.name":"authority.token_refused","component":"authority-plane","reason":"invalid_client","client_id":"permguard://acme.com/global/eu-west-1/application/orders","source":"127.0.0.1","target":"permguard_authority_plane::authority","spans":[{"request.id":"d160201add7c01b9","name":"request"}]}
+{"timestamp":"2026-12-10T15:10:06.757135Z","level":"INFO","message":"a token request was refused","event.name":"authority.token_refused","component":"authority-plane","reason":"invalid_client","client_id":"permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders","source":"127.0.0.1","target":"permguard_authority_plane::authority","spans":[{"request.id":"d160201add7c01b9","name":"request"}]}
 ```
 
 | Field        | What it holds                                                                     |

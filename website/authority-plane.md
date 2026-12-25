@@ -134,14 +134,14 @@ import { withBase } from 'vitepress'
 | A tenant's workload            | a certificate, an SVID, or a JWT of an issuer | an `x509`, `spiffe` or `oidc` source                     |
 
 ```text
-permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-permguard://acme.com/global/eu-west-1/application/orders
-permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario
-permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing
+permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01
+permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders
+permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario
+permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing
 ```
 
 </div>
-    <p class="pgx-anatomy__note">A certificate's URI SAN is its identifier, or a name the source's rules map to one; a SPIFFE ID and a JWT's claim are mapped to one by the source that verifies them. A Host or a Plane never uses a JWT: its identity admits only the sources the <a :href="withBase('/platform-plane#infrastructure-sources')">Platform Plane</a> names for the infrastructure. A JWT has no certificate to show, so it reaches TLS listeners only, never one that runs mutual TLS. In <code>production</code> a token obtained with a JWT holds no administrative operation: an automated operator, such as the chart's drain controller, is a workload of <code>administration</code> proved by its certificate or its SVID, and only its exact identity may hold the narrow administrative operations it needs.</p>
+    <p class="pgx-anatomy__note">A certificate's URI SAN is its identifier, or a name the source's rules map to one; a SPIFFE ID and a JWT's claim are mapped to one by the source that verifies them. A Host or a Plane never uses a JWT: its identity admits only the sources the <a :href="withBase('/platform-plane#infrastructure-sources')">Platform Plane</a> names for the infrastructure. A JWT has no certificate to show, so it reaches TLS listeners only, never one that runs mutual TLS. In <code>production</code> a token obtained with a JWT holds no administrative operation: an automated operator, such as the chart's drain controller, is a workload of type <code>administration</code> proved by its certificate or its SVID, and only its exact identity may hold the narrow administrative operations it needs.</p>
   </section>
 
   <section class="pgx-section">
@@ -160,27 +160,27 @@ permguard config set auth.client.platform_anchor ~/.permguard/acme-ca.pem
 permguard config set credential.cert ~/.permguard/mario.pem
 permguard config set credential.key ~/.permguard/mario.key
 permguard authority whoami
-permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard authority whoami --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing
 ```
 
 </div>
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>With a JWT of an issuer</b><span>A pipeline of a tenant, a workload its organisation's issuer proves: the file the issuer's agent keeps fresh, read again for every token, in place of the certificate. One credential per configuration.</span></div>
 
 ```bash
-permguard authority identities create billing --tenant application --source corp-idp --subject pipeline/billing
-permguard authority identities permissions attach billing --tenant application \
-  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
-  --permission "ledger-reader@plane/control/tenant/application/profile/native/*"
+permguard authority identities create billing --type application --source corp-idp --subject pipeline/billing
+permguard authority identities permissions attach billing \
+  --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
+  --permission "ledger-reader@plane/control/tenant/platform/profile/native/*"
 permguard config set credential.jwt.file /run/ci/permguard.jwt
 ```
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">In development the all-in-one's local CA, <code>tls/ca.pem</code> on its volume, is the <code>x509</code> Identity Source <code>local</code>, and two people's identities admit it: <code>…/tenants/administration/identity/administrator</code>, given what <code>authority bootstrap</code> gives the first administrator, and <code>…/tenants/application/identity/developer</code>, given every zone permission of the tenant <code>application</code>; their certificates are <code>tls/administrator.pem</code> and <code>tls/developer.pem</code>. Applications use the <a :href="withBase('/data-plane/sdks')">SDKs</a>, which read the same credentials from the environment.</p>
+    <p class="pgx-anatomy__note">In development the all-in-one's local CA, <code>tls/ca.pem</code> on its volume, is the <code>x509</code> Identity Source <code>local</code>, and two people's identities admit it: <code>…/platform/identity-pool/default/identity/administrator</code>, of type <code>administration</code>, given what <code>authority bootstrap</code> gives the first administrator, and <code>…/platform/identity-pool/default/identity/developer</code>, of type <code>application</code>, given every zone permission of the tenant <code>platform</code>; their certificates are <code>tls/administrator.pem</code> and <code>tls/developer.pem</code>. Applications use the <a :href="withBase('/data-plane/sdks')">SDKs</a>, which read the same credentials from the environment.</p>
   </section>
 
   <section class="pgx-section pgx-section--tint" id="identity-sources">
-    <div class="pgx-section-head"><div><div class="pgx-kicker">Identity Sources</div><h2>Who vouches for a caller.</h2></div><p>The CAs, SPIFFE trust domains and issuers of JWTs the Authority Plane trusts live in its state, each a source of one tenant, with the rules that map what it proves to a Permguard ID. Nothing is mounted and nothing restarts.</p></div>
+    <div class="pgx-section-head"><div><div class="pgx-kicker">Identity Sources</div><h2>Who vouches for a caller.</h2></div><p>The CAs, SPIFFE trust domains and issuers of JWTs the Authority Plane trusts live in its state, each a source of one tenant, with the rules that map what it proves to a Permguard ID. A source of <code>platform</code> also has a type. Nothing is mounted and nothing restarts.</p></div>
     <div class="vp-doc pgx-anatomy">
 
 | Kind     | What it is                                                     | What Permguard holds of it                            | At `/token`                                        |
@@ -214,48 +214,48 @@ audience: https://ap.acme.com:8443/authority/v1/token
 algorithms: [ ES256, RS256 ]
 map:
   - subject: "user/{name}"
-    permguard: permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}
+    permguard: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}
   - subject: "pipeline/{name}"
-    permguard: permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/{name}
+    permguard: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/{name}
 ```
 
 </div>
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Create them, and read them back</b><span>Each under its tenant: <code>administration</code>'s are the platform's, another tenant's map only inside that tenant.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Create them, and read them back</b><span>Each in the tenant <code>platform</code>, by its name, with its type: one of type <code>administration</code> vouches for any identity, a Host and a Plane included; one of type <code>application</code> only for an identity of type <code>application</code>. Every command but <code>list</code> names the type it acts on.</span></div>
 
 ```bash
-permguard authority identity-sources create --file acme-ca.yml --tenant administration
-permguard authority identity-sources create --file corp-idp.yml --tenant administration
+permguard authority identity-sources create --file acme-ca.yml --type administration
+permguard authority identity-sources create --file corp-idp.yml --type application
 permguard authority identity-sources list
-permguard authority identity-sources disable acme-spire --tenant administration
+permguard authority identity-sources disable acme-spire --type administration
 ```
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">A SPIFFE source, <code>kind: spiffe</code>, names its <code>trust_domain</code>, its bundle endpoint and a <code>map</code> from SPIFFE IDs to Permguard IDs. A source is <code>active</code>, <code>disabled</code> or <code>retired</code>: a disabled one proves nothing, and the identities that admit it keep it, so what only it proved is refused, never proved by another source. A change that would leave no administrator proved by an <code>active</code> <code>x509</code> source is refused <code>admin_lockout</code>.</p>
+    <p class="pgx-anatomy__note">A SPIFFE source, <code>kind: spiffe</code>, names its <code>trust_domain</code>, its bundle endpoint and a <code>map</code> from SPIFFE IDs to Permguard IDs. Its identifier is <code>…/platform/identity-pool/default/identity-source/acme-ca</code>, and its type never changes. A source is <code>active</code>, <code>disabled</code> or <code>retired</code>: a disabled one proves nothing, and the identities that admit it keep it, so what only it proved is refused, never proved by another source. A change that would leave no administrator proved by an <code>active</code> <code>x509</code> source is refused <code>admin_lockout</code>.</p>
   </section>
 
   <section class="pgx-section" id="identities">
-    <div class="pgx-section-head"><div><div class="pgx-kicker">Identities</div><h2>Who, exact or a prefix.</h2></div><p>An identity is a resource of its tenant: a Permguard ID, or a prefix of them ending with <code>/</code>, the Identity Sources it admits, its state, and the permissions attached to it, each for one destination.</p></div>
+    <div class="pgx-section-head"><div><div class="pgx-kicker">Identities</div><h2>Who, exact or a prefix.</h2></div><p>An identity is a resource of its tenant: a Permguard ID, or a prefix of them ending with <code>/</code>, the Identity Sources it admits, its state, and the permissions attached to it, each for one destination. A person's, a workload's or an application's also has a type.</p></div>
     <div class="vp-doc pgx-anatomy">
 
-| Identity        | Tenant           | Identifier or prefix                                      | Sources admitted        |
-| --------------- | ---------------- | --------------------------------------------------------- | ----------------------- |
-| `mario`         | `administration` | `…/authority-plane/tenants/administration/identity/mario` | `acme-ca`               |
-| `lucia`         | `application`    | `…/authority-plane/tenants/application/identity/lucia`    | `acme-ca`               |
-| `billing-dp-01` | `administration` | `…/data-plane/billing-dp-01`                              | `acme-ca`               |
-| `hosts`         | `administration` | `…/host/`                                                 | `acme-ca`, `acme-spire` |
-| `orders`        | `administration` | `…/application/orders`                                    | `acme-ca`               |
+| Identity        | Type             | Identifier or prefix                         | Sources admitted        |
+| --------------- | ---------------- | -------------------------------------------- | ----------------------- |
+| `mario`         | `administration` | `…/identity-pool/default/identity/mario`     | `acme-ca`               |
+| `lucia`         | `application`    | `…/identity-pool/default/identity/lucia`     | `acme-ca`               |
+| `billing-dp-01` | none, a Plane    | `…/platform/data-plane/billing-dp-01`        | `acme-ca`               |
+| `hosts`         | none, the Hosts  | `…/platform/host/`                           | `acme-ca`, `acme-spire` |
+| `orders`        | `administration` | `…/identity-pool/default/application/orders` | `acme-ca`               |
 
-| Identity        | Destination (`resource`)  | Permissions for that destination                                                                                 |
-| --------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `mario`         | `…/authority-plane`       | `authority-admin@plane/authority`                                                                                |
-| `mario`         | `…/control-plane/billing` | `zone-manager@plane/control/*`, `membership-manager@plane/control/tenant/application/*`                          |
-| `lucia`         | `…/control-plane/billing` | `ledger-manager@plane/control/tenant/application/profile/native/*`, `ledger-pusher@` the same                    |
-| `billing-dp-01` | `…/control-plane/billing` | `data-plane-member@plane/control/tenant/application/profile/native/zone/<zone id>/*`, the same on `plane/data/…` |
-| `billing-dp-01` | `…/audit-plane`           | `audit-member@plane/audit/*`                                                                                     |
-| `hosts`         | `…/audit-plane`           | `host-member@plane/audit/*`                                                                                      |
-| `hosts`         | `…/inventory-plane`       | `host-member@plane/inventory/*`                                                                                  |
-| `orders`        | `…/data-plane/`           | `evaluator@plane/data/tenant/application/profile/native/zone/<zone id>/*`                                        |
+| Identity        | Destination (`resource`)  | Permissions for that destination                                                                              |
+| --------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `mario`         | `…/authority-plane`       | `authority-admin@plane/authority`                                                                             |
+| `mario`         | `…/control-plane/billing` | `zone-manager@plane/control/*`, `membership-manager@plane/control/tenant/platform/*`                          |
+| `lucia`         | `…/control-plane/billing` | `ledger-manager@plane/control/tenant/platform/profile/native/*`, `ledger-pusher@` the same                    |
+| `billing-dp-01` | `…/control-plane/billing` | `data-plane-member@plane/control/tenant/platform/profile/native/zone/<zone id>/*`, the same on `plane/data/…` |
+| `billing-dp-01` | `…/audit-plane`           | `audit-member@plane/audit/*`                                                                                  |
+| `hosts`         | `…/audit-plane`           | `host-member@plane/audit/*`                                                                                   |
+| `hosts`         | `…/inventory-plane`       | `host-member@plane/inventory/*`                                                                               |
+| `orders`        | `…/data-plane/`           | `evaluator@plane/data/tenant/platform/profile/native/zone/<zone id>/*`                                        |
 
 </div>
     <div class="pgx-principles">
@@ -264,19 +264,19 @@ permguard authority identity-sources disable acme-spire --tenant administration
       <article><span>Members</span><h3>Hosts and Planes hold member permissions.</h3><p>An identity that covers a Host or a Plane takes only <code>data-plane-member</code>, <code>audit-member</code>, <code>host-member</code> and <code>key-reporter</code>. A Data Plane's own identity names one Control Plane at most.</p></article>
     </div>
     <div class="vp-doc pgx-anatomy">
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Change them at runtime</b><span>Identities live in the Authority Plane's state, never in a file. Creating one returns the identity, never a credential: its source issued that. Every change raises the revision and revokes the tokens whose permissions it changes.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Change them at runtime</b><span>Identities live in the Authority Plane's state, never in a file. Creating one returns the identity, never a credential: its source issued that. <code>--tenant</code> is <code>platform</code> when left out, and <code>--type</code>, <code>administration</code> or <code>application</code>, is given to every identity in a pool, never to a Host's or a Plane's, and never changes. Every change raises the revision and revokes the tokens whose permissions it changes.</span></div>
 
 ```bash
-permguard authority identities create lucia --tenant application --source acme-ca \
-  --subject permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia
-permguard authority identities permissions attach lucia --tenant application \
-  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
-  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
-  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*"
-permguard authority identities explain orders --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-permguard authority identities export --tenant administration --out administration-identities.yaml
-permguard authority identities apply --tenant administration --file administration-identities.yaml --prune --dry-run
+permguard authority identities create lucia --type application --source acme-ca \
+  --subject permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia
+permguard authority identities permissions attach lucia \
+  --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
+  --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*"
+permguard authority identities explain orders \
+  --resource permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01
+permguard authority identities export --out platform-identities.yaml
+permguard authority identities apply --file platform-identities.yaml --prune --dry-run
 ```
 
 </div>
@@ -318,7 +318,7 @@ permguard authority bootstrap --volume /var/lib/permguard --server-config /etc/p
 ```bash
 permguard authority permissions list
 permguard authority permissions get data-plane-member
-permguard authority permissions holders evaluator --tenant application
+permguard authority permissions holders evaluator --tenant platform
 ```
 
 </div>
@@ -336,16 +336,17 @@ permguard authority permissions holders evaluator --tenant application
 
 ```json
 {
-  "sub": "permguard://acme.com/global/eu-west-1/application/orders",
-  "aud": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+  "sub": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
+  "aud": "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
   "authorization_details": [
     {
       "type": "https://permguard.com/authorization-details/scope",
-      "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+      "selector": "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
       "actions": ["decision.evaluate"]
     }
   ],
-  "permguard_identity_source": { "name": "acme-ca", "tenant": "administration", "method": "tls_client_auth" },
+  "permguard_tenant": { "id": "platform", "type": "administration" },
+  "permguard_identity_source": { "name": "acme-ca", "tenant": "platform", "method": "tls_client_auth" },
   "cnf": { "x5t#S256": "Ytr0dUp1U5Ma_4qbVy4yQhYBwY3mpM4A4lbumZSfZPQ" }
 }
 ```
@@ -359,20 +360,20 @@ permguard authority permissions holders evaluator --tenant application
   </section>
 
   <section class="pgx-section pgx-section--tint" id="tenants">
-    <div class="pgx-section-head"><div><div class="pgx-kicker">Tenants</div><h2>Two tenants, kept apart.</h2></div><p>Every person and every workload of a tenant belongs to it, named in its identifier, and so does every identity and Identity Source it holds. A partition has two, fixed at its first start.</p></div>
-    <div class="pgx-analogy" role="table" aria-label="The two tenants of a partition">
-      <div class="pgx-analogy__head" role="row"><span role="columnheader">Tenant</span><span role="columnheader">Who is in it, and what they do</span><span role="columnheader">What they see</span></div>
+    <div class="pgx-section-head"><div><div class="pgx-kicker">Tenants and types</div><h2>One tenant, two types, kept apart.</h2></div><p>Every person, workload and application of a tenant is an object of its identity pool, <code>…/platform/identity-pool/default/…</code>, named in its identifier, and so is every Identity Source it holds. Community has one tenant, <code>platform</code>, there from the first start; its principals are told apart by the type on their identity.</p></div>
+    <div class="pgx-analogy" role="table" aria-label="The two types of a principal of the tenant platform">
+      <div class="pgx-analogy__head" role="row"><span role="columnheader">Type</span><span role="columnheader">Who has it, and what they do</span><span role="columnheader">What they see</span></div>
       <div role="row"><strong role="cell"><code>administration</code></strong><span role="cell">Whoever runs the platform: zones, identities, Identity Sources, tokens, Hosts, memberships, keys, backups, the inventory.</span><span role="cell">Every zone, and the whole infrastructure</span></div>
-      <div role="row"><strong role="cell"><code>application</code></strong><span role="cell">The application tenant: only zone permissions, inside its own zones; ledgers, policies, decisions, events, evidence, their audit.</span><span role="cell">Its own zones, never the infrastructure</span></div>
+      <div role="row"><strong role="cell"><code>application</code></strong><span role="cell">The people and automation of the tenant's zones: only zone permissions, inside them; ledgers, policies, decisions, events, evidence, their audit.</span><span role="cell">Its own tenant's zones, never the infrastructure</span></div>
     </div>
     <div class="vp-doc pgx-anatomy">
 
 ```json
-{ "permguard_tenant": { "id": "application", "type": "application" } }
+{ "permguard_tenant": { "id": "platform", "type": "application" } }
 ```
 
 </div>
-    <p class="pgx-anatomy__note">A principal's token, a person's or a workload's, carries <code>permguard_tenant</code>, and every Plane checks it at every call: a principal of type <code>application</code> reaches only resources of its own tenant, and anything else is refused <code>tenant_forbidden</code>. A Host's, a Plane's or a platform application's token carries no tenant, and its scopes alone decide.</p>
+    <p class="pgx-anatomy__note">The token of a person, a workload or an application carries <code>permguard_tenant</code>, the tenant of its identifier and the type of its identity, and every Plane checks it at every call: a principal of type <code>application</code> reaches only resources of its own tenant, and anything else is refused <code>tenant_forbidden</code>. A Host's or a Plane's token carries no tenant, and its permissions alone decide. Only a person or a workload of type <code>administration</code> reads a suspended tenant; an application never does, whatever its type.</p>
   </section>
 
   <section class="pgx-section" id="dual-control">
@@ -385,10 +386,10 @@ permguard authority permissions holders evaluator --tenant application
     <div class="vp-doc pgx-anatomy">
 
 ```bash
-permguard authority identity-sources update --file acme-ca.yml --tenant administration
+permguard authority identity-sources update --file acme-ca.yml --type administration
 permguard authority plans get <plan>
 permguard authority plans approve <plan>
-permguard authority identity-sources update --file acme-ca.yml --tenant administration --plan <plan>
+permguard authority identity-sources update --file acme-ca.yml --type administration --plan <plan>
 ```
 
 </div>

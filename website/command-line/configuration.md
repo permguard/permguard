@@ -96,9 +96,9 @@ Which `host` subcommands work online and which offline is listed on [Server Oper
 With `-v` the CLI says where each Plane is reached and why:
 
 ```text
-· control-plane.identifier = permguard://acme.com/global/eu-west-1/control-plane/billing [flag]
-· permguard://acme.com/global/eu-west-1/control-plane/billing is reached at https://localhost:6443 [entry permguard://acme.com/global/eu-west-1/control-plane/billing]
-· its server must prove permguard://acme.com/global/eu-west-1/control-plane/billing
+· control-plane.identifier = permguard://acme.com/global/eu-west-1/platform/control-plane/billing [flag]
+· permguard://acme.com/global/eu-west-1/platform/control-plane/billing is reached at https://localhost:6443 [entry permguard://acme.com/global/eu-west-1/platform/control-plane/billing]
+· its server must prove permguard://acme.com/global/eu-west-1/platform/control-plane/billing
 ```
 
 ## Who answers
@@ -122,7 +122,7 @@ Against TLS, give the CA the endpoints' certificates chain to, and for mutual TL
 
 ```sh
 permguard --platform-endpoint https://platform.acme.com:11443 --platform-anchor ca.pem \
-  --control-plane permguard://acme.com/global/eu-west-1/control-plane/billing \
+  --control-plane permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
   --tls-ca-file ca.pem --credential-cert mario.pem --credential-key mario.key \
   zones list
 ```
@@ -159,7 +159,7 @@ A token a Plane refuses, revoked by a change of its identity's permissions for i
 
 ```sh
 permguard --platform-endpoint https://platform.acme.com:11443 --credential-jwt-file /run/ci/permguard.jwt \
-  --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 \
+  --data-plane permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 \
   check -f request.json --zone <zone-id> --ledger <ledger-id>
 ```
 
@@ -183,7 +183,7 @@ permguard config reset [OPTIONS] [KEY]
 | `config reset` | takes a setting back out of the file; every setting when no key      |
 
 ```sh
-permguard config set control-plane.identifier permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard config set control-plane.identifier permguard://acme.com/global/eu-west-1/platform/control-plane/billing
 permguard config set auth.client.platform_endpoint https://platform.acme.com:11443
 permguard config show -o json | jq '.settings[].origin'
 ```
@@ -255,12 +255,12 @@ The entries live in the CLI's configuration file, and `config show` lists them a
 
 ```sh
 permguard config resolve add permguard://acme.com/global/ https://permguard.acme.internal
-permguard config resolve add permguard://acme.com/global/eu-west-1/control-plane/billing https://localhost:6443
+permguard config resolve add permguard://acme.com/global/eu-west-1/platform/control-plane/billing https://localhost:6443
 permguard config resolve list
 ```
 
 ```text
-permguard://acme.com/global/eu-west-1/control-plane/billing  https://localhost:6443
+permguard://acme.com/global/eu-west-1/platform/control-plane/billing  https://localhost:6443
 permguard://acme.com/global/                                 https://permguard.acme.internal
 ```
 

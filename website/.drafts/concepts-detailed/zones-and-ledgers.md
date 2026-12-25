@@ -151,11 +151,11 @@ Matching is by whole path segment, so a zone's grant never spills into another z
 Give each workload the zone it needs and nothing more:
 
 ```sh
-permguard authority identities permissions attach pusher --tenant application \
-  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
+permguard authority identities permissions attach pusher \
+  --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
   --permission 'policy.push@plane/control/zone/<zone-id>/*'
-permguard authority identities permissions attach billing --tenant application \
-  --resource permguard://acme.com/global/eu-west-1/data-plane/ \
+permguard authority identities permissions attach billing \
+  --resource permguard://acme.com/global/eu-west-1/platform/data-plane/ \
   --permission 'decision.evaluate@plane/data/zone/<zone-id>/*' \
   --permission 'event.submit@plane/data/zone/<zone-id>/*'
 ```

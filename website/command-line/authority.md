@@ -15,7 +15,8 @@ description: Identity Sources, identities and their permissions, the permission 
 
 The `authority` commands talk to the Authority Plane the Platform Plane names, at the address it publishes, port 8443 in the shipped configurations.
 Before anything is sent, the Authority Plane's certificate must name its identifier, `…/authority-plane`, as its URI SAN: under `auth.client.platform_anchor` its chain is proved under the anchor, otherwise its DNS name is checked as well.
-Every command asks its token for the Authority Plane itself, and each one asks an operation on `plane/authority`, the whole Authority Plane, or on `plane/authority/tenant/<tenant>`, one tenant's identities and Identity Sources.
+Every command asks its token for the Authority Plane itself, and each one asks an operation on `plane/authority`, the whole Authority Plane, or on `plane/authority/tenant/<tenant>`, one tenant's identities and Identity Sources, of type `application` alone for `platform`.
+Every command takes `--tenant`, `platform` when left out, the one tenant Community's Authority Plane holds; a person, a workload, an application and an Identity Source of `platform` also has a type, `administration` or `application`.
 Permguard keeps no secret of any identity: no command makes or prints a credential, and what proves an identity is what its source issued it, a certificate, an SVID or a JWT.
 [Authority Plane](../authority-plane) explains the model; this page is the commands.
 
@@ -55,36 +56,37 @@ The Identity Sources of a tenant, each what proves a caller: an `x509` source, a
 
 ```sh
 permguard authority identity-sources list [OPTIONS]
-permguard authority identity-sources get [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identity-sources create [OPTIONS] --tenant <TENANT> --file <FILE>
-permguard authority identity-sources update [OPTIONS] --tenant <TENANT> --file <FILE>
-permguard authority identity-sources disable [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identity-sources enable [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identity-sources retire [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identity-sources export [OPTIONS] --tenant <TENANT> --out <FILE>
-permguard authority identity-sources apply [OPTIONS] --tenant <TENANT> --file <FILE>
+permguard authority identity-sources get [OPTIONS] --type <TYPE> <NAME>
+permguard authority identity-sources create [OPTIONS] --type <TYPE> --file <FILE>
+permguard authority identity-sources update [OPTIONS] --type <TYPE> --file <FILE>
+permguard authority identity-sources disable [OPTIONS] --type <TYPE> <NAME>
+permguard authority identity-sources enable [OPTIONS] --type <TYPE> <NAME>
+permguard authority identity-sources retire [OPTIONS] --type <TYPE> <NAME>
+permguard authority identity-sources export [OPTIONS] --type <TYPE> --out <FILE>
+permguard authority identity-sources apply [OPTIONS] --type <TYPE> --file <FILE>
 ```
 
-| Command   | What it does                                                                                                          | Asks                     |
-| --------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `list`    | the sources of one tenant, or of every tenant the caller manages, each with its tenant                                | `identity-sources.read`  |
-| `get`     | one source, every setting, and for an `oidc` source the JWKS in force, each key with when it was fetched              | `identity-sources.read`  |
-| `create`  | creates a source from a file whose anchor, CRL and bundle files are read and sent; a name its tenant holds is refused | `identity-sources.write` |
-| `update`  | replaces the source the file names; its `kind` never changes                                                          | `identity-sources.write` |
-| `disable` | the source proves nothing, and the identities that admit it keep it, so what only it proved is refused                | `identity-sources.write` |
-| `enable`  | makes a disabled source active again                                                                                  | `identity-sources.write` |
-| `retire`  | disables a source for good: its tenant never uses its name again                                                      | `identity-sources.write` |
-| `export`  | writes the tenant's sources, their certificates whole, with the tenant's revision, to a new file                      | `identity-sources.read`  |
-| `apply`   | sets each source of an exported file, its state included, in one change against its revision                          | `identity-sources.write` |
+| Command   | What it does                                                                                                                                                                 | Asks                     |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `list`    | the sources of one tenant, or of every tenant the caller manages, each with its tenant and, in `platform`, its type                                                          | `identity-sources.read`  |
+| `get`     | one source, every setting, and for an `oidc` source the JWKS in force, each key with when it was fetched                                                                     | `identity-sources.read`  |
+| `create`  | creates a source of the type `--type` names, for good, from a file whose anchor, CRL and bundle files are read and sent; a name its tenant holds, of either type, is refused | `identity-sources.write` |
+| `update`  | replaces the source the file names; its `kind` and its type never change                                                                                                     | `identity-sources.write` |
+| `disable` | the source proves nothing, and the identities that admit it keep it, so what only it proved is refused                                                                       | `identity-sources.write` |
+| `enable`  | makes a disabled source active again                                                                                                                                         | `identity-sources.write` |
+| `retire`  | disables a source for good: its tenant never uses its name again                                                                                                             | `identity-sources.write` |
+| `export`  | writes the sources of the tenant, and in `platform` of one type, their certificates whole, with the tenant's revision, to a new file                                         | `identity-sources.read`  |
+| `apply`   | sets each source of an exported file, its state included, in one change against its revision                                                                                 | `identity-sources.write` |
 
-| Flag                      | Meaning                                                                                                   |
-| ------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `--tenant <TENANT>`       | the tenant whose sources the command acts on; required by every command but `list`                        |
-| `--file <FILE>`           | `create`, `update`: one source; `apply`: a file `export` wrote                                            |
-| `--out <FILE>`            | `export`: the new file the sources are written to                                                         |
-| `--expected-revision <N>` | the tenant's revision the change is made against                                                          |
-| `--prune`, `--dry-run`    | `apply`: retire, never delete, a source of the tenant the file lacks; print the difference, apply nothing |
-| `--plan <PLAN>`           | every change under `operations.dual_control`: the plan another principal approved                         |
+| Flag                      | Meaning                                                                                                                                                                                             |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--tenant <TENANT>`       | the tenant whose sources the command acts on, `platform` when left out, or an Account ID; `list` without it shows every tenant the caller manages                                                   |
+| `--type <TYPE>`           | `administration` or `application`, the type of `platform`'s sources the command acts on: required with `platform` by every command but `list`, refused for another tenant, whose sources carry none |
+| `--file <FILE>`           | `create`, `update`: one source; `apply`: a file `export` wrote                                                                                                                                      |
+| `--out <FILE>`            | `export`: the new file the sources are written to                                                                                                                                                   |
+| `--expected-revision <N>` | the tenant's revision the change is made against                                                                                                                                                    |
+| `--prune`, `--dry-run`    | `apply`: retire, never delete, a source of the tenant and type the file lacks; print the difference, apply nothing                                                                                  |
+| `--plan <PLAN>`           | every change under `operations.dual_control`: the plan another principal approved                                                                                                                   |
 
 A source file names `name`, `kind` and the settings of its kind, which the Authority Plane's discovery declares as a JSON Schema; `create` refuses a kind it does not serve, `invalid_argument`.
 The CLI reads every file the source names, its anchor, a CRL given as a file and its issuer, a bundle's first root, and sends its content, so the Authority Plane keeps the certificates, never a path.
@@ -119,17 +121,17 @@ jwks: { max_age: 24h }
 algorithms: [ ES256, RS256 ]
 map:
   - subject: "user/{name}"
-    permguard: permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}
+    permguard: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}
   - subject: "pipeline/{name}"
-    permguard: permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/{name}
+    permguard: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/{name}
 ```
 
 ```sh
-permguard authority identity-sources create --file acme-ca.yml --tenant administration
-permguard authority identity-sources create --file corp-idp.yml --tenant administration
-permguard authority identity-sources update --file acme-ca.yml --tenant administration --expected-revision 6
-permguard authority identity-sources export --tenant administration --out administration-sources.yaml
-permguard authority identity-sources retire legacy-ca --tenant administration
+permguard authority identity-sources create --file acme-ca.yml --type administration
+permguard authority identity-sources create --file corp-idp.yml --type application
+permguard authority identity-sources update --file acme-ca.yml --type administration --expected-revision 6
+permguard authority identity-sources export --type administration --out administration-sources.yaml
+permguard authority identity-sources retire legacy-ca --type administration
 ```
 
 In the terminal each command prints the form shown on this page; `-o json` prints the Authority Plane's answer itself, and `-o yaml` the same as YAML.
@@ -138,32 +140,33 @@ A create or an update of an `oidc` source that holds no JWKS yet reads its JWKS 
 A create revokes no token, so its line names the JWKS in their place.
 
 ```text
-$ permguard authority identity-sources create --file corp-idp.yml --tenant administration
+$ permguard authority identity-sources create --file corp-idp.yml --type application
 identity source corp-idp created; revision 8; jwks fresh: 2 keys, fetched 2026-12-23T10:00:00Z, serves until 2026-12-24T10:00:00Z
-$ permguard authority identity-sources update --file acme-ca.yml --tenant administration --expected-revision 8
+$ permguard authority identity-sources update --file acme-ca.yml --type administration --expected-revision 8
 identity source acme-ca updated; revision 9; tokens revoked: 0
 $ permguard authority identity-sources list
-TENANT administration  REVISION 9
-NAME        KIND    STATE    TRUST                        RULES  IDENTITIES
-corp-idp    oidc    active   https://idp.acme.com         2      1
-acme-ca     x509    active   sha256:4f1c…                 -      3
-acme-spire  spiffe  active   https://spire.acme.com:8443  3      2
-legacy-ca   x509    retired  sha256:9b02…                 -      0
+TENANT platform  REVISION 9
+NAME        TYPE            KIND    STATE    TRUST                        RULES  IDENTITIES
+acme-ca     administration  x509    active   sha256:4f1c…                 -      3
+acme-spire  administration  spiffe  active   https://spire.acme.com:8443  3      2
+legacy-ca   administration  x509    retired  sha256:9b02…                 -      0
+corp-idp    application     oidc    active   https://idp.acme.com         2      1
 ```
 
-`list` prints a table for each tenant, under the tenant's revision.
+`list` prints a table for each tenant, under the tenant's revision, with the type of each source of `platform`.
 TRUST is an `oidc` source's issuer, a `spiffe` source's bundle endpoint, or the SHA-256 of the CA certificate an `x509` source anchors on; RULES counts its `map`, and IDENTITIES the identities, of every tenant, that admit it.
-`list` also warns, on the error stream whatever the output, of every two sources it lists that hold together what one source alone may, as an earlier release could store them; without `--tenant` that is every tenant's, both sources named:
+`list` also warns, on the error stream whatever the output, of every two sources it lists that hold together what one source alone may, as an earlier release could store them; without `--tenant` that is every tenant's, both sources named by their identifiers:
 
 ```text
-warning: the Identity Sources administration/corp-pki and application/team-ca hold together what one source alone may (chain): disable or change one of them
+warning: the Identity Sources permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/corp-pki and permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/team-ca hold together what one source alone may (chain): disable or change one of them
 ```
 
 `get` prints every setting of the source, and for an `oidc` source the JWKS in force:
 
 ```text
-$ permguard authority identity-sources get corp-idp --tenant administration
+$ permguard authority identity-sources get corp-idp --type application
 name:          corp-idp
+type:          application
 kind:          oidc
 state:         active
 issuer:        https://idp.acme.com
@@ -184,13 +187,16 @@ A `spiffe` source whose last bundle read was refused prints why, and since when,
 
 `apply` prints a line for each source it adds (`+`), changes (`~`) or retires (`-`), then what it applied, or `nothing applied (--dry-run)`.
 
-A source belongs to the tenant of its route, fixed when it is created, and two tenants may each have one of the same name.
-A tenant's source maps only identifiers inside its tenant, refused `identity_source_forbidden` otherwise, and only that tenant's identities admit it.
-A CA certificate, a trust domain, and an issuer with its audience each belong to one source of one tenant, `administration` included: a second source holding one, in the same tenant or another, is refused `conflict`, naming the setting and nothing of the other source; two tenants may share an issuer with different audiences.
-The CAs of one chain belong to the sources of one tenant: a source whose anchor, or whose bundle's root, issued a CA another tenant's source holds, or was issued by one, is refused `conflict` too.
-Only direct issuance between the certificates sources hold is seen: an anchor two levels below another tenant's, with the CA between them held by no source, is admitted, and `/token` refuses `invalid_client` a credential both tenants' sources map unless its `client_id` names one.
-A bundle the fetcher reads is judged the same way: one whose root another source holds, or of whose chain another tenant's source holds a CA, is not kept, the bundle held serves, and the source keeps why, naming no other tenant.
-`administration`'s sources come first: a tenant's source holding what `administration` holds is never `active`, and `administration`'s source refused for what a tenant's `active` source holds names that source, its tenant and its name, to a caller who may read that tenant's sources, so the platform administrator can `disable` it before writing again; Permguard never changes another tenant's source itself.
+A source belongs to the tenant of its route and, in `platform`, to its type, both fixed when it is created; its identifier is `…/<tenant>/identity-pool/default/identity-source/<name>`.
+A name is its tenant's once, whatever the type, and two tenants may each have one of the same name.
+A tenant's source maps only identifiers inside its tenant's identity pool, refused `identity_source_forbidden` otherwise.
+In `platform`, a source of type `administration` vouches for an identity of either type, a Host and a Plane; one of type `application` only for an identity of type `application`, never for one of type `administration`, a Host or a Plane, `identity_source_forbidden` otherwise.
+A source of type `administration` is managed on `plane/authority` alone; one of type `application` on `plane/authority/tenant/platform` too.
+A CA certificate, a trust domain, and an issuer with its audience each belong to one source: a second source holding one, of the same tenant and type or of another, is refused `conflict`, naming the setting and nothing of the other source; two sources may share an issuer with different audiences.
+The CAs of one chain belong to the sources of one tenant and type: a source whose anchor, or whose bundle's root, issued a CA another's source holds, or was issued by one, is refused `conflict` too.
+Only direct issuance between the certificates sources hold is seen: an anchor two levels below another's, with the CA between them held by no source, is admitted, and `/token` refuses `invalid_client` a credential both sources map unless its `client_id` names one.
+A bundle the fetcher reads is judged the same way: one whose root another source holds, or of whose chain another's source holds a CA, is not kept, the bundle held serves, and the source keeps why, naming no other source.
+`platform`'s sources of type `administration` come first, then those of type `application`, then another tenant's: a source holding what one before it holds is never `active`, and a source refused for what a later `active` source holds names that source, by its identifier, to a caller who may read it, so the platform administrator can `disable` it before writing again; Permguard never changes another's source itself.
 An anchor whose name constraints name a URI subtree is refused, `invalid_argument`: the CLI, as every TLS client that implements no URI subtree, would refuse every listener serving a credential under it.
 Limit the CA to the organisation's domain with a DNS subtree, `nameConstraints=critical,permitted;DNS:acme.com`, and the identifiers it proves with the identities that admit it.
 A change that would leave no administrator proved by an `active` `x509` source is refused `admin_lockout`, and every change revokes the tokens of every identifier whose source or mapped identifier it changes.
@@ -203,92 +209,93 @@ Creating one makes no credential: Permguard records the subject and the Permguar
 
 ```sh
 permguard authority identities list [OPTIONS]
-permguard authority identities get [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identities create [OPTIONS] --tenant <TENANT> --source <SOURCE> (--subject <SUBJECT> | --identifier <PREFIX>) <NAME>
-permguard authority identities update [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identities suspend [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identities resume [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identities delete [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identities explain [OPTIONS] --tenant <TENANT> --resource <DESTINATION> <NAME>
-permguard authority identities export [OPTIONS] --tenant <TENANT> --out <FILE>
-permguard authority identities apply [OPTIONS] --tenant <TENANT> --file <FILE>
+permguard authority identities get [OPTIONS] <NAME>
+permguard authority identities create [OPTIONS] [--type <TYPE>] --source <SOURCE> (--subject <SUBJECT> | --identifier <PREFIX>) <NAME>
+permguard authority identities update [OPTIONS] <NAME>
+permguard authority identities suspend [OPTIONS] <NAME>
+permguard authority identities resume [OPTIONS] <NAME>
+permguard authority identities delete [OPTIONS] <NAME>
+permguard authority identities explain [OPTIONS] --resource <DESTINATION> <NAME>
+permguard authority identities export [OPTIONS] --out <FILE>
+permguard authority identities apply [OPTIONS] --file <FILE>
 ```
 
-| Command   | What it does                                                                                                                   | Asks               |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------ |
-| `list`    | the identities of one tenant, or of every tenant the caller manages, each with its identifier, sources, state and assignments  | `identities.read`  |
-| `get`     | one identity: its identifier, subject, sources, state, and its assignments by destination, each with its id                    | `identities.read`  |
-| `create`  | creates an identity, exact by its subject or a prefix, its input by the kind of its source                                     | `identities.write` |
-| `update`  | changes the description, and the sources a prefix identity admits; never the identifier, the subject or an exact one's source  | `identities.write` |
-| `suspend` | the identity gets no token, and every token it had is revoked                                                                  | `identities.write` |
-| `resume`  | makes a suspended identity active again                                                                                        | `identities.write` |
-| `delete`  | removes the identity and its assignments, revokes every token it had, and prints what applies after it                         | `identities.write` |
-| `explain` | which destination of the identity covers `--resource`, and the permissions and operations a token would carry; changes nothing | `identities.read`  |
-| `export`  | writes the tenant's identities, with their assignments and the tenant's revision, to a new file; no credential                 | `identities.read`  |
-| `apply`   | applies a file `export` wrote, in one change against its revision: an identity in the file replaces the live one whole         | `identities.write` |
+| Command   | What it does                                                                                                                            | Asks               |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `list`    | the identities of one tenant, or of every tenant the caller manages, each with its type, identifier, sources, state and assignments     | `identities.read`  |
+| `get`     | one identity: its type, identifier, subject, sources, state, and its assignments by destination, each with its id                       | `identities.read`  |
+| `create`  | creates an identity, exact by its subject or a prefix, its input by the kind of its source                                              | `identities.write` |
+| `update`  | changes the description, and the sources a prefix identity admits; never the type, the identifier, the subject or an exact one's source | `identities.write` |
+| `suspend` | the identity gets no token, and every token it had is revoked                                                                           | `identities.write` |
+| `resume`  | makes a suspended identity active again                                                                                                 | `identities.write` |
+| `delete`  | removes the identity and its assignments, revokes every token it had, and prints what applies after it                                  | `identities.write` |
+| `explain` | which destination of the identity covers `--resource`, and the permissions and operations a token would carry; changes nothing          | `identities.read`  |
+| `export`  | writes the tenant's identities, with their assignments and the tenant's revision, to a new file; no credential                          | `identities.read`  |
+| `apply`   | applies a file `export` wrote, in one change against its revision: an identity in the file replaces the live one whole                  | `identities.write` |
 
-| Flag                       | Meaning                                                                                                                                                                              |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--tenant <TENANT>`        | the identity's tenant; required by every command but `list`                                                                                                                          |
-| `--source <SOURCE>`        | `create`, `update`: a source the identity admits, its tenant's or `administration`'s, or `administration/<name>`; repeated for a prefix's; `list`: only the identities that admit it |
-| `--subject <SUBJECT>`      | `create`: an exact identity's subject, a SAN URI or DNS name, a SPIFFE ID or an `oidc` claim's value, which its source maps                                                          |
-| `--identifier <PREFIX>`    | `create`: a prefix identity's prefix, ending with `/`; `list`: only the identities that cover it, longest first                                                                      |
-| `--description <TEXT>`     | `create`, `update`: what the identity is for                                                                                                                                         |
-| `--resource <DESTINATION>` | `explain`: the destination asked                                                                                                                                                     |
-| `--out <FILE>`             | `export`: the new file the identities are written to                                                                                                                                 |
-| `--expected-revision <N>`  | the tenant's revision the change is made against                                                                                                                                     |
-| `--allow-widen`            | `delete`, `apply`: a removal that lets a shorter identity or destination give more                                                                                                   |
-| `--prune`, `--dry-run`     | `apply`: remove the identities of the tenant the file lacks; print the difference and apply nothing                                                                                  |
+| Flag                       | Meaning                                                                                                                                                                                                                                             |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--tenant <TENANT>`        | the identity's tenant, `platform` when left out, or an Account ID; `list` without it shows every tenant the caller manages                                                                                                                          |
+| `--type <TYPE>`            | `create`: `administration` or `application`, required for an identity in an identity pool, exact or a prefix, refused for a Host's or a Plane's; never changed                                                                                      |
+| `--source <SOURCE>`        | `create`, `update`: a source the identity admits, its own tenant's by name, or one of `platform`'s by its identifier, `…/platform/identity-pool/default/identity-source/<name>`; repeated for a prefix's; `list`: only the identities that admit it |
+| `--subject <SUBJECT>`      | `create`: an exact identity's subject, a SAN URI or DNS name, a SPIFFE ID or an `oidc` claim's value, which its source maps                                                                                                                         |
+| `--identifier <PREFIX>`    | `create`: a prefix identity's prefix, ending with `/`; `list`: only the identities that cover it, longest first                                                                                                                                     |
+| `--description <TEXT>`     | `create`, `update`: what the identity is for                                                                                                                                                                                                        |
+| `--resource <DESTINATION>` | `explain`: the destination asked                                                                                                                                                                                                                    |
+| `--out <FILE>`             | `export`: the new file the identities are written to                                                                                                                                                                                                |
+| `--expected-revision <N>`  | the tenant's revision the change is made against                                                                                                                                                                                                    |
+| `--allow-widen`            | `delete`, `apply`: a removal that lets a shorter identity or destination give more                                                                                                                                                                  |
+| `--prune`, `--dry-run`     | `apply`: remove the identities of the tenant the file lacks; print the difference and apply nothing                                                                                                                                                 |
 
 ```sh
-permguard authority identities create lucia --tenant application --source acme-ca \
-  --subject permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia
-permguard authority identities create billing-dp-01 --tenant administration --source acme-ca \
-  --subject permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-permguard authority identities create hosts --tenant administration --source acme-ca --source acme-spire \
-  --identifier permguard://acme.com/global/eu-west-1/host/
-permguard authority identities export --tenant administration --out administration-identities.yaml
-permguard authority identities apply --tenant administration --file administration-identities.yaml --prune --dry-run
+permguard authority identities create lucia --type application --source acme-ca \
+  --subject permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia
+permguard authority identities create billing-dp-01 --source acme-ca \
+  --subject permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01
+permguard authority identities create hosts --source acme-ca --source acme-spire \
+  --identifier permguard://acme.com/global/eu-west-1/platform/host/
+permguard authority identities export --out platform-identities.yaml
+permguard authority identities apply --file platform-identities.yaml --prune --dry-run
 ```
 
 ```text
-$ permguard authority identities explain orders --tenant administration \
-    --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-identity:     orders  permguard://acme.com/global/eu-west-1/application/orders
-destination:  permguard://acme.com/global/eu-west-1/data-plane/  longest destination
-permissions:  evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*
+$ permguard authority identities explain orders \
+    --resource permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01
+identity:     orders  permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders
+destination:  permguard://acme.com/global/eu-west-1/platform/data-plane/  longest destination
+permissions:  evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*
 operations:   decision.evaluate
 
-$ permguard authority identities list --tenant administration --identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-TENANT administration  REVISION 44
-NAME           IDENTIFIER                                                      SOURCES  STATE   ASSIGNMENTS
-billing-dp-01  permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01  acme-ca  active  3            longest match
-data-planes    permguard://acme.com/global/eu-west-1/data-plane/               acme-ca  active  1
+$ permguard authority identities list --identifier permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01
+TENANT platform  REVISION 44
+NAME           TYPE  IDENTIFIER                                                               SOURCES  STATE   ASSIGNMENTS
+billing-dp-01  -     permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01  acme-ca  active  3            longest match
+data-planes    -     permguard://acme.com/global/eu-west-1/platform/data-plane/               acme-ca  active  1
 ```
 
-`list` prints a table for each tenant, under the tenant's revision, and with `--identifier` marks the identity that applies, the longest match.
-`get` prints the identity's identifier, subject, sources and state, then its assignments by destination, each with its id.
+`list` prints a table for each tenant, under the tenant's revision, its TYPE `-` for a Host's or a Plane's identity, and with `--identifier` marks the identity that applies, the longest match.
+`get` prints the identity's type, identifier, subject, sources and state, then its assignments by destination, each with its id.
 `create`, `update`, `suspend`, `resume` and `delete` print one line, such as `identity orders created; revision 45; tokens revoked: 0`.
 `delete` and `apply` print first a line for each destination of an identity they add (`+`), change (`~`) or remove (`-`), with the assignments before and after when a shorter identity applies in its place; `apply --dry-run` ends with `nothing applied (--dry-run)`:
 
 ```text
-$ permguard authority identities apply --tenant administration --file administration-identities.yaml --prune --dry-run
-+ billing-dp-03  permguard://acme.com/global/eu-west-1/data-plane/billing-dp-03  →  permguard://acme.com/global/eu-west-1/control-plane/billing  data-plane-member@…
-- legacy         permguard://acme.com/global/eu-west-1/application/legacy        →  permguard://acme.com/global/eu-west-1/data-plane/            evaluator@…
+$ permguard authority identities apply --file platform-identities.yaml --prune --dry-run
++ billing-dp-03  permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-03                     →  permguard://acme.com/global/eu-west-1/platform/control-plane/billing  data-plane-member@…
+- legacy         permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/legacy  →  permguard://acme.com/global/eu-west-1/platform/data-plane/            evaluator@…
 nothing applied (--dry-run)
 ```
 
-A tenant's automation, run by no person, is a workload of the tenant, `…/authority-plane/tenants/<tenant>/workload/<name>`, beside its people, `…/authority-plane/tenants/<tenant>/identity/<name>`: its token carries its tenant, so the tenant's fences and suspension hold for it.
+A tenant's automation, run by no person, is a workload of the tenant, `…/<tenant>/identity-pool/default/workload/<name>`, beside its people, `…/<tenant>/identity-pool/default/identity/<name>`: its token carries its tenant and its type, so the tenant's fences and suspension hold for it.
 A pipeline proved by the JWTs an issuer gives it is created as any identity, its subject the value of the issuer's claim:
 
 ```sh
-permguard authority identities create billing --tenant application --source corp-idp --subject pipeline/billing
-permguard authority identities permissions attach billing --tenant application \
-  --resource permguard://acme.com/global/eu-west-1/data-plane/ \
-  --permission "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*"
+permguard authority identities create billing --type application --source corp-idp --subject pipeline/billing
+permguard authority identities permissions attach billing \
+  --resource permguard://acme.com/global/eu-west-1/platform/data-plane/ \
+  --permission "evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*"
 ```
 
-An automated operator, such as the chart's drain controller, is a workload of `administration` proved by its certificate or its SVID, never a JWT, and only its exact identity may be given the narrow administrative operations its command performs.
+An automated operator, such as the chart's drain controller, is a workload of type `administration` proved by its certificate or its SVID, never a JWT, and only its exact identity may be given the narrow administrative operations its command performs.
 
 ### identities permissions
 
@@ -296,9 +303,9 @@ The assignments of one identity: each a permission of the catalogue, or an opera
 A token carries only what the identity's assignments give toward the destination it was asked for, the permissions resolved into operations.
 
 ```sh
-permguard authority identities permissions list [OPTIONS] --tenant <TENANT> <NAME>
-permguard authority identities permissions attach [OPTIONS] --tenant <TENANT> --resource <DESTINATION> --permission <PERMISSION@SELECTOR> <NAME>
-permguard authority identities permissions detach [OPTIONS] --tenant <TENANT> <NAME> (<ASSIGNMENT-ID> | --resource <DESTINATION>)
+permguard authority identities permissions list [OPTIONS] <NAME>
+permguard authority identities permissions attach [OPTIONS] --resource <DESTINATION> --permission <PERMISSION@SELECTOR> <NAME>
+permguard authority identities permissions detach [OPTIONS] <NAME> (<ASSIGNMENT-ID> | --resource <DESTINATION>)
 ```
 
 | Command  | What it does                                                                                                        | Asks               |
@@ -309,6 +316,7 @@ permguard authority identities permissions detach [OPTIONS] --tenant <TENANT> <N
 
 | Flag                                 | Meaning                                                                                              |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `--tenant <TENANT>`                  | the identity's tenant, `platform` when left out, or an Account ID                                    |
 | `--resource <DESTINATION>`           | a Plane's or a Host's identifier, or a prefix of them ending with `/`                                |
 | `--permission <PERMISSION@SELECTOR>` | `attach`: one permission, or one operation, on a selector; repeated for each                         |
 | `--expected-revision <N>`            | the tenant's revision the change is made against                                                     |
@@ -319,25 +327,25 @@ permguard authority identities permissions detach [OPTIONS] --tenant <TENANT> <N
 | `--allow-widen`                      | `detach`: a removal that lets a shorter identity or destination give more                            |
 
 ```sh
-permguard authority identities permissions attach lucia --tenant application \
-  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
-  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
-  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*"
-permguard authority identities permissions attach billing-dp-01 --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
-  --permission "data-plane-member@plane/control/tenant/application/profile/native/zone/<zone id>/*" \
-  --permission "data-plane-member@plane/data/tenant/application/profile/native/zone/<zone id>/*"
-permguard authority identities permissions detach billing-dp-01 --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard authority identities permissions attach lucia \
+  --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
+  --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*"
+permguard authority identities permissions attach billing-dp-01 \
+  --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing \
+  --permission "data-plane-member@plane/control/tenant/platform/profile/native/zone/<zone id>/*" \
+  --permission "data-plane-member@plane/data/tenant/platform/profile/native/zone/<zone id>/*"
+permguard authority identities permissions detach billing-dp-01 \
+  --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing
 ```
 
 The first `attach` prints the assignments the identity holds toward the destination, each with its id, the operations they give there, the revision and the tokens revoked:
 
 ```text
-identity:     lucia  permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia
-resource:     permguard://acme.com/global/eu-west-1/control-plane/billing
-assignments:  0198f2b1-0000-7000-8000-000000000021  ledger-manager@plane/control/tenant/application/profile/native/*
-              0198f2b1-0000-7000-8000-000000000022  ledger-pusher@plane/control/tenant/application/profile/native/*
+identity:     lucia  permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia
+resource:     permguard://acme.com/global/eu-west-1/platform/control-plane/billing
+assignments:  0198f2b1-0000-7000-8000-000000000021  ledger-manager@plane/control/tenant/platform/profile/native/*
+              0198f2b1-0000-7000-8000-000000000022  ledger-pusher@plane/control/tenant/platform/profile/native/*
 operations:   catalog.read, catalog.write, policy.push
 revision:     44
 revoked:      2 tokens
@@ -345,25 +353,25 @@ revoked:      2 tokens
 
 `list` prints the same lines for every destination of the identity, and `detach` a line for each destination it removes, then `assignments of lucia detached; revision 45; tokens revoked: 2`.
 
-| Rule             | What the Authority Plane does                                                                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| longest match    | the identity with the longest matching identifier or prefix applies, alone; its longest destination that covers `resource` applies                                                                   |
-| admitted source  | a credential proves an identity only through a source it admits; an exact identity's subject must lie inside its source, `subject_outside_source` otherwise                                          |
-| owner            | an identity under `…/tenants/<t>/` or `…/application/tenants/<t>/` is t's, any other the platform's; a change of a tenant the caller does not manage is refused `owner_forbidden`                    |
-| tenant bound     | an identity of a tenant of type `application` holds only zone permissions inside that tenant; any other is refused `tenant_forbidden`                                                                |
-| Hosts and Planes | an identity that covers a Host or a Plane holds only member permissions, refused `permission_forbidden` otherwise, and admits only the infrastructure's sources, `infrastructure_mismatch` otherwise |
-| one cluster      | only a Data Plane's exact identity names its Control Plane, one at most, `cluster_conflict` otherwise; a moved one gets its new one only through `--barrier`, `barrier_unmet` otherwise              |
-| ceiling          | a giver other than the platform's root gives only what its own assignments hold, `assignment_ceiling` otherwise                                                                                      |
-| widening         | a removal that lets a shorter identity or destination give more is refused `assignment_widening`, or `trust_widening` for a source, unless `--allow-widen`                                           |
-| never locked out | a change that leaves no person of `administration` with `identities.write` on `plane/authority`, admitting an `active` `x509` source, is refused `admin_lockout`: `bootstrap` is the way back        |
-| revocation       | every change raises the revision and revokes the tokens of every identifier whose effective permissions it changes, and says how many                                                                |
+| Rule             | What the Authority Plane does                                                                                                                                                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| longest match    | the identity with the longest matching identifier or prefix applies, alone; where two of `platform`, one of each type, share it, the one that admits the proving source, of the source's type when both do; its longest destination that covers `resource` applies |
+| admitted source  | a credential proves an identity only through a source it admits; an exact identity's subject must lie inside its source, `subject_outside_source` otherwise                                                                                                        |
+| owner            | an identity under `…/<t>/identity-pool/` is t's, any other, a Host's or a Plane's, the platform's; a change of a tenant, or in `platform` of a type, the caller does not manage is refused `owner_forbidden`                                                       |
+| tenant bound     | an identity of type `application` holds only zone permissions inside its tenant, and a tenant admits only its own types, `platform` both and an Account ID `application`; any other is refused `tenant_forbidden`                                                  |
+| Hosts and Planes | an identity that covers a Host or a Plane holds only member permissions, refused `permission_forbidden` otherwise, and admits only the infrastructure's sources, `infrastructure_mismatch` otherwise                                                               |
+| one cluster      | only a Data Plane's exact identity names its Control Plane, one at most, `cluster_conflict` otherwise; a moved one gets its new one only through `--barrier`, `barrier_unmet` otherwise                                                                            |
+| ceiling          | a giver other than the platform's root gives only what its own assignments hold, `assignment_ceiling` otherwise                                                                                                                                                    |
+| widening         | a removal that lets a shorter identity or destination give more is refused `assignment_widening`, or `trust_widening` for a source, unless `--allow-widen`                                                                                                         |
+| never locked out | a change that leaves no person of type `administration` with `identities.write` on `plane/authority`, admitting an `active` `x509` source, is refused `admin_lockout`: `bootstrap` is the way back                                                                 |
+| revocation       | every change raises the revision and revokes the tokens of every identifier whose effective permissions it changes, and says how many                                                                                                                              |
 
 ```text
-$ permguard authority identities permissions attach lucia --tenant application \
-    --resource permguard://acme.com/global/eu-west-1/control-plane/billing --permission "zone-manager@plane/control/*"
-error: `catalog.read` on `plane/control/*` is not a permission the tenant `application` may hold: a principal of a tenant of type application holds only zone permissions, inside its tenant (tenant_forbidden)
+$ permguard authority identities permissions attach lucia \
+    --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing --permission "zone-manager@plane/control/*"
+error: zone-manager is a platform permission: a principal of type application holds only zone permissions, inside its tenant (tenant_forbidden)
 
-$ permguard authority identities delete mario --tenant administration
+$ permguard authority identities delete mario
 error: no identity would keep identities.write: the way back is `permguard authority bootstrap` (admin_lockout)
 ```
 
@@ -419,31 +427,33 @@ permguard authority bootstrap [OPTIONS] (--volume <DIR> [--server-config <FILE>]
 
 The bundle holds `identity_sources` and `identities`, each new or replaced whole, applied in one change.
 When the release changes, `identity-sources apply` and `identities apply` read the same bundle, each its own part, and refuse a file without it or with any other field.
-It holds at least one person under `…/authority-plane/tenants/administration/identity/`, proved by an `x509` source of the bundle with the certificate its subject names, given `authority-admin@plane/authority` toward `…/authority-plane`; a bundle whose administrators are proved otherwise is refused, `invalid_argument`, and no workload is made an administrator.
-Each source of the bundle is `administration`'s: a retired one is refused, a disabled one made active again, and every check of `apply` runs but the lockout.
+It holds the tenant `platform` and at least one person of type `administration` under `…/platform/identity-pool/default/identity/`, proved by an `x509` source of the bundle with the certificate its subject names, given `authority-admin@plane/authority` toward `…/authority-plane`; a bundle whose administrators are proved otherwise is refused, `invalid_argument`, and no workload is made an administrator.
+Each source of the bundle, and each identity in a pool, states its type, `administration`, and nothing takes it by default; a retired source is refused, a disabled one made active again, and every check of `apply` runs but the lockout.
 Run again with a bundle that holds only an administrator and its source, it is the way back when every administrator, or the source that proves them, is lost.
 Each run raises the revisions it changes and is recorded in the audit.
 Until it runs, the Authority Plane serves discovery, its keys and its status lists and issues no token.
 The Helm chart renders its release's bundle; an Authority Plane of another product imports it its own way.
 
 In development no bundle is needed: the volume's CA, `tls/ca.pem`, is the `x509` Identity Source `local`, also the infrastructure's source under `autogenerate`, and the first start makes two people that admit it.
-They are `…/tenants/administration/identity/administrator`, given what `bootstrap` gives, `authority-admin@plane/authority`, and `…/tenants/application/identity/developer`, given every zone permission of the tenant `application`; their certificates are `tls/administrator.pem` and `tls/developer.pem`, beside their keys.
+They are `…/platform/identity-pool/default/identity/administrator`, of type `administration`, given what `bootstrap` gives, `authority-admin@plane/authority`, and `…/platform/identity-pool/default/identity/developer`, of type `application`, given every zone permission of the tenant `platform`; their certificates are `tls/administrator.pem` and `tls/developer.pem`, beside their keys.
 
 ```yaml
 # bootstrap.yaml
 version: 1
-tenant: administration
+tenant: platform
 identity_sources:
   - name: acme-ca
+    type: administration
     kind: x509
     anchor: { pem: "-----BEGIN CERTIFICATE-----\nMIIB8DCC…" }
 identities:
   - name: mario
-    identifier: permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario
-    subject: permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario
+    type: administration
+    identifier: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario
+    subject: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario
     sources: [ acme-ca ]
     permissions:
-      - resource: permguard://acme.com/global/eu-west-1/authority-plane
+      - resource: permguard://acme.com/global/eu-west-1/platform/authority-plane
         assignments: [ "authority-admin@plane/authority" ]
 ```
 
@@ -465,7 +475,7 @@ permguard authority plans get [OPTIONS] <PLAN>
 permguard authority plans approve [OPTIONS] <PLAN>
 ```
 
-`get` prints the change the plan holds, its planner, when it expires and its approvals, each with its principal and time; `approve` prints the same, with its approval among them, and asks the operation of the change on its tenant, `identities.write` or `identity-sources.write`, and is refused to the planner.
+`get` prints the change the plan holds, its planner, when it expires and its approvals, each with its principal and time; `approve` prints the same, with its approval among them, and asks the operation of the change on its tenant, and in `platform` its type, `identities.write` or `identity-sources.write`, and is refused to the planner.
 
 ## Tokens
 
@@ -480,17 +490,17 @@ permguard authority tokens list [OPTIONS]
 permguard authority tokens revoke [OPTIONS] <JTI>
 ```
 
-| Flag                      | Meaning                                                                                               |
-| ------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `--resource <IDENTIFIER>` | `whoami`, `token`: the destination, a Plane's or a Host's identifier; the Authority Plane when absent |
-| `--lifetime <SECONDS>`    | `token`: shorter than the Authority Plane's lifetime, never longer                                    |
-| `--tenant`, `--identity`  | `tokens list`: only the tokens of this identity, those whose `sub` it is the longest match for        |
-| `--status <STATUS>`       | `tokens list`: only `valid` or `invalid` tokens                                                       |
+| Flag                      | Meaning                                                                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `--resource <IDENTIFIER>` | `whoami`, `token`: the destination, a Plane's or a Host's identifier; the Authority Plane when absent                                     |
+| `--lifetime <SECONDS>`    | `token`: shorter than the Authority Plane's lifetime, never longer                                                                        |
+| `--tenant`, `--identity`  | `tokens list`: only the tokens of this identity, of `platform` when `--tenant` is left out, those whose `sub` it is the longest match for |
+| `--status <STATUS>`       | `tokens list`: only `valid` or `invalid` tokens                                                                                           |
 
 ```sh
-permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard authority token --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --lifetime 600 --out token.jwt
-permguard authority tokens list --tenant application --identity billing
+permguard authority whoami --resource permguard://acme.com/global/eu-west-1/platform/control-plane/billing
+permguard authority token --resource permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 --lifetime 600 --out token.jwt
+permguard authority tokens list --identity billing
 ```
 
 `whoami` needs no permission of its own: it reads the caller's own identity.
@@ -499,10 +509,10 @@ It prints the subject, `sub`, the tenant with its type, the source and method th
 The development administrator, toward the Authority Plane:
 
 ```text
-sub:         permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator
-tenant:      administration, type administration
+sub:         permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator
+tenant:      platform, type administration
 source:      local, tls_client_auth
-resource:    permguard://cluster.local/global/default/authority-plane
+resource:    permguard://cluster.local/global/local-region/platform/authority-plane
 permissions: authority-admin@plane/authority
 operations:  identities.read, identities.write, identity-sources.read, identity-sources.write, permissions.read, tokens.read, tokens.revoke
 ```
@@ -510,15 +520,15 @@ operations:  identities.read, identities.write, identity-sources.read, identity-
 A pipeline with the JWT its issuer gives it, whose assignments give it nothing there:
 
 ```text
-sub:         permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing
-tenant:      application, type application
+sub:         permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing
+tenant:      platform, type application
 source:      corp-idp, private_key_jwt
-resource:    permguard://acme.com/global/eu-west-1/authority-plane
-permissions: none: permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing gives nothing here
+resource:    permguard://acme.com/global/eu-west-1/platform/authority-plane
+permissions: none: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing gives nothing here
 operations:  authority.whoami
 ```
 
-A workload that is no principal of a tenant, a Host or a Plane has no tenant: `tenant` then reads `none: a workload`.
+A Host or a Plane, no object of an identity pool, has no tenant claim: `tenant` then reads `none: a workload`.
 `tokens list` asks `tokens.read`, `tokens revoke` `tokens.revoke`; a caller may always revoke its own token with `token revoke`.
 `tokens list` prints a token a line, never the token itself: its `jti`, subject, destination, the Identity Source that proved it, its status and when it expires.
 `tokens revoke` and `token revoke` print `token <jti> revoked; revision …; tokens revoked: 1`, and `token --out` where it wrote the token and when it expires.

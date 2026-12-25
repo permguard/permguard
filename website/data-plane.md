@@ -173,7 +173,7 @@ import { withBase } from 'vitepress'
 <!--@include: ./snippets/sdk-credentials.md-->
 
 </div>
-    <p class="pgx-anatomy__note">The environment names one credential: <code>PERMGUARD_CREDENTIAL_CERT</code> and <code>PERMGUARD_CREDENTIAL_KEY</code>, <code>PERMGUARD_CREDENTIAL_SPIFFE_SOCKET</code>, or <code>PERMGUARD_CREDENTIAL_JWT_FILE</code>, with <code>PERMGUARD_PLATFORM_ENDPOINT</code> beside it. <code>tenant</code> is <code>application</code> when left out. Every option, and every refusal, is on the <a :href="withBase('/data-plane/sdks')">SDKs</a> page.</p>
+    <p class="pgx-anatomy__note">The environment names one credential: <code>PERMGUARD_CREDENTIAL_CERT</code> and <code>PERMGUARD_CREDENTIAL_KEY</code>, <code>PERMGUARD_CREDENTIAL_SPIFFE_SOCKET</code>, or <code>PERMGUARD_CREDENTIAL_JWT_FILE</code>, with <code>PERMGUARD_PLATFORM_ENDPOINT</code> beside it. <code>tenant</code> is <code>platform</code> when left out. Every option, and every refusal, is on the <a :href="withBase('/data-plane/sdks')">SDKs</a> page.</p>
   </section>
 
   <section class="pgx-section pgx-section--tint" id="control-plane">
@@ -185,7 +185,7 @@ import { withBase } from 'vitepress'
 dataPlane:
   control:
     url: "https://cp.billing.acme.internal:5445"
-    identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
 ```
 
 </div>

@@ -132,25 +132,25 @@ import { withBase } from 'vitepress'
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>The permissions it needs</b><span>Every Host as <code>host-member</code>, every Plane's space as <code>audit-member</code>, toward the Audit Plane. The longest identity applies alone, so a Data Plane's own identity names the Audit Plane beside its Control Plane.</span></div>
 
 ```bash
-permguard authority identities permissions attach hosts --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/audit-plane \
+permguard authority identities permissions attach hosts \
+  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane \
   --permission "host-member@plane/audit/*"
-permguard authority identities permissions attach control-planes --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/audit-plane \
+permguard authority identities permissions attach control-planes \
+  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane \
   --permission "audit-member@plane/audit/*"
-permguard authority identities permissions attach billing-dp-01 --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/audit-plane \
+permguard authority identities permissions attach billing-dp-01 \
+  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane \
   --permission "audit-member@plane/audit/*"
 ```
 
 </div>
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Read the trails</b><span>Under <code>audit.read</code>: <code>auditor@plane/audit/tenant/application/*</code> for one tenant, <code>auditor@plane/audit/*</code> for every tenant and the Hosts.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Read the trails</b><span>Under <code>audit.read</code>: <code>auditor@plane/audit/tenant/platform/*</code> for one tenant, <code>auditor@plane/audit/*</code> for every tenant and the Hosts.</span></div>
 
 ```bash
-permguard audit trails --tenant application
-permguard audit records --tenant application --trail <digest> --limit 100
-permguard audit export --tenant application --trail <digest> --out trail.json
-permguard audit query --tenant application --class security --from 1797096000
+permguard audit trails --tenant platform
+permguard audit records --tenant platform --trail <digest> --limit 100
+permguard audit export --tenant platform --trail <digest> --out trail.json
+permguard audit query --tenant platform --class security --from 1797096000
 permguard audit hosts
 ```
 
@@ -192,7 +192,7 @@ permguard audit hosts
 | `GET /audit/v1/hosts`, `GET /audit/v1/hosts/{host_id}`  | `audit hosts`   | each Host that ships here: its trails, last contact, state, gaps and forks; `plane/audit/*` |
 
 </div>
-    <p class="pgx-anatomy__note">A query across trails, or a page kept to one zone, is a view: each record it returns names its trail and sequence, which that trail's export verifies. <code>--tenant administration</code> reads the platform's own records: a Host's, and a Plane's that touched no tenant.</p>
+    <p class="pgx-anatomy__note">A query across trails, or a page kept to one zone, is a view: each record it returns names its trail and sequence, which that trail's export verifies. <code>--tenant</code> is <code>platform</code> when left out. Under it a caller whose permission covers <code>plane/audit</code> itself, such as <code>auditor@plane/audit/*</code>, also reads the platform's own records: a Host's, and a Plane's that touched no tenant; a principal of type <code>application</code> never does.</p>
   </section>
 
   <section class="pgx-section" id="liveness">
@@ -259,7 +259,7 @@ permguard audit hosts
     <div class="pgx-faq">
       <details><summary>Is a Host a member of the Audit Plane?</summary><p>No. It enrolls there and its spaces register their keys, each with its own token, but no grant, membership or session is involved.</p></details>
       <details><summary>What if the Audit Plane is down?</summary><p>Every Host keeps its trails on its own storage, spooled, and ships them when it is back. Decisions never wait on it.</p></details>
-      <details><summary>Can a tenant read another tenant's trails?</summary><p>No. A principal of the tenant <code>application</code> reads its own tenant's trails only; only <code>administration</code> reads every tenant's, and the Hosts.</p></details>
+      <details><summary>Can a tenant read another tenant's trails?</summary><p>No. A principal of type <code>application</code> reads its own tenant's trails only; only one of type <code>administration</code>, given <code>auditor@plane/audit/*</code>, reads every tenant's, and the Hosts.</p></details>
       <details><summary>How does a restore use it?</summary><p><code>restore reconcile</code> replays a space's security mutations from its trails here. A restored Authority Plane issues no token yet, so its own export is read with the certificate of its Host's recovery principal, which <code>auditPlane.recovery</code> admits for that one read, recorded first.</p></details>
       <details><summary>Where does it run?</summary><p>One per partition, on port <code>9443</code> for reads and its Host's Peer API, <code>5445</code>, for shipping; in the all-in-one in development, or on a Host of its own.</p></details>
     </div>

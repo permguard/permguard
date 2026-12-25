@@ -260,7 +260,7 @@ runtime:
   planes: [authority]
 platform:
   url: "https://platform.acme.com:11443"
-  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  identifier: "permguard://acme.com/global/eu-west-1/platform/platform-plane"
   anchor: /etc/permguard/credentials/chain.pem
 credential:
   cert: /etc/permguard/credentials/host.pem
@@ -286,7 +286,7 @@ authorityPlane:
 | The Platform Plane   | `platformPlane.authority`, `{ identifier, url }`, names it; the issuer the Platform Plane publishes is its `url`, the `iss` its tokens carry                               |
 | The Helm chart       | `authorityPlane.enabled: false` runs no Permguard Authority Plane, and renders the bootstrap bundle, the ConfigMap `<fullname>-bootstrap`, for yours to import             |
 | The bootstrap bundle | the infrastructure's Identity Sources, the Host and Plane identities admitting only them, each Data Plane's exact identity and the first administrator: import it your way |
-| The tenants          | read where Permguard's are, the two fixed tenants of Community; an identifier of a tenant they do not hold is refused, `tenant_unknown`                                    |
+| The tenants          | read where Permguard's are, Community's one tenant `platform`; an identifier of a tenant they do not hold is refused, `tenant_unknown`                                     |
 | The audit trail      | ships to the Audit Plane the Platform Plane names, as every space's does on the Permguard Host: every token issued and refused, every change of an identity or a source    |
 | Restore              | yours: `restore reconcile` covers only an Authority Plane Permguard runs                                                                                                   |
 
@@ -318,11 +318,11 @@ curl --cert lucia.pem --key lucia.key -d grant_type=client_credentials -d client
   https://ap.acme.com:8443/authority/v1/token
 ```
 
-| Asked with                                                 | Answer                                                                                                                                                      |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| lucia's certificate, her identity admitting `example-idp`  | `200`, a token: `sub` her Permguard ID, `permguard_identity_source` `example-idp` of `administration` by `tls_client_auth` with her subject, `cnf.x5t#S256` |
-| mario's certificate, his identity admitting another source | `401`, `invalid_client`                                                                                                                                     |
-| lucia's name on mario's certificate                        | `401`, `invalid_client`                                                                                                                                     |
+| Asked with                                                 | Answer                                                                                                                                                |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| lucia's certificate, her identity admitting `example-idp`  | `200`, a token: `sub` her Permguard ID, `permguard_identity_source` `example-idp` of `platform` by `tls_client_auth` with her subject, `cnf.x5t#S256` |
+| mario's certificate, his identity admitting another source | `401`, `invalid_client`                                                                                                                               |
+| lucia's name on mario's certificate                        | `401`, `invalid_client`                                                                                                                               |
 
 An Authority Plane that leaves the management level out says so in discovery, `contract.levels` without `management` and `contract.managed_at` the `https` link where your identities are managed: Permguard Admin then shows each entry of its Authority Plane section as *Managed in* that link and writes nothing, and the CLI answers each management command `management_external`, naming the link, and sends nothing.
 
@@ -333,7 +333,7 @@ The command is built from Permguard's repository, and carries the vectors in its
 cargo install --locked --git https://github.com/permguard/permguard permguard-conformance
 permguard-conformance authority-plane --url https://ap.acme.com:8443 \
   --credential-cert lucia.pem --credential-key lucia.key \
-  --resource permguard://acme.com/global/eu-west-1/authority-plane \
+  --resource permguard://acme.com/global/eu-west-1/platform/authority-plane \
   --tls-ca-file acme-ca.pem
 ```
 

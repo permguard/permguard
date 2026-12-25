@@ -132,11 +132,11 @@ import { withBase } from 'vitepress'
       <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>The permissions it needs</b><span>Every Host as <code>host-member</code> toward the Inventory Plane; an administrator as <code>inventory-reader</code>, a platform permission.</span></div>
 
 ```bash
-permguard authority identities permissions attach hosts --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/inventory-plane \
+permguard authority identities permissions attach hosts \
+  --resource permguard://acme.com/global/eu-west-1/platform/inventory-plane \
   --permission "host-member@plane/inventory/*"
-permguard authority identities permissions attach mario --tenant administration \
-  --resource permguard://acme.com/global/eu-west-1/inventory-plane \
+permguard authority identities permissions attach mario \
+  --resource permguard://acme.com/global/eu-west-1/platform/inventory-plane \
   --permission "inventory-reader@plane/inventory/*"
 ```
 
@@ -146,7 +146,7 @@ permguard authority identities permissions attach mario --tenant administration 
 ```bash
 permguard inventory show
 permguard inventory show --region eu-west-1
-permguard inventory show --tenant application -o json
+permguard inventory show --tenant platform -o json
 permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 ```
 
@@ -161,7 +161,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 ```json
 {
-  "host": "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+  "host": "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
   "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
   "boot_id": "0198f2aa-0000-7000-8000-0000000000b1",
   "claim_generation": 4,
@@ -170,11 +170,11 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
   "spaces": [
     {
       "plane_id": "0198f2aa-0000-7000-8000-000000000002",
-      "identifier": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+      "identifier": "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
       "endpoint": "https://dp01.billing.acme.internal:7443",
       "state": "ready",
-      "tenants": [ { "tenant": "application", "zones": [ "0198f2aa-0000-7000-8000-000000000010" ], "usage": { "bytes": 18874368, "decisions": 41250, "events": 3120 } } ],
-      "memberships": [ { "with": "permguard://acme.com/global/eu-west-1/control-plane/billing", "state": "active" } ]
+      "tenants": [ { "tenant": "platform", "zones": [ "0198f2aa-0000-7000-8000-000000000010" ], "usage": { "bytes": 18874368, "decisions": 41250, "events": 3120 } } ],
+      "memberships": [ { "with": "permguard://acme.com/global/eu-west-1/platform/control-plane/billing", "state": "active" } ]
     }
   ]
 }
@@ -193,7 +193,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
   </section>
 
   <section class="pgx-section pgx-section--tint" id="reads">
-    <div class="pgx-section-head"><div><div class="pgx-kicker">Reads</div><h2>Administrators only.</h2></div><p>Every read is <code>inventory.read</code>, a platform operation, toward the Inventory Plane on port <code>10443</code>: a principal of the tenant <code>application</code> never sees where its zones run.</p></div>
+    <div class="pgx-section-head"><div><div class="pgx-kicker">Reads</div><h2>Administrators only.</h2></div><p>Every read is <code>inventory.read</code>, a platform operation, toward the Inventory Plane on port <code>10443</code>: a principal of type <code>application</code> never sees where its zones run.</p></div>
     <div class="vp-doc pgx-anatomy">
 
 | API                                  | CLI                         | What it answers                                                                                    |
@@ -209,16 +209,16 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
     {
       "region": "local",
       "shared": [
-        { "identifier": "permguard://cluster.local/global/default/authority-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] },
-        { "identifier": "permguard://cluster.local/global/default/platform-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] }
+        { "identifier": "permguard://cluster.local/global/local-region/platform/authority-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] },
+        { "identifier": "permguard://cluster.local/global/local-region/platform/platform-plane", "hosts": [ "01a27eec-d520-728c-a2fc-cc3c6983ec39" ] }
       ],
       "clusters": [
         {
-          "control_plane": "permguard://cluster.local/global/default/control-plane/local",
+          "control_plane": "permguard://cluster.local/global/local-region/platform/control-plane",
           "tenants": [],
           "spaces": [
             {
-              "identifier": "permguard://cluster.local/global/default/control-plane/local",
+              "identifier": "permguard://cluster.local/global/local-region/platform/control-plane",
               "host_id": "01a27eec-d520-728c-a2fc-cc3c6983ec39",
               "plane_id": "01a27eec-d520-7373-9048-e42dbef46c6d",
               "endpoint": "https://localhost:6443",
@@ -263,7 +263,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
     <div class="pgx-section-head"><div><div class="pgx-kicker">Questions</div><h2>What people ask first.</h2></div><p>Straight answers.</p></div>
     <div class="pgx-faq">
       <details><summary>Is it the same as the Platform Plane?</summary><p>No. The Platform Plane says which Planes the partition is configured to use. The Inventory Plane says what is observed running. Neither replaces the other.</p></details>
-      <details><summary>Can a tenant see where its zones run?</summary><p>No. <code>inventory.read</code> is a platform operation: only <code>administration</code> reads it.</p></details>
+      <details><summary>Can a tenant see where its zones run?</summary><p>No. <code>inventory.read</code> is a platform operation: only a principal of type <code>administration</code> reads it.</p></details>
       <details><summary>Can I bill from its usage?</summary><p>Its counters are advisory: they show each tenant's usage to administrators, and nothing in Permguard reads them to allow or refuse.</p></details>
       <details><summary>What if it is down?</summary><p>Nothing waits on it. Hosts keep reporting when it is back, and every decision, membership and shipment goes on.</p></details>
       <details><summary>Where does it run?</summary><p>One per partition, on port <code>10443</code> for reads and its Host's Peer API, <code>5445</code>, for reports; in the all-in-one in development, or on a Host of its own.</p></details>

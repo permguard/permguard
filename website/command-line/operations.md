@@ -109,25 +109,25 @@ A captured answer, from an all-in-one whose ports were moved:
 {
   "audit": {
     "history": [],
-    "identifier": "permguard://cluster.local/global/default/audit-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane",
     "peer": "https://audit-plane.localhost:25445",
     "url": "https://audit-plane.localhost:29443"
   },
   "authority": {
-    "identifier": "permguard://cluster.local/global/default/authority-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/authority-plane",
     "issuer": "https://localhost:28443",
     "url": "https://localhost:28443"
   },
   "digest": "sha256:3de92e7e6f590fda65005534b4d1fc6144c5ff6cb2b40f746d773c9569e2d24d",
   "inventory": {
     "history": [],
-    "identifier": "permguard://cluster.local/global/default/inventory-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane",
     "peer": "https://inventory-plane.localhost:25445",
     "url": "https://inventory-plane.localhost:30543"
   },
   "org": "cluster.local",
   "partition": "global",
-  "platform": "permguard://cluster.local/global/default/platform-plane",
+  "platform": "permguard://cluster.local/global/local-region/platform/platform-plane",
   "version": 1
 }
 ```
@@ -140,10 +140,10 @@ Reads the partition's Audit Plane, the one the Platform Plane names: a tenant's 
 Every read asks `audit.read`, toward `…/audit-plane`: on `plane/audit/tenant/<tenant>/*` for one tenant's trails, on `plane/audit/*` for `audit hosts`.
 
 ```sh
-permguard audit trails [OPTIONS] --tenant <TENANT>
-permguard audit records [OPTIONS] --tenant <TENANT> --trail <TRAIL>
-permguard audit export [OPTIONS] --tenant <TENANT> --trail <TRAIL> --out <OUT>
-permguard audit query [OPTIONS] --tenant <TENANT>
+permguard audit trails [OPTIONS]
+permguard audit records [OPTIONS] --trail <TRAIL>
+permguard audit export [OPTIONS] --trail <TRAIL> --out <OUT>
+permguard audit query [OPTIONS]
 permguard audit hosts [OPTIONS] [HOST_ID]
 ```
 
@@ -155,27 +155,27 @@ permguard audit hosts [OPTIONS] [HOST_ID]
 | `query`   | the records of every trail of the tenant that match, by time, then trail and sequence                        |
 | `hosts`   | each Host that ships here, or one: its trails, last contact, state (`live`, `stale`, `dead`), gaps and forks |
 
-| Flag                        | Meaning                                                                                            |
-| --------------------------- | -------------------------------------------------------------------------------------------------- |
-| `--tenant <TENANT>`         | `administration`, the platform's records, `application` or a UUID                                  |
-| `--trail <TRAIL>`           | `records`, `export`: the trail's digest, as `audit trails` gives it                                |
-| `--zone <ZONE>`             | `records`, `query`: only the records that name this zone, by id: a view that does not verify alone |
-| `--host <HOST>`             | `query`: only the trails of this Host                                                              |
-| `--space <SPACE>`           | `query`: only the trails this space wrote, by its plane id                                         |
-| `--class <CLASS>`           | `query`: `security`, `operations` or `access`                                                      |
-| `--from`, `--to`            | `records`, `query`: the earliest and latest record time, seconds since the epoch, inclusive        |
-| `--cursor`, `--limit`       | `records`, `query`: where the page starts; records a page carries, 1 to 1000, 100 by default       |
-| `--page-token <PAGE_TOKEN>` | `trails`, `hosts`: the page after the one that answered this token                                 |
+| Flag                        | Meaning                                                                                                                                         |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--tenant <TENANT>`         | `platform` when left out, or an Account ID; under `platform`, the platform's own records too where the caller's permission covers `plane/audit` |
+| `--trail <TRAIL>`           | `records`, `export`: the trail's digest, as `audit trails` gives it                                                                             |
+| `--zone <ZONE>`             | `records`, `query`: only the records that name this zone, by id: a view that does not verify alone                                              |
+| `--host <HOST>`             | `query`: only the trails of this Host                                                                                                           |
+| `--space <SPACE>`           | `query`: only the trails this space wrote, by its plane id                                                                                      |
+| `--class <CLASS>`           | `query`: `security`, `operations` or `access`                                                                                                   |
+| `--from`, `--to`            | `records`, `query`: the earliest and latest record time, seconds since the epoch, inclusive                                                     |
+| `--cursor`, `--limit`       | `records`, `query`: where the page starts; records a page carries, 1 to 1000, 100 by default                                                    |
+| `--page-token <PAGE_TOKEN>` | `trails`, `hosts`: the page after the one that answered this token                                                                              |
 
 ```sh
-permguard audit trails --tenant application
-permguard audit query --tenant application --zone 0198f2aa-0000-7000-8000-000000000010 --from 1797096425
-permguard audit export --tenant administration --trail sha256:0123…cdef --out host-trail.json
+permguard audit trails
+permguard audit query --zone 0198f2aa-0000-7000-8000-000000000010 --from 1797096425
+permguard audit export --tenant platform --trail sha256:0123…cdef --out host-trail.json
 permguard audit hosts 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 ```
 
 A tenant's trails are read whole, with their seals, so what a reader gets verifies; a query across trails is a view, and each record it returns names its trail and sequence, which that trail's `export` verifies.
-A Host's own trails are `administration`'s.
+A Host's own trails, and a Plane's that touched no tenant, are `platform`'s, read only by a caller whose permission covers `plane/audit` itself, such as `auditor@plane/audit/*`; a principal of type `application` never reads them.
 
 ## inventory
 
@@ -196,7 +196,7 @@ permguard inventory host [OPTIONS] <HOST_ID>
 
 ```sh
 permguard inventory show --region eu-west-1
-permguard inventory show --tenant application -o json
+permguard inventory show --tenant platform -o json
 permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 ```
 
@@ -231,10 +231,10 @@ Without it they are the `development` custody's plaintext files.
 
 A call through the Operations API carries a token for what it is about, named by an option of `host` given anywhere after it, one at most:
 
-| Option                 | Names                                                                    | Taken by                                                                                                   |
-| ---------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential` |
-| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                     |
+| Option                 | Names                                                                             | Taken by                                                                                                   |
+| ---------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/platform/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential` |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                                | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                     |
 
 The token is asked for that destination, and the operation is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
 A credential that obtains its tokens, an SVID or a JWT, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
@@ -328,7 +328,7 @@ permguard host --host <IDENTIFIER> config show [OPTIONS] --effective
 
 ```sh
 permguard --host-endpoint https://host.acme.internal:5444 host status \
-  --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json
+  --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json
 permguard host config show --effective -o yaml
 ```
 
@@ -367,7 +367,7 @@ permguard host identity reset run [OPTIONS]
 ```sh
 permguard host identity show
 permguard host identity rotate --expected-epoch 1
-permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/platform/control-plane/billing
 permguard host identity provision --volume /var/lib/permguard
 permguard host identity provision --if-missing --server-config /etc/permguard/server.yaml
 ```
@@ -412,7 +412,7 @@ permguard host --host <IDENTIFIER> authority trust [OPTIONS] --identity <FINGERP
 | `--wait <DURATION>`        | under dual control, how long to wait for the approval, such as `30s`, `15m` or `2h`; 15 minutes unless given                  |
 
 ```sh
-permguard host authority trust --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe…
+permguard host authority trust --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe…
 ```
 
 Under `identity.admin` on the Host, recorded in its trail.
@@ -438,7 +438,7 @@ permguard host --space <PLANE_ID> spaces remove [OPTIONS] [--confirm <IDENTIFIER
 ```sh
 permguard host spaces remove --volume /var/lib/permguard --space 0198f2aa-0000-7000-8000-000000000002
 permguard host spaces remove --server-config /etc/permguard/config.yml --space 0198f2aa-0000-7000-8000-000000000002 \
-  --confirm permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
+  --confirm permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01
 ```
 
 Offline, every instance of the Host stopped: on `postgresql-s3` it is refused while an instance holds the Host's lease.
@@ -452,7 +452,7 @@ What it answers under `-o json`, from a captured run, and the refusal of a secon
 ```json
 {
   "plane_id": "01a28323-9d18-7d1f-81a6-dd825575e0d1",
-  "identifier": "permguard://cluster.local/global/default/data-plane/local"
+  "identifier": "permguard://cluster.local/global/local-region/platform/data-plane/default"
 }
 ```
 
@@ -551,18 +551,18 @@ Each operation is asked on the space's selector, and the permission `membership-
 | `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept                                    |
 
 ```sh
-SPACE=permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard host --space $SPACE members grants create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
-  --selector "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
+SPACE=permguard://acme.com/global/eu-west-1/platform/control-plane/billing
+permguard host --space $SPACE members grants create --prefix permguard://acme.com/global/eu-west-1/platform/data-plane/ \
+  --selector "plane/control/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
   --tasks mirror.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
-permguard host --space $SPACE members grants create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
-  --selector "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
+permguard host --space $SPACE members grants create --prefix permguard://acme.com/global/eu-west-1/platform/data-plane/ \
+  --selector "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
   --tasks ship.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
 permguard host --space $SPACE members list
 permguard host --space $SPACE members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
 permguard host --space $SPACE members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host --space $SPACE members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
-permguard host --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 members control replace --reason "move to us-east"
+permguard host --space permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 members control replace --reason "move to us-east"
 ```
 
 A Data Plane holds two memberships with its Control Plane, one per tree: `policy.mirror` on the `plane/control/…` selector pulls the ledgers, `decisions.ship` on the `plane/data/…` selector pushes the decision logs.
@@ -624,7 +624,7 @@ permguard host keys list
 permguard host keys show host.operations
 permguard host keys rotate host.operations --expected-epoch 3
 permguard host keys revoke plan 0198f2aa-0000-7000-8000-000000000002.data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json
-permguard host keys bundle export --resource plane/control/tenant/application/profile/native/zone/z1 --out bundle.json
+permguard host keys bundle export --resource plane/control/tenant/platform/profile/native/zone/z1 --out bundle.json
 ```
 
 The bundle is the shape `ledgers import --bundle` and `backup verify --bundle` read.
@@ -707,8 +707,8 @@ permguard host --space <IDENTIFIER> streams anchors [OPTIONS] --resource <RESOUR
 
 ```sh
 permguard host streams list
-permguard host streams frontier data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1
-permguard host streams gaps data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json
+permguard host streams frontier data decisions --resource plane/data/tenant/platform/profile/native/zone/z1/ledger/l1
+permguard host streams gaps data events --resource plane/data/tenant/platform/profile/native/zone/z1/ledger/l1 -o json
 ```
 
 ## host imports
@@ -730,8 +730,8 @@ permguard host --space <IDENTIFIER> imports gaps accept [OPTIONS] --resource <RE
 The gaps stay on the record, marked when and by whom, the acceptance is audited `host.imports.gap_accepted`, and the run is still not imported past them.
 
 ```sh
-permguard host --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 imports gaps accept \
-  --resource plane/data/tenant/application/profile/native/zone/01a0…/ledger/01a1… \
+permguard host --space permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 imports gaps accept \
+  --resource plane/data/tenant/platform/profile/native/zone/01a0…/ledger/01a1… \
   --origin 0198… --run fb70… --reason "history before 2026-11 is not needed"
 ```
 
@@ -804,7 +804,7 @@ permguard host holds verify [OPTIONS]
 | `--review-at <INSTANT>`  | when the hold is due for review, RFC 3339; it keeps past it                                                                                                                                                                                                            |
 
 ```sh
-permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason "litigation 2026-17" --review-at 2027-01-01T00:00:00Z
+permguard host holds add --volume ./volume --resource plane/control/tenant/platform/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason "litigation 2026-17" --review-at 2027-01-01T00:00:00Z
 permguard host holds list --volume ./volume
 ```
 
@@ -911,14 +911,14 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
   },
   {
     "plane_id": "01a28323-9d18-753e-87c2-42b5ab3f1201",
-    "identifier": "permguard://cluster.local/global/default/control-plane/local",
+    "identifier": "permguard://cluster.local/global/local-region/platform/control-plane",
     "state": "reconciled",
     "watermark": "0.10",
     "replayed": 1
   },
   {
     "plane_id": "01a28323-9d18-7f58-8eb0-287edc65209c",
-    "identifier": "permguard://cluster.local/global/default/authority-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/authority-plane",
     "state": "reconciled",
     "watermark": "0.9",
     "replayed": 0
@@ -984,11 +984,11 @@ permguard tenants fence exclude [OPTIONS] --data-plane <IDENTIFIER> --barrier <B
 permguard tenants fence approve [OPTIONS] <TENANT> <PLAN>
 ```
 
-| State       | What the Control Plane and its Data Planes serve of the tenant                                               |
-| ----------- | ------------------------------------------------------------------------------------------------------------ |
-| `open`      | what the tokens allow                                                                                        |
-| `suspended` | reads by `administration`, audit reads, `gc` and `tenants fence`; anything else is refused `tenant_fenced`   |
-| `deleting`  | the deletion sequence only: holds released, ledgers and zones deleted, the Data Planes' cleanup, `gc tenant` |
+| State       | What the Control Plane and its Data Planes serve of the tenant                                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `open`      | what the tokens allow                                                                                                                     |
+| `suspended` | reads by a person or a workload of type `administration`, audit reads, `gc` and `tenants fence`; anything else is refused `tenant_fenced` |
+| `deleting`  | the deletion sequence only: holds released, ledgers and zones deleted, the Data Planes' cleanup, `gc tenant`                              |
 
 `open` and `suspended` go to each other, and either to `deleting`, which is final; any other change is refused `fence_transition`.
 Each change raises the fence's generation, and `--expected-revision <N>` makes it against the generation read, refused `revision_conflict` when another came first.
@@ -1011,25 +1011,25 @@ Each Data Plane replica acknowledges the generation in its next mirror round.
 | `--plan <PLAN>`             | `exclude --barrier stopped` under `operations.dual_control`: the plan another principal approved |
 
 ```sh
-permguard tenants fence 0198f2aa-0000-7000-8000-0000000000aa --state deleting
-permguard tenants fence status 0198f2aa-0000-7000-8000-0000000000aa -o json
-permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa \
-  --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --barrier expired
+permguard tenants fence 1048293746102938 --state deleting
+permguard tenants fence status 1048293746102938 -o json
+permguard tenants fence exclude 1048293746102938 \
+  --data-plane permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 --barrier expired
 ```
 
-`status` under `-o json`, from a captured run, once the one replica of the tenant's Data Plane cleaned up after the zone was deleted:
+`status` under `-o json`, once the one replica of the tenant's Data Plane cleaned up after the zone was deleted:
 
 ```json
 {
   "fence": {
-    "tenant": "c959b9fc-f91c-485f-a277-870d80bb7c7f",
+    "tenant": "1048293746102938",
     "state": "deleting",
     "generation": 1,
     "in_force": true,
     "deletion": "out_of_service",
     "participants": [
       {
-        "data_plane": "permguard://cluster.local/global/default/data-plane/local",
+        "data_plane": "permguard://cluster.local/global/local-region/platform/data-plane/default",
         "host_id": "01a28323-9d18-714f-b2c8-f87866a768e0",
         "plane_id": "01a28323-9d18-7d1f-81a6-dd825575e0d1",
         "acknowledged_generation": 1,
@@ -1061,16 +1061,16 @@ permguard gc --space <IDENTIFIER> tenant run [OPTIONS] --confirm-file <FILE>
 
 `gc objects` is the Control Plane's object sweep: what no ref, transfer, hold or grace keeps.
 
-| Flag                   | Meaning                                                                                                                   |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `--space <IDENTIFIER>` | the Control Plane's space collected, its token asked for it                                                               |
-| `--tenant <TENANT>`    | `objects plan`: the tenant of `--zone`, `application` when left out, or a UUID; `tenant plan`: the tenant deleted, a UUID |
-| `--zone <ZONE>`        | `objects plan`: only this zone, by id                                                                                     |
-| `--ledger <LEDGER>`    | `objects plan`: only this ledger of the zone, by id                                                                       |
+| Flag                   | Meaning                                                                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `--space <IDENTIFIER>` | the Control Plane's space collected, its token asked for it                                                                          |
+| `--tenant <TENANT>`    | `objects plan`: the tenant of `--zone`, `platform` when left out, or an Account ID; `tenant plan`: the tenant deleted, an Account ID |
+| `--zone <ZONE>`        | `objects plan`: only this zone, by id                                                                                                |
+| `--ledger <LEDGER>`    | `objects plan`: only this ledger of the zone, by id                                                                                  |
 
 ```sh
-permguard gc --space permguard://acme.com/global/eu-west-1/control-plane/billing objects plan --zone 0198f3bb-0000-7000-8000-000000000002 --out gc.plan
-permguard gc --space permguard://acme.com/global/eu-west-1/control-plane/billing objects run --confirm-file gc.plan
+permguard gc --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing objects plan --zone 0198f3bb-0000-7000-8000-000000000002 --out gc.plan
+permguard gc --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing objects run --confirm-file gc.plan
 ```
 
 `plan` changes nothing and prints the candidates, their bytes, and what is kept and why.
@@ -1079,28 +1079,28 @@ permguard gc --space permguard://acme.com/global/eu-west-1/control-plane/billing
 `gc tenant` deletes a tenant's data on the Control Plane, the last step of deleting a tenant, under `gc.manage` on `plane/control/tenant/<tenant>/*`.
 
 ```sh
-permguard gc tenant plan --space permguard://acme.com/global/eu-west-1/control-plane/billing --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan
-permguard gc tenant run --space permguard://acme.com/global/eu-west-1/control-plane/billing --confirm-file tenant.plan
+permguard gc tenant plan --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing --tenant 1048293746102938 --out tenant.plan
+permguard gc tenant run --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing --confirm-file tenant.plan
 ```
 
 Both are refused `deletion_incomplete` unless the tenant is fenced `deleting`, its fence is in force, every participant replica is cleaned or excluded (`tenants fence status`), and the tenant holds no zone and no hold.
-The fixed tenants `administration` and `application` are never deleted.
+The tenant `platform` is never deleted: `gc tenant plan --tenant platform` is refused `invalid_argument`.
 `run` checks every condition again in the catalog's own transaction, leaves the tenant's tombstone, a security mutation that keeps the fence's last generation and every participant's record and refuses every zone created under the tenant from then, then removes what its deleted zones left and the runs it received.
 
 ```json
-{"class":"conflict","code":"tenant_deleted","message":"the tenant `c959b9fc-f91c-485f-a277-870d80bb7c7f` was deleted on this Control Plane: no zone is created under it again"}
+{"class":"conflict","code":"tenant_deleted","message":"the tenant `1048293746102938` was deleted on this Control Plane: no zone is created under it again"}
 ```
 
 Toward the Authority Plane's space, `--space <authority-plane>` on both, under `gc.manage` on `plane/authority/tenant/<tenant>`, the same commands revoke every token of the tenant and delete its identities and its retired Identity Sources.
 They are refused `deletion_incomplete` while an assignment still names the tenant or one of its Identity Sources is not retired, so they run last, once its grants and memberships are revoked and the member assignments that name it detached:
 
 ```json
-{"class":"conflict","code":"deletion_incomplete","message":"the gc job `tenant` planned nothing: assignments still name the tenant: permguard://cluster.local/global/default/data-plane/local; detach them, and the member assignments of the Data Planes' identities, first"}
+{"class":"conflict","code":"deletion_incomplete","message":"the gc job `tenant` planned nothing: assignments still name the tenant: permguard://cluster.local/global/local-region/platform/data-plane/default; detach them, and the member assignments of the Data Planes' identities, first"}
 ```
 
 ```sh
-permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --space permguard://acme.com/global/eu-west-1/authority-plane --out credentials.plan
-permguard gc tenant run --space permguard://acme.com/global/eu-west-1/authority-plane --confirm-file credentials.plan
+permguard gc tenant plan --tenant 1048293746102938 --space permguard://acme.com/global/eu-west-1/platform/authority-plane --out credentials.plan
+permguard gc tenant run --space permguard://acme.com/global/eu-west-1/platform/authority-plane --confirm-file credentials.plan
 ```
 
 ## reclaim
@@ -1124,12 +1124,12 @@ permguard reclaim [--space <IDENTIFIER>] run [OPTIONS] --selector <SELECTOR> --j
 ```sh
 permguard --host-endpoint https://pg-permguard-control-plane-host:5444 \
   --credential-cert reclaim.crt --credential-key reclaim.key \
-  reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run \
+  reclaim --space permguard://acme.com/global/eu-west-1/platform/control-plane run \
   --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing \
   --job-template /etc/permguard-reclaim/job.json
 ```
 
-The controller is an automated operator: a workload of `administration`, `…/tenants/administration/workload/reclaim`, proved by its certificate, never by a JWT.
+The controller is an automated operator: a workload of type `administration`, `…/platform/identity-pool/default/workload/reclaim`, proved by its certificate, never by a JWT.
 Its token is asked for the Control Plane the group follows, `--space`: it reads the group's memberships there under `membership.read`, and the frontier of their streams under `frontier.read`, which reads no record, the operations its own identity's assignments name.
 
 Each removed replica's storage is drained first, and deleted only on proof.

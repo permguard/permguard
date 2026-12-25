@@ -82,7 +82,7 @@ permguard decisions export --zone quickstart --ledger policies \
 permguard decisions verify --file decisions.json --keys data-plane-keys.json
 ```
 
-Each command reads the Control Plane `control-plane.identifier` names, and takes `--tenant` beside `--zone`: `application` when left out, and only that tenant's decisions are read.
+Each command reads the Control Plane `control-plane.identifier` names, and takes `--tenant` beside `--zone`: `platform` when left out, and only that tenant's decisions are read.
 With the keys, the check does not depend on trusting the server that served the records.
 [Permguard Admin](./install#permguard-admin) exports its Decision logs page as JSON Lines or CSV, ready for your [SIEM and threat intelligence](./glossary#siem).
 

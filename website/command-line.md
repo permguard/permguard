@@ -32,7 +32,7 @@ Each command reaches exactly one target, and a flag that names another target is
   </div>
 </div>
 
-A Plane is named by its identifier, such as `permguard://acme.com/global/eu-west-1/control-plane/billing`, and where it is reached is resolved from that identifier unless an endpoint overrides it: see [Configuration](./command-line/configuration).
+A Plane is named by its identifier, such as `permguard://acme.com/global/eu-west-1/platform/control-plane/billing`, and where it is reached is resolved from that identifier unless an endpoint overrides it: see [Configuration](./command-line/configuration).
 Every token is asked of the Authority Plane the Platform Plane names, for the identifier of the Plane the command talks to, and the CLI proves that Plane by its certificate's URI SAN before it sends anything.
 `inspect` probes the Platform Plane, the Control Plane and the Data Plane and reports the identifier each proves, and `discover` starts from any address you give it.
 
