@@ -7,7 +7,7 @@
 //! The Control Plane here answers `GET /control-plane/v1/ring-statement?challenge=` with a Host
 //! presentation, a `control.attest` ring statement and the first-contact proof, signed by a
 //! credential a test CA issued. The Authority Plane publishes its key sets and that CA as the
-//! authority of `permguard://cluster.local/global/default/`, and is reached proving its own credential
+//! authority of `permguard://cluster.local/global/local-region/`, and is reached proving its own credential
 //! under the anchor the CLI is given, `--platform-anchor`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -29,10 +29,14 @@ use permguard_host::first_contact;
 use permguard_host::x509::testing::Ca;
 use serde_json::Value;
 
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const PLATFORM_PLANE: &str = "permguard://cluster.local/global/default/platform-plane";
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const PLATFORM_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/platform-plane";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const PAYMENTS: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/payments";
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -133,7 +137,7 @@ fn recorded(router: Router, by: &'static str, log: Log) -> Router {
 }
 
 /// The Authority Plane: its key sets, and the CA published as the authority of every workload of
-/// `permguard://cluster.local/global/default/`, reached under its credential of [`AUTHORITY_PLANE`];
+/// `permguard://cluster.local/global/local-region/`, reached under its credential of [`AUTHORITY_PLANE`];
 /// every request it receives recorded in `log`.
 fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
     let authority = Arc::new(TestAuthority::new());
@@ -141,7 +145,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
         1,
         permguard_core::time::unix_now(),
         vec![PublishedIdentitySource {
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             name: "local".to_owned(),
             kind: SourceKind::X509,
             state: SourceState::Active,
@@ -151,7 +155,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
             bundle: None,
             map: Vec::new(),
             identities: vec![PublishedIdentity {
-                identifier: "permguard://cluster.local/global/default/".to_owned(),
+                identifier: "permguard://cluster.local/global/local-region/".to_owned(),
                 subject: None,
                 state: IdentityState::Active,
             }],
@@ -287,8 +291,8 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
             url: authority.to_owned(),
             issuer: authority.to_owned(),
         },
-        shared("permguard://cluster.local/global/default/audit-plane"),
-        shared("permguard://cluster.local/global/default/inventory-plane"),
+        shared("permguard://cluster.local/global/local-region/platform/audit-plane"),
+        shared("permguard://cluster.local/global/local-region/platform/inventory-plane"),
     )
     .expect("a document");
     let document = permguard_host::platform::document::encode(&record).expect("encoded");
@@ -448,7 +452,7 @@ fn sec_021_a_remote_is_remembered_once_it_proves_the_identifier_named() {
     // its pin, then asks the catalog for the ledger by its tenant, which this one does not hold.
     let checkout = lab.proving(&[
         "checkout",
-        "origin/tenants/application/profile/native/zones/delivery/ledgers/release",
+        "origin/tenants/2000000000000077/profile/native/zones/delivery/ledgers/release",
     ]);
     let failure: Value = serde_json::from_slice(&checkout.stderr).expect("a JSON refusal");
     assert_eq!(failure["code"], "not_found", "{failure}");
@@ -456,7 +460,7 @@ fn sec_021_a_remote_is_remembered_once_it_proves_the_identifier_named() {
         failure["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("/catalog/v1/zones/delivery/ledgers/release?tenant=application"),
+            .contains("/catalog/v1/zones/delivery/ledgers/release?tenant=2000000000000077"),
         "the ledger is asked under its tenant: {failure}"
     );
 }
@@ -556,7 +560,7 @@ fn sec_021_a_remote_whose_proof_names_another_identifier_is_refused() {
     // and creates nothing.
     let target = lab.dir.join("clone");
     let reference =
-        format!("{BILLING}/tenants/application/profile/native/zones/delivery/ledgers/release");
+        format!("{BILLING}/tenants/platform/profile/native/zones/delivery/ledgers/release");
     let cloned = lab.proving(&[
         "--accept-identity",
         &fingerprint,
@@ -633,10 +637,10 @@ fn sec_021_a_proof_outside_the_published_identity_sources_or_without_the_anchor_
 fn sec_048_a_reference_in_another_profile_or_none_is_refused() {
     let lab = Lab::new("profile");
     for reference in [
-        format!("{BILLING}/tenants/application/profile/iam/zones/delivery/ledgers/release"),
-        format!("{BILLING}/tenants/application/zones/delivery/ledgers/release"),
-        format!("{BILLING}/tenants/application/profile/*/zones/delivery/ledgers/release"),
-        format!("{BILLING}/tenants/application/profile/native/zones/delivery"),
+        format!("{BILLING}/tenants/platform/profile/iam/zones/delivery/ledgers/release"),
+        format!("{BILLING}/tenants/platform/zones/delivery/ledgers/release"),
+        format!("{BILLING}/tenants/platform/profile/*/zones/delivery/ledgers/release"),
+        format!("{BILLING}/tenants/platform/profile/native/zones/delivery"),
         "origin/delivery/release".to_owned(),
     ] {
         for verb in ["clone", "checkout"] {
@@ -781,7 +785,7 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
             &lab.ca,
             &lab.dir,
             "billing-workload",
-            "permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing",
+            "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing",
         );
         #[cfg(unix)]
         {
@@ -864,7 +868,7 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
         assert!(added.status.success(), "{scheme}: {}", stderr(&added));
         let checkout = with_key(&[
             "checkout",
-            "origin/tenants/application/profile/native/zones/delivery/ledgers/release",
+            "origin/tenants/platform/profile/native/zones/delivery/ledgers/release",
         ]);
         // The stub Authority Plane refuses the token request (its listener authenticates no
         // caller), so the checkout stops when it asks the token, after the proof.

@@ -177,7 +177,7 @@ impl Coordinator for FakeCoordinator {
         assert_eq!((plane, stream_type), ("data", "decisions"));
         assert_eq!(
             resource,
-            "plane/data/tenant/application/profile/native/zone/acme/ledger/main"
+            "plane/data/tenant/platform/profile/native/zone/acme/ledger/main"
         );
         Ok(self
             .acks

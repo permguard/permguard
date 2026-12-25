@@ -13,8 +13,8 @@ use std::process::{Command, Output};
 
 use permguard_host::spaces::SpaceStore as _;
 
-const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/test";
-const DATA: &str = "permguard://cluster.local/global/default/data-plane/test";
+const CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/test";
+const DATA: &str = "permguard://cluster.local/global/local-region/platform/data-plane/test";
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -202,7 +202,7 @@ fn d_884_the_hosts_own_space_and_an_operations_flag_are_refused() {
             "--volume",
             volume_arg,
             "--host",
-            "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+            "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             "--space",
             &own,
         ],

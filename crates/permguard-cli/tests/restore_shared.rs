@@ -20,9 +20,9 @@ use std::time::Duration;
 use permguard_core::identifier::Identifier;
 use permguard_host::spaces::{PlaneId, Spaces};
 
-const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
-const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/test";
-const DATA: &str = "permguard://cluster.local/global/default/data-plane/test";
+const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
+const CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/test";
+const DATA: &str = "permguard://cluster.local/global/local-region/platform/data-plane/test";
 
 const KEK: &str = "0123456789abcdef0123456789abcdef";
 /// The backups' recovery key (TS-5).
@@ -616,7 +616,7 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
     let spaces = snapshot.start(&[CONTROL, DATA]);
     let control = plane(&spaces, CONTROL);
     snapshot.number(control, 1);
-    let copied = format!("{control}/tenants/application/zones/z/objects/ab");
+    let copied = format!("{control}/tenants/platform/zones/z/objects/ab");
     snapshot
         .bucket
         .put_new(&copied, b"a copied object")
@@ -933,8 +933,8 @@ fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3()
     let spaces = snapshot.start(&[CONTROL, DATA]);
     let (control, data) = (plane(&spaces, CONTROL), plane(&spaces, DATA));
     snapshot.number(data, 1);
-    let removed_object = format!("{data}/tenants/application/zones/z/mirror");
-    let kept_object = format!("{control}/tenants/application/zones/z/objects/ab");
+    let removed_object = format!("{data}/tenants/platform/zones/z/mirror");
+    let kept_object = format!("{control}/tenants/platform/zones/z/objects/ab");
     for key in [&removed_object, &kept_object] {
         snapshot.bucket.put_new(key, b"bytes").expect("written");
     }

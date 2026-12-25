@@ -12,7 +12,7 @@
 //! ```text
 //! endpoint:    flag  >  environment  >  configuration file  >  compiled default
 //! zone/ledger: flag  >  workspace  >  whatever the request states
-//! tenant:      --tenant beside the flags, `application` when left out  >  the workspace's
+//! tenant:      --tenant beside the flags, `platform` when left out  >  the workspace's
 //! ```
 //!
 //! The endpoint follows the layered pipeline every setting in this CLI
@@ -56,7 +56,7 @@ pub struct Target {
     pub endpoint: String,
     /// The Plane's identifier: what its token is asked for.
     pub identifier: permguard_core::identifier::Identifier,
-    /// The tenant of the zone to act on: `--tenant`, `application` when left out, or the tenant
+    /// The tenant of the zone to act on: `--tenant`, `platform` when left out, or the tenant
     /// the workspace tracks (`req1-iam-community.md` CL CLI: "`--tenant` beside `--zone`").
     pub tenant: permguard_core::identifier::Tenant,
     /// The zone to act on, when anything named one.
@@ -79,15 +79,15 @@ impl Target {
     }
 }
 
-/// The tenant `--tenant` names wherever a zone is named: `application` when left out
-/// (`req1-iam-community.md` CL CLI), `administration`, `application` or a UUID in lower case.
+/// The tenant `--tenant` names wherever a zone is named: `platform` when left out
+/// (`req1-iam-community.md` CLI), `platform` or an Account ID, 16 decimal digits.
 pub fn tenant(named: Option<&str>) -> Result<permguard_core::identifier::Tenant, Failure> {
     match named {
-        None => Ok(permguard_core::identifier::Tenant::Application),
+        None => Ok(permguard_core::identifier::Tenant::Platform),
         Some(named) => permguard_core::identifier::Tenant::parse(named).ok_or_else(|| {
             Failure::usage(format!(
-                "--tenant `{named}` is not a tenant: `administration`, `application` or a UUID in \
-                 lower case"
+                "--tenant `{named}` is not a tenant: `platform` or an Account ID, exactly 16 \
+                 decimal digits, the first not `0`"
             ))
         }),
     }
@@ -176,11 +176,15 @@ pub fn plane(
         .ok_or_else(|| {
             Failure::usage(format!(
                 "{key} is `{}` (from the {}), which is not a `{}` identifier: \
-                 permguard://<org>/<partition>/<region>/{}/<name>",
+                 permguard://<org>/<partition>/<region>/<tenant>/{}{}",
                 named.value,
                 named.origin,
                 plane.kind(),
-                plane.kind()
+                plane.kind(),
+                match plane {
+                    Plane::Control => "[/<name>]",
+                    Plane::Data => "/<name>",
+                }
             ))
         })?;
     trace.say(format!("{key} = {identifier} [{}]", named.origin));
@@ -758,7 +762,7 @@ mod tests {
     use super::*;
     use permguard_core::identifier::Tenant;
 
-    const THEIRS: &str = "0198f2aa-0000-7000-8000-000000000077";
+    const THEIRS: &str = "2000000000000077";
 
     /// A workspace in a fresh directory, tracking `acme/main` of the tenant `THEIRS`.
     fn tracking(tag: &str) -> std::path::PathBuf {
@@ -793,7 +797,8 @@ mod tests {
             control_plane: None,
             control_endpoint: None,
             data_plane: Some(
-                "permguard://cluster.local/global/default/data-plane/local".to_owned(),
+                "permguard://cluster.local/global/local-region/platform/data-plane/default"
+                    .to_owned(),
             ),
             data_endpoint: Some("http://127.0.0.1:1".to_owned()),
             credential_spiffe_socket: None,
@@ -828,7 +833,7 @@ mod tests {
     }
 
     /// `req1-iam-community.md` CL CLI ("`--tenant` is taken wherever a zone is named, and is
-    /// `application` when left out"): the tenant goes with the zone that names it, the flags' or
+    /// `platform` when left out"): the tenant goes with the zone that names it, the flags' or
     /// the workspace's, and a `--tenant` alone never re-tenants the workspace's zone.
     #[test]
     fn the_tenant_goes_with_the_zone_that_names_it() {
@@ -848,12 +853,12 @@ mod tests {
         let flags = resolve(&asked(None, Some("acme"))).expect("the flags' ledger");
         assert_eq!(
             (flags.tenant, flags.origin),
-            (Tenant::Application, "flag"),
-            "left out beside --zone: application"
+            (Tenant::Platform, "flag"),
+            "left out beside --zone: platform"
         );
         let named = resolve(&asked(Some(THEIRS), Some("acme"))).expect("named beside --zone");
         assert_eq!(named.tenant.to_string(), THEIRS);
-        let alone = resolve(&asked(Some("application"), None))
+        let alone = resolve(&asked(Some("platform"), None))
             .map(|target| target.origin)
             .expect_err("a tenant alone in a workspace");
         assert!(alone.contains("--zone"), "{alone}");

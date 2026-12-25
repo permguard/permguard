@@ -847,10 +847,11 @@ fn fetch(
                     continue;
                 }
                 let resource = trail["resource"].as_str().unwrap_or_default().to_owned();
+                // Filed as the Audit Plane files it: the tenant the resource names, `platform`
+                // for the Host's and a Plane's own (`Resource::filed_under`).
                 let tenant = Resource::parse(&resource)
-                    .ok()
-                    .and_then(|parsed| parsed.tenant())
-                    .unwrap_or(Tenant::Administration);
+                    .map(|parsed| parsed.filed_under())
+                    .unwrap_or(Tenant::Platform);
                 let digest = trail["digest"].as_str().unwrap_or_default().to_owned();
                 let export = client.export(&tenant.to_string(), &digest)?;
                 trails.push((plane_id.to_owned(), trail, export));
@@ -1448,7 +1449,7 @@ mod tests {
 
     fn record(action: &str, facts: &[(&str, FactValue)]) -> AuditRecord {
         AuditRecord {
-            trail: "security:plane/control/tenant/application".to_owned(),
+            trail: "security:plane/control/tenant/platform".to_owned(),
             seq: 1,
             operation_id: None,
             phase: None,
@@ -1459,7 +1460,7 @@ mod tests {
             action: action.to_owned(),
             principal: "mario".to_owned(),
             issuer: None,
-            resource: "plane/control/tenant/application".to_owned(),
+            resource: "plane/control/tenant/platform".to_owned(),
             target: None,
             outcome: "ok".to_owned(),
             facts: facts
@@ -1479,8 +1480,10 @@ mod tests {
     fn control_plane() -> Space {
         Space::new(
             PlaneId::from_bytes([7; 16]),
-            Identifier::parse("permguard://cluster.local/global/default/control-plane/billing")
-                .expect("an identifier"),
+            Identifier::parse(
+                "permguard://cluster.local/global/local-region/platform/control-plane/billing",
+            )
+            .expect("an identifier"),
         )
         .expect("a space")
     }
@@ -1505,7 +1508,7 @@ mod tests {
         let zone = serde_json::json!({
             "id": "0198f2aa-0000-7000-8000-0000000000c1",
             "name": "payroll",
-            "tenant": "application",
+            "tenant": "platform",
             "created_at": 1,
             "updated_at": 1,
             "revision": 1,

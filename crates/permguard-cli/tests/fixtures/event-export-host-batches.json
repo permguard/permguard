@@ -2,7 +2,7 @@
   "format": "permguard.events.export.v1alpha1",
   "scope_binding": {
     "kind": "tenant",
-    "tenant": "application",
+    "tenant": "platform",
     "zone": "01a1fa06-2767-7d73-9e2e-89038e21b6ad",
     "ledger": "01a1fa06-278c-7e43-9e51-874177451b07"
   },

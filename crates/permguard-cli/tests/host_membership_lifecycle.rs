@@ -39,7 +39,8 @@ use permguard_host::time::TimeGuard;
 use permguard_transport::Surface;
 use serde_json::Value;
 
-const ADMIN: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/admin";
+const ADMIN: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/admin";
 const SERVED: PeerSessionsReport = PeerSessionsReport {
     served: true,
     reason: None,
@@ -127,7 +128,7 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
                     expires_at: u64::MAX,
                     degraded: false,
                     // A token for the Host: what a call about the Host's own asks.
-                    audience: "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    audience: "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: vec![
                         scope(operations::ALL, "host"),
@@ -468,7 +469,7 @@ fn launch_host(
                 .with_credentials(vec![permguard_host::credential::SpaceCredential {
                     space: None,
                     identifier: permguard_core::identifier::Identifier::parse(&format!(
-                        "permguard://cluster.local/global/default/host/{}",
+                        "permguard://cluster.local/global/local-region/platform/host/{}",
                         identity.host_id_text()
                     ))
                     .expect("the Host's identifier"),
@@ -754,7 +755,7 @@ fn lifecycle(scheme: &str) {
             &control,
             "create",
             "--prefix",
-            "permguard://cluster.local/global/default/data-plane/",
+            "permguard://cluster.local/global/local-region/platform/data-plane/",
             "--selector",
             "plane/data/*",
             "--tasks",
@@ -1043,7 +1044,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
             task: Some("decisions.ship".to_owned()),
             resources: vec![permguard_host::api::streams::ResourceState {
-                resource: "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
+                resource: "plane/data/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
                 state: "open".to_owned(),
             }],
         }])
@@ -1153,7 +1154,7 @@ fn the_stream_commands_answer_the_same_over_both_transports() {
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
     let host = launch_alone(root.join("host"), certificate, key);
-    let resource = "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
+    let resource = "plane/data/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
     let mut answers: Vec<Vec<Value>> = Vec::new();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
@@ -1845,7 +1846,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
                     "--ledger",
                     "0198f3bb-0000-7000-8000-000000000003",
                 ],
-                "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
+                "plane/control/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
             ),
         ] {
             let file = root.join(format!("{scheme}-{}-gc.plan", args.len()));
@@ -1914,7 +1915,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         let before = SWEEPS_RUN.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             planned["resource"],
-            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002",
+            "plane/control/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002",
             "{scheme}"
         );
         assert_eq!(planned["approvals_required"], 0, "{scheme}");
@@ -1941,12 +1942,12 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         );
         assert_eq!(
             report["resumes_at"],
-            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l9",
+            "plane/control/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l9",
             "{scheme}"
         );
         assert_eq!(
             report["skipped"][0],
-            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l2: unreadable"
+            "plane/control/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l2: unreadable"
         );
         let mut plan = planned.clone();
         for minted in ["receipt", "plan_id", "plan_digest", "expires"] {
@@ -2080,7 +2081,7 @@ fn the_evidence_anchors_answer_over_both_transports() {
         );
         assert_eq!(
             anchors["resource"],
-            "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
+            "plane/data/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
             "{scheme}"
         );
         let decisions = &anchors["streams"][0];
@@ -2182,7 +2183,7 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
         assert_eq!(
             host_credential["identifier"],
             format!(
-                "permguard://cluster.local/global/default/host/{}",
+                "permguard://cluster.local/global/local-region/platform/host/{}",
                 host.host_id
             ),
             "{scheme}"

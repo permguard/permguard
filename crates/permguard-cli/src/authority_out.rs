@@ -7,7 +7,7 @@
 //!
 //! | Answer                      | Terminal                                                                 |
 //! | --------------------------- | ------------------------------------------------------------------------ |
-//! | a list by tenant            | `TENANT <tenant>  REVISION <n>`, then a table, `NAME` first; each overlap the listing answered a `warning:` on the error stream |
+//! | a list by tenant            | `TENANT <tenant>  REVISION <n>`, then a table, `NAME` then `TYPE` first, `-` for none; each overlap the listing answered a `warning:` on the error stream |
 //! | one identity or source      | `label:  value` lines, a list continued under its value; a source's `refused:` line the last bundle the fetcher read and did not keep |
 //! | a change of one             | `<what> <name> <verb>; revision <n>; tokens revoked: <m>`                |
 //! | an `oidc` source's create or update | the same, then `jwks fresh: <n> keys, fetched …, serves until …` or why none was read; a create names no tokens revoked |
@@ -210,14 +210,23 @@ impl Terminal for SourceTable {
                 continue;
             }
             let mut rows = vec![
-                ["NAME", "KIND", "STATE", "TRUST", "RULES", "IDENTITIES"]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    "NAME",
+                    "TYPE",
+                    "KIND",
+                    "STATE",
+                    "TRUST",
+                    "RULES",
+                    "IDENTITIES",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ];
             for listed in &tenant.sources {
                 let source = &listed.identity_source;
                 rows.push(vec![
                     source.name.clone(),
+                    typed(source.r#type.as_deref()).to_owned(),
                     source.kind.clone(),
                     source.state.clone().unwrap_or_default(),
                     trust(source),
@@ -229,6 +238,12 @@ impl Terminal for SourceTable {
         }
         Ok(())
     }
+}
+
+/// A type as a table or a view shows it: `administration` or `application`, `-` for none, a Host's
+/// or a Plane's identity, or a source of a tenant named by an Account ID.
+fn typed(tenant_type: Option<&str>) -> &str {
+    tenant_type.unwrap_or("-")
 }
 
 /// What `identity-sources list` warns of two sources its listing answered holding together what
@@ -310,6 +325,7 @@ impl Terminal for SourceView {
         let settings = &source.settings;
         let width = SOURCE_LABELS;
         field(out, width, "name", &source.name)?;
+        field(out, width, "type", typed(source.r#type.as_deref()))?;
         field(out, width, "kind", &source.kind)?;
         field(out, width, "state", source.state.as_deref().unwrap_or("-"))?;
         let mut shown = vec!["map"];
@@ -607,13 +623,21 @@ impl Terminal for IdentityTable {
                 continue;
             }
             let mut rows = vec![
-                ["NAME", "IDENTIFIER", "SOURCES", "STATE", "ASSIGNMENTS"]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    "NAME",
+                    "TYPE",
+                    "IDENTIFIER",
+                    "SOURCES",
+                    "STATE",
+                    "ASSIGNMENTS",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ];
             for identity in &tenant.identities {
                 rows.push(vec![
                     identity.name.clone(),
+                    typed(identity.r#type.as_deref()).to_owned(),
                     identity.identifier.clone(),
                     identity.sources.join(", "),
                     identity.state.clone(),
@@ -666,6 +690,12 @@ impl Terminal for IdentityView {
     fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
         let identity = &self.0;
         identity_line(out, &identity.name, &identity.identifier)?;
+        field(
+            out,
+            IDENTITY_LABELS,
+            "type",
+            typed(identity.r#type.as_deref()),
+        )?;
         if let Some(subject) = &identity.subject {
             field(out, IDENTITY_LABELS, "subject", subject)?;
         }
@@ -788,6 +818,12 @@ impl Terminal for ExplainedView {
     fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
         let explained = &self.0;
         identity_line(out, &explained.identity, &explained.identifier)?;
+        field(
+            out,
+            IDENTITY_LABELS,
+            "type",
+            typed(explained.r#type.as_deref()),
+        )?;
         if explained.destination.is_empty() {
             field(
                 out,
@@ -1102,7 +1138,7 @@ mod tests {
         }
     }
 
-    const ROOT: &str = "permguard://acme.com/global/eu-west-1";
+    const ROOT: &str = "permguard://acme.com/global/eu-west-1/platform";
 
     /// `req1-iam-community.md` Manage identities and permissions: the attach the specification
     /// shows, line for line.
@@ -1111,17 +1147,17 @@ mod tests {
         let printed = terminal_of(&AttachedView(AttachAnswer {
             answer: answer(44, 2),
             identity: "lucia".to_owned(),
-            identifier: format!("{ROOT}/authority-plane/tenants/application/identity/lucia"),
+            identifier: format!("{ROOT}/identity-pool/default/identity/lucia"),
             resource: format!("{ROOT}/control-plane/billing"),
             assignments: vec![
                 Assignment {
                     id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
-                    assignment: "ledger-manager@plane/control/tenant/application/profile/native/*"
+                    assignment: "ledger-manager@plane/control/tenant/platform/profile/native/*"
                         .to_owned(),
                 },
                 Assignment {
                     id: "0198f2b1-0000-7000-8000-000000000022".to_owned(),
-                    assignment: "ledger-pusher@plane/control/tenant/application/profile/native/*"
+                    assignment: "ledger-pusher@plane/control/tenant/platform/profile/native/*"
                         .to_owned(),
                 },
             ],
@@ -1131,10 +1167,10 @@ mod tests {
         }));
         assert_eq!(
             printed,
-            "identity:     lucia  permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia\n\
-             resource:     permguard://acme.com/global/eu-west-1/control-plane/billing\n\
-             assignments:  0198f2b1-0000-7000-8000-000000000021  ledger-manager@plane/control/tenant/application/profile/native/*\n\
-             \x20             0198f2b1-0000-7000-8000-000000000022  ledger-pusher@plane/control/tenant/application/profile/native/*\n\
+            "identity:     lucia  permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia\n\
+             resource:     permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n\
+             assignments:  0198f2b1-0000-7000-8000-000000000021  ledger-manager@plane/control/tenant/platform/profile/native/*\n\
+             \x20             0198f2b1-0000-7000-8000-000000000022  ledger-pusher@plane/control/tenant/platform/profile/native/*\n\
              operations:   catalog.read, catalog.write, policy.push\n\
              revision:     44\n\
              revoked:      2 tokens\n"
@@ -1147,20 +1183,22 @@ mod tests {
     fn explain_prints_the_longest_destination_and_its_operations() {
         let printed = terminal_of(&ExplainedView(Explained {
             identity: "orders".to_owned(),
-            identifier: format!("{ROOT}/application/orders"),
+            r#type: Some("application".to_owned()),
+            identifier: format!("{ROOT}/identity-pool/default/application/orders"),
             destination: format!("{ROOT}/data-plane/"),
-            permissions: vec!["evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*".to_owned()],
+            permissions: vec!["evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*".to_owned()],
             authorization_details: vec![permguard_authority_contract::claims::AuthorizationDetail::scope(
-                "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+                "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
                 vec!["decision.evaluate".to_owned()],
             )],
             equivalents: Vec::new(),
         }));
         assert_eq!(
             printed,
-            "identity:     orders  permguard://acme.com/global/eu-west-1/application/orders\n\
-             destination:  permguard://acme.com/global/eu-west-1/data-plane/  longest destination\n\
-             permissions:  evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\n\
+            "identity:     orders  permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders\n\
+             type:         application\n\
+             destination:  permguard://acme.com/global/eu-west-1/platform/data-plane/  longest destination\n\
+             permissions:  evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\n\
              operations:   decision.evaluate\n"
         );
     }
@@ -1170,10 +1208,11 @@ mod tests {
     #[test]
     fn the_identities_list_is_a_table_a_tenant_its_longest_match_marked() {
         let page = TenantIdentities {
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             revision: 44,
             identities: vec![IdentitySummary {
                 name: "billing-dp-01".to_owned(),
+                r#type: None,
                 identifier: format!("{ROOT}/data-plane/billing-dp-01"),
                 sources: vec!["acme-ca".to_owned()],
                 state: "active".to_owned(),
@@ -1188,10 +1227,10 @@ mod tests {
         second.identities[0].longest_match = false;
         assert_eq!(
             terminal_of(&IdentityTable::of(&[page, second])),
-            "TENANT administration  REVISION 44\n\
-             NAME           IDENTIFIER                                                      SOURCES  STATE   ASSIGNMENTS\n\
-             billing-dp-01  permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01  acme-ca  active  3            longest match\n\
-             data-planes    permguard://acme.com/global/eu-west-1/data-plane/               acme-ca  active  1\n"
+            "TENANT platform  REVISION 44\n\
+             NAME           TYPE  IDENTIFIER                                                               SOURCES  STATE   ASSIGNMENTS\n\
+             billing-dp-01  -     permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01  acme-ca  active  3            longest match\n\
+             data-planes    -     permguard://acme.com/global/eu-west-1/platform/data-plane/               acme-ca  active  1\n"
         );
         assert_eq!(terminal_of(&IdentityTable(Vec::new())), "no identities\n");
     }
@@ -1204,11 +1243,12 @@ mod tests {
         identities: u64,
     ) -> TenantIdentitySource {
         TenantIdentitySource {
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             identities,
             identity_source: IdentitySource {
                 name: name.to_owned(),
                 kind: kind.to_owned(),
+                r#type: Some("administration".to_owned()),
                 state: Some(state.to_owned()),
                 settings: settings.as_object().cloned().unwrap_or_default(),
             },
@@ -1225,7 +1265,7 @@ mod tests {
         let der = permguard_host::x509::pem_certificates(&pem).expect("a certificate");
         let fingerprint = permguard_host::x509::sha256_hex(&der[0]);
         let printed = terminal_of(&SourceTable(vec![TenantSources {
-            tenant: "administration".to_owned(),
+            tenant: "platform".to_owned(),
             revision: 7,
             sources: vec![
                 source(
@@ -1254,11 +1294,11 @@ mod tests {
         assert_eq!(
             printed,
             format!(
-                "TENANT administration  REVISION 7\n\
-                 NAME        KIND    STATE   TRUST                        RULES  IDENTITIES\n\
-                 corp-idp    oidc    active  https://idp.acme.com         2      1\n\
-                 acme-ca     x509    active  sha256:{}…                 -      3\n\
-                 acme-spire  spiffe  active  https://spire.acme.com:8443  3      2\n",
+                "TENANT platform  REVISION 7\n\
+                 NAME        TYPE            KIND    STATE   TRUST                        RULES  IDENTITIES\n\
+                 corp-idp    administration  oidc    active  https://idp.acme.com         2      1\n\
+                 acme-ca     administration  x509    active  sha256:{}…                 -      3\n\
+                 acme-spire  administration  spiffe  active  https://spire.acme.com:8443  3      2\n",
                 &fingerprint[..4]
             )
         );
@@ -1279,6 +1319,7 @@ mod tests {
             identity_source: IdentitySource {
                 name: "corp-idp".to_owned(),
                 kind: "oidc".to_owned(),
+                r#type: Some("administration".to_owned()),
                 state: Some("active".to_owned()),
                 settings: serde_json::json!({
                     "issuer": "https://idp.acme.com",
@@ -1321,6 +1362,7 @@ mod tests {
             printed,
             format!(
                 "name:          corp-idp\n\
+                 type:          administration\n\
                  kind:          oidc\n\
                  state:         active\n\
                  issuer:        https://idp.acme.com\n\
@@ -1354,6 +1396,7 @@ mod tests {
             identity_source: IdentitySource {
                 name: "partner-spire".to_owned(),
                 kind: "spiffe".to_owned(),
+                r#type: Some("administration".to_owned()),
                 state: Some("active".to_owned()),
                 settings: serde_json::json!({
                     "trust_domain": "partner.example",
@@ -1376,6 +1419,7 @@ mod tests {
             printed,
             format!(
                 "name:          partner-spire\n\
+                 type:          administration\n\
                  kind:          spiffe\n\
                  state:         active\n\
                  trust_domain:  partner.example\n\
@@ -1396,12 +1440,13 @@ mod tests {
         assert_eq!(
             overlap_warning(&IdentitySourceOverlap {
                 sources: vec![
-                    "administration/corp-pki".to_owned(),
-                    "application/team-ca".to_owned()
+                    format!("{ROOT}/identity-pool/default/identity-source/corp-pki"),
+                    "permguard://acme.com/global/eu-west-1/2000000000000077/identity-pool/default/identity-source/team-ca".to_owned()
                 ],
                 shared: "chain".to_owned(),
             }),
-            "the Identity Sources administration/corp-pki and application/team-ca hold together \
+            "the Identity Sources permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/corp-pki \
+             and permguard://acme.com/global/eu-west-1/2000000000000077/identity-pool/default/identity-source/team-ca hold together \
              what one source alone may (chain): disable or change one of them"
         );
     }
@@ -1417,6 +1462,7 @@ mod tests {
                 identity_source: IdentitySource {
                     name: "acme-ca".to_owned(),
                     kind: "x509".to_owned(),
+                    r#type: Some("administration".to_owned()),
                     state: Some("active".to_owned()),
                     settings: serde_json::Map::new(),
                 },
@@ -1450,6 +1496,7 @@ mod tests {
                     identity_source: IdentitySource {
                         name: "corp-idp".to_owned(),
                         kind: "oidc".to_owned(),
+                        r#type: Some("administration".to_owned()),
                         state: Some("active".to_owned()),
                         settings: serde_json::Map::new(),
                     },
@@ -1522,7 +1569,7 @@ mod tests {
         let change =
             |action: &str, identity: &str, identifier: &str, resource: &str| IdentityChange {
                 action: action.to_owned(),
-                identity: format!("administration/{identity}"),
+                identity: format!("platform/{identity}"),
                 identifier: format!("{ROOT}/{identifier}"),
                 resource: format!("{ROOT}/{resource}"),
                 before: Vec::new(),
@@ -1539,10 +1586,15 @@ mod tests {
             "data-plane-member@plane/control/*".to_owned(),
             "data-plane-member@plane/data/*".to_owned(),
         ];
-        let mut removed = change("removed", "legacy", "application/legacy", "data-plane/");
+        let mut removed = change(
+            "removed",
+            "legacy",
+            "identity-pool/default/application/legacy",
+            "data-plane/",
+        );
         removed.before = vec!["evaluator@plane/data/*".to_owned()];
         let printed = terminal_of(&IdentitiesChanged {
-            what: "identities of administration applied".to_owned(),
+            what: "identities of platform applied".to_owned(),
             answer: IdentitiesAnswer {
                 answer: dry,
                 changes: vec![added, removed],
@@ -1550,21 +1602,21 @@ mod tests {
         });
         assert_eq!(
             printed,
-            "+ billing-dp-03  permguard://acme.com/global/eu-west-1/data-plane/billing-dp-03  →  permguard://acme.com/global/eu-west-1/control-plane/billing  data-plane-member@…\n\
-             - legacy         permguard://acme.com/global/eu-west-1/application/legacy        →  permguard://acme.com/global/eu-west-1/data-plane/            evaluator@…\n\
+            "+ billing-dp-03  permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-03                  →  permguard://acme.com/global/eu-west-1/platform/control-plane/billing  data-plane-member@…\n\
+             - legacy         permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/legacy  →  permguard://acme.com/global/eu-west-1/platform/data-plane/            evaluator@…\n\
              nothing applied (--dry-run)\n"
         );
 
         let mut widened = change(
             "removed",
             "invoices",
-            "application/tenants/application/invoices",
+            "identity-pool/default/application/invoices",
             "data-plane/",
         );
         widened.before =
-            vec!["evaluator@plane/data/tenant/application/profile/native/zone/z/*".to_owned()];
-        widened.after = vec!["evaluator@plane/data/tenant/application/profile/native/*".to_owned()];
-        widened.replaced_by = format!("{ROOT}/application/tenants/application/");
+            vec!["evaluator@plane/data/tenant/platform/profile/native/zone/z/*".to_owned()];
+        widened.after = vec!["evaluator@plane/data/tenant/platform/profile/native/*".to_owned()];
+        widened.replaced_by = format!("{ROOT}/identity-pool/default/application/");
         let deleted = terminal_of(&IdentitiesChanged {
             what: "identity invoices deleted".to_owned(),
             answer: IdentitiesAnswer {
@@ -1574,9 +1626,9 @@ mod tests {
         });
         assert_eq!(
             deleted,
-            "- invoices  permguard://acme.com/global/eu-west-1/application/tenants/application/invoices  →  permguard://acme.com/global/eu-west-1/data-plane/  evaluator@…\n\
-             \x20 before:  evaluator@plane/data/tenant/application/profile/native/zone/z/*\n\
-             \x20 after:   evaluator@plane/data/tenant/application/profile/native/* (permguard://acme.com/global/eu-west-1/application/tenants/application/ applies in its place)\n\
+            "- invoices  permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices  →  permguard://acme.com/global/eu-west-1/platform/data-plane/  evaluator@…\n\
+             \x20 before:  evaluator@plane/data/tenant/platform/profile/native/zone/z/*\n\
+             \x20 after:   evaluator@plane/data/tenant/platform/profile/native/* (permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/ applies in its place)\n\
              identity invoices deleted; revision 45; tokens revoked: 3\n"
         );
     }
@@ -1586,9 +1638,10 @@ mod tests {
     #[test]
     fn a_server_s_text_is_shown_escaped() {
         let printed = terminal_of(&IdentityView(Identity {
-            tenant: "application".to_owned(),
+            tenant: "platform".to_owned(),
             name: "billing".to_owned(),
-            identifier: format!("{ROOT}/authority-plane/tenants/application/workload/billing"),
+            r#type: Some("application".to_owned()),
+            identifier: format!("{ROOT}/identity-pool/default/workload/billing"),
             subject: Some("pipeline/billing".to_owned()),
             sources: vec!["corp-idp".to_owned()],
             state: "active".to_owned(),
@@ -1601,7 +1654,8 @@ mod tests {
         assert!(!printed.contains('\x1b'), "{printed}");
         assert_eq!(
             printed,
-            "identity:     billing  permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing\n\
+            "identity:     billing  permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing\n\
+             type:         application\n\
              subject:      pipeline/billing\n\
              sources:      corp-idp\n\
              state:        active\n\
@@ -1619,11 +1673,13 @@ mod tests {
             answer: answer(9, 1),
             token: Token {
                 jti: "j-1".to_owned(),
-                subject: format!("{ROOT}/application/orders"),
+                subject: format!("{ROOT}/identity-pool/default/application/orders"),
                 tenant: None,
                 audience: format!("{ROOT}/data-plane/"),
                 authorization_details: Vec::new(),
-                identity_source: Some("administration/acme-ca".to_owned()),
+                identity_source: Some(format!(
+                    "{ROOT}/identity-pool/default/identity-source/acme-ca"
+                )),
                 issued_at: "2026-12-23T10:00:00Z".to_owned(),
                 expires_at: "2026-12-23T10:10:00Z".to_owned(),
                 status: "invalid".to_owned(),

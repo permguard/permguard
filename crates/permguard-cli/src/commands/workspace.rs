@@ -489,7 +489,7 @@ fn remote_identifier(text: &str) -> Result<permguard_core::identifier::Identifie
     if identifier.kind() != permguard_core::identifier::Kind::ControlPlane {
         return Err(invalid(format!(
             "`{text}` is a `{}`: a remote is a Control Plane, \
-             permguard://<org>/<partition>/<region>/control-plane/<name>",
+             permguard://<org>/<partition>/<region>/platform/control-plane/<name>",
             identifier.kind()
         )));
     }

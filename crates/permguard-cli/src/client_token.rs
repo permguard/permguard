@@ -1160,7 +1160,8 @@ mod tests {
     /// and confirmation: one client's token is never another's.
     #[test]
     fn every_client_keeps_its_token_apart() {
-        let lucia = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
+        let lucia =
+            "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia";
         let one = cache_name(&format!(
             "{lucia}\nx5t\nhttps://authority:8443\n\n\nCertificate"
         ));
@@ -1177,7 +1178,7 @@ mod tests {
                 "{lucia}\nx5t\nhttps://other:8443\n\n\nCertificate"
             )),
             cache_name(&format!(
-                "{lucia}\nx5t\nhttps://authority:8443\npermguard://acme.com/global/eu-west-1/control-plane/billing\n\nCertificate"
+                "{lucia}\nx5t\nhttps://authority:8443\npermguard://acme.com/global/eu-west-1/platform/control-plane/billing\n\nCertificate"
             )),
         ] {
             assert_ne!(one, other);

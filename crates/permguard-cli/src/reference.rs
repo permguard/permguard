@@ -6,8 +6,8 @@
 //! profile, its zone and its name, or a remote's name in place of the identifier.
 //!
 //! ```text
-//! permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline[@main]
-//! origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline[@main]
+//! permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline[@main]
+//! origin/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline[@main]
 //! ```
 //!
 //! The reference is read by the core's one parser, `Reference`, in its canonical form only: a
@@ -50,7 +50,7 @@ impl Named {
 
 /// The target form, as a refusal names it.
 const FORMS: &str = "a reference is \
-    permguard://<org>/<partition>/<region>/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>], \
+    permguard://<org>/<partition>/<region>/<tenant>/control-plane[/<name>]/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>], \
     or <remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]";
 
 /// Reads `text`, a full reference or one under a remote of `remotes`.
@@ -118,7 +118,7 @@ pub fn named(remote: &str, held: &LedgerConfig) -> String {
 mod tests {
     use super::*;
 
-    const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
     fn remotes() -> BTreeMap<String, RemoteConfig> {
         let mut remotes = BTreeMap::new();
@@ -139,12 +139,14 @@ mod tests {
     #[test]
     fn a_remote_stands_for_its_identifier() {
         let full = parse(
-            &format!("{BILLING}/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline"),
+            &format!(
+                "{BILLING}/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline"
+            ),
             &remotes(),
         )
         .unwrap();
         let under = parse(
-            "origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main",
+            "origin/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline@main",
             &remotes(),
         )
         .unwrap();
@@ -156,7 +158,7 @@ mod tests {
                 full.ledger.as_str(),
                 full.r#ref.as_str()
             ),
-            ("application", "delivery", "release-pipeline", "main")
+            ("platform", "delivery", "release-pipeline", "main")
         );
         assert_eq!(under.remote.as_deref(), Some("origin"));
         assert_eq!(full.reference(), under.reference());
@@ -174,12 +176,45 @@ mod tests {
         }
     }
 
+    /// `req1-iam-community.md` Iteration 3: after a tenant's first Control Plane, unnamed, and for
+    /// a zone of an Account ID tenant, the Control Plane's tenant and the zone's are read apart,
+    /// never assumed equal.
+    #[test]
+    fn the_first_control_plane_holds_a_zone_of_another_tenant() {
+        let text = "permguard://acme.com/global/eu-west-1/platform/control-plane/tenants/2000000000000077/profile/native/zones/delivery/ledgers/release-pipeline@main";
+        let named = parse(text, &remotes()).unwrap();
+        assert_eq!(
+            named.identifier.to_string(),
+            "permguard://acme.com/global/eu-west-1/platform/control-plane"
+        );
+        assert_eq!(named.tenant, "2000000000000077");
+        assert_eq!(named.reference(), text);
+    }
+
+    /// A reference of before Permguard IDs, its Control Plane without a tenant or its zone of a
+    /// tenant of before, is refused with the form it is written in now: no conversion.
+    #[test]
+    fn a_reference_of_before_is_refused_with_the_new_form() {
+        for text in [
+            "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline",
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/0198f2aa-0000-7000-8000-000000000077/profile/native/zones/delivery/ledgers/release-pipeline",
+            "origin/tenants/administration/profile/native/zones/delivery/ledgers/release-pipeline",
+        ] {
+            let refused = parse(text, &remotes()).unwrap_err();
+            assert!(
+                refused.contains("<tenant>/control-plane[/<name>]/tenants/<tenant>/"),
+                "{refused}"
+            );
+        }
+    }
+
     /// Only a Control Plane holds a ledger, and a reference names one.
     #[test]
     fn only_a_control_plane_ledger_is_a_reference() {
-        let data = "permguard://acme.com/global/eu-west-1/data-plane/dp/tenants/application/profile/native/zones/delivery";
+        let data = "permguard://acme.com/global/eu-west-1/platform/data-plane/dp/tenants/platform/profile/native/zones/delivery";
         assert!(parse(data, &remotes()).is_err());
-        let zone = format!("{BILLING}/tenants/application/profile/native/zones/delivery");
+        let zone = format!("{BILLING}/tenants/platform/profile/native/zones/delivery");
         assert!(
             parse(&zone, &remotes())
                 .unwrap_err()
@@ -187,7 +222,7 @@ mod tests {
         );
         assert!(
             parse(
-                "elsewhere/tenants/application/profile/native/zones/z/ledgers/l",
+                "elsewhere/tenants/platform/profile/native/zones/z/ledgers/l",
                 &remotes()
             )
             .is_err()

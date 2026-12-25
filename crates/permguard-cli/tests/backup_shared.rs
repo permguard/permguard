@@ -30,8 +30,8 @@ use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Begin, Engine, Failure, MutationError};
 use permguard_s3::backup::SharedBackups;
 
-const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
-const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/test";
+const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
+const CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/test";
 
 const KEK: &str = "0123456789abcdef0123456789abcdef";
 /// The backups' recovery key (TS-5), and another one.

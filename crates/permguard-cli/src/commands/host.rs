@@ -79,7 +79,7 @@ impl About {
                     .ok_or_else(|| {
                         Failure::usage(format!(
                             "--host `{named}` is not a Host's identifier: \
-                             permguard://<org>/<partition>/<region>/host/<host_id>"
+                             permguard://<org>/<partition>/<region>/platform/host/<host_id>"
                         ))
                     })
             })
@@ -2638,9 +2638,9 @@ mod about_tests {
         About::parse(host, space).unwrap_or_else(|failure| panic!("{}", failure.message))
     }
 
-    const HOST: &str =
-        "permguard://cluster.local/global/default/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-    const SPACE: &str = "permguard://cluster.local/global/default/control-plane/billing";
+    const HOST: &str = "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    const SPACE: &str =
+        "permguard://cluster.local/global/local-region/platform/control-plane/billing";
 
     /// `req1-iam-community.md` APIs (a call to the Operations API carries a token for what it is
     /// about), D-WP41-5: `--host` names a Host, `--space` a Plane, one at most; the token is asked

@@ -51,7 +51,7 @@ impl EngineRemote {
             key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
             enabled: permguard_languages::registry::Enabled::everything(),
             identity: LedgerIdentity {
-                tenant: permguard_core::identifier::Tenant::Application,
+                tenant: permguard_core::identifier::Tenant::Platform,
                 zone_id: "zone-guid".into(),
                 ledger_id: ledger_id.into(),
             },
@@ -254,7 +254,8 @@ fn the_whole_developer_flow() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -267,7 +268,7 @@ fn the_whole_developer_flow() {
     let checkout = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -304,7 +305,7 @@ fn the_whole_developer_flow() {
         .checkout(
             &remote,
             "origin",
-            "application",
+            "platform",
             "delivery",
             "main-ledger",
             "main",
@@ -407,7 +408,8 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -416,7 +418,7 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     ws.save_config(&config).unwrap();
 
     // Bound to the first ledger and applied: counter 1, and a checkpoint that says so.
-    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "platform", "acme", "source", "main");
     assert_eq!(
         ws.apply(&source, "alice@acme.com", "first")
             .unwrap()
@@ -430,7 +432,7 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     // published under the wrong name, and `init` gives the workspace a shape again without
     // touching the binding.
     let switched = ws
-        .checkout(&empty, "origin", "application", "acme", "empty", "main")
+        .checkout(&empty, "origin", "platform", "acme", "empty", "main")
         .unwrap();
     assert!(
         switched
@@ -506,14 +508,15 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "platform", "acme", "source", "main");
     ws.apply(&source, "alice@acme.com", "first").unwrap();
 
     // One more policy, not applied.
@@ -525,7 +528,7 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
         )
         .unwrap();
     let refused = ws
-        .checkout(&other, "origin", "application", "acme", "other", "main")
+        .checkout(&other, "origin", "platform", "acme", "other", "main")
         .expect_err("unapplied work does not travel");
     assert!(
         refused.message.contains("not applied") && refused.message.contains("1 to create"),
@@ -535,7 +538,7 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
     assert!(
         refused
             .message
-            .contains("origin/tenants/application/profile/native/zones/acme/ledgers/source"),
+            .contains("origin/tenants/platform/profile/native/zones/acme/ledgers/source"),
         "the refusal names what the tree still tracks: {}",
         refused.message
     );
@@ -580,14 +583,15 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     config_b.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws_b.save_config(&config_b).unwrap();
-    let _ = ws_b.checkout(&other, "origin", "application", "acme", "other", "main");
+    let _ = ws_b.checkout(&other, "origin", "platform", "acme", "other", "main");
     assert_eq!(
         ws_b.apply(&other, "bob@acme.com", "first").unwrap().counter,
         1
@@ -613,18 +617,19 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "platform", "acme", "source", "main");
     ws.apply(&source, "alice@acme.com", "first").unwrap();
 
     let switched = ws
-        .checkout(&other, "origin", "application", "acme", "other", "main")
+        .checkout(&other, "origin", "platform", "acme", "other", "main")
         .unwrap();
     assert_eq!(switched.counter, 1, "the other ledger's head: {switched:?}");
     assert!(
@@ -689,7 +694,7 @@ fn a_pull_does_not_advance_over_a_conflict() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -706,7 +711,7 @@ fn a_pull_does_not_advance_over_a_conflict() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -794,7 +799,7 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -810,7 +815,7 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -873,7 +878,7 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     ws_c.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -949,7 +954,7 @@ fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -965,7 +970,7 @@ fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1019,7 +1024,7 @@ fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
     ws_c.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1079,7 +1084,7 @@ fn a_pull_refuses_a_policy_the_workspace_ignore_file_hides() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1095,7 +1100,7 @@ fn a_pull_refuses_a_policy_the_workspace_ignore_file_hides() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1169,7 +1174,8 @@ fn bind(store: &FsStore) -> Workspace<'_> {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -1202,7 +1208,7 @@ fn a_pull_advances_one_policy_of_a_file_and_keeps_the_rest() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1220,7 +1226,7 @@ fn a_pull_advances_one_policy_of_a_file_and_keeps_the_rest() {
         .checkout(
             &remote,
             "origin",
-            "application",
+            "platform",
             "delivery",
             "main-ledger",
             "main",
@@ -1345,7 +1351,7 @@ fn a_pull_lands_a_remote_edit_in_a_crlf_workspace() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1362,7 +1368,7 @@ fn a_pull_lands_a_remote_edit_in_a_crlf_workspace() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1460,7 +1466,7 @@ fn a_comment_travels_with_its_policy_through_apply_and_clone() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1473,7 +1479,7 @@ fn a_comment_travels_with_its_policy_through_apply_and_clone() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1546,7 +1552,7 @@ fn a_pull_refuses_a_tree_it_cannot_read() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1562,7 +1568,7 @@ fn a_pull_refuses_a_tree_it_cannot_read() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1662,7 +1668,7 @@ fn a_pull_that_cannot_finish_leaves_the_tree_as_it_was() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1678,7 +1684,7 @@ fn a_pull_that_cannot_finish_leaves_the_tree_as_it_was() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1754,7 +1760,7 @@ fn a_pull_does_not_advance_over_a_name_it_cannot_write() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1771,7 +1777,7 @@ fn a_pull_does_not_advance_over_a_name_it_cannot_write() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -1959,13 +1965,14 @@ fn nested_folders_and_schemas() {
     );
 
     // An empty ref is fine at bind: the ledger is bound, with nothing to pull.
-    ws.checkout(&remote, "origin", "application", "z", "l", "main")
+    ws.checkout(&remote, "origin", "platform", "z", "l", "main")
         .expect("an empty ledger is bound");
     let mut config = ws.config().unwrap();
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2032,7 +2039,8 @@ fn nested_folders_and_schemas() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2040,7 +2048,7 @@ fn nested_folders_and_schemas() {
     );
     ws_b.save_config(&config).unwrap();
     let pulled = ws_b
-        .checkout(&remote, "origin", "application", "z", "l", "main")
+        .checkout(&remote, "origin", "platform", "z", "l", "main")
         .unwrap();
     assert!(
         pulled
@@ -2109,7 +2117,8 @@ fn a_dogwood_bundle_the_cli_builds_is_accepted_by_the_control_plane() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2119,7 +2128,7 @@ fn a_dogwood_bundle_the_cli_builds_is_accepted_by_the_control_plane() {
     let checkout = workspace.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "session-ledger",
         "main",
@@ -2180,7 +2189,8 @@ fn a_plane_that_has_not_enabled_dogwood_refuses_the_push() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2190,7 +2200,7 @@ fn a_plane_that_has_not_enabled_dogwood_refuses_the_push() {
     let _ = workspace.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "session-ledger",
         "main",
@@ -2229,7 +2239,8 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -2239,7 +2250,7 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2260,7 +2271,7 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     let refused = clone(
         &stopped,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &remote,
@@ -2280,7 +2291,7 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
         clone(
             &stopped,
             test_origin(),
-            "application",
+            "platform",
             "delivery",
             "main-ledger",
             &remote
@@ -2294,7 +2305,7 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     let pulled = clone(
         &target,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &remote,
@@ -2332,7 +2343,7 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     let refused = clone(
         &target,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &remote,
@@ -2390,7 +2401,7 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     clone(
         &target,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &Unreachable,
@@ -2404,7 +2415,7 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     clone(
         &nested,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &Unreachable,
@@ -2419,7 +2430,7 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     clone(
         &root.join("n2").join("a").join("b"),
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &Unreachable,
@@ -2436,7 +2447,7 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     clone(
         &target,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &Unreachable,
@@ -2452,7 +2463,7 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     let refused = clone(
         &held,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &Unreachable,
@@ -2469,7 +2480,7 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     let pulled = clone(
         &target,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &remote,
@@ -2489,7 +2500,7 @@ fn a_clone_of_an_empty_ledger_applies_its_first_policy() {
     let pulled = clone(
         &target,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &remote,
@@ -2539,7 +2550,7 @@ fn a_pull_keeps_a_local_deletion_and_refuses_one_the_remote_changed() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2555,7 +2566,7 @@ fn a_pull_keeps_a_local_deletion_and_refuses_one_the_remote_changed() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2624,7 +2635,7 @@ fn a_pull_lands_a_remote_manifest_change_and_refuses_one_changed_on_both_sides()
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2640,7 +2651,7 @@ fn a_pull_lands_a_remote_manifest_change_and_refuses_one_changed_on_both_sides()
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2712,7 +2723,7 @@ fn the_manifest_is_pending_before_the_first_head_and_an_empty_folder_is_nothing(
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2729,7 +2740,7 @@ fn the_manifest_is_pending_before_the_first_head_and_an_empty_folder_is_nothing(
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2752,7 +2763,7 @@ fn a_new_ref_is_not_an_empty_ledger_and_apply_reports_the_ref_it_moved() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2766,7 +2777,7 @@ fn a_new_ref_is_not_an_empty_ledger_and_apply_reports_the_ref_it_moved() {
         .checkout(
             &remote,
             "origin",
-            "application",
+            "platform",
             "delivery",
             "main-ledger",
             "dev",
@@ -2795,7 +2806,7 @@ fn verify_tells_a_ledger_that_is_gone_from_a_missing_ref() {
     let _ = ws.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2830,7 +2841,7 @@ fn verify_walks_the_local_head_of_a_workspace_one_commit_behind() {
     let _ = ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2846,7 +2857,7 @@ fn verify_walks_the_local_head_of_a_workspace_one_commit_behind() {
     ws_b.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2939,7 +2950,7 @@ fn a_retried_apply_after_a_lost_answer_is_the_same_request() {
     let _ = ws.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -2984,7 +2995,7 @@ fn a_refused_checkout_saves_no_binding() {
     ws_a.checkout(
         &remote,
         "origin",
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         "main",
@@ -3003,7 +3014,7 @@ fn a_refused_checkout_saves_no_binding() {
         .checkout(
             &remote,
             "okr",
-            "application",
+            "platform",
             "delivery",
             "main-ledger",
             "main",
@@ -3042,14 +3053,15 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "platform", "acme", "source", "main");
     ws.apply(&source, "alice@acme.com", "first").unwrap();
     store
         .write(
@@ -3089,7 +3101,8 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+            identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                .into(),
             url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
@@ -3097,7 +3110,7 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     );
     target_ws.save_config(&config).unwrap();
     let pulled = target_ws
-        .checkout(&rehomed, "origin", "application", "acme", "rehomed", "main")
+        .checkout(&rehomed, "origin", "platform", "acme", "rehomed", "main")
         .unwrap();
     assert_eq!(
         pulled.head, imported,
@@ -3262,7 +3275,8 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
         config.remotes.insert(
             "origin".into(),
             permguard_cli::engine::workspace::config::RemoteConfig {
-                identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+                identifier: "permguard://cluster.local/global/local-region/platform/control-plane"
+                    .into(),
                 url: Some("test://".into()),
                 tls_ca_file: None,
                 identity: None,
@@ -3272,7 +3286,7 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
         ws.checkout(
             &remote,
             "origin",
-            "application",
+            "platform",
             "delivery",
             "main-ledger",
             "main",
@@ -3359,7 +3373,7 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
     let refused = permguard_cli::engine::workspace::clone::clone_on(
         &cloned,
         test_origin(),
-        "application",
+        "platform",
         "delivery",
         "main-ledger",
         &remote,
@@ -3377,7 +3391,7 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
         let pulled = permguard_cli::engine::workspace::clone::clone(
             &cloned,
             test_origin(),
-            "application",
+            "platform",
             "delivery",
             "main-ledger",
             &remote,
@@ -3394,7 +3408,7 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
 /// The remote a clone records as `origin`: the development Control Plane, at the test's remote.
 fn test_origin() -> permguard_cli::engine::workspace::config::RemoteConfig {
     permguard_cli::engine::workspace::config::RemoteConfig {
-        identifier: "permguard://cluster.local/global/default/control-plane/local".into(),
+        identifier: "permguard://cluster.local/global/local-region/platform/control-plane".into(),
         url: Some("test://".into()),
         tls_ca_file: None,
         identity: None,

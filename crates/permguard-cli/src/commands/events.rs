@@ -865,7 +865,7 @@ mod host_verify {
 
     fn tenant() -> ReadScope {
         ReadScope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
         }
@@ -897,7 +897,7 @@ mod host_verify {
     fn a_scope_read_by_names_is_checked_against_the_ids_it_resolves_to() {
         let key = Key::new("k1");
         let named = ReadScope::Tenant {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: "acme-by-name".to_owned(),
             ledger: "gov1".to_owned(),
         };
@@ -956,7 +956,7 @@ mod host_verify {
         let verified = check(&tenant(), &read, Some(&[key.jwk()]));
         assert_eq!((verified.included, verified.not_included), (2, 0));
         let run = ReadScope::Stream {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -1080,7 +1080,7 @@ mod host_verify {
     fn a_host_run_read_as_a_stream_verifies_its_chain() {
         let key = Key::new("k1");
         let scope = ReadScope::Stream {
-            tenant: permguard_core::identifier::Tenant::Application,
+            tenant: permguard_core::identifier::Tenant::Platform,
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),

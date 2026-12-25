@@ -601,7 +601,7 @@ pub(super) fn authority(
     let named = about.host.as_ref().ok_or_else(|| {
         Failure::usage(
             "`host authority trust` changes the trust of one Host: name it with --host \
-             <identifier>, permguard://<org>/<partition>/<region>/host/<host_id>",
+             <identifier>, permguard://<org>/<partition>/<region>/platform/host/<host_id>",
         )
     })?;
     let host = super::host::online_host_toward(globals, trace, named)?;
@@ -888,8 +888,8 @@ pub fn gc_command(
                     let tenant =
                         permguard_core::identifier::Tenant::parse(&tenant).ok_or_else(|| {
                             Failure::usage(format!(
-                                "--tenant takes a tenant, a UUID in lower case, and `{tenant}` \
-                                 is not one"
+                                "--tenant takes a tenant, an Account ID of 16 decimal digits, \
+                                 and `{tenant}` is not one"
                             ))
                         })?;
                     let reserved = reserve(globals, &out)?;

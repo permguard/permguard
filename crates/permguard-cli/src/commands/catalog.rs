@@ -23,7 +23,7 @@ use crate::trace::{self, Trace};
 use crate::workspace_out;
 
 /// The command families that speak to the catalog, joined so they share one setup: zones and
-/// ledgers under the tenant `--tenant` names, `application` when left out, and the tenants'
+/// ledgers under the tenant `--tenant` names, `platform` when left out, and the tenants'
 /// fences.
 pub enum CatalogAction {
     Zones(ZonesAction),

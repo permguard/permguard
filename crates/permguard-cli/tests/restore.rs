@@ -309,7 +309,7 @@ impl Snapshot {
             .expect("the streams");
         let ledger = permguard_core::authz::Resource::ledger(
             "data",
-            permguard_core::identifier::Tenant::Application,
+            permguard_core::identifier::Tenant::Platform,
             "zone-a",
             "ledger-a",
         );
@@ -383,7 +383,7 @@ fn vector(name: &str, n: usize) -> serde_json::Value {
 fn control_data(volume: &Path) -> PathBuf {
     let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
     let control = permguard_core::identifier::Identifier::parse(
-        "permguard://cluster.local/global/default/control-plane/test",
+        "permguard://cluster.local/global/local-region/platform/control-plane/test",
     )
     .expect("an identifier");
     let opened = permguard_host::spaces::open(
@@ -724,11 +724,11 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
         use permguard_core::Catalog as _;
 
         permguard_std::catalog::FileCatalog::new(control_data(&snapshot.volume))
-            .create_zone("incident", permguard_core::identifier::Tenant::Application)
+            .create_zone("incident", permguard_core::identifier::Tenant::Platform)
             .expect("a zone")
             .id
     };
-    let resource = format!("plane/control/tenant/application/profile/native/zone/{zone}");
+    let resource = format!("plane/control/tenant/platform/profile/native/zone/{zone}");
     let added = json(&snapshot.run(&[
         "host",
         "holds",
@@ -869,9 +869,9 @@ fn registry_of(volume: &Path) -> permguard_host::spaces::Spaces {
         .unwrap_or_default()
 }
 
-const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
-const CONTROL: &str = "permguard://cluster.local/global/default/control-plane/test";
-const DATA: &str = "permguard://cluster.local/global/default/data-plane/test";
+const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
+const CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/test";
+const DATA: &str = "permguard://cluster.local/global/local-region/platform/data-plane/test";
 
 /// SEC-007 and WP-18 (Restore and clone): a `dr` keeps every space and its identifier; the
 /// Authority Plane's status lists are retired, so the restored Plane draws no entry the Host lost
@@ -1030,8 +1030,8 @@ fn a_damaged_space_layout_is_not_restored() {
     assert!(!plan.exists());
 }
 
-const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY: &str = "permguard://cluster.local/global/default/inventory-plane";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY: &str = "permguard://cluster.local/global/local-region/platform/inventory-plane";
 
 /// The Audit Plane's and the Inventory Plane's state in their spaces on `volume`, written by
 /// their own stores on a volume: a Host's registration, its contact, a trail of it kept under its
@@ -1060,7 +1060,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
         .register(
             &Registered {
                 identifier: format!(
-                    "permguard://cluster.local/global/default/host/{}",
+                    "permguard://cluster.local/global/local-region/platform/host/{}",
                     permguard_host::identity::record::uuid_text(&HOST)
                 ),
                 host_id: HOST,
@@ -1079,7 +1079,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
         .expect("the store answers")
         .expect("registered");
     audit.contact(&HOST, 1_800_000_000).expect("a contact");
-    let name = "security:plane/control/tenant/application/profile/native/zone/z1";
+    let name = "security:plane/control/tenant/platform/profile/native/zone/z1";
     let (key, tenant, zone) = TrailKey::parse(HOST, Some(SPACE), name).expect("a trail");
     let mut previous = permguard_host::audit::record::genesis();
     let mut records = Vec::new();
@@ -1096,7 +1096,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
             action: "zone.created".to_owned(),
             principal: "system:catalog".to_owned(),
             issuer: None,
-            resource: "plane/control/tenant/application/profile/native/zone/z1".to_owned(),
+            resource: "plane/control/tenant/platform/profile/native/zone/z1".to_owned(),
             target: None,
             outcome: "ok".to_owned(),
             facts: std::collections::BTreeMap::new(),
@@ -1171,7 +1171,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
     .expect("the Inventory Plane's Hosts");
     let host_id = permguard_host::identity::record::uuid_text(&HOST);
     let report = permguard_host::inventory::Report {
-        host: format!("permguard://cluster.local/global/default/host/{host_id}"),
+        host: format!("permguard://cluster.local/global/local-region/platform/host/{host_id}"),
         host_id: HOST,
         boot_id: [9; 16],
         generation: permguard_host::inventory::Generation::Claim(1),
@@ -1253,10 +1253,7 @@ fn the_manifest_and_the_scan_cover_the_audit_and_inventory_planes_and_a_dr_keeps
     // The trail under its tenant; the quarantine, the contacts and the registrations, and the
     // Hosts' reports, at the space's root.
     let batch = named(&audit_files, "/batches/");
-    assert!(
-        batch.contains("/data/tenants/application/hosts/"),
-        "{batch}"
-    );
+    assert!(batch.contains("/data/tenants/platform/hosts/"), "{batch}");
     for at_the_root in ["/data/quarantine/", "/data/hosts", "/data/registrations"] {
         named(&audit_files, at_the_root);
     }
@@ -1360,7 +1357,7 @@ fn a_clone_restore_is_a_new_host() {
 fn a_damaged_volume_is_not_restored() {
     let snapshot = Snapshot::new("damaged", "");
     snapshot.claim(snapshot.boot().generation + 1);
-    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1/ledgers/l1/objects/ab");
+    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/platform/zones/z1/ledgers/l1/objects/ab");
     std::fs::create_dir_all(&objects).expect("the tree");
     std::fs::write(objects.join("c".repeat(62)), b"not an object").expect("written");
     let plan = snapshot.dir.join("restore.plan");
@@ -1593,7 +1590,7 @@ fn damage_after_the_plan_refuses_the_run() {
     snapshot.claim(snapshot.boot().generation + 1);
     let plan = snapshot.dir.join("restore.plan");
     json(&snapshot.plan("dr", &plan));
-    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1/ledgers/l1/objects/ab");
+    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/platform/zones/z1/ledgers/l1/objects/ab");
     std::fs::create_dir_all(&objects).expect("the tree");
     std::fs::write(objects.join("c".repeat(62)), b"not an object").expect("written");
     let refused = snapshot.restore("dr", &plan);
@@ -1608,7 +1605,7 @@ fn damage_after_the_plan_refuses_the_run() {
     std::fs::remove_dir_all(
         snapshot
             .volume
-            .join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1"),
+            .join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/platform/zones/z1"),
     )
     .expect("repaired");
     json(&snapshot.restore("dr", &plan));

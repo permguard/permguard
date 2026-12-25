@@ -1936,7 +1936,7 @@ mod tests {
     fn tracked(zone: &str, ledger: &str) -> config::LedgerConfig {
         config::LedgerConfig {
             remote: "origin".to_owned(),
-            tenant: "application".to_owned(),
+            tenant: "platform".to_owned(),
             zone: zone.to_owned(),
             ledger: "main".to_owned(),
             zone_id: format!("{zone}-id"),
