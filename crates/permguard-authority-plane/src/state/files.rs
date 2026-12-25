@@ -805,4 +805,26 @@ mod tests {
         .expect("encodes");
         assert!(Commit::decode(&extra).is_err());
     }
+
+    /// A record without its array, even an empty one, is refused rather than read as empty: its
+    /// writer always writes the array, so the map without it is a second encoding of the record.
+    /// `{1: 0}` is the commit the fuzzer found read back as one that re-encodes to `{1: 0, 2: []}`.
+    #[test]
+    fn a_record_without_its_array_is_refused() {
+        assert!(Commit::decode(&[0xa1, 0x01, 0x00]).is_err());
+        let empty = Commit {
+            revision: 0,
+            tenants: Vec::new(),
+        };
+        let bytes = empty.encode().expect("encodes");
+        assert_eq!(bytes, [0xa2, 0x01, 0x00, 0x02, 0x80]);
+        assert_eq!(Commit::decode(&bytes).expect("decodes"), empty);
+        let no_items = cbor::encode(&cbor::map(vec![
+            (1, Some(Value::Int(1))),
+            (2, Some(Value::Int(9))),
+            (3, Some(Value::Text("mario".to_owned()))),
+        ]))
+        .expect("encodes");
+        assert!(Change::decode(&no_items).is_err());
+    }
 }

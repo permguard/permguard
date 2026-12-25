@@ -187,15 +187,34 @@ impl Labelled {
         self.pairs.remove(&label).map(read).transpose()
     }
 
-    /// An array at `label`, each item read by `item`; empty when the label is absent.
+    /// The array at `label`, each item read by `item`. The label is required, an empty array
+    /// included: its writer always writes it, so a map without it is another encoding of the same
+    /// record and is refused, the format having one encoding.
     pub fn array<T>(
         &mut self,
         label: i64,
         item: impl Fn(Value) -> Result<T, RecordError>,
     ) -> Result<Vec<T>, RecordError> {
+        match self.take(label)? {
+            Value::Array(items) => items.into_iter().map(item).collect(),
+            _ => Err(RecordError::Malformed(format!("label {label} is an array"))),
+        }
+    }
+
+    /// The array at `label`, each item read by `item`, or `None` when the label is absent, for a
+    /// record whose writer leaves the label out rather than write it empty.
+    pub fn optional_array<T>(
+        &mut self,
+        label: i64,
+        item: impl Fn(Value) -> Result<T, RecordError>,
+    ) -> Result<Option<Vec<T>>, RecordError> {
         match self.pairs.remove(&label) {
-            None => Ok(Vec::new()),
-            Some(Value::Array(items)) => items.into_iter().map(item).collect(),
+            None => Ok(None),
+            Some(Value::Array(items)) => items
+                .into_iter()
+                .map(item)
+                .collect::<Result<_, _>>()
+                .map(Some),
             Some(_) => Err(RecordError::Malformed(format!("label {label} is an array"))),
         }
     }

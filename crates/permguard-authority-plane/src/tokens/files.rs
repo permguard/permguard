@@ -227,10 +227,9 @@ impl TokenTransition {
             index: read.optional_uint(7)?,
             jti: read.optional_id(8)?,
             subject: read.optional_text(9)?,
-            details: {
-                let details = read.array(10, scope_of)?;
-                (!details.is_empty()).then_some(details)
-            },
+            details: read
+                .optional_array(10, scope_of)?
+                .filter(|details| !details.is_empty()),
             expires_at: read.optional_uint(11)?,
             status: read.optional_uint(12)?,
             audience: read.optional_text(13)?,
@@ -1279,6 +1278,14 @@ mod tests {
                 "an entry is never drawn twice"
             );
         }
+    }
+
+    /// A scope without its actions is refused rather than read as one of none: its writer always
+    /// writes the array, so the map without it is a second encoding of the same scope.
+    #[test]
+    fn a_scope_without_its_actions_is_refused() {
+        let scope = cbor::map(vec![(2, Some(Value::Text("*".to_owned())))]);
+        assert!(scope_of(scope).is_err());
     }
 
     #[test]
