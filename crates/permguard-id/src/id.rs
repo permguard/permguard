@@ -11,6 +11,7 @@ use std::str::FromStr;
 use crate::grammar::{kind_of, segments, split, tenant_segment};
 use crate::name::Name;
 use crate::parts::{Kind, Naming, ObjectKind, Org, Partition, Segment, Tenant};
+use crate::prefix::PermguardIdPrefix;
 use crate::scope::Scope;
 use crate::{Expected, ParseError, Reason, SCHEME, SPIFFE_SCHEME};
 
@@ -345,6 +346,47 @@ impl PermguardId {
             Some(pool),
             None,
         ))
+    }
+
+    /// How many segments it names after the partition: three for a singleton, four for an
+    /// instance or a pool, six for a pool's object. Of an identifier and the prefixes that cover
+    /// it, the identifier is the deepest.
+    pub fn depth(&self) -> usize {
+        3 + usize::from(self.parts.name.is_some()) + 2 * usize::from(self.parts.object.is_some())
+    }
+
+    /// Every prefix that covers this identifier, from its partition's down to the longest, each
+    /// of whole segments: `…/{partition}/`, `…/{region}/`, `…/{tenant}/`, then, for an instance,
+    /// `…/{kind}/`, and, for a pool's object, `…/identity-pool/`, `…/identity-pool/{pool}/` and
+    /// `…/identity-pool/{pool}/{object-kind}/`. What a store asks its rows by when it looks for
+    /// the keys that could cover an identifier.
+    pub fn prefixes(&self) -> Vec<PermguardIdPrefix> {
+        let scope = &self.parts.scope;
+        let mut segments = vec![
+            scope.region().clone(),
+            Segment::of_checked(self.parts.tenant),
+            Segment::of_checked(self.parts.kind),
+        ];
+        // Below a pool lie its objects: the pool and the object kind are segments of a prefix.
+        if let (Some(pool), Some((object_kind, _))) = (&self.parts.name, &self.parts.object) {
+            segments.push(Segment::of_checked(pool));
+            segments.push(Segment::of_checked(object_kind));
+        }
+        // A singleton's own kind covers nothing below it; an instance's, a pool's or an object's
+        // last segment is its name, never part of a prefix that covers it.
+        let longest = match self.parts.kind.naming() {
+            Naming::Never => 2,
+            Naming::Always => segments.len(),
+        };
+        (0..=longest)
+            .map(|length| {
+                PermguardIdPrefix::write(
+                    scope.org(),
+                    scope.partition(),
+                    segments[..length].to_vec(),
+                )
+            })
+            .collect()
     }
 
     /// The segments after the partition, as the canonical form writes them: what an identity's
