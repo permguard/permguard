@@ -87,7 +87,7 @@ item, or nothing.
   image: {{ $iv.verifier.image }}
   imagePullPolicy: IfNotPresent
   args:
-    - credential
+    - attestation # `gh attestation verify`, gh's own command for the image's build attestation
     - verify
     - {{ printf "oci://%s" (include "permguard.image" .) | quote }}
     - --repo
