@@ -5,10 +5,11 @@
 //! use mTLS).
 //!
 //! A fresh all-in-one under `autogenerate` makes no operator's client certificate and no bootstrap
-//! principal: its local CA issues the certificates of an administrator of `administration` and a
-//! developer of `application`, and the Authority Plane registers that CA as the Identity Source
-//! `local` at its first start, with its CRL, the administrator given what `authority bootstrap`
-//! gives and the developer every zone permission of `application`. Each person exchanges the
+//! principal: its local CA issues the certificates of an administrator of type `administration`
+//! and a developer of type `application`, both in the platform's identity pool `default`, and the
+//! Authority Plane registers that CA as the Identity Source `local` of type `administration` at its
+//! first start, with its CRL, the administrator given what `authority bootstrap` gives and the
+//! developer every zone permission of `platform`. Each person exchanges the
 //! certificate for a token at `/token`, on the Authority Plane's own listener, which asks for a
 //! certificate without requiring one and verifies it against the Identity Sources it holds; the developer's token, bound to the
 //! certificate, then reaches a Control Plane whose listener is `client_auth: credential`. A
@@ -27,9 +28,12 @@ use permguard_client::narrate::Silent;
 use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane the developer's token is asked for.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+/// The platform's identity pool, where the development people are.
+const POOL: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -195,15 +199,16 @@ fn the_development_people_are_proved_by_the_local_identity_source() {
             "no operator's certificate: {file}"
         );
     }
-    let administrator = format!("{AUTHORITY_PLANE}/tenants/administration/identity/administrator");
-    let developer = format!("{AUTHORITY_PLANE}/tenants/application/identity/developer");
+    let administrator = format!("{POOL}/identity/administrator");
+    let developer = format!("{POOL}/identity/developer");
 
     for scheme in ["https", "grpcs"] {
         let authority = format!("{scheme}://localhost:{authority_port}");
         let control = format!("{scheme}://localhost:{control_port}");
 
-        // The developer: a token bound to the certificate, of the tenant `application`, proved by
-        // `local`, carrying the zone permissions' operations, no permission.
+        // The developer: a token bound to the certificate, of the tenant `platform` and of type
+        // `application`, proved by `local`, carrying the zone permissions' operations, no
+        // permission.
         let bound = token(
             &authority,
             &presenting(&scratch.0, Some("developer")),
@@ -214,15 +219,16 @@ fn the_development_people_are_proved_by_the_local_identity_source() {
         let claims =
             permguard_host::authz::access_tokens::claims_of(&bound).expect("the claims read");
         assert_eq!(claims["sub"].as_str(), Some(developer.as_str()), "{scheme}");
-        assert_eq!(claims["permguard_tenant"]["id"], "application", "{scheme}");
+        assert_eq!(
+            claims["permguard_tenant"],
+            serde_json::json!({"id": "platform", "type": "application"}),
+            "{scheme}"
+        );
         assert_eq!(
             claims["permguard_identity_source"]["name"], "local",
             "{scheme}"
         );
-        assert_eq!(
-            claims["permguard_identity_source"]["tenant"],
-            "administration"
-        );
+        assert_eq!(claims["permguard_identity_source"]["tenant"], "platform");
         assert_eq!(
             claims["cnf"]["x5t#S256"].as_str(),
             Some(thumbprint(&tls.join("developer.pem")).as_str()),
@@ -233,7 +239,7 @@ fn the_development_people_are_proved_by_the_local_identity_source() {
             .expect("the elements");
         assert!(
             details.iter().any(|element| {
-                element["selector"] == "plane/control/tenant/application/profile/native/*"
+                element["selector"] == "plane/control/tenant/platform/profile/native/*"
                     && element["actions"].as_array().is_some_and(|actions| {
                         actions.iter().any(|action| action == "catalog.read")
                     })
@@ -270,7 +276,10 @@ fn the_development_people_are_proved_by_the_local_identity_source() {
         let claims =
             permguard_host::authz::access_tokens::claims_of(&administers).expect("the claims");
         assert_eq!(claims["aud"].as_str(), Some(AUTHORITY_PLANE));
-        assert_eq!(claims["permguard_tenant"]["type"], "administration");
+        assert_eq!(
+            claims["permguard_tenant"],
+            serde_json::json!({"id": "platform", "type": "administration"})
+        );
         let details = claims["authorization_details"]
             .as_array()
             .expect("the elements");

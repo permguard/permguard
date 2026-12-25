@@ -39,11 +39,14 @@ mod identities;
 #[path = "support/ports.rs"]
 mod ports;
 
-const PREFIX: &str = "permguard://cluster.local/global/default";
-const PLATFORM_PLANE: &str = "permguard://cluster.local/global/default/platform-plane";
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
+const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
+const PLATFORM_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/platform-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));

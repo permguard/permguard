@@ -21,14 +21,17 @@ use std::sync::Arc;
 
 use support::hosts::{self, ADMINISTRATOR, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
-const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
-const MEMBER: &str = "data-plane-member@plane/control/tenant/application/profile/native/*";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const PAYMENTS: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/payments";
+const DATA_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const MEMBER: &str = "data-plane-member@plane/control/tenant/platform/profile/native/*";
 const MANAGER: [&str; 2] = [
-    "membership-manager@plane/control/tenant/application/*",
-    "membership.read@plane/control/tenant/application/*",
+    "membership-manager@plane/control/tenant/platform/*",
+    "membership.read@plane/control/tenant/platform/*",
 ];
 /// The test the offline command lines run in.
 const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";
@@ -60,13 +63,9 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 /// Whether the Control Plane at `port` lists the Data Plane's replica on the Host `host_id` a
-/// participant of the tenant `application`: a replica in a membership whose mirror round reached it.
+/// participant of the tenant `platform`: a replica in a membership whose mirror round reached it.
 fn participates(cli: &Cli, control: &str, port: u16, host_id: &str) -> bool {
-    let status = cli.toward(
-        control,
-        port,
-        &["tenants", "fence", "status", "application"],
-    );
+    let status = cli.toward(control, port, &["tenants", "fence", "status", "platform"]);
     assert_eq!(status.status, 0, "{}", status.said);
     status.report["fence"]["participants"]
         .as_array()
@@ -206,7 +205,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
         let tasks = scratch.0.join(format!("{name}.json"));
         hosts::mirror_tasks(
             &tasks,
-            &format!("plane/control/tenant/application/profile/native/zone/{zone}/*"),
+            &format!("plane/control/tenant/platform/profile/native/zone/{zone}/*"),
         );
         let granted = cli.host(
             operations,
@@ -220,7 +219,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
                 "--prefix",
                 DATA_PLANE,
                 "--selector",
-                "plane/control/tenant/application/profile/native/*",
+                "plane/control/tenant/platform/profile/native/*",
                 "--tasks",
                 tasks.to_str().expect("UTF-8"),
                 "--approval",
@@ -339,8 +338,6 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
         "permissions",
         "attach",
         &data_plane,
-        "--tenant",
-        "administration",
         "--resource",
         PAYMENTS,
         "--permission",

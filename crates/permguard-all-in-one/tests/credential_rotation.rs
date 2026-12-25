@@ -37,11 +37,13 @@ use permguard_client::tls::{Secret, TlsOptions};
 use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane the tokens are asked for.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
-/// The workloads the test's authority attests.
-const ATTESTED: &str = "permguard://cluster.local/global/default/application/";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+/// The applications of the platform the test's authority attests, of type `administration`.
+const ATTESTED: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/application/";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -156,7 +158,9 @@ fn pki(dir: &Path) -> Pki {
     let _ = issue(
         "data-plane",
         Vec::new(),
-        Some("permguard://cluster.local/global/default/data-plane/local".to_owned()),
+        Some(
+            "permguard://cluster.local/global/local-region/platform/data-plane/default".to_owned(),
+        ),
     );
     let expired = {
         let mut asked = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
@@ -442,9 +446,10 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     admin
         .create_identity(
             "",
-            "administration",
+            "platform",
             &NewIdentity {
                 name: "client-one".to_owned(),
+                r#type: Some("administration".to_owned()),
                 sources: vec!["test-ca".to_owned()],
                 subject: Some(format!("{ATTESTED}client-one")),
                 ..NewIdentity::default()
@@ -454,12 +459,12 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     admin
         .attach_permission(
             "",
-            "administration",
+            "platform",
             "client-one",
             &Attach {
                 resource: CONTROL_PLANE.to_owned(),
                 assignments: vec![
-                    "ledger-reader@plane/control/tenant/application/profile/native/*".to_owned(),
+                    "ledger-reader@plane/control/tenant/platform/profile/native/*".to_owned(),
                 ],
                 ..Attach::default()
             },

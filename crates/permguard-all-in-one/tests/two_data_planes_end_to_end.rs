@@ -27,14 +27,20 @@ use std::path::Path;
 
 use support::hosts::{self, ADMINISTRATOR, Cli, PREFIX, Scratch};
 
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
-const BILLING_DP: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
-const PAYMENTS_DP: &str = "permguard://cluster.local/global/default/data-plane/payments-dp-01";
-const DEVELOPER: &str = "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer";
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const PAYMENTS: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/payments";
+const BILLING_DP: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
+const PAYMENTS_DP: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/payments-dp-01";
+const DEVELOPER: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane";
 
 /// A public listener of a shared Plane on `port`, over HTTP and gRPC, serving `cert` under the
 /// DNS name `host`.
@@ -337,8 +343,8 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             cluster.data_plane,
             cluster.control,
             &[
-                "data-plane-member@plane/control/tenant/application/profile/native/*",
-                "data-plane-member@plane/data/tenant/application/profile/native/*",
+                "data-plane-member@plane/control/tenant/platform/profile/native/*",
+                "data-plane-member@plane/data/tenant/platform/profile/native/*",
             ],
         );
         cli.attach(
@@ -346,12 +352,12 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             cluster.control,
             &[
                 "zone-manager@plane/control/*",
-                "ledger-manager@plane/control/tenant/application/profile/native/*",
-                "ledger-pusher@plane/control/tenant/application/profile/native/*",
-                "membership-manager@plane/control/tenant/application/*",
-                "membership.read@plane/control/tenant/application/*",
-                "membership-manager@plane/data/tenant/application/*",
-                "membership.read@plane/data/tenant/application/*",
+                "ledger-manager@plane/control/tenant/platform/profile/native/*",
+                "ledger-pusher@plane/control/tenant/platform/profile/native/*",
+                "membership-manager@plane/control/tenant/platform/*",
+                "membership.read@plane/control/tenant/platform/*",
+                "membership-manager@plane/data/tenant/platform/*",
+                "membership.read@plane/data/tenant/platform/*",
             ],
         );
         // A zone and a ledger, the example's policies pushed into it through a workspace remote
@@ -409,18 +415,18 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             "-w",
             &at,
             "checkout",
-            "origin/tenants/application/profile/native/zones/main/ledgers/policies",
+            "origin/tenants/platform/profile/native/zones/main/ledgers/policies",
         ]);
         cli.ok(&["-w", &at, "apply", "-m", "the example's policies"]);
 
         // Its Data Plane mirrors the zone over the control tree, and gets the zone's keys over
         // the data tree, as the specification's two memberships do.
         let zone = format!(
-            "plane/control/tenant/application/profile/native/zone/{}/*",
+            "plane/control/tenant/platform/profile/native/zone/{}/*",
             cluster.zone
         );
         let keys = format!(
-            "plane/data/tenant/application/profile/native/zone/{}",
+            "plane/data/tenant/platform/profile/native/zone/{}",
             cluster.zone
         );
         let ledger = format!("{keys}/ledger/{}", cluster.ledger);
@@ -449,7 +455,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
         ] {
             let file = scratch.0.join(format!("{}-{tree}.json", cluster.port));
             hosts::tasks(&file, &tasks);
-            let selector = format!("plane/{tree}/tenant/application/profile/native/*");
+            let selector = format!("plane/{tree}/tenant/platform/profile/native/*");
             let granted = cli.host(
                 cluster.operations,
                 &[

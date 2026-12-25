@@ -12,8 +12,9 @@
 //! Host `stale` after three seconds without a contact and `dead` after six. Then:
 //!
 //! 1. `audit trails`, `records`, `export`, `query` and `hosts` read the trails shipped, by tenant,
-//!    `administration` included, a page at a time; the same routes over gRPC answer the same; a
-//!    principal whose scopes hold `application` alone is refused `administration`'s;
+//!    `platform` included, a page at a time; the same routes over gRPC answer the same; a
+//!    principal of type `application` whose scopes hold `platform` alone is refused another
+//!    tenant's;
 //! 2. `inventory show`, `--tenant` and `host` read the Hosts' reports; the same over gRPC; a
 //!    token without `inventory.read` is refused on both;
 //! 3. the second Host stops: it reads `stale`, then `dead`, at both Planes, over both protocols;
@@ -40,14 +41,20 @@ use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 
 use support::hosts::{self, ADMINISTRATOR, AUTHORITY, Answered, Cli, PREFIX, Scratch};
 
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
-/// The development identity of the tenant `application`: every zone role there, the Audit
-/// Plane's reads of `application` among them, and nothing of `administration`.
-const DEVELOPER: &str = "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const PAYMENTS: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/payments";
+const DATA_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
+/// The development identity of type `application`: every zone role of `platform`, the Audit
+/// Plane's reads of `platform` among them, and nothing of another tenant.
+const DEVELOPER: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer";
+/// A tenant other than `platform`, an Account ID, with no trail.
+const OTHER_TENANT: &str = "1048293746102003";
 
 /// The ports the partition listens on.
 #[derive(Clone, Copy)]
@@ -275,7 +282,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         operations: hosts::free_port(),
     };
     // The first start provisions the local authority; then the Control Planes' credentials, and
-    // the development identity of `application`, under it.
+    // the development identity of type `application`, under it.
     std::fs::write(first.join("config.yml"), first_config(ports, false)).expect("written");
     hosts::start(&first).stop();
     hosts::issue_credential(&first, &first, "billing", BILLING);
@@ -329,7 +336,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     });
 
     // 1. The Audit Plane's reads, through the CLI over REST.
-    let trails = cli.ok(&["audit", "trails", "--tenant", "administration"]);
+    let trails = cli.ok(&["audit", "trails", "--tenant", "platform"]);
     let trails = trails["trails"].as_array().cloned().expect("the trails");
     let second_trail = trails
         .iter()
@@ -345,25 +352,13 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
             .any(|trail| trail["host_id"] == first_id.as_str()),
         "the first Host's trails too: {trails:?}"
     );
-    let empty = cli.ok(&[
-        "audit",
-        "trails",
-        "--tenant",
-        "0198f2aa-0000-7000-8000-0000000000b1",
-    ]);
+    let empty = cli.ok(&["audit", "trails", "--tenant", OTHER_TENANT]);
     assert!(
         empty["trails"].as_array().is_some_and(Vec::is_empty),
         "a tenant with no trail: {empty}"
     );
     let page = cli.ok(&[
-        "audit",
-        "records",
-        "--tenant",
-        "administration",
-        "--trail",
-        digest,
-        "--limit",
-        "1",
+        "audit", "records", "--tenant", "platform", "--trail", digest, "--limit", "1",
     ]);
     let first_record = page["records"][0].clone();
     assert_eq!(
@@ -375,16 +370,8 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .expect("a next page")
         .to_owned();
     let next = cli.ok(&[
-        "audit",
-        "records",
-        "--tenant",
-        "administration",
-        "--trail",
-        digest,
-        "--cursor",
-        &cursor,
-        "--limit",
-        "1",
+        "audit", "records", "--tenant", "platform", "--trail", digest, "--cursor", &cursor,
+        "--limit", "1",
     ]);
     assert_eq!(next["records"][0]["seq"], 1, "the page after it: {next}");
     let out = scratch.0.join("trail.json");
@@ -392,7 +379,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         "audit",
         "export",
         "--tenant",
-        "administration",
+        "platform",
         "--trail",
         digest,
         "--out",
@@ -412,7 +399,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         "audit",
         "export",
         "--tenant",
-        "administration",
+        "platform",
         "--trail",
         digest,
         "--out",
@@ -420,14 +407,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     ]);
     assert_eq!(again.status, 64, "never over a file: {}", again.said);
     let queried = cli.ok(&[
-        "audit",
-        "query",
-        "--tenant",
-        "administration",
-        "--host",
-        &second_id,
-        "--limit",
-        "5",
+        "audit", "query", "--tenant", "platform", "--host", &second_id, "--limit", "5",
     ]);
     let records = queried["records"].as_array().cloned().expect("records");
     assert!(!records.is_empty(), "{queried}");
@@ -445,13 +425,10 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .filter_map(|host| host["host_id"].as_str())
         .collect();
     assert!(listed.contains(&first_id.as_str()) && listed.contains(&second_id.as_str()));
-    // A principal of `application` reads its tenant's trails, never `administration`'s.
-    let developer = cli.as_identity("developer", &["audit", "trails", "--tenant", "application"]);
+    // A principal of type `application` reads its tenant's trails, never another tenant's.
+    let developer = cli.as_identity("developer", &["audit", "trails", "--tenant", "platform"]);
     ok(&developer, "the developer reads its tenant's trails");
-    let refused = cli.as_identity(
-        "developer",
-        &["audit", "trails", "--tenant", "administration"],
-    );
+    let refused = cli.as_identity("developer", &["audit", "trails", "--tenant", OTHER_TENANT]);
     assert_eq!(refused.code, "forbidden", "{}", refused.said);
 
     // The same routes over gRPC: the same answers, and the same refusal.
@@ -462,7 +439,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .run(
             "ListTrails",
             client.list_trails(audit_pb::ListTrailsRequest {
-                tenant: "administration".to_owned(),
+                tenant: "platform".to_owned(),
                 ..Default::default()
             }),
         )
@@ -486,7 +463,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .run(
             "ListTrailRecords",
             client.list_trail_records(audit_pb::ListTrailRecordsRequest {
-                tenant: "administration".to_owned(),
+                tenant: "platform".to_owned(),
                 trail: digest.to_owned(),
                 limit: 1,
                 ..Default::default()
@@ -506,7 +483,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .run(
             "ExportTrail",
             client.export_trail(audit_pb::ExportTrailRequest {
-                tenant: "administration".to_owned(),
+                tenant: "platform".to_owned(),
                 trail: digest.to_owned(),
             }),
         )
@@ -516,7 +493,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .run(
             "QueryRecords",
             client.query_records(audit_pb::QueryRecordsRequest {
-                tenant: "administration".to_owned(),
+                tenant: "platform".to_owned(),
                 host_id: Some(second_id.clone()),
                 limit: 5,
                 ..Default::default()
@@ -546,7 +523,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .run(
             "ListTrails",
             developer.list_trails(audit_pb::ListTrailsRequest {
-                tenant: "administration".to_owned(),
+                tenant: OTHER_TENANT.to_owned(),
                 ..Default::default()
             }),
         )
@@ -560,8 +537,8 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         text.contains(BILLING) && text.contains(PAYMENTS),
         "{partition}"
     );
-    let tenant = cli.ok(&["inventory", "show", "--tenant", "application"]);
-    assert_eq!(tenant["tenant"], "application", "{tenant}");
+    let tenant = cli.ok(&["inventory", "show", "--tenant", "platform"]);
+    assert_eq!(tenant["tenant"], "platform", "{tenant}");
     let reported = cli.ok(&["inventory", "host", &second_id]);
     assert_eq!(reported["state"], "live", "{reported}");
     assert!(reported.to_string().contains(PAYMENTS), "{reported}");
@@ -610,7 +587,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         .run(
             "GetTenant",
             client.get_tenant(inventory_pb::GetTenantRequest {
-                tenant: "application".to_owned(),
+                tenant: "platform".to_owned(),
             }),
         )
         .expect("a tenant over gRPC");
@@ -737,7 +714,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
             "control",
             "events",
             "--resource",
-            "plane/control/tenant/application/profile/native/zone/0198f2aa000070008000000000000001",
+            "plane/control/tenant/platform/profile/native/zone/0198f2aa000070008000000000000001",
         ],
     );
     assert!(
@@ -787,7 +764,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
             "gaps",
             "accept",
             "--resource",
-            "plane/data/tenant/application/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002",
+            "plane/data/tenant/platform/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002",
             "--origin",
             &"01".repeat(16),
             "--run",
@@ -804,7 +781,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
 
     // 5. A grant, its limits and a grant under it; suspended and resumed against its revision.
     let tasks = scratch.0.join("mirror.json");
-    hosts::mirror_tasks(&tasks, "plane/control/tenant/application/profile/native/*");
+    hosts::mirror_tasks(&tasks, "plane/control/tenant/platform/profile/native/*");
     let tasks = tasks.to_str().expect("UTF-8");
     let grants = |args: &[&str]| {
         let mut line = vec!["host", "members", "grants", "--space", BILLING];
@@ -816,7 +793,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         "--prefix",
         &format!("{PREFIX}/data-plane/"),
         "--selector",
-        "plane/control/tenant/application/profile/native/*",
+        "plane/control/tenant/platform/profile/native/*",
         "--tasks",
         tasks,
         "--approval",
@@ -843,7 +820,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
             "--prefix",
             prefix,
             "--selector",
-            "plane/control/tenant/application/profile/native/*",
+            "plane/control/tenant/platform/profile/native/*",
             "--tasks",
             tasks,
             "--approval",

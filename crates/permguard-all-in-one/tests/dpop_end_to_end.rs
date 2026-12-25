@@ -43,16 +43,19 @@ use permguard_client::tls::{Secret, TlsOptions};
 use permguard_client::token_source::{self, AuthorityPlane, Jwt, Profile, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as its credential names it.
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The Control Plane, on a TLS listener: DPoP.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
 /// The Data Plane, on a `credential` listener: mTLS.
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
-/// The workloads the test's authority attests.
-const ATTESTED: &str = "permguard://cluster.local/global/default/application/";
-/// The workload of `administration` a JWT of the `oidc` source [`IDP`] proves.
-const JWT_WORKLOAD: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/pipeline";
-/// The `oidc` source of `administration` that proves [`JWT_WORKLOAD`].
+const DATA_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/default";
+/// The applications of the platform the test's authority attests, of type `administration`.
+const ATTESTED: &str =
+    "permguard://cluster.local/global/local-region/platform/identity-pool/default/application/";
+/// The workload of type `administration` a JWT of the `oidc` source [`IDP`] proves.
+const JWT_WORKLOAD: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/pipeline";
+/// The `oidc` source of `platform`, of type `administration`, that proves [`JWT_WORKLOAD`].
 const IDP: &str = "corp-idp";
 /// Its issuer, and the audience its JWTs name.
 const ISSUER: &str = "https://idp.acme.com";
@@ -370,9 +373,10 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     client
         .create_identity(
             "",
-            "administration",
+            "platform",
             &NewIdentity {
                 name: "orders".to_owned(),
+                r#type: Some("administration".to_owned()),
                 sources: vec!["test-ca".to_owned()],
                 subject: Some(format!("{ATTESTED}orders")),
                 ..NewIdentity::default()
@@ -382,12 +386,12 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     client
         .attach_permission(
             "",
-            "administration",
+            "platform",
             "orders",
             &Attach {
                 resource: CONTROL_PLANE.to_owned(),
                 assignments: vec![
-                    "ledger-reader@plane/control/tenant/application/profile/native/*".to_owned(),
+                    "ledger-reader@plane/control/tenant/platform/profile/native/*".to_owned(),
                 ],
                 ..Attach::default()
             },
@@ -396,12 +400,12 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     client
         .attach_permission(
             "",
-            "administration",
+            "platform",
             "orders",
             &Attach {
                 resource: DATA_PLANE.to_owned(),
                 assignments: vec![
-                    "evaluator@plane/data/tenant/application/profile/native/*".to_owned(),
+                    "evaluator@plane/data/tenant/platform/profile/native/*".to_owned(),
                 ],
                 ..Attach::default()
             },
@@ -793,8 +797,8 @@ impl Issuer {
 }
 
 /// Writes, as `authority bootstrap` writes a source, offline, the runtime stopped, the `oidc`
-/// source [`IDP`] of `administration`, its JWKS `issuer`'s key as fetched now, its rule mapping
-/// `pipeline/{name}` to a workload of `administration`.
+/// source [`IDP`] of `platform`, of type `administration`, its JWKS `issuer`'s key as fetched now,
+/// its rule mapping `pipeline/{name}` to a workload in the platform's identity pool.
 fn seed_oidc_source(
     plane: &permguard_host::storage::Dir,
     options: permguard_host::storage::journal::Options,
@@ -813,7 +817,7 @@ fn seed_oidc_source(
         "algorithms": ["ES256"],
         "map": [{
             "subject": "pipeline/{name}",
-            "permguard": "permguard://cluster.local/global/default/authority-plane/tenants/administration/workload/{name}",
+            "permguard": "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/{name}",
         }],
     }) else {
         unreachable!("an object")
@@ -824,8 +828,9 @@ fn seed_oidc_source(
             None,
             IdentitySourcesChange {
                 written: vec![IdentitySource {
-                    tenant: permguard_core::identifier::Tenant::Administration,
+                    tenant: permguard_core::identifier::Tenant::Platform,
                     name: IDP.to_owned(),
+                    r#type: Some(permguard_core::identifier::TenantType::Administration),
                     kind: identity_sources::OIDC.to_owned(),
                     state: SourceState::Active,
                     settings,
@@ -932,7 +937,8 @@ fn sec_017_a_jwt_s_token_is_bound_to_its_own_key_end_to_end_on_both_protocols() 
 /// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
 /// assignments `(destination, <permission>@<selector>)` of the identity of `identifier`: one held
 /// keeps its name and its sources; a new one admits the development's `local` source, its subject
-/// its identifier, or, with `oidc`, that source of `administration` and the subject its JWTs name.
+/// its identifier, or, with `oidc`, that source of `platform` and the subject its JWTs name; one in
+/// the identity pool is of type `administration`.
 fn seed_identity(
     plane: &permguard_host::storage::Dir,
     options: permguard_host::storage::journal::Options,
@@ -991,9 +997,12 @@ fn seed_identity(
             Identity {
                 tenant,
                 name,
+                r#type: identifier
+                    .contains("/identity-pool/")
+                    .then_some(permguard_core::identifier::TenantType::Administration),
                 subject,
                 sources: vec![SourceRef {
-                    tenant: permguard_core::identifier::Tenant::Administration,
+                    tenant: permguard_core::identifier::Tenant::Platform,
                     name: source.to_owned(),
                 }],
                 identifier: key,

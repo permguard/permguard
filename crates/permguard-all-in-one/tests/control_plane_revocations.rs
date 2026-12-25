@@ -26,8 +26,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const CONTROL_PLANES: &str = "permguard://cluster.local/global/default/control-plane/";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const CONTROL_PLANES: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/";
 /// How often the revocations are read, and how long a coordinator may go without.
 const REFRESH: Duration = Duration::from_secs(2);
 const MAX_STALENESS: Duration = Duration::from_secs(40);

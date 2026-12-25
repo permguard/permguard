@@ -42,11 +42,15 @@ use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
 use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
 
-const PREFIX: &str = "permguard://cluster.local/global/default";
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const BILLING_DP_01: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
-const BILLING_DP_02: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-02";
+const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const BILLING_DP_01: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
+const BILLING_DP_02: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-02";
 /// The zone of billing the Data Planes' permissions name.
 const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
 
@@ -365,7 +369,7 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     // reports a revoked Host's keys.
     let host_prefix = format!("{PREFIX}/host/");
     let member =
-        format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{ZONE}/*");
+        format!("data-plane-member@plane/control/tenant/platform/profile/native/zone/{ZONE}/*");
     for (identifier, resource, scope) in [
         (
             host_prefix.as_str(),

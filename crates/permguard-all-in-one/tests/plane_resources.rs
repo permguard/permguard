@@ -10,9 +10,9 @@
 //! zone: a name is resolved to its id first, an id is never read before it is authorized. The
 //! development volume's people make the flow: the administrator, given `zone-manager` on the
 //! Control Plane as an administrator of the platform is, creates a zone under `zones.write`; the
-//! developer, of the tenant `application`, creates its ledgers and asks decisions there, and is
+//! developer, of type `application`, creates its ledgers and asks decisions there, and is
 //! refused a zone; a token narrowed to one zone reaches no other, by name or by id; an element of
-//! another tenant covers nothing of `application`'s; and a token bound to a certificate is no
+//! another tenant covers nothing of `platform`'s; and a token bound to a certificate is no
 //! bearer at any Plane server, on either protocol (SEC-004).
 
 #![allow(clippy::expect_used)]
@@ -29,13 +29,17 @@ use permguard_client::narrate::Silent;
 use permguard_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
 /// The development Control Plane.
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
 /// The development Data Plane.
-const DATA_PLANE: &str = "permguard://cluster.local/global/default/data-plane/local";
-/// A tenant other than `application`, which the administrator reads in.
-const OTHER_TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+const DATA_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/default";
+/// The platform's identity pool, where the development people are.
+const POOL: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default";
+/// A tenant other than `platform`, an Account ID, which the administrator reads in.
+const OTHER_TENANT: &str = "1048293746102002";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -172,7 +176,7 @@ fn deployed(dir: &Path) -> (Ports, Running) {
     seed_identity(
         &plane,
         options,
-        &person("administration", "administrator"),
+        &person("administrator"),
         &[
             (AUTHORITY_PLANE, "authority-admin@plane/authority"),
             (CONTROL_PLANE, "zone-manager@plane/control/*"),
@@ -183,9 +187,9 @@ fn deployed(dir: &Path) -> (Ports, Running) {
     (ports, start(dir))
 }
 
-/// A development person's identifier.
-fn person(tenant: &str, name: &str) -> String {
-    format!("{AUTHORITY_PLANE}/tenants/{tenant}/identity/{name}")
+/// A development person's identifier, in the platform's identity pool.
+fn person(name: &str) -> String {
+    format!("{POOL}/identity/{name}")
 }
 
 /// A client trusting the volume's local CA, presenting the certificate `stem` provisioning wrote.
@@ -291,8 +295,8 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
     let scratch = Scratch(dir);
     let dir = scratch.0.as_path();
     let (ports, _running) = deployed(dir);
-    let administrator = person("administration", "administrator");
-    let developer = person("application", "developer");
+    let administrator = person("administrator");
+    let developer = person("developer");
 
     for scheme in ["https", "grpcs"] {
         let authority = format!("{scheme}://localhost:{}", ports.authority);
@@ -366,7 +370,7 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             CONTROL_PLANE,
             Some(element(
                 &format!(
-                    "plane/control/tenant/application/profile/native/zone/{}/*",
+                    "plane/control/tenant/platform/profile/native/zone/{}/*",
                     zone.id
                 ),
                 &["catalog.read"],
@@ -399,7 +403,7 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             .collect();
         assert_eq!(listed, vec![zone.id.clone()], "{scheme}");
 
-        // An element of another tenant covers nothing of `application`'s, though the
+        // An element of another tenant covers nothing of `platform`'s, though the
         // administrator reaches every tenant.
         let elsewhere = token(
             &authority,
@@ -436,7 +440,7 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             DATA_PLANE,
             Some(element(
                 &format!(
-                    "plane/data/tenant/application/profile/native/zone/{}/*",
+                    "plane/data/tenant/platform/profile/native/zone/{}/*",
                     other.id
                 ),
                 &["decision.evaluate"],
@@ -460,7 +464,7 @@ fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
     let scratch = Scratch(dir);
     let dir = scratch.0.as_path();
     let (ports, _running) = deployed(dir);
-    let developer = person("application", "developer");
+    let developer = person("developer");
 
     for scheme in ["https", "grpcs"] {
         let authority = format!("{scheme}://localhost:{}", ports.authority);
@@ -500,7 +504,7 @@ fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
 
         // At the Authority Plane's own listener, which asks for a certificate without requiring
         // one: with its own certificate only, neither without one nor with another.
-        let administrator = person("administration", "administrator");
+        let administrator = person("administrator");
         let bound = token(
             &authority,
             dir,

@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-pub const PREFIX: &str = "permguard://cluster.local/global/default";
-pub const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
-pub const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
+pub const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
+pub const AUTHORITY: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+pub const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
 
 pub fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -556,16 +557,18 @@ pub fn bootstrap(test: &str, dir: &Path, administrator: &Path) {
     );
 }
 
-/// The bootstrap bundle that gives the development administrator `authority-admin` toward the
-/// Authority Plane, proved by the `x509` Identity Source `source` whose CA is the PEM file `ca`
+/// The bootstrap bundle, of the tenant `platform`, that gives the development administrator, of
+/// type `administration`, `authority-admin` toward the Authority Plane, proved by the `x509`
+/// Identity Source `source` of type `administration` whose CA is the PEM file `ca`
 /// (`req1-iam-community.md` Manage identities and permissions, `bootstrap`).
 pub fn administrator_bundle(source: &str, ca: &Path) -> String {
     let pem = serde_json::to_string(&std::fs::read_to_string(ca).expect("the CA reads"))
         .expect("a JSON string");
     format!(
-        "version: 1\ntenant: administration\nidentity_sources:\n  - name: {source}\n    kind: x509\n    \
-         anchor: {{ pem: {pem} }}\nidentities:\n  - name: administrator\n    identifier: \
-         {ADMINISTRATOR}\n    subject: {ADMINISTRATOR}\n    sources: [ {source} ]\n    \
+        "version: 1\ntenant: platform\nidentity_sources:\n  - name: {source}\n    type: administration\n    \
+         kind: x509\n    anchor: {{ pem: {pem} }}\nidentities:\n  - name: administrator\n    \
+         type: administration\n    identifier: {ADMINISTRATOR}\n    subject: {ADMINISTRATOR}\n    \
+         sources: [ {source} ]\n    \
          permissions:\n      - resource: {AUTHORITY}\n        assignments: [ \
          \"authority-admin@plane/authority\" ]\n"
     )

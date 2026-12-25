@@ -44,10 +44,12 @@ use permguard_host::membership::registration::registrar::{
 use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
 use permguard_host::spaces::PlaneId;
 
-const PREFIX: &str = "permguard://cluster.local/global/default";
-const AUTHORITY_PLANE: &str = "permguard://cluster.local/global/default/authority-plane";
-const AUDIT_PLANE: &str = "permguard://cluster.local/global/default/audit-plane";
-const INVENTORY_PLANE: &str = "permguard://cluster.local/global/default/inventory-plane";
+const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
+const AUTHORITY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/authority-plane";
+const AUDIT_PLANE: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
+const INVENTORY_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/inventory-plane";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -730,7 +732,7 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
     support::identities::attach(
         &|args| cli(&dir, ports, args),
         &format!("{PREFIX}/host/"),
-        &format!("{PREFIX}/control-plane/local"),
+        &format!("{PREFIX}/control-plane"),
         &["hosts.enroll@plane/control/*"],
     );
     std::thread::sleep(Duration::from_secs(6));

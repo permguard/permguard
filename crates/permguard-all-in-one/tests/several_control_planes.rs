@@ -28,12 +28,16 @@ use std::sync::{Arc, Mutex};
 
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
-const BILLING: &str = "permguard://cluster.local/global/default/control-plane/billing";
-const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
-const BILLING_DP: &str = "permguard://cluster.local/global/default/data-plane/billing-dp-01";
-const PAYMENTS_DP: &str = "permguard://cluster.local/global/default/data-plane/payments-dp-01";
-const AUTHORITY: &str = "permguard://cluster.local/global/default/authority-plane";
-const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
+const BILLING: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+const PAYMENTS: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/payments";
+const BILLING_DP: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
+const PAYMENTS_DP: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/payments-dp-01";
+const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -571,7 +575,7 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
     let (payments, payments_data) =
         permguard_host::spaces::testing::registered(&dir, PAYMENTS).expect("payments' space");
     assert_ne!(billing.plane_id(), payments.plane_id());
-    let zone = |data: &Path, zone: &str| data.join("tenants/application/zones").join(zone);
+    let zone = |data: &Path, zone: &str| data.join("tenants/platform/zones").join(zone);
     assert!(
         zone(&billing_data, &invoices).is_dir(),
         "billing's zone in its space"
@@ -602,8 +606,8 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
         "trust/plans",
         "trust/revocations",
         "trust/successions",
-        "tenants/administration/identity-sources",
-        "tenants/administration/identities",
+        "tenants/platform/identity-sources",
+        "tenants/platform/identities",
     ] {
         assert!(
             authority_data.join(grouped).is_dir(),
@@ -929,8 +933,8 @@ fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() 
 }
 
 /// The development Control Plane, the one a single `controlPlane` mapping runs.
-const LOCAL_CONTROL: &str = "permguard://cluster.local/global/default/control-plane/local";
-const DEVELOPER: &str = "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer";
+const LOCAL_CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const DEVELOPER: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer";
 
 /// A client trusting the volume's local CA, presenting the certificate `stem` provisioning wrote,
 /// sending `token` when given.
@@ -1063,7 +1067,7 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
         LOCAL_CONTROL,
         &[
             "zone-manager@plane/control/*",
-            "ledger-manager@plane/control/tenant/application/profile/native/*",
+            "ledger-manager@plane/control/tenant/platform/profile/native/*",
         ],
     );
     let created = toward(

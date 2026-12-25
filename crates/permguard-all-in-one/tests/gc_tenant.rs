@@ -8,7 +8,7 @@
 //! The development administrator, with its certificate, finds the Authority Plane through the
 //! Platform Plane, creates a zone of a tenant and fences it `deleting`; `gc tenant plan` and `run`,
 //! through the Host's Operations API under the recovery principal, are refused
-//! `deletion_incomplete` until the sequence holds, and for the fixed tenants; then the run leaves
+//! `deletion_incomplete` until the sequence holds, and for the tenant `platform`; then the run leaves
 //! the tenant's tombstone, its directories are gone and another tenant's kept, `zones create`
 //! under it answers `tenant_deleted`, and `tenants fence status` says it is deleted.
 
@@ -20,8 +20,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-const CONTROL_PLANE: &str = "permguard://cluster.local/global/default/control-plane/local";
-const ADMINISTRATOR: &str = "permguard://cluster.local/global/default/authority-plane/tenants/administration/identity/administrator";
+const CONTROL_PLANE: &str = "permguard://cluster.local/global/local-region/platform/control-plane";
+const ADMINISTRATOR: &str = "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -314,10 +314,7 @@ fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports()
             .expect("the Control Plane's space");
     let space_root = space.parent().expect("the space").to_path_buf();
 
-    for (scheme, tenant) in [
-        ("https", "0198f2aa-0000-7000-8000-0000000000a1"),
-        ("grpcs", "0198f2aa-0000-7000-8000-0000000000a2"),
-    ] {
+    for (scheme, tenant) in [("https", "1048293746102004"), ("grpcs", "1048293746102005")] {
         let control = format!("{scheme}://localhost:{}", ports.control);
         let host = format!("{scheme}://localhost:{}", ports.operations);
         // The first call after a change of permissions may meet the token it revoked: it is dropped,
@@ -355,7 +352,7 @@ fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports()
             ])
         };
 
-        // A zone of the tenant, and one of `application`, kept by the deletion.
+        // A zone of the tenant, and one of `platform`, kept by the deletion.
         let created = zones(&["zones", "create", "payroll", "--tenant", tenant]);
         assert_eq!(created.status, 0, "{scheme}: {}", created.said);
         let zone_id = created.report["zone"]["id"]
@@ -368,16 +365,14 @@ fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports()
         let theirs = space.join("tenants").join(tenant);
         assert!(theirs.is_dir(), "{scheme}: the tenant's directory");
 
-        // The fixed tenants are never deleted; an open tenant is not being deleted.
-        for fixed in ["application", "administration"] {
-            let refused = plan(fixed);
-            assert_ne!(refused.status, 0, "{scheme}: {fixed}");
-            assert_eq!(
-                refused.code, "invalid_argument",
-                "{scheme}: {}",
-                refused.said
-            );
-        }
+        // The tenant `platform` is never deleted; an open tenant is not being deleted.
+        let refused = plan("platform");
+        assert_ne!(refused.status, 0, "{scheme}: platform");
+        assert_eq!(
+            refused.code, "invalid_argument",
+            "{scheme}: {}",
+            refused.said
+        );
         let refused = plan(tenant);
         assert_eq!(
             refused.code, "deletion_incomplete",
@@ -430,7 +425,7 @@ fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports()
             assert!(!gone.exists(), "{scheme}: {} removed", gone.display());
         }
         assert!(
-            space.join("tenants/application").is_dir(),
+            space.join("tenants/platform").is_dir(),
             "{scheme}: another tenant's directory stays"
         );
 
@@ -547,7 +542,7 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
         CONTROL_PLANE,
         &["zone-manager@plane/control/*"],
     );
-    let tenant = "0198f2aa-0000-7000-8000-0000000000b1";
+    let tenant = "1048293746102006";
     let control = format!("https://localhost:{}", ports.control);
     let host = format!("https://localhost:{}", ports.operations);
     let zones = |args: &[&str]| {

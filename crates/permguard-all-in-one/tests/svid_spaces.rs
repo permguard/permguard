@@ -35,11 +35,12 @@ use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
 use support::hosts::{self, Cli, Scratch};
 
-const PAYMENTS: &str = "permguard://cluster.local/global/default/control-plane/payments";
+const PAYMENTS: &str =
+    "permguard://cluster.local/global/local-region/platform/control-plane/payments";
 const PAYMENTS_SVID: &str = "spiffe://localhost/payments";
-const AUDIT: &str = "permguard://cluster.local/global/default/audit-plane";
+const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane";
 const AUDIT_SVID: &str = "spiffe://localhost/planes/audit";
-const INVENTORY: &str = "permguard://cluster.local/global/default/inventory-plane";
+const INVENTORY: &str = "permguard://cluster.local/global/local-region/platform/inventory-plane";
 const INVENTORY_SVID: &str = "spiffe://localhost/planes/inventory";
 
 /// The ports the first Host listens on.
@@ -211,11 +212,11 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         first.join("spire.yml"),
         "name: spire\nkind: spiffe\ntrust_domain: localhost\nanchor: { file: spire.pem }\n\
          map:\n  - spiffe: \"spiffe://localhost/{name}\"\n    \
-         permguard: \"permguard://cluster.local/global/default/control-plane/{name}\"\n  \
+         permguard: \"permguard://cluster.local/global/local-region/platform/control-plane/{name}\"\n  \
          - spiffe: \"spiffe://localhost/planes/audit\"\n    \
-         permguard: \"permguard://cluster.local/global/default/audit-plane\"\n  \
+         permguard: \"permguard://cluster.local/global/local-region/platform/audit-plane\"\n  \
          - spiffe: \"spiffe://localhost/planes/inventory\"\n    \
-         permguard: \"permguard://cluster.local/global/default/inventory-plane\"\n",
+         permguard: \"permguard://cluster.local/global/local-region/platform/inventory-plane\"\n",
     )
     .expect("written");
     let file = first.join("spire.yml").display().to_string();
@@ -225,7 +226,7 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         "create",
         "--file",
         &file,
-        "--tenant",
+        "--type",
         "administration",
     ]);
     cli.ok(&[
@@ -233,8 +234,6 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         "identities",
         "create",
         "payments",
-        "--tenant",
-        "administration",
         "--source",
         "spire",
         "--subject",
@@ -247,22 +246,12 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         ("audit-plane", AUDIT_SVID),
         ("inventory-plane", INVENTORY_SVID),
     ] {
-        cli.ok(&[
-            "authority",
-            "identities",
-            "delete",
-            name,
-            "--tenant",
-            "administration",
-            "--allow-widen",
-        ]);
+        cli.ok(&["authority", "identities", "delete", name, "--allow-widen"]);
         cli.ok(&[
             "authority",
             "identities",
             "create",
             name,
-            "--tenant",
-            "administration",
             "--source",
             "spire",
             "--subject",
