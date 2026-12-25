@@ -28,7 +28,7 @@
 
 use std::sync::Arc;
 
-use permguard_core::identifier::{Identifier, SCHEME, Tenant, TenantType};
+use permguard_core::identifier::{PermguardId, SCHEME, Tenant, TenantType};
 
 use crate::identities::{Assignment, Identity, IdentityState};
 use crate::identity_sources::settings::{Anchor, Crl, X509Settings, written};
@@ -62,9 +62,9 @@ const ZONE_PERMISSIONS: [&str; 7] = [
 /// The two people the local source proves, as provisioning wrote their certificates
 /// (`permguard_host::credential::DEVELOPMENT_PEOPLE`): the administrator, of type
 /// `administration`, then the developer, of type `application`, both of `platform`.
-pub fn identities() -> [Identifier; 2] {
+pub fn identities() -> [PermguardId; 2] {
     permguard_host::credential::DEVELOPMENT_PEOPLE.map(|person| {
-        Identifier::parse(person.identifier)
+        PermguardId::parse(person.identifier)
             .unwrap_or_else(|_| unreachable!("a development identity is canonical"))
     })
 }
@@ -127,7 +127,7 @@ fn identity(
 /// `platform`, toward every Plane of the partition, its Control and Data Plane selectors in the
 /// native form (Resource profile: a zone operation outside type `administration` names
 /// `profile/native`).
-pub fn people(own: &Identifier, now: u64) -> Result<[Identity; 2], StateError> {
+pub fn people(own: &PermguardId, now: u64) -> Result<[Identity; 2], StateError> {
     let [administrator, developer] = identities();
     let partition = format!("{SCHEME}{}/{}/", own.org(), own.partition());
     let platform = Tenant::Platform;
@@ -175,7 +175,7 @@ pub fn people(own: &Identifier, now: u64) -> Result<[Identity; 2], StateError> {
 /// Data Plane's own exact identity. The first Control Plane, `…/platform/control-plane`, is
 /// covered by an exact identity, the further ones by the prefix, each with the same assignments
 /// (D-005). Each is `platform`'s and carries no type.
-pub fn members(own: &Identifier, now: u64) -> Result<Vec<Identity>, StateError> {
+pub fn members(own: &PermguardId, now: u64) -> Result<Vec<Identity>, StateError> {
     let base = format!(
         "{SCHEME}{}/{}/{}/{}",
         own.org(),
@@ -256,7 +256,7 @@ fn unavailable(error: BackendError) -> StateError {
 /// certificate `anchor` with its CRL `crl`, both PEM, the two people's identities ([`people`]) and
 /// the member identities ([`members`]), each admitting it.
 pub fn seed(
-    own: &Identifier,
+    own: &PermguardId,
     directory: &Arc<dyn IdentityDirectory>,
     sources: &dyn IdentitySourceRegistry,
     anchor: &str,
@@ -364,7 +364,7 @@ mod tests {
                 .expect("opens")
                 .0,
         );
-        let own = Identifier::parse(AP).expect("an identifier");
+        let own = PermguardId::parse(AP).expect("an identifier");
         let ca = Ca::new("local", None);
         let crl = ca.crl_pem(&[]);
         // Provisioned with `\r\n` line ends, as on Windows, and held in the one form every source
@@ -475,9 +475,9 @@ mod tests {
         use crate::identities::check::{Giver, Rules, check};
         use permguard_core::extension::{FixedTenants, TenantBound};
 
-        let own = Identifier::parse(AP).expect("an identifier");
+        let own = PermguardId::parse(AP).expect("an identifier");
         let shared = |kind: &str| permguard_core::platform::SharedPlane {
-            identifier: Identifier::parse(&format!(
+            identifier: PermguardId::parse(&format!(
                 "permguard://cluster.local/global/local-region/platform/{kind}"
             ))
             .expect("an identifier"),
@@ -487,7 +487,7 @@ mod tests {
         };
         let record = permguard_core::platform::PlatformRecord::new(
             permguard_core::platform::PlatformRecord::VERSION,
-            Identifier::parse(
+            PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/platform-plane",
             )
             .expect("an identifier"),

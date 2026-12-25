@@ -25,6 +25,9 @@ anyhow.workspace = true
 # The Authority Plane's contract: the permission catalogue the assignments resolve, and the claim names a
 # token carries. A leaf crate of serde types (ARCH-013), so it brings nothing core would not.
 permguard-authority-contract.workspace = true
+# The Permguard ID: the one crate that builds, parses and splits an identifier (D-022), re-exported as
+# `identifier`. A leaf that depends on serde alone.
+permguard-id.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 # Part of the `Secret` contract rather than a convenience: erasing key material on drop is a promise

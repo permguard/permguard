@@ -46,7 +46,7 @@ impl<'a> PlaneContext<'a> {
 
     /// What the Plane answers as, its credential's identifier; `None` when the composition read
     /// no credential for it.
-    pub fn identifier(&self) -> Option<&crate::identifier::Identifier> {
+    pub fn identifier(&self) -> Option<&crate::identifier::PermguardId> {
         self.server.identifier(self.plane)
     }
 

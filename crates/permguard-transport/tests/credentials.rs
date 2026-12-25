@@ -20,7 +20,7 @@ use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
 use permguard_core::AccessDenial;
 use permguard_core::authz::{Actor, Authenticator, Presented};
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_transport::{Credentials, Served, ServedCredential, ServedKey, Surface};
 
 const BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
@@ -67,7 +67,7 @@ fn credential(
 
 fn served(identifier: &str, (cert, key): (PathBuf, PathBuf)) -> ServedCredential {
     ServedCredential {
-        identifier: Identifier::parse(identifier).expect("an identifier"),
+        identifier: PermguardId::parse(identifier).expect("an identifier"),
         source: Served::Files {
             certificate: cert,
             chain: None,
@@ -451,7 +451,7 @@ async fn a_credential_with_a_chain_shows_its_intermediates_after_its_certificate
     std::fs::write(&chain, first_issuing.pem()).expect("written");
     let surface = listener(
         Credentials::new(vec![ServedCredential {
-            identifier: Identifier::parse(BILLING).expect("an identifier"),
+            identifier: PermguardId::parse(BILLING).expect("an identifier"),
             source: Served::Files {
                 certificate: cert,
                 chain: Some(chain.clone()),
@@ -514,7 +514,7 @@ async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_give
         })
     };
     let svid = |spiffe_id: &str| ServedCredential {
-        identifier: Identifier::parse(BILLING).expect("an identifier"),
+        identifier: PermguardId::parse(BILLING).expect("an identifier"),
         source: Served::Svid {
             spiffe_id: spiffe_id.to_owned(),
             read: Arc::clone(&read),

@@ -181,7 +181,7 @@ mod tests {
 
     use super::*;
     use crate::x509::testing::Ca;
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
 
     /// ARCH-004: the SPIFFE trust bundle format, its X.509-SVID authorities only.
     #[test]
@@ -224,7 +224,7 @@ mod tests {
             "spiffe://acme.com/ns/payments/sa/payments-dp-01"
         );
         assert_eq!(proved.spiffe_id.trust_domain(), "acme.com");
-        let identifier = Identifier::parse(
+        let identifier = PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01",
         )
         .expect("an identifier");

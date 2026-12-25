@@ -48,7 +48,7 @@ use std::str::FromStr;
 use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::Selector;
 use permguard_core::domains::digest;
-use permguard_core::identifier::{Identifier, Prefix};
+use permguard_core::identifier::{PermguardId, PermguardIdPrefix};
 use permguard_objects::cbor::Value;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -301,7 +301,7 @@ impl fmt::Display for Status {
 /// the space its registration at that Control Plane names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpaceRef {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub host_id: [u8; 16],
     pub plane_id: [u8; 16],
     pub epoch: u64,
@@ -332,7 +332,7 @@ impl SpaceRef {
         let host_id = map.id(1)?;
         let epoch = map.uint(2)?;
         let fingerprint = map.text(3)?;
-        let identifier = Identifier::parse(&map.text(4)?)
+        let identifier = PermguardId::parse(&map.text(4)?)
             .map_err(|error| RecordError(format!("a space reference's identifier: {error}")))?;
         let plane_id = map.id(5)?;
         map.finish()?;
@@ -1532,22 +1532,22 @@ fn optional_endpoints(map: &mut Labelled, label: i64) -> Result<Option<Endpoints
 /// identifier prefix, whole segments ending with `/`, or one identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admits {
-    Prefix(Prefix),
-    One(Identifier),
+    Prefix(PermguardIdPrefix),
+    One(PermguardId),
 }
 
 impl Admits {
     /// Reads a prefix, ending with `/`, or one identifier, each in its canonical form.
     pub fn parse(text: &str) -> Result<Self, permguard_core::identifier::ParseError> {
         if text.ends_with('/') {
-            Prefix::parse(text).map(Self::Prefix)
+            PermguardIdPrefix::parse(text).map(Self::Prefix)
         } else {
-            Identifier::parse(text).map(Self::One)
+            PermguardId::parse(text).map(Self::One)
         }
     }
 
     /// Whether `identifier` is one this admits.
-    pub fn admits(&self, identifier: &Identifier) -> bool {
+    pub fn admits(&self, identifier: &PermguardId) -> bool {
         match self {
             Self::Prefix(prefix) => prefix.covers(identifier),
             Self::One(one) => one == identifier,

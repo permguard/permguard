@@ -266,7 +266,7 @@ fn serve_platform(pki: &Pki, authority: &str) -> SocketAddr {
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
     use permguard_host::platform::document;
     let id = |path: &str| {
-        permguard_core::identifier::Identifier::parse(&format!(
+        permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/{path}"
         ))
         .expect("an identifier")

@@ -165,7 +165,7 @@ impl Ca {
 /// The Authority Plane's space on `volume`, recorded in the Host's registry as a start records it.
 fn authority_space(volume: &Volume) -> permguard_host::spaces::Space {
     let identifier =
-        permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier");
+        permguard_core::identifier::PermguardId::parse(AUTHORITY_PLANE).expect("an identifier");
     permguard_host::spaces::open(
         &permguard_host::spaces::VolumeSpaces::new(volume),
         std::slice::from_ref(&identifier),
@@ -377,7 +377,7 @@ fn serve_platform(certificate: &Path, key: &Path, authority: u16) -> std::net::S
 fn platform_document(port: u16) -> Vec<u8> {
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
     let id = |path: &str| {
-        permguard_core::identifier::Identifier::parse(&format!("{AUTHORITY_PLANE_ROOT}/{path}"))
+        permguard_core::identifier::PermguardId::parse(&format!("{AUTHORITY_PLANE_ROOT}/{path}"))
             .expect("an identifier")
     };
     let shared = |path: &str| SharedPlane {
@@ -642,7 +642,7 @@ fn serve_with(
                     .authenticator(Some(authenticator))
                     // Tokens for the Authority Plane: its identifier, from its credential.
                     .serving(vec![
-                        permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE)
+                        permguard_core::identifier::PermguardId::parse(AUTHORITY_PLANE)
                             .expect("an identifier"),
                     ])
                     .client_authentication(token_paths)
@@ -783,7 +783,7 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
     // A Host elsewhere, its platform record naming this Authority Plane, proved under the anchor.
     let remote = Arc::new(AuthorityTrust::in_memory(Some(ISSUER)));
     let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
-        permguard_core::identifier::Identifier::parse(&format!(
+        permguard_core::identifier::PermguardId::parse(&format!(
             "{AUTHORITY_PLANE_ROOT}/platform-plane"
         ))
         .expect("an identifier"),
@@ -1138,11 +1138,11 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     // The Data Plane the tokens are asked for: the audience its listener answers as.
     let audiences =
-        [permguard_core::identifier::Identifier::parse(DATA_PLANE).expect("an identifier")];
+        [permguard_core::identifier::PermguardId::parse(DATA_PLANE).expect("an identifier")];
     fn on<'a>(
         peer: &'a permguard_core::PeerIdentity,
         token: Option<&'a str>,
-        audiences: &'a [permguard_core::identifier::Identifier],
+        audiences: &'a [permguard_core::identifier::PermguardId],
     ) -> Presented<'a> {
         Presented::new(Some(peer), token).on(ListenerProfile::Credential, audiences)
     }

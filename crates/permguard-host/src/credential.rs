@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use permguard_core::Config;
 use permguard_core::credential::{Credential, CredentialKeys};
-use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
+use permguard_core::identifier::{Kind, PermguardId, Tenant, TenantType};
 use permguard_core::planes::settings::{AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL};
 use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
@@ -209,7 +209,7 @@ fn stated(config: &Config, space: &Space) -> Result<Option<Credential>, String> 
 /// refused, naming the setting. An SVID, and a certificate that names no Permguard ID, are refused
 /// too: their identifier is what the published Identity Sources map them to, which a starting Host
 /// reads from the Authority Plane ([`svid_of`], [`unnamed_chain`]), never a file.
-pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, String> {
+pub fn own_identifier(config: &Config, space: &Space) -> Result<PermguardId, String> {
     let certificate = match stated(config, space)? {
         Some(Credential::Files { cert, .. }) => config.resolve(&cert),
         Some(Credential::Spiffe { .. }) => {
@@ -252,7 +252,10 @@ pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, Stri
 
 /// [`own_identifier`] of a space that has a credential, configured or, under `autogenerate`,
 /// written by provisioning; `None` for one that has none, which answers as no identifier.
-pub fn own_identifier_if_any(config: &Config, space: &Space) -> Result<Option<Identifier>, String> {
+pub fn own_identifier_if_any(
+    config: &Config,
+    space: &Space,
+) -> Result<Option<PermguardId>, String> {
     let configured = stated(config, space)?.is_some();
     let provisioned = config.autogenerate()
         && development_files(config.working_dir(), space.development)
@@ -590,7 +593,7 @@ pub struct SpaceCredential {
     /// The identifier it proves, for the life of the space: the one URI SAN of its certificate, or
     /// what the published Identity Sources map an SVID's SPIFFE ID, or the names of a certificate
     /// an external PKI issued, to.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// Where it comes from.
     pub source: Source,
 }
@@ -625,7 +628,7 @@ impl SpaceCredential {
         config: &Config,
         space: &Space,
         plane_id: Option<crate::spaces::PlaneId>,
-        identifier: Identifier,
+        identifier: PermguardId,
         custodian: &crate::keys::custody::Custodian,
     ) -> Result<Self, String> {
         let source = match stated(config, space)? {
@@ -725,7 +728,7 @@ pub struct SpaceCredentials(pub Vec<SpaceCredential>);
 
 impl SpaceCredentials {
     /// The credential of the space that proves `identifier`.
-    pub fn of(&self, identifier: &Identifier) -> Option<&SpaceCredential> {
+    pub fn of(&self, identifier: &PermguardId) -> Option<&SpaceCredential> {
         self.0.iter().find(|held| &held.identifier == identifier)
     }
 }
@@ -834,7 +837,7 @@ pub fn development_files(
 }
 
 /// The identifier the certificate at `path` names: its one URI SAN, in canonical form.
-pub fn identifier_of(path: &Path) -> Result<Identifier, String> {
+pub fn identifier_of(path: &Path) -> Result<PermguardId, String> {
     let der = certificate_der(path)?;
     let (_, certificate) = X509Certificate::from_der(&der)
         .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
@@ -866,7 +869,7 @@ pub fn identifier_of(path: &Path) -> Result<Identifier, String> {
             uris.len()
         ));
     };
-    Identifier::parse(uri).map_err(|error| format!("{}: its URI SAN {error}", path.display()))
+    PermguardId::parse(uri).map_err(|error| format!("{}: its URI SAN {error}", path.display()))
 }
 
 /// The Host's own credential for a test of a whole start, made once its identity is open: a
@@ -1275,7 +1278,7 @@ mod tests {
         );
         let billing = |certificate: PathBuf| SpaceCredential {
             space: None,
-            identifier: Identifier::parse(BILLING).expect("an identifier"),
+            identifier: PermguardId::parse(BILLING).expect("an identifier"),
             source: Source::Files {
                 certificate,
                 chain: None,
@@ -1375,14 +1378,14 @@ mod tests {
     /// administrator of type `administration`, the developer of type `application`.
     #[test]
     fn the_development_people_are_identities_of_the_platform_s_pool() {
-        let authority_plane = Identifier::parse(
+        let authority_plane = PermguardId::parse(
             AUTHORITY_PLANE
                 .development_identifier
                 .expect("the Authority Plane's development identifier"),
         )
         .expect("canonical");
         for person in DEVELOPMENT_PEOPLE {
-            let identifier = Identifier::parse(person.identifier).expect("canonical");
+            let identifier = PermguardId::parse(person.identifier).expect("canonical");
             assert_eq!(identifier.to_string(), person.identifier);
             assert_eq!(identifier.kind(), Kind::IdentityPool, "{identifier}");
             assert_eq!(identifier.tenant(), Tenant::Platform, "{identifier}");

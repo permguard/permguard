@@ -25,7 +25,7 @@ use permguard_client::token_source::{self, AuthorityPlane, Issued, Profile, Rene
 use permguard_core::Disclosure;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_host::api::HostApi;
 use permguard_host::authz::testing::{TestAuthority, identity_source};
 use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper};
@@ -52,25 +52,25 @@ pub const TOKEN_LIFETIME: u64 = 24 * 3600;
 const UNREAD_FOR: Duration = Duration::from_secs(10 * 365 * 86_400);
 
 /// The Control Plane `stem`.
-pub fn control_plane(stem: &str) -> Identifier {
-    Identifier::parse(&format!("{PARTITION}/control-plane/{stem}")).expect("an identifier")
+pub fn control_plane(stem: &str) -> PermguardId {
+    PermguardId::parse(&format!("{PARTITION}/control-plane/{stem}")).expect("an identifier")
 }
 
 /// The Data Plane `stem`.
-pub fn data_plane(stem: &str) -> Identifier {
-    Identifier::parse(&format!("{PARTITION}/data-plane/{stem}")).expect("an identifier")
+pub fn data_plane(stem: &str) -> PermguardId {
+    PermguardId::parse(&format!("{PARTITION}/data-plane/{stem}")).expect("an identifier")
 }
 
 /// The Host of `identity`.
-pub fn host_identifier(identity: &Identity) -> Identifier {
-    Identifier::parse(&format!("{PARTITION}/host/{}", identity.host_id_text()))
+pub fn host_identifier(identity: &Identity) -> PermguardId {
+    PermguardId::parse(&format!("{PARTITION}/host/{}", identity.host_id_text()))
         .expect("an identifier")
 }
 
 /// A workload's credential, as its files hold it.
 #[derive(Debug, Clone)]
 pub struct WorkloadCredential {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub certificate: PathBuf,
     pub key: PathBuf,
 }
@@ -109,7 +109,7 @@ impl WorkloadCredential {
 pub struct Trusted {
     pub authority: TestAuthority,
     pub ca: permguard_host::x509::testing::Ca,
-    coordinators: Mutex<Vec<Identifier>>,
+    coordinators: Mutex<Vec<PermguardId>>,
 }
 
 impl Trusted {
@@ -149,7 +149,7 @@ impl Trusted {
         &self,
         dir: &Path,
         stem: &str,
-        identifier: &Identifier,
+        identifier: &PermguardId,
         serves: bool,
     ) -> WorkloadCredential {
         std::fs::create_dir_all(dir).expect("the directory");
@@ -175,7 +175,7 @@ impl Trusted {
     }
 
     /// Names the Control Plane `identifier`, which the workloads' sources hold a token toward.
-    pub fn coordinates(&self, identifier: &Identifier) {
+    pub fn coordinates(&self, identifier: &PermguardId) {
         let mut coordinators = self
             .coordinators
             .lock()
@@ -191,7 +191,7 @@ impl Trusted {
     pub fn token(
         &self,
         credential: &WorkloadCredential,
-        audience: &Identifier,
+        audience: &PermguardId,
         lifetime: u64,
     ) -> String {
         let host = [operations::HOSTS_ENROLL];

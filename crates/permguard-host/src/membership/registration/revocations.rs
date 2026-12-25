@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use permguard_core::authz::Principal;
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 
 use super::registrar::Registrar;
 use crate::identity::record::uuid_text;
@@ -37,7 +37,7 @@ use crate::session::Refusal;
 /// their RFC 7638 thumbprint.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Revoked {
-    pub hosts: Vec<Identifier>,
+    pub hosts: Vec<PermguardId>,
     pub keys: Vec<String>,
 }
 
@@ -114,7 +114,7 @@ impl Freshness {
 /// registration here proved, not revoked yet, is revoked. Anything else changes nothing.
 pub fn learn(
     registrar: &Registrar,
-    own: &Identifier,
+    own: &PermguardId,
     revoked: &Revoked,
     initiator: &Principal,
     now: u64,

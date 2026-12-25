@@ -180,7 +180,7 @@ fn time_of(claims: &serde_json::Value, claim: &str) -> Option<String> {
 fn destination(resource: Option<String>) -> Result<Option<String>, Failure> {
     resource
         .map(|resource| {
-            permguard_core::identifier::Identifier::parse(&resource)
+            permguard_core::identifier::PermguardId::parse(&resource)
                 .map(|identifier| identifier.to_string())
                 .map_err(|error| {
                     Failure::usage(format!("--resource: {error}")).named(

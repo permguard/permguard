@@ -379,7 +379,7 @@ impl Report {
 /// Where the Host reports: the active Inventory Plane of its platform record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Destination {
-    pub inventory_plane: permguard_core::identifier::Identifier,
+    pub inventory_plane: permguard_core::identifier::PermguardId,
     /// Its Peer API, where Hosts report.
     pub peer: String,
 }

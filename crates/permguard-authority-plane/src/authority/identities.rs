@@ -25,7 +25,7 @@ use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::Principal as Caller;
 use permguard_core::authz::{Actor, AuthorizationDetail};
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
+use permguard_core::identifier::{Kind, PermguardId, Tenant, TenantType};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
@@ -475,7 +475,7 @@ fn destination_views(identity: &Identity) -> Vec<DestinationView> {
 /// The sources an identity admits, as it names them (D-012): bare for its tenant's own, by its
 /// identifier, `…/platform/identity-pool/default/identity-source/<name>`, for the platform's in
 /// another tenant's identity.
-fn source_names(own: &Identifier, identity: &Identity) -> Vec<String> {
+fn source_names(own: &PermguardId, identity: &Identity) -> Vec<String> {
     identity
         .sources
         .iter()
@@ -843,7 +843,7 @@ impl Authority {
     /// The Permguard ID `subject` maps to by `source` (SEC-060): `subject_outside_source` when it
     /// lies outside it, in another trust domain or partition, or, for a tenant's source, outside
     /// its tenant.
-    fn mapped(&self, source: &IdentitySource, subject: &str) -> Result<Identifier, Refusal> {
+    fn mapped(&self, source: &IdentitySource, subject: &str) -> Result<PermguardId, Refusal> {
         let outside = |why: &str| {
             Refusal::Api(ApiError::new(
                 ErrorClass::Validation,
@@ -1110,7 +1110,7 @@ impl Authority {
     /// would carry and their operations, and for an operation standing alone the permissions that
     /// give the same.
     fn explained(&self, identity: &Identity, resource: &str) -> Result<Explained, Refusal> {
-        let toward = Identifier::parse(resource.trim())
+        let toward = PermguardId::parse(resource.trim())
             .map_err(|why| invalid(format!("`{resource}` is not an identifier: {why}")))?;
         let Some((destination, assignments)) = identity.destination(&toward) else {
             return Ok(Explained {
@@ -2435,13 +2435,13 @@ impl Authority {
     ) -> Result<Plan, ChangeError> {
         let mut recorded = Vec::new();
         let mut ended = Vec::new();
-        let control_of = |identities: &[Identity], data_plane: &Identifier| {
+        let control_of = |identities: &[Identity], data_plane: &PermguardId| {
             identities
                 .iter()
                 .find(|identity| identity.identifier == Key::Identifier(data_plane.clone()))
                 .and_then(check::control_plane_of)
         };
-        let data_planes: BTreeSet<Identifier> = before
+        let data_planes: BTreeSet<PermguardId> = before
             .iter()
             .chain(&after)
             .filter_map(|identity| match &identity.identifier {
@@ -2707,7 +2707,7 @@ impl Authority {
         now: u64,
     ) -> Result<RevokedTokens, Failure<ChangeError>> {
         let taken = |token: &crate::tokens::IssuedToken| {
-            let Ok(subject) = Identifier::parse(&token.subject) else {
+            let Ok(subject) = PermguardId::parse(&token.subject) else {
                 return false;
             };
             let admits = |identity: &Identity| {

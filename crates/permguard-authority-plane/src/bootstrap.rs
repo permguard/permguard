@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::authz::Authorization;
 use permguard_host::composition::MutationHandle;
 use permguard_host::time::TimeGuard;
@@ -63,7 +63,7 @@ pub struct Stores {
 pub fn run(
     stores: Stores,
     mutations: MutationHandle,
-    own: Identifier,
+    own: PermguardId,
     bundle: Bundle,
     platform_anchor: Option<Vec<Vec<u8>>>,
 ) -> Result<Bootstrapped, Refusal> {

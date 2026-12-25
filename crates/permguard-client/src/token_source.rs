@@ -872,9 +872,9 @@ mod tests {
     /// token must carry.
     #[test]
     fn the_authority_plane_is_the_one_the_platform_record_names() {
-        use permguard_core::identifier::Identifier;
+        use permguard_core::identifier::PermguardId;
         use permguard_core::platform::{AuthorityPlane as Named, Predecessor, SharedPlane};
-        let id = |text: &str| Identifier::parse(text).expect("an identifier");
+        let id = |text: &str| PermguardId::parse(text).expect("an identifier");
         let shared = |kind: &str| SharedPlane {
             identifier: id(&format!(
                 "permguard://acme.com/global/eu-west-1/platform/{kind}"

@@ -12,7 +12,7 @@
 //! the configuration ([`publish`]), and read back as one ([`decode`]), so the Platform Plane and
 //! every Host judge it by one check.
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::platform::{
     AuthorityPlane, InfrastructureSource, PlatformPlaneConfig, PlatformRecord, Predecessor,
     SharedPlane, SourceKind,
@@ -81,7 +81,7 @@ struct HistoryBody {
 
 /// The document of `platform` naming these sources and Planes, without its digest.
 fn body(
-    platform: &Identifier,
+    platform: &PermguardId,
     infrastructure: &[InfrastructureSource],
     authority: &AuthorityPlane,
     audit: &SharedPlane,
@@ -145,7 +145,7 @@ fn digest_of(body: &Body) -> Result<String, String> {
 /// Host checks them, its digest computed.
 pub fn publish(
     config: &PlatformPlaneConfig,
-    own: &Identifier,
+    own: &PermguardId,
     infrastructure: Vec<InfrastructureSource>,
 ) -> Result<PlatformRecord, String> {
     config
@@ -158,7 +158,7 @@ pub fn publish(
 /// The record of the document `platform` publishes naming these sources and Planes, checked, its
 /// digest the one its content gives.
 pub fn sealed(
-    platform: Identifier,
+    platform: PermguardId,
     infrastructure: Vec<InfrastructureSource>,
     authority: AuthorityPlane,
     audit: SharedPlane,
@@ -215,7 +215,7 @@ pub fn decode(bytes: &[u8]) -> Result<PlatformRecord, String> {
         .take()
         .ok_or("the platform document has no digest")?;
     let parse = |field: &str, text: &str| {
-        Identifier::parse(text).map_err(|error| {
+        PermguardId::parse(text).map_err(|error| {
             format!("the platform document's `{field}` is no identifier, `{text}`: {error}")
         })
     };

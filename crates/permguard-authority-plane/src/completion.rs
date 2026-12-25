@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::{AuthorizationDetail, reads_only_its_own_identity};
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use crate::identities::{self, Identity, IdentityState};
 use crate::identity_sources::IdentitySourceKind;
@@ -58,7 +58,7 @@ impl Completed {
 /// `active`, admits the source that proved it, and gives toward its `aud`, by the catalogue's
 /// `permissions`, every element it carries, but the one that reads the caller's own identity.
 fn stands(identities: &[Identity], permissions: &[Permission], token: &IssuedToken) -> bool {
-    let Ok(subject) = Identifier::parse(&token.subject) else {
+    let Ok(subject) = PermguardId::parse(&token.subject) else {
         return false;
     };
     let admits = |identity: &Identity| {
@@ -78,7 +78,7 @@ fn stands(identities: &[Identity], permissions: &[Permission], token: &IssuedTok
     if reads_only_its_own_identity(&token.details) {
         return true;
     }
-    let Ok(audience) = Identifier::parse(&token.audience) else {
+    let Ok(audience) = PermguardId::parse(&token.audience) else {
         return false;
     };
     let Some((_, assignments)) = identity.destination(&audience) else {

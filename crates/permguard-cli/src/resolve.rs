@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use permguard_client::Endpoint;
-use permguard_core::identifier::{Identifier, Prefix};
+use permguard_core::identifier::{PermguardId, PermguardIdPrefix};
 
 /// Where an identifier resolved, and by what.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,11 +37,11 @@ pub fn check_key(key: &str) -> Result<(), String> {
         ));
     }
     let canonical = if key.ends_with('/') {
-        Prefix::parse(key)
+        PermguardIdPrefix::parse(key)
             .map(|prefix| prefix.to_string())
             .map_err(|error| error.to_string())?
     } else {
-        Identifier::parse(key)
+        PermguardId::parse(key)
             .map(|identifier| identifier.to_string())
             .map_err(|error| error.to_string())?
     };
@@ -69,7 +69,7 @@ pub fn check_address(address: &str) -> Result<(), String> {
 /// Where `identifier` is reached: `given` when there is one, else the longest entry that covers
 /// it, else `https://{org}:{port}`.
 pub fn address(
-    identifier: &Identifier,
+    identifier: &PermguardId,
     given: Option<&str>,
     entries: &BTreeMap<String, String>,
 ) -> Result<Resolved, String> {
@@ -107,12 +107,12 @@ pub fn address(
 
 /// How many segments `key` names when it covers `identifier`: an identifier itself covers it with
 /// every segment, a prefix with its own, segment by segment.
-fn depth_covering(key: &str, identifier: &Identifier) -> Option<usize> {
+fn depth_covering(key: &str, identifier: &PermguardId) -> Option<usize> {
     if key.ends_with('/') {
-        let prefix = Prefix::parse(key).ok()?;
+        let prefix = PermguardIdPrefix::parse(key).ok()?;
         prefix.covers(identifier).then(|| prefix.segments().len())
     } else {
-        let one = Identifier::parse(key).ok()?;
+        let one = PermguardId::parse(key).ok()?;
         // An identifier is longer than every prefix that covers it.
         (one == *identifier).then(|| one.path().len() + 1)
     }
@@ -152,8 +152,8 @@ mod tests {
 
     const BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
-    fn id(text: &str) -> Identifier {
-        Identifier::parse(text).expect("an identifier")
+    fn id(text: &str) -> PermguardId {
+        PermguardId::parse(text).expect("an identifier")
     }
 
     /// `req1-iam-community.md` Resolution: the address given wins, then the longest entry, then

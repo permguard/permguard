@@ -104,7 +104,7 @@ pub trait SvidClient: permguard_host::first_contact::SvidKeys {
     fn published(
         &self,
         url: &str,
-        platform: &permguard_core::identifier::Identifier,
+        platform: &permguard_core::identifier::PermguardId,
         anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
         record: Option<&permguard_core::platform::PlatformRecord>,
         now: u64,
@@ -4063,7 +4063,7 @@ impl Composition {
             .map(|reach| reach(config, &context))
             .transpose()
             .context("building how this Host reaches its Audit and Inventory Plane")?;
-        let local: Vec<permguard_core::identifier::Identifier> = if config.is_embedded() {
+        let local: Vec<permguard_core::identifier::PermguardId> = if config.is_embedded() {
             placed
                 .iter()
                 .map(|placed| placed.served.identifier.clone())
@@ -4893,7 +4893,7 @@ struct ServedSpace {
     plane: &'static str,
     space: permguard_host::credential::Space,
     config: Arc<Config>,
-    identifier: permguard_core::identifier::Identifier,
+    identifier: permguard_core::identifier::PermguardId,
 }
 
 /// Whether `kind` is a Plane of the trust root, which every Host proves under `platform.anchor`
@@ -4969,7 +4969,7 @@ impl MappedIdentifiers<'_> {
         space: &permguard_host::credential::Space,
         socket: &str,
         id: &str,
-    ) -> Result<permguard_core::identifier::Identifier> {
+    ) -> Result<permguard_core::identifier::PermguardId> {
         // The Platform Plane and the Authority Plane are proved under `platform.anchor` by a URI
         // SAN of their own identifier, before any mapping can be read (Who the server is).
         if is_trust_root(space.kind) {
@@ -5035,7 +5035,7 @@ impl MappedIdentifiers<'_> {
         &self,
         space: &permguard_host::credential::Space,
         chain: &[Vec<u8>],
-    ) -> Result<permguard_core::identifier::Identifier> {
+    ) -> Result<permguard_core::identifier::PermguardId> {
         // A certificate where the platform record the Host holds names no `x509` source is
         // refused by its setting before any mapping is read (SEC-054).
         if let Some(record) = self.record().map_err(anyhow::Error::msg)? {
@@ -5770,7 +5770,7 @@ const SHARED_PLANES_FEATURE: &str = "`permguard-embedded`'s `shared-planes` feat
 /// The Audit and Inventory Plane `record` names that this process does not run among `local`.
 fn remote_shared_planes(
     record: &permguard_core::platform::PlatformRecord,
-    local: &[permguard_core::identifier::Identifier],
+    local: &[permguard_core::identifier::PermguardId],
 ) -> Vec<String> {
     [&record.audit().identifier, &record.inventory().identifier]
         .into_iter()
@@ -5786,7 +5786,7 @@ fn remote_shared_planes(
 /// shared_planes`, so the gap is never silent.
 fn embedded_reaches_its_shared_planes(
     platform: &Arc<permguard_host::platform::HeldPlatform>,
-    local: &[permguard_core::identifier::Identifier],
+    local: &[permguard_core::identifier::PermguardId],
     health: &permguard_core::Health,
 ) -> Result<()> {
     if let Some(record) = platform.current() {
@@ -5901,7 +5901,7 @@ mod tests {
             plane: "control",
             space: permguard_host::credential::Space::of_plane("control").expect("a space"),
             config: Arc::new(Config::default()),
-            identifier: permguard_core::identifier::Identifier::parse(&format!(
+            identifier: permguard_core::identifier::PermguardId::parse(&format!(
                 "permguard://cluster.local/global/local-region/platform/{path}"
             ))
             .expect("an identifier"),
@@ -6203,7 +6203,7 @@ mod tests {
         fn published(
             &self,
             _url: &str,
-            _platform: &permguard_core::identifier::Identifier,
+            _platform: &permguard_core::identifier::PermguardId,
             _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
             _record: Option<&permguard_core::platform::PlatformRecord>,
             _now: u64,
@@ -6367,8 +6367,8 @@ mod tests {
     /// `degraded: shared_planes`, never silent.
     #[test]
     fn an_embedded_host_without_the_client_refuses_a_remote_shared_plane() {
-        use permguard_core::identifier::Identifier;
-        let platform = Identifier::parse(
+        use permguard_core::identifier::PermguardId;
+        let platform = PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/platform-plane",
         )
         .expect("an identifier");

@@ -23,7 +23,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::planes::discovery::{PlaneId, plane_http_base};
 use permguard_core::planes::settings::SETTING_AUTHORITY_GRPC_ADDR;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
@@ -44,7 +44,7 @@ use crate::tokens;
 /// The Authority Plane's own identifier: the one URI SAN of its credential's certificate, of the
 /// kind `authority-plane` (`permguard_host::credential`). Refused, naming the setting, when there
 /// is none, or it says something else.
-pub fn own_identifier(config: &permguard_core::Config) -> Result<Identifier, String> {
+pub fn own_identifier(config: &permguard_core::Config) -> Result<PermguardId, String> {
     permguard_host::credential::own_identifier(config, &permguard_host::credential::AUTHORITY_PLANE)
 }
 
@@ -769,7 +769,7 @@ fn compose(
 /// sources and identities come from its API and `authority bootstrap`.
 fn seed_development(
     config: &permguard_core::Config,
-    own: &Identifier,
+    own: &PermguardId,
     directory: &Arc<dyn IdentityDirectory>,
     sources: &dyn crate::ports::IdentitySourceRegistry,
     now: u64,

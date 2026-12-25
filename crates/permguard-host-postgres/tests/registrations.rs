@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::composition::MutationHandle;
 use permguard_host::identity::record::uuid_text;
 use permguard_host::jobs::SingleJobs as _;
@@ -463,14 +463,14 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
 /// the credential its registrant proves.
 struct Link<'a> {
     registrar: &'a Registrar,
-    name: Identifier,
-    host: Identifier,
+    name: PermguardId,
+    host: PermguardId,
     space: &'a TestSpace,
     live: &'a Live,
 }
 
 impl Coordinator for Link<'_> {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         &self.name
     }
 
@@ -537,7 +537,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
     let live = Live::default();
     let link = Link {
         registrar: &coordinator,
-        name: Identifier::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
+        name: PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
             .expect("an identifier"),
         host: host.host_identifier(),
         space: &space,

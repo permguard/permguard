@@ -252,13 +252,13 @@ fn sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier() {
     let (challenge, proved) = open(&mut proving, Operation::Prove, None, None).expect("proved");
     let expected = &c.coordinating().identifier;
     let server = c.host.server_certificate();
-    let other = permguard_core::identifier::Identifier::parse(
+    let other = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/payments",
     )
     .expect("an identifier");
     let checked = |proved: &[u8],
                    challenge: &str,
-                   expected: &permguard_core::identifier::Identifier,
+                   expected: &permguard_core::identifier::PermguardId,
                    server: &[u8],
                    trust: &dyn ServerTrust| {
         check_proved(proved, challenge, expected, server, trust, now())
@@ -469,7 +469,7 @@ async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_ope
         .expect("encodes")
     };
 
-    let elsewhere = Identifier::parse(
+    let elsewhere = PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/payments",
     )
     .expect("an identifier");
@@ -531,7 +531,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     // A second Data Plane on the member's Host: its own identifier, plane id and credential.
     let second = crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes([0x26; 16]),
-        permguard_core::identifier::Identifier::parse(
+        permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/data-plane/second",
         )
         .expect("an identifier"),

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::Resource;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use crate::operations::plan;
 
@@ -157,7 +157,7 @@ pub struct Jobs(Mutex<BTreeMap<&'static str, Vec<Provider>>>);
 #[derive(Clone)]
 struct Provider {
     plane: String,
-    space: Option<Identifier>,
+    space: Option<PermguardId>,
     handler: Arc<dyn GcJob>,
 }
 
@@ -167,7 +167,7 @@ pub enum Unprovided {
     /// No Plane provides it, or none in the space named.
     Missing,
     /// Several spaces provide it, and the call named none of them.
-    Ambiguous(Vec<Identifier>),
+    Ambiguous(Vec<PermguardId>),
 }
 
 impl std::fmt::Debug for Jobs {
@@ -189,7 +189,7 @@ impl Jobs {
         &self,
         job: &'static str,
         plane: &str,
-        space: Option<&Identifier>,
+        space: Option<&PermguardId>,
         handler: Arc<dyn GcJob>,
     ) -> Result<(), String> {
         let mut jobs = self
@@ -221,7 +221,7 @@ impl Jobs {
     pub fn get(
         &self,
         job: &str,
-        space: Option<&Identifier>,
+        space: Option<&PermguardId>,
         plane: Option<&str>,
     ) -> Result<(String, Arc<dyn GcJob>), Unprovided> {
         let jobs = self
@@ -275,8 +275,8 @@ mod tests {
         }
     }
 
-    fn identifier(name: &str) -> Identifier {
-        Identifier::parse(&format!(
+    fn identifier(name: &str) -> PermguardId {
+        PermguardId::parse(&format!(
             "permguard://acme.com/global/eu-west-1/platform/control-plane/{name}"
         ))
         .expect("an identifier")
@@ -327,7 +327,7 @@ mod tests {
     fn sec_039_a_call_naming_no_space_reaches_the_job_of_its_scopes_plane() {
         let jobs = Jobs::default();
         let authority =
-            Identifier::parse("permguard://acme.com/global/eu-west-1/platform/authority-plane")
+            PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/authority-plane")
                 .expect("an identifier");
         jobs.provide(
             TENANT,

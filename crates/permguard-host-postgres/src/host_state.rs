@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use std::collections::BTreeMap;
 
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
 use permguard_host::restore::{Marker, RestoreStore, Spent};
@@ -106,7 +106,7 @@ impl SharedSpaces {
                     .map_err(|_| {
                         format!("the space `{text}` holds a plane id of another length")
                     })?;
-                let identifier = Identifier::parse(&text)
+                let identifier = PermguardId::parse(&text)
                     .map_err(|error| format!("the space {plane_id} names `{text}`: {error}"))?;
                 if identifier.kind().as_str() != kind {
                     return Err(format!(

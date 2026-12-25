@@ -20,7 +20,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::authz::Principal;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::membership::registration::revocations::Revoked;
 use permguard_inventory_plane::plane::Composition;
@@ -32,7 +32,7 @@ use permguard_server::plane::revocations::{Learning, Observed, Watching, watch};
 struct Learns(Arc<Inventory>);
 
 impl Learning for Learns {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         self.0.own()
     }
 

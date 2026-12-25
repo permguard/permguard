@@ -1107,7 +1107,7 @@ mod tests {
         permguard_core::KeyManager::maintain(operations.as_ref()).expect("maintained");
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([2; 16]),
-            permguard_core::identifier::Identifier::parse(
+            permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/dp-01",
             )
             .expect("an identifier"),

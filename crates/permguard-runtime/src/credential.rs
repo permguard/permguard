@@ -349,7 +349,7 @@ mod tests {
         fn published(
             &self,
             _url: &str,
-            _platform: &permguard_core::identifier::Identifier,
+            _platform: &permguard_core::identifier::PermguardId,
             _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
             _record: Option<&permguard_core::platform::PlatformRecord>,
             _now: u64,

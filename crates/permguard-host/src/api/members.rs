@@ -1391,7 +1391,7 @@ impl HostApi {
             Actor::Anonymous | Actor::Unmapped { .. } => None,
         };
         let space = audience
-            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
+            .and_then(|audience| permguard_core::identifier::PermguardId::parse(audience).ok())
             .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
         match space {
             Some(space) => self
@@ -1475,7 +1475,7 @@ impl HostApi {
     fn side_of_member(&self, actor: &Actor, id: &[u8; 16]) -> Result<&MembershipService, Refusal> {
         let names_a_space = matches!(actor, Actor::Authenticated(context)
         if context.audience().is_some_and(|audience| {
-            permguard_core::identifier::Identifier::parse(audience)
+            permguard_core::identifier::PermguardId::parse(audience)
                 .is_ok_and(|audience| audience.kind() != permguard_core::identifier::Kind::Host)
         }));
         let side = match self.holding(id) {

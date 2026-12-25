@@ -23,7 +23,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use super::ship::{ShippedStore, Shipper};
 use super::{Class, Engine, trail};
@@ -52,7 +52,7 @@ pub struct Witness {
     regulated: bool,
     /// The identifiers of this Host's spaces, from its space registry: an active Audit Plane among
     /// them runs on this Host, and witnesses nothing of it.
-    own: Vec<Identifier>,
+    own: Vec<PermguardId>,
     /// What wakes the shipper to ship at once: called while an answer waits.
     nudge: Nudge,
     /// How long an answer waits at most.
@@ -79,7 +79,7 @@ impl Witness {
         shipped: Arc<dyn ShippedStore>,
         platform: Arc<HeldPlatform>,
         regulated: bool,
-        own: Vec<Identifier>,
+        own: Vec<PermguardId>,
         nudge: Nudge,
         bound: Duration,
     ) -> Self {
@@ -205,7 +205,7 @@ pub mod testing {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use permguard_core::platform::PlatformRecord;
 
     use super::super::ship::{Acked, ShippedStore, Shipper};
@@ -222,7 +222,7 @@ pub mod testing {
         shipped: Arc<dyn ShippedStore>,
         record: PlatformRecord,
         regulated: bool,
-        own: Vec<Identifier>,
+        own: Vec<PermguardId>,
         acknowledging: bool,
         bound: Duration,
     ) -> (Arc<Witness>, Arc<AtomicUsize>) {

@@ -36,7 +36,7 @@ use x509_parser::prelude::{FromDer as _, X509Certificate};
 /// The key an SVID is read with, zeroized when dropped.
 pub use zeroize::Zeroizing;
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use crate::credential::{HeldKey, KeyAt, Source, SpaceCredential};
 use crate::identity::Suite;
@@ -227,7 +227,7 @@ pub struct SigningCredential {
     /// or what the published Identity Sources map an SVID's SPIFFE ID or an external PKI's names
     /// to. `None` for a credential given as files alone ([`Self::at`]), whose certificate's URI SAN
     /// names it at each proof.
-    identifier: Option<Identifier>,
+    identifier: Option<PermguardId>,
     material: Material,
 }
 
@@ -628,7 +628,7 @@ mod tests {
         let spiffe = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
         let svid = SpaceCredential {
             space: None,
-            identifier: Identifier::parse(CONTROL_PLANE).expect("an identifier"),
+            identifier: PermguardId::parse(CONTROL_PLANE).expect("an identifier"),
             source: Source::Svid {
                 socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
                 id: spiffe.to_owned(),

@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::authz::Selector;
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::lifecycle::Lifecycle;
 use permguard_core::metrics::labels::OUTCOME;
 use permguard_core::metrics::{Metric, Metrics};
@@ -51,7 +51,7 @@ pub const REPORTS: Metric = Metric::counter(
 #[derive(Debug, Clone)]
 pub struct Space {
     pub plane_id: PlaneId,
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// Its public listener's `public_url`; `None` when it has none.
     pub endpoint: Option<String>,
     /// Its component on the Host's health.
@@ -61,7 +61,7 @@ pub struct Space {
 /// What the reporter reads the Host's state from.
 pub struct Reporting {
     /// `…/host/<host_id>`.
-    pub host: Identifier,
+    pub host: PermguardId,
     pub host_id: [u8; 16],
     pub boot_id: [u8; 16],
     /// The Host's Peer API `public_url`; `None` without one.
@@ -88,7 +88,7 @@ struct Held {
 impl Reporting {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        host: Identifier,
+        host: PermguardId,
         host_id: [u8; 16],
         boot_id: [u8; 16],
         peer: Option<String>,
@@ -146,7 +146,7 @@ impl Reporting {
             Some(phase) => phase.as_str().to_owned(),
             None => "unknown".to_owned(),
         };
-        let memberships: Vec<(Identifier, String, Selector)> = self
+        let memberships: Vec<(PermguardId, String, Selector)> = self
             .sides
             .of(space.plane_id)
             .map(|side| {
@@ -184,7 +184,7 @@ impl Reporting {
     fn tenants(
         &self,
         space: &Space,
-        memberships: &[(Identifier, String, Selector)],
+        memberships: &[(PermguardId, String, Selector)],
     ) -> Vec<TenantServed> {
         let kind = space.identifier.kind();
         if !matches!(kind, Kind::ControlPlane | Kind::DataPlane) {
@@ -469,7 +469,7 @@ mod tests {
         let holdings = Arc::new(SpaceHoldings::default());
         holdings.publish(*CONTROL.as_bytes(), Arc::new(Held));
         Reporting::new(
-            Identifier::parse(
+            PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             )
             .expect("an identifier"),
@@ -478,7 +478,7 @@ mod tests {
             Some("https://host.example:5445".to_owned()),
             vec![Space {
                 plane_id: CONTROL,
-                identifier: Identifier::parse(
+                identifier: PermguardId::parse(
                     "permguard://cluster.local/global/local-region/platform/control-plane/billing",
                 )
                 .expect("an identifier"),

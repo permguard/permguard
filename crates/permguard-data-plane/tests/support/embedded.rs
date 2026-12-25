@@ -163,7 +163,7 @@ pub fn config(working: &std::path::Path, extra: &[(&str, &str)]) -> Config {
 pub fn space() -> permguard_host::spaces::Space {
     permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
-        permguard_core::identifier::Identifier::parse(
+        permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/data-plane/embedded",
         )
         .expect("an identifier"),

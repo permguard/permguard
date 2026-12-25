@@ -10,8 +10,8 @@ const PLANES: &str = "permguard://acme.com/global/eu-west-1/platform";
 const T: u64 = 1_797_096_425;
 const SKEW: u64 = 30;
 
-fn id(path: &str) -> Identifier {
-    Identifier::parse(&format!("{PLANES}/{path}")).expect("an identifier")
+fn id(path: &str) -> PermguardId {
+    PermguardId::parse(&format!("{PLANES}/{path}")).expect("an identifier")
 }
 
 fn record(audit: &str, history: &[&str]) -> PlatformRecord {

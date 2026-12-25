@@ -32,7 +32,7 @@ use permguard_core::authz::{
     AuthorizationDetail, Confirmation, ListenerProfile, MAX_TOKEN_SCOPES, Principal, TenantClaim,
     TokenGrant, TokenScheme,
 };
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use super::dpop;
 use super::status_lists::{HeldList, HeldLists, PinnedKey};
@@ -52,7 +52,7 @@ pub struct Anchor {
     /// The Authority Plane's identifier: what every subject it vouches for is stored beside, so a
     /// principal is (`…/authority-plane`, `sub`) and a new URL changes none
     /// (`req1-iam-community.md` Every caller has an identifier).
-    pub authority: permguard_core::identifier::Identifier,
+    pub authority: permguard_core::identifier::PermguardId,
     /// The held `authority.tokens` set: the current keys, and those retiring while they overlap.
     pub keys: Vec<PinnedKey>,
     /// The `regulated` profile: a Plane whose status lists are older than `max_staleness` refuses
@@ -70,7 +70,7 @@ pub struct Listener<'a> {
     /// The `x5t#S256` thumbprint of the certificate the connection presented ([`thumbprint_of`]).
     pub certificate: Option<&'a str>,
     /// What a token's `aud` must be one of.
-    pub audiences: &'a [Identifier],
+    pub audiences: &'a [PermguardId],
     /// The scheme of the `Authorization` header: `Bearer`, or `DPoP` for a `jkt` token.
     pub scheme: TokenScheme,
     /// The DPoP proof the request presented, with what it must sign.
@@ -352,7 +352,7 @@ fn critical(claims: &serde_json::Value) -> Result<(), CritError> {
 /// ([`TenantClaim::check`]). A member the Plane does not know inside the claim is ignored.
 pub fn tenant_of(
     claims: &serde_json::Value,
-    subject: &Identifier,
+    subject: &PermguardId,
 ) -> Result<Option<TenantClaim>, &'static str> {
     let Some(claim) = claims.get(TENANT) else {
         return TenantClaim::check(subject, None);
@@ -516,14 +516,14 @@ pub fn verify(
         Some(serde_json::Value::Array(many)) if many.len() == 1 => many[0].as_str(),
         _ => None,
     }
-    .and_then(|aud| Identifier::parse(aud).ok())
+    .and_then(|aud| PermguardId::parse(aud).ok())
     .ok_or_else(|| refused(4, "no identifier as its audience"))?;
     if !on.audiences.contains(&audience) {
         return Err(refused(4, "an audience this listener does not answer as"));
     }
     // Every caller has an identifier: any other subject, today's `sa:` included, is never issued.
     let subject = text(&claims, "sub")
-        .and_then(|sub| Identifier::parse(&sub).ok())
+        .and_then(|sub| PermguardId::parse(&sub).ok())
         .ok_or_else(|| refused(4, "no identifier as its subject"))?;
     critical(&claims).map_err(|error| refused(4, error.sentence()))?;
     let details =
@@ -812,7 +812,7 @@ mod tests {
     fn anchor(pair: &Ed25519KeyPair) -> Anchor {
         Anchor {
             issuer: ISSUER.to_owned(),
-            authority: Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
+            authority: PermguardId::parse(AUTHORITY_PLANE).expect("an identifier"),
             keys: vec![PinnedKey {
                 kid: "authority.tokens:k1".to_owned(),
                 algorithm: "EdDSA",
@@ -823,12 +823,12 @@ mod tests {
         }
     }
 
-    fn audiences() -> Vec<Identifier> {
-        vec![Identifier::parse(AUD).expect("an identifier")]
+    fn audiences() -> Vec<PermguardId> {
+        vec![PermguardId::parse(AUD).expect("an identifier")]
     }
 
     /// A TLS listener of `audiences`, no certificate shown.
-    fn tls(audiences: &[Identifier]) -> Listener<'_> {
+    fn tls(audiences: &[PermguardId]) -> Listener<'_> {
         Listener {
             profile: ListenerProfile::Tls,
             certificate: None,
@@ -839,7 +839,7 @@ mod tests {
     }
 
     /// An mTLS listener of `audiences`, the connection showing `certificate`.
-    fn mtls<'a>(audiences: &'a [Identifier], certificate: Option<&'a str>) -> Listener<'a> {
+    fn mtls<'a>(audiences: &'a [PermguardId], certificate: Option<&'a str>) -> Listener<'a> {
         Listener {
             profile: ListenerProfile::Credential,
             certificate,

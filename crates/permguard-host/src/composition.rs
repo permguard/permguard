@@ -623,7 +623,7 @@ struct Claims {
     /// takes no second Plane, which nothing could tell from the first.
     kinds: BTreeMap<String, bool>,
     /// The identifiers of the spaces whose Plane registered: one identifier, one space.
-    spaces: Vec<permguard_core::identifier::Identifier>,
+    spaces: Vec<permguard_core::identifier::PermguardId>,
     /// What each kind claimed by name: the Planes of one kind share their schemas, rings and
     /// names, each in its own space, and no other kind claims them.
     by_kind: BTreeMap<(&'static str, String), String>,
@@ -5136,7 +5136,7 @@ mod tests {
     fn space_of(byte: u8, identifier: &str) -> crate::spaces::Space {
         crate::spaces::Space::new(
             crate::spaces::PlaneId::from_bytes([byte; 16]),
-            permguard_core::identifier::Identifier::parse(identifier).expect("an identifier"),
+            permguard_core::identifier::PermguardId::parse(identifier).expect("an identifier"),
         )
         .expect("a Plane's space")
     }

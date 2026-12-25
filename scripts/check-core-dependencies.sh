@@ -18,12 +18,14 @@
 #   permguard-authority-contract the Authority Plane's contract: the permission catalogue the assignments
 #                                resolve and the claim names a token carries; a leaf of serde types
 #                                that depends on no crate of Permguard (ARCH-013)
+#   permguard-id                 the Permguard ID, re-exported as `identifier`: the one crate that
+#                                builds, parses and splits an identifier, a leaf on serde alone (D-022)
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="${ROOT}/crates/permguard-core/Cargo.toml"
-ALLOWED=("anyhow" "permguard-authority-contract" "serde" "serde_norway" "zeroize")
+ALLOWED=("anyhow" "permguard-authority-contract" "permguard-id" "serde" "serde_norway" "zeroize")
 
 declared="$(
     awk '

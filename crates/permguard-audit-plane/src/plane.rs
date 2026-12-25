@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext};
 use permguard_host::audit::ship::{Ack, Batch, Heartbeat, HeartbeatAck};
 use permguard_host::authz::Authorization;
@@ -112,7 +112,7 @@ const MEASURE_PAGE: usize = 1000;
 
 /// The Audit Plane.
 pub struct AuditPlane {
-    own: Identifier,
+    own: PermguardId,
     /// The Host this Audit Plane runs on.
     own_host: Option<[u8; 16]>,
     store: Arc<dyn Store>,
@@ -149,7 +149,7 @@ impl AuditPlane {
     /// record from `platform`, coordinating Key registration with `registrar`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        own: Identifier,
+        own: PermguardId,
         own_host: Option<[u8; 16]>,
         store: Arc<dyn Store>,
         platform: Arc<HeldPlatform>,
@@ -233,7 +233,7 @@ impl AuditPlane {
     }
 
     /// Its identifier.
-    pub fn identifier(&self) -> &Identifier {
+    pub fn identifier(&self) -> &PermguardId {
         &self.own
     }
 
@@ -803,7 +803,7 @@ impl AuditPlane {
             ))));
         }
         let partition =
-            |identifier: &Identifier| (identifier.org().clone(), identifier.partition());
+            |identifier: &PermguardId| (identifier.org().clone(), identifier.partition());
         if partition(&registration.identifier) != partition(&self.own) {
             return Err(invalid(format!(
                 "`{}` is of another org or partition than this Audit Plane",

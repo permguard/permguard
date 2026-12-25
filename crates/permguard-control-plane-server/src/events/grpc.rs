@@ -147,7 +147,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                 self.0.disclosure,
             ));
         }
-        let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))
+        let tenant = permguard_core::identifier::named_tenant(Some(&asked.tenant))
             .map_err(|error| status_of(&error, self.0.disclosure))?;
         // Resolved the same way the HTTP surface resolves it, so a reader gets one answer whichever
         // transport asked: a name and an identity address the same ledger, and a scope nobody holds
@@ -233,7 +233,7 @@ impl EventLog for crate::served::Served<EventFacade> {
             instance: filter(asked.instance),
             after,
         };
-        let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))
+        let tenant = permguard_core::identifier::named_tenant(Some(&asked.tenant))
             .map_err(|error| status_of(&error, self.0.disclosure))?;
         let (facade, zone, ledger, disclosure) =
             (self.0.clone(), asked.zone, asked.ledger, self.0.disclosure);
@@ -371,7 +371,7 @@ impl EventLog for crate::served::Served<EventFacade> {
 /// Which records a request is asking for. A refusal is a typed one, so it reaches the caller with
 /// the class and code the REST list answers with.
 fn scope_of(asked: &ListRecordsRequest) -> Result<(Scope, &'static str), ApiError> {
-    let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))?;
+    let tenant = permguard_core::identifier::named_tenant(Some(&asked.tenant))?;
     if !asked.producer.is_empty() && !asked.instance.is_empty() {
         if asked.zone.is_empty() || asked.ledger.is_empty() {
             return Err(ApiError::new(

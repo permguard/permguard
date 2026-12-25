@@ -25,7 +25,7 @@
 //!   inventory: { identifier: …, peer: …, url: …, history: [] }
 //! ```
 //!
-//! Every identifier is read as an [`Identifier`] and checked for its kind; the org and partition
+//! Every identifier is read as a [`PermguardId`] and checked for its kind; the org and partition
 //! they must share come from a credential, the Host's or the Platform Plane's own, never from a
 //! setting, so the checks against it take that identifier ([`Platform::check_host`],
 //! [`PlatformPlaneConfig::check_own`]). Every address is `https`: whoever answers there is checked
@@ -39,7 +39,7 @@ use serde::Deserialize;
 
 use crate::config::{SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_URL, check_listen_address};
 use crate::credential::{Credential, CredentialSection};
-use crate::identifier::{Identifier, Kind};
+use crate::identifier::{Kind, PermguardId};
 
 mod record;
 
@@ -80,7 +80,7 @@ pub const DEFAULT_PLATFORM_REFRESH: Duration = Duration::from_secs(5 * 60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Platform {
     url: String,
-    identifier: Identifier,
+    identifier: PermguardId,
     anchor: PathBuf,
 }
 
@@ -103,7 +103,7 @@ impl Platform {
     }
 
     /// Who must answer there: the partition's Platform Plane.
-    pub fn identifier(&self) -> &Identifier {
+    pub fn identifier(&self) -> &PermguardId {
         &self.identifier
     }
 
@@ -115,7 +115,7 @@ impl Platform {
 
     /// Refuses a Platform Plane of another org or partition than `host`'s, the Host's own
     /// identifier as its credential states it.
-    pub fn check_host(&self, host: &Identifier) -> Result<()> {
+    pub fn check_host(&self, host: &PermguardId) -> Result<()> {
         if !same_partition(&self.identifier, host) {
             bail!(
                 "{SETTING_PLATFORM_IDENTIFIER} names `{}`, of another org or partition than this \
@@ -144,12 +144,12 @@ pub struct PlatformPlaneConfig {
 /// Plane, and each Audit or Inventory Plane of a `history`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedPlane {
-    identifier: Identifier,
+    identifier: PermguardId,
     url: String,
 }
 
 impl PublishedPlane {
-    pub fn identifier(&self) -> &Identifier {
+    pub fn identifier(&self) -> &PermguardId {
         &self.identifier
     }
 
@@ -162,14 +162,14 @@ impl PublishedPlane {
 /// its public listener where readers read, and the ones before it, newest first, read only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuccessivePlane {
-    identifier: Identifier,
+    identifier: PermguardId,
     peer: String,
     url: String,
     history: Vec<PublishedPlane>,
 }
 
 impl SuccessivePlane {
-    pub fn identifier(&self) -> &Identifier {
+    pub fn identifier(&self) -> &PermguardId {
         &self.identifier
     }
 
@@ -247,7 +247,7 @@ impl PlatformPlaneConfig {
 
     /// Refuses Planes of another org or partition than `own`, the Platform Plane's own identifier
     /// as its credential states it, and a credential of another kind.
-    pub fn check_own(&self, own: &Identifier) -> Result<()> {
+    pub fn check_own(&self, own: &PermguardId) -> Result<()> {
         if own.kind() != Kind::PlatformPlane {
             bail!(
                 "platformPlane.credential names `{own}`, a `{}`: the Platform Plane is attested \
@@ -355,7 +355,7 @@ impl PlatformPlaneConfig {
     }
 
     /// Every identifier the configuration names, with the member that names it.
-    fn named(&self) -> Vec<(String, &Identifier)> {
+    fn named(&self) -> Vec<(String, &PermguardId)> {
         let mut named = Vec::new();
         for (field, plane) in [
             ("platformPlane.audit", &self.audit),
@@ -518,8 +518,8 @@ impl SuccessiveSection {
 /// and every one after it a name of its own, so the active Plane is named exactly when `history`
 /// holds the ones before it, whose last is the first and the only one unnamed; no identifier comes
 /// twice.
-fn check_succession(field: &str, active: &Identifier, history: &[PublishedPlane]) -> Result<()> {
-    let identifiers: Vec<&Identifier> = history.iter().map(|former| &former.identifier).collect();
+fn check_succession(field: &str, active: &PermguardId, history: &[PublishedPlane]) -> Result<()> {
+    let identifiers: Vec<&PermguardId> = history.iter().map(|former| &former.identifier).collect();
     match record::check_succession(active, &identifiers) {
         Ok(()) => Ok(()),
         Err(Misnamed::Again { at }) => bail!(
@@ -550,8 +550,8 @@ fn check_succession(field: &str, active: &Identifier, history: &[PublishedPlane]
 }
 
 /// An identifier of `kind`, or why `text` is not one.
-fn identifier_of_kind(text: &str, kind: Kind) -> Result<Identifier> {
-    let identifier = Identifier::parse(text)?;
+fn identifier_of_kind(text: &str, kind: Kind) -> Result<PermguardId> {
+    let identifier = PermguardId::parse(text)?;
     if identifier.kind() != kind {
         bail!(
             "`{identifier}` is a `{}`, not a `{kind}`",
@@ -562,7 +562,7 @@ fn identifier_of_kind(text: &str, kind: Kind) -> Result<Identifier> {
 }
 
 /// Whether two identifiers are of one org and one partition, whatever their regions.
-fn same_partition(one: &Identifier, other: &Identifier) -> bool {
+fn same_partition(one: &PermguardId, other: &PermguardId) -> bool {
     one.org() == other.org() && one.partition() == other.partition()
 }
 

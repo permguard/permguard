@@ -26,7 +26,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use super::access_tokens::{Anchor, StatusLists, Trust};
 use super::held::{HeldStore, KeptIdentitySources, KeptKeys, KeptSet, KeptSets};
@@ -99,7 +99,7 @@ pub struct AuthorityTrust {
     /// the Authority Plane in this process announces.
     issuer: RwLock<Option<String>>,
     /// The Authority Plane's identifier, stored beside every subject its tokens name.
-    authority: RwLock<Option<Identifier>>,
+    authority: RwLock<Option<PermguardId>>,
     /// The first fingerprint of the Authority Plane's Host identity this Host trusts.
     identity: RwLock<Option<String>>,
     /// Where a first contact is recorded: none in a test that holds a trust alone.
@@ -207,7 +207,7 @@ impl AuthorityTrust {
     /// name it, and every subject is stored beside it. What the platform record names, or the
     /// Authority Plane in this process.
     #[must_use]
-    pub fn authority_plane(self, identifier: Identifier) -> Self {
+    pub fn authority_plane(self, identifier: PermguardId) -> Self {
         *self
             .authority
             .write()
@@ -336,7 +336,7 @@ impl AuthorityTrust {
     /// Whether `document` names the Authority Plane this trust is for, taking its identifier
     /// when none is known yet.
     fn names(&self, document: &PublishedDocument) -> bool {
-        let Ok(named) = Identifier::parse(&document.claims.authority_plane) else {
+        let Ok(named) = PermguardId::parse(&document.claims.authority_plane) else {
             return false;
         };
         let mut authority = self
@@ -361,7 +361,7 @@ impl AuthorityTrust {
     }
 
     /// The Authority Plane's identifier, once known: what every principal is stored beside.
-    pub fn authority(&self) -> Option<Identifier> {
+    pub fn authority(&self) -> Option<PermguardId> {
         self.authority
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -426,7 +426,7 @@ impl AuthorityTrust {
     /// The Authority Plane in this process announces its issuer and its identifier. Another issuer
     /// keeps the Host identity and the key sets bound to it, which are the installation's, never
     /// the URL's; a document naming another Authority Plane is dropped.
-    pub fn announce(&self, issuer: &str, identifier: &Identifier) {
+    pub fn announce(&self, issuer: &str, identifier: &PermguardId) {
         *self.issuer.write().unwrap_or_else(PoisonError::into_inner) = Some(normalized(issuer));
         let mut authority = self
             .authority
@@ -1553,7 +1553,7 @@ mod tests {
         );
 
         // A Host that expects another Authority Plane refuses this one's documents.
-        let other = Identifier::parse(
+        let other = PermguardId::parse(
             "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/platform/authority-plane",
         )
         .expect("an identifier");

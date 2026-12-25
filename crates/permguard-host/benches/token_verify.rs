@@ -47,7 +47,7 @@ fn main() {
     let now = 1_800_000_000_u64;
     let anchor = Anchor {
         issuer: ISSUER.to_owned(),
-        authority: permguard_core::identifier::Identifier::parse(
+        authority: permguard_core::identifier::PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/platform/authority-plane",
         )
         .expect("the Authority Plane's identifier"),
@@ -109,7 +109,7 @@ fn main() {
         "0198f2aa-0000-7000-8000-000000000011",
     );
 
-    let audiences = [permguard_core::identifier::Identifier::parse(
+    let audiences = [permguard_core::identifier::PermguardId::parse(
         "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
     )
     .expect("the Data Plane")];

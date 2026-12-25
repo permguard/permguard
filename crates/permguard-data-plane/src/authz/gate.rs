@@ -579,17 +579,23 @@ mod tests {
     }
 
     /// The tenant a decision request names is read in its canonical form, `platform` when it
-    /// names none (`Tenant::named`, shared with the Control Plane's reads).
+    /// names none (`named_tenant`, shared with the Control Plane's reads).
     #[test]
     fn a_decision_requests_tenant_is_read_in_its_canonical_form() {
-        assert_eq!(Tenant::named(None).expect("absent"), Tenant::Platform);
-        assert_eq!(Tenant::named(Some("")).expect("empty"), Tenant::Platform);
         assert_eq!(
-            Tenant::named(Some("platform")).expect("named"),
+            permguard_core::identifier::named_tenant(None).expect("absent"),
             Tenant::Platform
         );
         assert_eq!(
-            Tenant::named(Some("2000000000000077")).expect("named"),
+            permguard_core::identifier::named_tenant(Some("")).expect("empty"),
+            Tenant::Platform
+        );
+        assert_eq!(
+            permguard_core::identifier::named_tenant(Some("platform")).expect("named"),
+            Tenant::Platform
+        );
+        assert_eq!(
+            permguard_core::identifier::named_tenant(Some("2000000000000077")).expect("named"),
             Tenant::parse("2000000000000077").expect("an Account ID")
         );
         for refused in [
@@ -601,7 +607,8 @@ mod tests {
             "0200000000000077",
             "0198f2aa-0000-7000-8000-000000000077",
         ] {
-            let error = Tenant::named(Some(refused)).expect_err("no tenant");
+            let error =
+                permguard_core::identifier::named_tenant(Some(refused)).expect_err("no tenant");
             assert_eq!(
                 (error.code(), error.http_status()),
                 (codes::common::INVALID_ARGUMENT, 400),

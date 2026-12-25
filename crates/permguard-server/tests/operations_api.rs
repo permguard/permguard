@@ -4168,7 +4168,7 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         std::fs::write(&key_path, key.serialize_pem()).expect("written");
         PeerApiSpaces(vec![SpaceCredential {
             space: Some(permguard_host::spaces::PlaneId::from_bytes([3; 16])),
-            identifier: permguard_core::identifier::Identifier::parse(billing).expect("parsed"),
+            identifier: permguard_core::identifier::PermguardId::parse(billing).expect("parsed"),
             source: Source::Files {
                 certificate,
                 chain: None,

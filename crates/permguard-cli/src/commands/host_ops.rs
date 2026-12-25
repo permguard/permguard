@@ -717,7 +717,7 @@ fn run_trust(
 /// `host_id`, is the one the Host reached answers with.
 fn the_host_named(
     host: &dyn permguard_client::host::Host,
-    named: &permguard_core::identifier::Identifier,
+    named: &permguard_core::identifier::PermguardId,
 ) -> Result<(), Failure> {
     let reached = host.identity().map_err(failed)?.host_id;
     if named.name().map(|name| name.as_str()) != Some(reached.as_str()) {

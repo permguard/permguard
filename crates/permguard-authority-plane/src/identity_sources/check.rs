@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use permguard_authority_contract::published::{MapRule, RuleForm};
-use permguard_core::identifier::{Identifier, Tenant, TenantType};
+use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 use serde::{Deserialize, Serialize};
 
 use super::settings::{self, SpiffeSettings};
@@ -75,7 +75,7 @@ pub fn rules(source: &IdentitySource) -> Result<Vec<MapRule>, String> {
 /// namespace and, for a source of type `application`, inside its tenant's identity pool.
 pub fn check(
     source: &IdentitySource,
-    own: &Identifier,
+    own: &PermguardId,
     kinds: &[Arc<dyn IdentitySourceKind>],
 ) -> Result<(), Invalid> {
     let argument = |why: String| Invalid::Argument(why);
@@ -146,7 +146,7 @@ pub fn check(
 
 /// Whether every Permguard ID `rule` writes lies inside `tenant`'s identifiers: its literal
 /// segments place it there whatever its names stand for.
-fn maps_inside(rule: &MapRule, own: &Identifier, tenant: Tenant) -> bool {
+fn maps_inside(rule: &MapRule, own: &PermguardId, tenant: Tenant) -> bool {
     let written = rule
         .permguard
         .split('/')
@@ -164,7 +164,7 @@ fn maps_inside(rule: &MapRule, own: &Identifier, tenant: Tenant) -> bool {
         .split('/')
         .any(|segment| segment == tenant.to_string());
     named_tenant_literally
-        && Identifier::parse(&written)
+        && PermguardId::parse(&written)
             .is_ok_and(|identifier| Key::Identifier(identifier).within_tenant(own, tenant))
 }
 
@@ -402,7 +402,7 @@ pub struct Overlap {
 pub fn overlaps(
     sources: &[IdentitySource],
     kinds: &[Arc<dyn IdentitySourceKind>],
-    own: &Identifier,
+    own: &PermguardId,
 ) -> Vec<Overlap> {
     let mut sources: Vec<&IdentitySource> = sources
         .iter()
@@ -480,7 +480,7 @@ fn precedes(one: &IdentitySource, other: &IdentitySource) -> bool {
 pub fn mapped(
     source: &IdentitySource,
     subjects: &[Subject],
-) -> Result<(Subject, Identifier), String> {
+) -> Result<(Subject, PermguardId), String> {
     let subjects: Vec<(RuleForm, &str)> = subjects
         .iter()
         .map(|subject| (subject.form, subject.value.as_str()))
@@ -497,7 +497,7 @@ pub fn subject_mapped(
     source: &IdentitySource,
     kinds: &[Arc<dyn IdentitySourceKind>],
     subject: &str,
-) -> Result<Identifier, String> {
+) -> Result<PermguardId, String> {
     let kind = kinds
         .iter()
         .find(|kind| kind.kind() == source.kind)
@@ -540,7 +540,7 @@ fn form_of(forms: &[RuleForm], subject: &str) -> Option<RuleForm> {
 fn mapped_subjects(
     source: &IdentitySource,
     subjects: &[(RuleForm, &str)],
-) -> Result<(Subject, Identifier), String> {
+) -> Result<(Subject, PermguardId), String> {
     let rules = rules(source)?;
     if rules.is_empty() {
         let uris: Vec<&str> = subjects
@@ -555,7 +555,7 @@ fn mapped_subjects(
                 uris.len()
             ));
         };
-        let identifier = Identifier::parse(uri)
+        let identifier = PermguardId::parse(uri)
             .map_err(|error| format!("its SAN URI is not a Permguard ID: {error}"))?;
         let subject = Subject {
             form: RuleForm::Uri,
@@ -583,8 +583,8 @@ mod tests {
 
     const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
 
-    fn own() -> Identifier {
-        Identifier::parse(AP).expect("an identifier")
+    fn own() -> PermguardId {
+        PermguardId::parse(AP).expect("an identifier")
     }
 
     fn kinds() -> Vec<Arc<dyn IdentitySourceKind>> {

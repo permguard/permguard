@@ -60,7 +60,7 @@ fn volume(dir: &Path) -> PathBuf {
 /// as a first start registers it: where its catalog and ledgers are.
 fn control_data(volume: &Path) -> PathBuf {
     let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
-    let control = permguard_core::identifier::Identifier::parse(
+    let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/test",
     )
     .expect("an identifier");

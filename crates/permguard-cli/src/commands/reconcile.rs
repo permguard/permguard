@@ -1441,7 +1441,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use permguard_host::audit::record::{AuditRecord, FactValue};
     use permguard_objects::digest::Digest;
 
@@ -1480,7 +1480,7 @@ mod tests {
     fn control_plane() -> Space {
         Space::new(
             PlaneId::from_bytes([7; 16]),
-            Identifier::parse(
+            PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/control-plane/billing",
             )
             .expect("an identifier"),

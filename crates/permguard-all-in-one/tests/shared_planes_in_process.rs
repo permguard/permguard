@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::registrar::{
@@ -226,7 +226,7 @@ fn anchored(dir: &Path) -> TlsOptions {
     TlsOptions {
         server_trust: Some(ServerTrusted(Arc::new(UnderAnchor::new(
             Arc::new(PlatformAnchor::read(&dir.join("tls/ca.pem")).expect("the anchor")),
-            Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
+            PermguardId::parse(AUTHORITY_PLANE).expect("an identifier"),
         )))),
         ..TlsOptions::default()
     }
@@ -260,7 +260,7 @@ fn administrator(dir: &Path, ports: Ports) -> permguard_client::http::Client {
 }
 
 /// The Plane of `kind` on the volume: its plane id and identifier.
-fn space(dir: &Path, kind: Kind) -> (PlaneId, Identifier) {
+fn space(dir: &Path, kind: Kind) -> (PlaneId, PermguardId) {
     let space = permguard_host::spaces::space_at(dir, kind)
         .expect("the space registry reads")
         .unwrap_or_else(|| panic!("a space of kind {kind:?}"));
@@ -342,7 +342,7 @@ fn attach_permissions(dir: &Path, ports: Ports) {
 
 /// The Host, and the spaces that register at the Audit Plane: every one but the Audit and the
 /// Platform Plane's, each under its own plane id, the Host's own among them.
-fn registering(dir: &Path) -> (Identifier, Vec<(PlaneId, Identifier)>) {
+fn registering(dir: &Path) -> (PermguardId, Vec<(PlaneId, PermguardId)>) {
     let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's credential");
     let spaces = [
@@ -370,7 +370,7 @@ fn held_key(dir: &Path, plane_id: &PlaneId) -> String {
 
 /// Whether every space of `registering` is registered at the Audit Plane, and its acknowledgement
 /// kept by the Host, which writes it once the call returns.
-fn acknowledged(dir: &Path, registering: &[(PlaneId, Identifier)]) -> bool {
+fn acknowledged(dir: &Path, registering: &[(PlaneId, PermguardId)]) -> bool {
     let held = registry(dir, Kind::AuditPlane);
     let Ok(kept) = VolumeRegistered::new(dir).load() else {
         return false;

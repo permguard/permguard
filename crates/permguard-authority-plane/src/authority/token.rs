@@ -28,7 +28,7 @@ use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::authz::TenantClaim;
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
 use permguard_core::extension::{AdmissionRequest, Presented, TenantState};
-use permguard_core::identifier::{Identifier, Kind, ObjectKind, Tenant, TenantType};
+use permguard_core::identifier::{Kind, ObjectKind, PermguardId, Tenant, TenantType};
 use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
 
@@ -46,11 +46,11 @@ pub const WORKLOAD_LIFETIME: u64 = 600;
 pub const DEFAULT_LIFETIME: u64 = 3_600;
 
 /// The resource a token is for: the Authority Plane itself when left out (RFC 8707).
-fn destination(own: &Identifier, resource: Option<&str>) -> Result<Identifier, TokenRefusal> {
+fn destination(own: &PermguardId, resource: Option<&str>) -> Result<PermguardId, TokenRefusal> {
     let Some(resource) = resource.map(str::trim).filter(|text| !text.is_empty()) else {
         return Ok(own.clone());
     };
-    let identifier = Identifier::parse(resource).map_err(|_| {
+    let identifier = PermguardId::parse(resource).map_err(|_| {
         TokenRefusal::InvalidTarget(format!(
             "`{resource}` is not the identifier of a Plane or a Host"
         ))
@@ -397,7 +397,7 @@ impl Authority {
         identity: &Identity,
         tenant: Option<TenantClaim>,
         jkt: Option<&str>,
-        resource: &Identifier,
+        resource: &PermguardId,
         request: &TokenRequest,
         requested_lifetime: Option<u64>,
         now: u64,
@@ -651,7 +651,7 @@ impl Authority {
     /// it suspended, `tenant_forbidden` when the record carries no type the tenant admits.
     fn tenant_claim(
         &self,
-        identifier: &Identifier,
+        identifier: &PermguardId,
         identity: &Identity,
     ) -> Result<Option<TenantClaim>, TokenRefusal> {
         if identifier.object_kind().is_none() {
@@ -839,7 +839,7 @@ fn proof_thumbprint(proof: &str) -> Option<String> {
 
 /// The tenant a token's `sub` names, for the trail: never decided from the claim itself.
 pub fn tenant_of(subject: &str) -> Option<Tenant> {
-    Identifier::parse(subject)
+    PermguardId::parse(subject)
         .ok()
         .map(|identifier| identifier.tenant())
 }
@@ -911,7 +911,7 @@ mod tests {
     #[test]
     fn a_resource_is_a_plane_or_a_host_of_the_partition() {
         let own =
-            Identifier::parse("permguard://acme.com/global/eu-west-1/platform/authority-plane")
+            PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/authority-plane")
                 .expect("an identifier");
         assert_eq!(destination(&own, None).expect("itself"), own);
         destination(

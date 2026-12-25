@@ -253,7 +253,7 @@ fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String>
     use permguard_authority_plane::identities::{Assignment, Identity, IdentityState};
     use permguard_authority_plane::identity_sources::{IdentitySource, SourceRef, SourceState};
     use permguard_authority_plane::key::Key;
-    use permguard_core::identifier::{Identifier, Tenant, TenantType};
+    use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 
     let bundle: Bundle = serde_norway::from_str(text).map_err(|error| error.to_string())?;
     if bundle.version != 1 || bundle.tenant != "platform" {
@@ -346,7 +346,7 @@ fn judged(text: &str, infrastructure: &[(String, String)]) -> Result<(), String>
                 .iter()
                 .any(|written| written.starts_with("key-reporter@"))
         })
-        .map(|destination| Identifier::parse(&destination.resource))
+        .map(|destination| PermguardId::parse(&destination.resource))
         .ok_or("the bundle gives no Plane `key-reporter` toward its Authority Plane")?
         .map_err(|error| error.to_string())?;
     let rules = Rules {

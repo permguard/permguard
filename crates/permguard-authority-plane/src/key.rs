@@ -7,13 +7,15 @@
 
 use std::fmt;
 
-use permguard_core::identifier::{Identifier, Kind, ObjectKind, Org, Partition, Prefix, Tenant};
+use permguard_core::identifier::{
+    Kind, ObjectKind, Org, Partition, PermguardId, PermguardIdPrefix, Tenant,
+};
 
 /// One identifier, or a prefix of whole segments.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Key {
-    Identifier(Identifier),
-    Prefix(Prefix),
+    Identifier(PermguardId),
+    Prefix(PermguardIdPrefix),
 }
 
 impl Key {
@@ -21,9 +23,9 @@ impl Key {
     /// otherwise; `*` and every other spelling are refused (`invalid_argument`).
     pub fn parse(text: &str) -> Result<Self, String> {
         let read = if text.ends_with('/') {
-            Prefix::parse(text).map(Self::Prefix)
+            PermguardIdPrefix::parse(text).map(Self::Prefix)
         } else {
-            Identifier::parse(text).map(Self::Identifier)
+            PermguardId::parse(text).map(Self::Identifier)
         };
         read.map_err(|error| error.to_string())
     }
@@ -43,7 +45,7 @@ impl Key {
     }
 
     /// Whether `identifier` is this key, or lies below this prefix.
-    pub fn covers(&self, identifier: &Identifier) -> bool {
+    pub fn covers(&self, identifier: &PermguardId) -> bool {
         match self {
             Self::Identifier(own) => own == identifier,
             Self::Prefix(prefix) => prefix.covers(identifier),
@@ -215,7 +217,7 @@ impl Key {
     /// Whether it lies in the identity pool of `tenant`, `…/<tenant>/identity-pool/`, in the
     /// namespace of the Authority Plane `own`, its trust domain and partition, in any region: what
     /// a source of type `application` may vouch for.
-    pub fn within_tenant(&self, own: &Identifier, tenant: Tenant) -> bool {
+    pub fn within_tenant(&self, own: &PermguardId, tenant: Tenant) -> bool {
         if self.org() != own.org() || self.partition() != own.partition() {
             return false;
         }
@@ -253,7 +255,7 @@ impl<'de> serde::Deserialize<'de> for Key {
 pub fn longest<'a, T>(
     candidates: impl IntoIterator<Item = &'a T>,
     key: impl Fn(&T) -> &Key,
-    identifier: &Identifier,
+    identifier: &PermguardId,
 ) -> Option<&'a T>
 where
     T: 'a,
@@ -266,7 +268,7 @@ where
 
 /// The texts of every key that could cover `identifier`: itself, and each prefix above it from
 /// its partition down. What a backend asks its rows by.
-pub fn candidates(identifier: &Identifier) -> Vec<String> {
+pub fn candidates(identifier: &PermguardId) -> Vec<String> {
     let mut found = Vec::new();
     let mut text = format!(
         "{}{}/{}/",
@@ -295,8 +297,8 @@ mod tests {
         Key::parse(text).expect("a key")
     }
 
-    fn identifier(text: &str) -> Identifier {
-        Identifier::parse(text).expect("an identifier")
+    fn identifier(text: &str) -> PermguardId {
+        PermguardId::parse(text).expect("an identifier")
     }
 
     const DP: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";

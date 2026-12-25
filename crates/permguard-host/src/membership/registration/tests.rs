@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use super::host::{Coordinator, Registering, RegisteringKey, Registrant, RingKey, Space};
 use super::keys::CredentialKey;
@@ -1170,8 +1170,8 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
 /// proves, a call that may be lost after the registrar answered it.
 struct Link<'a> {
     coordinator: &'a TestCoordinator,
-    name: Identifier,
-    host: Identifier,
+    name: PermguardId,
+    host: PermguardId,
     space: &'a TestSpace,
     live: Live,
     /// Lose the answer of the next registration, once the registrar took it.
@@ -1181,7 +1181,7 @@ struct Link<'a> {
 }
 
 impl Coordinator for Link<'_> {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         &self.name
     }
 

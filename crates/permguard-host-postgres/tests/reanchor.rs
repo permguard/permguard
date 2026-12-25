@@ -39,8 +39,8 @@ const DATA_SPACE: [u8; 16] = [0xD1; 16];
 const CONTROL_PLANE: &str =
     "permguard://cluster.local/global/local-region/platform/control-plane/billing";
 
-fn identifier(text: &str) -> permguard_core::identifier::Identifier {
-    permguard_core::identifier::Identifier::parse(text).expect("an identifier")
+fn identifier(text: &str) -> permguard_core::identifier::PermguardId {
+    permguard_core::identifier::PermguardId::parse(text).expect("an identifier")
 }
 
 /// A Host's identity and rings, on a volume of its own: what signs a coordinator's manifests or a

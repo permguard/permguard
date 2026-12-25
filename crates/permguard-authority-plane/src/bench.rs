@@ -34,7 +34,7 @@ use permguard_core::authz::{
     TokenGrant,
 };
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_host::authz::Authorization;
 use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::MutationHandle;
@@ -161,7 +161,7 @@ impl IdentityDirectory for Pausing {
         self.inner.get(identity)
     }
 
-    fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError> {
+    fn covering(&self, identifier: &PermguardId) -> Result<Vec<Identity>, BackendError> {
         let read = self.inner.covering(identifier);
         let held = self
             .armed
@@ -673,7 +673,7 @@ fn build_bench(
             PLANE,
             permguard_host::spaces::Space::new(
                 space,
-                permguard_core::identifier::Identifier::parse(
+                permguard_core::identifier::PermguardId::parse(
                     "permguard://cluster.local/global/local-region/platform/authority-plane",
                 )
                 .expect("an identifier"),
@@ -785,8 +785,8 @@ fn build_bench(
     }
 }
 
-fn identifier(text: &str) -> Identifier {
-    Identifier::parse(text).expect("an identifier")
+fn identifier(text: &str) -> PermguardId {
+    PermguardId::parse(text).expect("an identifier")
 }
 
 fn now() -> u64 {

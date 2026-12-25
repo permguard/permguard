@@ -16,7 +16,7 @@ use permguard_authority_contract::revocations::{HOST, KEY, RevocationList, Revoc
 use permguard_core::authz::Resource;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::security::SecuritySeq;
 use permguard_core::{ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
@@ -171,7 +171,7 @@ impl Authority {
     }
 
     /// Whether `identifier` is a Host revoked, or one of `keys` denied: no token is issued to it.
-    pub(super) fn barred(&self, identifier: &Identifier, keys: &[&str]) -> Result<bool, String> {
+    pub(super) fn barred(&self, identifier: &PermguardId, keys: &[&str]) -> Result<bool, String> {
         let mut terms = vec![revocations::host_term(identifier)];
         terms.extend(keys.iter().map(|key| revocations::key_term(key)));
         self.revocations
@@ -254,7 +254,7 @@ impl Authority {
     pub fn revoke_host(&self, actor: &Actor, revoke: RevokeHost) -> Result<HostRevoked, Refusal> {
         let principal = self.admit_on(actor, operations::TOKENS_REVOKE, &resource())?;
         self.admitted(actor, None, operations::TOKENS_REVOKE)?;
-        let identifier = Identifier::parse(revoke.identifier.trim()).map_err(|why| {
+        let identifier = PermguardId::parse(revoke.identifier.trim()).map_err(|why| {
             invalid(format!(
                 "`{}` is not an identifier: {why}",
                 revoke.identifier

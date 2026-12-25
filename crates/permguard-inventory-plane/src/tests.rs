@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, TenantType};
+use permguard_core::identifier::{PermguardId, TenantType};
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
 use permguard_host::authz::access_tokens::TokenStanding;
 use permguard_host::authz::testing::TestAuthority;
@@ -60,8 +60,8 @@ const LIVENESS: Liveness = Liveness {
     host_dead_after: Duration::from_secs(900),
 };
 
-fn id(path: &str) -> Identifier {
-    Identifier::parse(&format!("{PARTITION}/{path}")).expect("an identifier")
+fn id(path: &str) -> PermguardId {
+    PermguardId::parse(&format!("{PARTITION}/{path}")).expect("an identifier")
 }
 
 /// The record the Platform Plane publishes naming `inventory`, with `history` before it.
@@ -191,7 +191,7 @@ struct Bench {
     authority: TestAuthority,
     platform: Arc<HeldPlatform>,
     hosts: Arc<dyn HostStore>,
-    own: Identifier,
+    own: PermguardId,
     /// The volume its Hosts' enrollments are kept on.
     coordinator: std::path::PathBuf,
 }
@@ -1069,7 +1069,7 @@ fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and
     let ack = inventory.report(&actor, &sent).expect("taken");
     let revoked = Revoked {
         hosts: vec![
-            Identifier::parse(&format!(
+            PermguardId::parse(&format!(
                 "permguard://elsewhere.com/global/eu-west-1/platform/host/{}",
                 host.identity.host_id_text()
             ))

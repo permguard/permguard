@@ -141,7 +141,7 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
         &facade,
         &admin,
         "billing",
-        Tenant::named(None).expect("the default tenant"),
+        permguard_core::identifier::named_tenant(None).expect("the default tenant"),
         &Idempotency::keyed("2"),
     )
     .await

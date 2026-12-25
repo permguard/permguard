@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use permguard_core::catalog::Selector;
-use permguard_core::identifier::{Identifier, Kind, Reference};
+use permguard_core::identifier::{Kind, PermguardId, Reference};
 
 use crate::engine::workspace::config::{LedgerConfig, RemoteConfig};
 
@@ -31,7 +31,7 @@ const DEFAULT_REF: &str = "main";
 pub struct Named {
     /// The remote's name, when the reference was written under one.
     pub remote: Option<String>,
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub tenant: String,
     pub zone: String,
     pub ledger: String,

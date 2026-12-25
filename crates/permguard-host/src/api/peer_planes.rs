@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::Actor;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::{AccessDenial, ErrorClass, PeerIdentity, codes};
 use serde::{Deserialize, Serialize};
 
@@ -58,7 +58,7 @@ impl Delivery<'_> {
 /// verified token of its caller, `actor`, and the credential key its connection proves.
 pub trait PeerServed: Send + Sync {
     /// The Plane's identifier: the `aud` a call for it carries.
-    fn identifier(&self) -> &Identifier;
+    fn identifier(&self) -> &PermguardId;
 
     /// A single-use challenge for an enrollment or a registration.
     fn challenge(&self, actor: &Actor) -> Result<String, Refusal>;

@@ -13,7 +13,7 @@
 //! It is read again at every call, never kept: a Host that follows a succession moves this Plane
 //! to `history` at once, and its writes stop with it.
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::platform::PlatformRecord;
 
 /// How an Audit Plane stands toward its Host's platform record.
@@ -29,7 +29,7 @@ pub enum Standing {
 
 impl Standing {
     /// How `own` stands toward `record`.
-    pub fn of(own: &Identifier, record: Option<&PlatformRecord>) -> Self {
+    pub fn of(own: &PermguardId, record: Option<&PlatformRecord>) -> Self {
         let Some(record) = record else {
             return Self::NotNamed;
         };
@@ -49,7 +49,7 @@ impl Standing {
     }
 
     /// Why it is not ready, when it is not: what its health says.
-    pub fn not_ready(self, own: &Identifier) -> Option<String> {
+    pub fn not_ready(self, own: &PermguardId) -> Option<String> {
         (self == Self::NotNamed).then(|| {
             format!(
                 "infrastructure_mismatch: the platform record names `{own}` neither as the \

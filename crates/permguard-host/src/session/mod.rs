@@ -42,7 +42,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::audit::{AuditEvent, AuditOutcome, Fact, Subject};
 use permguard_core::authz::{Actor, Principal, Selector, TokenGrant};
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::metrics::{Metric, Metrics, labels};
 use permguard_core::tls::ServerTrust;
 
@@ -147,7 +147,7 @@ pub struct Known {
 /// client certificate proves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub host_id: [u8; 16],
     pub plane_id: [u8; 16],
     pub boot_id: [u8; 16],
@@ -299,7 +299,7 @@ pub struct TaskRefusal {
 #[derive(Clone)]
 pub struct CoordinatingSpace {
     /// The Control Plane's identifier.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// Its space: whose `control.attest` set the proof presents.
     pub plane_id: crate::spaces::PlaneId,
     /// Its registrations, filled by the Plane once it opened them.
@@ -791,7 +791,7 @@ pub fn open_frame(
 pub fn check_proved(
     proved: &[u8],
     challenge: &str,
-    expected: &Identifier,
+    expected: &PermguardId,
     server: &[u8],
     trust: &dyn ServerTrust,
     now: u64,

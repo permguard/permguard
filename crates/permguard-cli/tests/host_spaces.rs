@@ -128,7 +128,7 @@ fn d_884_a_space_is_removed_offline_under_the_volumes_lock() {
     );
     assert!(
         registry
-            .of(&permguard_core::identifier::Identifier::parse(CONTROL).unwrap())
+            .of(&permguard_core::identifier::PermguardId::parse(CONTROL).unwrap())
             .is_some()
     );
     assert!(

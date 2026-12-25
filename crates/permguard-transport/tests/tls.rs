@@ -436,7 +436,7 @@ async fn sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on
             .tls(Some(&settings))
             .authenticator(Some(Arc::clone(&recording) as _))
             .serving(vec![
-                permguard_core::identifier::Identifier::parse(SERVING).expect("an identifier"),
+                permguard_core::identifier::PermguardId::parse(SERVING).expect("an identifier"),
             ])
             .start()
             .await

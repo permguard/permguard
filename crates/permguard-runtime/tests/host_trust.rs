@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext, ServerHost};
 use permguard_runtime::Composition;
 use permguard_std::audit::RecordingAuditSink;
@@ -24,7 +24,7 @@ const NAMESPACE: &str = "permguard://acme.com/global/eu-west-1/";
 #[derive(Debug, Default, Clone)]
 struct Seen {
     runs: usize,
-    identifier: Option<Identifier>,
+    identifier: Option<PermguardId>,
     holds: Vec<String>,
     degraded: Vec<String>,
 }

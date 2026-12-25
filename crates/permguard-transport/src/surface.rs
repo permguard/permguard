@@ -88,7 +88,7 @@ pub struct Listener<'a> {
     /// The proxies whose forwarding header names the client (Iteration 06, D12).
     trusted_proxies: permguard_core::proxies::TrustedProxies,
     /// The identifiers this listener answers as: a token's `aud` must be one of them.
-    serving: Vec<permguard_core::identifier::Identifier>,
+    serving: Vec<permguard_core::identifier::PermguardId>,
     /// What a client certificate is verified against on a TLS listener that asks for one without
     /// requiring it: the Authority Plane's own.
     client_trust: Option<Arc<dyn permguard_core::tls::ClientTrust>>,
@@ -104,7 +104,7 @@ impl<'a> Listener<'a> {
     /// The identifiers this listener answers as, each from its credential: the Plane it serves,
     /// or on the Host's Operations API the Host and its spaces. A token whose `aud` is none of
     /// them is refused (`req1-iam-community.md` One audience a Plane); none, every token.
-    pub fn serving(mut self, identifiers: Vec<permguard_core::identifier::Identifier>) -> Self {
+    pub fn serving(mut self, identifiers: Vec<permguard_core::identifier::PermguardId>) -> Self {
         self.serving = identifiers;
 
         self

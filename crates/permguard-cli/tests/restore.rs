@@ -382,7 +382,7 @@ fn vector(name: &str, n: usize) -> serde_json::Value {
 /// as a first start registers it: where its catalog and ledgers are.
 fn control_data(volume: &Path) -> PathBuf {
     let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
-    let control = permguard_core::identifier::Identifier::parse(
+    let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/test",
     )
     .expect("an identifier");
@@ -843,9 +843,9 @@ fn a_receipt_of_another_volume_or_operation_is_refused() {
 /// records them, each with its data laid out: the registry they make.
 fn spaces_of(volume: &Path, identifiers: &[&str]) -> permguard_host::spaces::Spaces {
     let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
-    let configured: Vec<permguard_core::identifier::Identifier> = identifiers
+    let configured: Vec<permguard_core::identifier::PermguardId> = identifiers
         .iter()
-        .map(|text| permguard_core::identifier::Identifier::parse(text).expect("an identifier"))
+        .map(|text| permguard_core::identifier::PermguardId::parse(text).expect("an identifier"))
         .collect();
     let opened = permguard_host::spaces::open(
         &permguard_host::spaces::VolumeSpaces::new(&held),
@@ -885,7 +885,7 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     let spaces = spaces_of(&snapshot.volume, &[AUTHORITY, CONTROL, DATA]);
     let at = |identifier: &str| {
         spaces
-            .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+            .of(&permguard_core::identifier::PermguardId::parse(identifier).expect("parses"))
             .expect("held")
             .plane_id()
     };
@@ -1046,7 +1046,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
     const SPACE: [u8; 16] = [2; 16];
     let space = |identifier: &str| {
         spaces
-            .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+            .of(&permguard_core::identifier::PermguardId::parse(identifier).expect("parses"))
             .expect("its space")
     };
     let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
@@ -1223,7 +1223,7 @@ fn the_manifest_and_the_scan_cover_the_audit_and_inventory_planes_and_a_dr_keeps
     let directory = |identifier: &str| {
         snapshot.volume.join(
             spaces
-                .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+                .of(&permguard_core::identifier::PermguardId::parse(identifier).expect("parses"))
                 .expect("its space")
                 .directory(),
         )
@@ -1401,7 +1401,7 @@ fn under_dual_control_accepting_a_restores_risk_is_a_plan_another_operator_appro
     let snapshot = Snapshot::new("risk-plan", "");
     let spaces = spaces_of(&snapshot.volume, &[AUTHORITY, CONTROL]);
     let control = spaces
-        .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
+        .of(&permguard_core::identifier::PermguardId::parse(CONTROL).expect("parses"))
         .expect("held")
         .plane_id();
     snapshot.claim(snapshot.boot().generation + 1);
@@ -1914,7 +1914,7 @@ mod crashing {
         let base = Snapshot::new("crash-base", "");
         let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
         let control = spaces
-            .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
+            .of(&permguard_core::identifier::PermguardId::parse(CONTROL).expect("parses"))
             .expect("held")
             .plane_id();
         let crashed = crash_round(&base, "dr", |round, _, at| {

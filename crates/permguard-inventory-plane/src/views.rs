@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_host::inventory::{Generation, Report};
 
 use crate::hosts::Kept;
@@ -287,7 +287,7 @@ fn followed(space: &SpaceReport) -> BTreeSet<String> {
         .memberships
         .iter()
         .filter(|membership| {
-            Identifier::parse(&membership.with).is_ok_and(|with| with.kind() == Kind::ControlPlane)
+            PermguardId::parse(&membership.with).is_ok_and(|with| with.kind() == Kind::ControlPlane)
         })
         .map(|membership| membership.with.clone())
         .collect()
@@ -307,7 +307,7 @@ fn tenants_of(space: &SpaceReport) -> Vec<TenantZones> {
 /// The region segment of `identifier`; empty for one that does not parse, which acceptance never
 /// keeps.
 fn region_of(identifier: &str) -> String {
-    Identifier::parse(identifier).map_or_else(|_| String::new(), |id| id.region().to_string())
+    PermguardId::parse(identifier).map_or_else(|_| String::new(), |id| id.region().to_string())
 }
 
 /// Every identifier whose spaces, on any Host, report memberships with two Control Planes or more:
@@ -340,7 +340,7 @@ pub fn partition(partition: &str, hosts: &[Kept], region: Option<&str>) -> Parti
     let mut clusters: BTreeMap<String, BTreeMap<String, Vec<SpaceView>>> = BTreeMap::new();
     for kept in hosts {
         for space in &kept.report.spaces {
-            let kind = Identifier::parse(&space.identifier)
+            let kind = PermguardId::parse(&space.identifier)
                 .ok()
                 .map(|id| id.kind());
             if matches!(

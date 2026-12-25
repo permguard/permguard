@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_authority_contract::paths;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::metrics::labels;
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::access_tokens::Trust as _;
@@ -215,7 +215,7 @@ pub fn drive(
 /// what a Host offers its platform record, and what a client reads the Authority Plane from.
 pub async fn fetch_platform(
     url: &str,
-    platform: &Identifier,
+    platform: &PermguardId,
     anchor: Arc<PlatformAnchor>,
 ) -> Result<permguard_core::platform::PlatformRecord, String> {
     let tls = under_anchor(UnderAnchor::new(anchor, platform.clone()))?;
@@ -789,7 +789,7 @@ mod tests {
     use super::*;
     use permguard_authority_contract::paths;
     use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use permguard_core::platform::{AuthorityPlane, PlatformRecord, SharedPlane};
     use permguard_host::authz::access_tokens::{TokenAuthenticator, Trust};
     use permguard_host::authz::testing::{
@@ -803,7 +803,7 @@ mod tests {
     /// `token`, on a TLS listener answering as `audiences`.
     /// `token` presented on an mTLS listener of `audiences`, with the test certificate it is bound
     /// to.
-    fn presented<'a>(token: &'a str, audiences: &'a [Identifier]) -> Presented<'a> {
+    fn presented<'a>(token: &'a str, audiences: &'a [PermguardId]) -> Presented<'a> {
         static SHOWN: std::sync::LazyLock<permguard_core::PeerIdentity> =
             std::sync::LazyLock::new(permguard_host::authz::testing::certificate);
         Presented::new(Some(&SHOWN), Some(token)).on(ListenerProfile::Credential, audiences)
@@ -836,7 +836,7 @@ mod tests {
     /// The platform record a Platform Plane publishes naming the Authority Plane `authority` at
     /// `url`, issuing as [`ISSUER`].
     fn record(authority: &str, url: &str) -> PlatformRecord {
-        let id = |text: &str| Identifier::parse(text).expect("an identifier");
+        let id = |text: &str| PermguardId::parse(text).expect("an identifier");
         let shared = |text: &str| SharedPlane {
             identifier: id(text),
             peer: "https://peer.acme.internal:5445".to_owned(),
@@ -969,7 +969,7 @@ mod tests {
             };
             let port = serve(answers, server(&ca, AUTHORITY_PLANE)).await;
             let platform = Arc::new(HeldPlatform::in_memory(
-                Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+                PermguardId::parse(PLATFORM_PLANE).expect("an identifier"),
             ));
             platform.offer(record(
                 AUTHORITY_PLANE,
@@ -1122,7 +1122,7 @@ mod tests {
         let seen: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>> = Arc::default();
         let fixture = Fixture::seen(Arc::clone(&authority), Arc::clone(&seen)).await;
         let platform = Arc::new(HeldPlatform::in_memory(
-            Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+            PermguardId::parse(PLATFORM_PLANE).expect("an identifier"),
         ));
         let source = Source {
             platform: Arc::clone(&platform),
@@ -1377,7 +1377,7 @@ mod tests {
         };
         let held_with = |record: PlatformRecord| {
             let platform = Arc::new(HeldPlatform::in_memory(
-                Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+                PermguardId::parse(PLATFORM_PLANE).expect("an identifier"),
             ));
             platform.offer(record);
             Source {
@@ -1471,7 +1471,7 @@ mod tests {
         // No record held: the Authority Plane is unknown, nothing is reached.
         let none = Source {
             platform: Arc::new(HeldPlatform::in_memory(
-                Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+                PermguardId::parse(PLATFORM_PLANE).expect("an identifier"),
             )),
             ..source
         };
@@ -1486,7 +1486,7 @@ mod tests {
     async fn sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it() {
         let ca = Ca::new("acme credential CA", None);
         let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
-        let platform = Identifier::parse(PLATFORM_PLANE).expect("an identifier");
+        let platform = PermguardId::parse(PLATFORM_PLANE).expect("an identifier");
         let published = record(AUTHORITY_PLANE, "https://ap.acme.com:8443");
         let answers = Answers {
             authority: Arc::new(TestAuthority::new()),
@@ -1648,7 +1648,7 @@ mod tests {
         };
         let port = serve(answers.clone(), server(&ca, PLATFORM_PLANE)).await;
         let held = Arc::new(HeldPlatform::in_memory(
-            Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+            PermguardId::parse(PLATFORM_PLANE).expect("an identifier"),
         ));
         let gauges = Arc::new(Gauges::default());
         let reading = tokio::spawn(read_platform(

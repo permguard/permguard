@@ -254,7 +254,7 @@ mod tests {
 
     fn manifest(member: [u8; 16], selector: &str, tasks: Vec<Task>) -> Manifest {
         let space = |identifier: &str, host_id| SpaceRef {
-            identifier: permguard_core::identifier::Identifier::parse(identifier)
+            identifier: permguard_core::identifier::PermguardId::parse(identifier)
                 .expect("an identifier"),
             host_id,
             plane_id: host_id,

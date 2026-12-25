@@ -433,7 +433,7 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
         .iter()
         .find(|space| {
             space["identifier"].as_str().is_some_and(|id| {
-                permguard_core::identifier::Identifier::parse(id)
+                permguard_core::identifier::PermguardId::parse(id)
                     .is_ok_and(|id| id.kind() == Kind::ControlPlane)
             })
         })

@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use permguard_core::authz::{Actor, Principal};
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::{AccessDenial, ErrorClass};
 use permguard_host::audit::checkpoint::{self, Anchor, Keys, envelope_digest};
 use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
@@ -47,7 +47,7 @@ use crate::trail::{
 /// is checked against it when it is accepted and again inside the commit that keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
-    pub subject: Identifier,
+    pub subject: PermguardId,
     /// The token's `exp`, seconds.
     pub expires_at: u64,
 }
@@ -109,7 +109,7 @@ impl Call {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
     /// The Host's identifier, `…/host/<host_id>`, or the space's.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub host_id: [u8; 16],
     /// The thumbprint of the Host's identity key.
     pub host_key: String,

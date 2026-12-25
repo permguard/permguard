@@ -14,7 +14,7 @@ use permguard_authority_contract::permissions::catalog;
 use permguard_core::authz::{
     Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
 };
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::tls::ServerTrust;
 
 use crate::first_contact::SigningCredential;
@@ -44,14 +44,14 @@ pub const ZONE: &str =
 pub fn control_space() -> Space {
     Space::new(
         CONTROL_SPACE,
-        Identifier::parse(CONTROL_PLANE).expect("an identifier"),
+        PermguardId::parse(CONTROL_PLANE).expect("an identifier"),
     )
     .expect("a space")
 }
 
 /// The Host identifier `identity` takes a token as, under the tests' partition.
-pub fn host_identifier(identity: &Identity) -> Identifier {
-    Identifier::parse(&format!(
+pub fn host_identifier(identity: &Identity) -> PermguardId {
+    PermguardId::parse(&format!(
         "permguard://cluster.local/global/local-region/platform/host/{}",
         identity.host_id_text()
     ))
@@ -61,8 +61,8 @@ pub fn host_identifier(identity: &Identity) -> Identifier {
 /// A token of `subject` toward `audience`, holding `operations` on `selector`, until
 /// `expires_at`, as the transport verified it.
 pub fn token(
-    subject: &Identifier,
-    audience: &Identifier,
+    subject: &PermguardId,
+    audience: &PermguardId,
     operations: &[&str],
     selector: &str,
     expires_at: u64,
@@ -73,8 +73,8 @@ pub fn token(
 /// A token of `subject` toward `audience`, one element for each pair of operations and selector,
 /// until `expires_at`, as the transport verified it.
 pub fn token_of(
-    subject: &Identifier,
-    audience: &Identifier,
+    subject: &PermguardId,
+    audience: &PermguardId,
     elements: &[(&[&str], &str)],
     expires_at: u64,
 ) -> Actor {
@@ -129,7 +129,7 @@ pub fn member_operations() -> &'static [&'static str] {
 
 /// A space's token toward the Control Plane `audience`: `data-plane-member` under both Plane
 /// trees, every task of a test's memberships selecting under one of them.
-pub fn space_token(space: &Identifier, audience: &Identifier, expires_at: u64) -> Actor {
+pub fn space_token(space: &PermguardId, audience: &PermguardId, expires_at: u64) -> Actor {
     token_of(
         space,
         audience,
@@ -142,7 +142,7 @@ pub fn space_token(space: &Identifier, audience: &Identifier, expires_at: u64) -
 }
 
 /// A Host's own token toward the Control Plane `audience`: `hosts.enroll@plane/control/*`.
-pub fn host_token(identity: &Identity, audience: &Identifier, expires_at: u64) -> Actor {
+pub fn host_token(identity: &Identity, audience: &PermguardId, expires_at: u64) -> Actor {
     token(
         &host_identifier(identity),
         audience,
@@ -156,7 +156,7 @@ pub fn host_token(identity: &Identity, audience: &Identifier, expires_at: u64) -
 /// the identifier expected.
 pub struct UnderCa {
     pub anchor: Vec<u8>,
-    pub expected: Identifier,
+    pub expected: PermguardId,
 }
 
 impl ServerTrust for UnderCa {

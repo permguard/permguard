@@ -1444,7 +1444,7 @@ fn granted(
     let now = permguard_core::time::unix_now();
     let maker = permguard_core::authz::Principal::identified(
         "permguard://cluster.local/global/local-region/platform/authority-plane",
-        permguard_core::identifier::Identifier::parse(
+        permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
         )
         .expect("an identifier"),

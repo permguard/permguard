@@ -32,7 +32,7 @@ use permguard_core::authz::{AuthorizationDetail, Resource, Selector, contained};
 use permguard_core::codes;
 use permguard_core::extension::{PermissionPolicy, TenantDirectory};
 use permguard_core::identifier::{
-    Identifier, Kind, ObjectKind, Tenant, TenantType, administration_principal,
+    Kind, ObjectKind, PermguardId, Tenant, TenantType, administration_principal,
 };
 use permguard_core::platform::PlatformRecord;
 
@@ -49,7 +49,7 @@ use crate::key::Key;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Giver {
     Offline,
-    Principal(Identifier, Option<TenantType>),
+    Principal(PermguardId, Option<TenantType>),
 }
 
 /// Why a change is refused: the refusal's class and its stable code.
@@ -72,7 +72,7 @@ fn invalid(message: impl Into<String>) -> Refused {
 /// What the check reads beside the identities.
 pub struct Rules<'a> {
     /// The Authority Plane: its trust domain and partition are its namespace.
-    pub own: &'a Identifier,
+    pub own: &'a PermguardId,
     pub directory: &'a dyn TenantDirectory,
     pub policy: &'a dyn PermissionPolicy,
     /// The partition's platform record, when the Authority Plane holds one.
@@ -703,7 +703,7 @@ fn control_planes(identity: &Identity) -> Vec<&Key> {
 }
 
 /// The Control Plane an exact Data Plane identity names, when it names one.
-pub fn control_plane_of(identity: &Identity) -> Option<Identifier> {
+pub fn control_plane_of(identity: &Identity) -> Option<PermguardId> {
     if !matches!(&identity.identifier, Key::Identifier(identifier) if identifier.kind() == Kind::DataPlane)
     {
         return None;
@@ -757,7 +757,7 @@ fn one_cluster(before: Option<&Identity>, after: &Identity) -> Result<(), Refuse
 /// `sources` of kind `x509`: a certificate is what holds that operation in `production`, and what
 /// `bootstrap` gives.
 pub fn administrators(
-    own: &Identifier,
+    own: &PermguardId,
     identities: &[Identity],
     sources: &[IdentitySource],
     permissions: &[Permission],
@@ -805,7 +805,7 @@ struct Standing<'a> {
 impl Standing<'_> {
     /// Whether the giver changes the identities of `tenant` of `tenant_type`: on the resource
     /// [`identities_resource`] names.
-    fn manages(&self, own: &Identifier, tenant: Tenant, tenant_type: Option<TenantType>) -> bool {
+    fn manages(&self, own: &PermguardId, tenant: Tenant, tenant_type: Option<TenantType>) -> bool {
         if self.offline {
             return true;
         }
@@ -1335,7 +1335,7 @@ mod tests {
 
     /// The check, the Authority Plane holding `platform` as its platform record.
     fn judge_on(platform: Option<PlatformRecord>, after: &[Identity]) -> Result<Checked, Refused> {
-        let own = Identifier::parse(AP).expect("an identifier");
+        let own = PermguardId::parse(AP).expect("an identifier");
         let sources = [
             source(Tenant::Platform, "acme-ca", identity_sources::X509),
             source(Tenant::Platform, "acme-spire", identity_sources::SPIFFE),
@@ -1473,7 +1473,7 @@ mod tests {
     /// The partition's record, its Hosts and Planes proved by `sources`.
     fn record(sources: &[(&str, permguard_core::platform::SourceKind)]) -> PlatformRecord {
         let planes = "permguard://acme.com/global/eu-west-1/platform";
-        let id = |path: &str| Identifier::parse(&format!("{planes}/{path}")).expect("an id");
+        let id = |path: &str| PermguardId::parse(&format!("{planes}/{path}")).expect("an id");
         let shared = |path: &str| permguard_core::platform::SharedPlane {
             identifier: id(path),
             peer: "https://peer.acme.internal:5445".to_owned(),

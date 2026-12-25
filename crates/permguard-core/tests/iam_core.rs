@@ -22,7 +22,7 @@ use permguard_core::extension::{
     Admission, AdmissionRequest, AdmitAll, FixedTenants, PermissionPolicy, TenantBound,
     TenantDirectory, TenantEntry, TenantState,
 };
-use permguard_core::identifier::{Identifier, Tenant, TenantType};
+use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 use permguard_core::security::{MutationRegistry, MutationType, SecuritySeq};
 use permguard_core::{ApiError, ErrorClass};
 
@@ -189,7 +189,7 @@ fn sec_022_the_tenant_directory_holds_the_fixed_tenant_and_no_other() {
             .map(|entry| entry.state),
         Some(TenantState::Active)
     );
-    let account = Identifier::parse(&format!(
+    let account = PermguardId::parse(&format!(
         "permguard://acme.com/global/eu-west-1/{ACCOUNT}/identity-pool/default/application/orders"
     ))
     .expect("an identifier")
@@ -236,7 +236,7 @@ fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
     let written = serde_norway::to_string(&elements[0]).expect("written");
     assert!(!written.contains("data-plane-member"), "{written}");
 
-    let id = |text: &str| Identifier::parse(text).expect("an identifier");
+    let id = |text: &str| PermguardId::parse(text).expect("an identifier");
     let callers = [
         Principal::identified(
             ISSUER,
@@ -438,9 +438,9 @@ fn arch_010_the_profile_is_written_in_resources_and_selectors_and_kept_in_no_typ
         "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/profile/native",
         "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/profile/native",
     ] {
-        assert!(Identifier::parse(identifier).is_err(), "{identifier}");
+        assert!(PermguardId::parse(identifier).is_err(), "{identifier}");
     }
-    let lucia = Identifier::parse(
+    let lucia = PermguardId::parse(
         "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia",
     )
     .expect("an identifier");
@@ -500,6 +500,7 @@ fn arch_001_community_s_extension_points_decide_with_nothing_outside_community()
             [
                 "anyhow",
                 "permguard-authority-contract",
+                "permguard-id",
                 "serde",
                 "serde_norway",
                 "zeroize"
@@ -589,13 +590,13 @@ impl Admission for Quota {
 /// traits alone, and the same Community code path gives what they decide, containment unchanged.
 #[test]
 fn arch_002_enterprise_implementations_compose_in_place_of_community_s() {
-    let own = Identifier::parse(&format!(
+    let own = PermguardId::parse(&format!(
         "permguard://acme.com/global/eu-west-1/{ACCOUNT}/identity-pool/default/application/orders"
     ))
     .expect("an identifier")
     .tenant();
     let suspended_text = "1000000000000098";
-    let suspended = Identifier::parse(&format!(
+    let suspended = PermguardId::parse(&format!(
         "permguard://acme.com/global/eu-west-1/{suspended_text}/identity-pool/default/application/orders"
     ))
     .expect("an identifier")

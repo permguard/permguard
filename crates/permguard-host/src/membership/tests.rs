@@ -35,7 +35,7 @@ pub(crate) struct Host {
 fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes(*host_id),
-        permguard_core::identifier::Identifier::parse(&format!(
+        permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/data-plane/dp-{}",
             hex(&host_id[10..])
         ))
@@ -49,7 +49,7 @@ fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
 fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     crate::spaces::Space::new(
         crate::keys::ring::testing::CONTROL_SPACE,
-        permguard_core::identifier::Identifier::parse(&format!(
+        permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/control-plane/cp-{}",
             hex(&host_id[10..])
         ))
@@ -406,7 +406,7 @@ pub(crate) fn offered_nothing() -> Offered<'static> {
 pub(crate) fn maker() -> permguard_core::authz::Principal {
     permguard_core::authz::Principal::identified(
         "permguard://cluster.local/global/local-region/platform/authority-plane",
-        permguard_core::identifier::Identifier::parse(
+        permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
         )
         .expect("an identifier"),
@@ -3048,7 +3048,7 @@ fn sec_025_a_membership_is_answered_to_its_own_member_space_only() {
         ..m.member()
     };
     let other_identifier = crate::session::Member {
-        identifier: permguard_core::identifier::Identifier::parse(
+        identifier: permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/data-plane/other",
         )
         .expect("an identifier"),

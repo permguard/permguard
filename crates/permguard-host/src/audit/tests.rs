@@ -2283,7 +2283,7 @@ fn an_ended_last_day_without_its_seal_fails_verification() {
 fn sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space() {
     let root = scratch("spaces");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    let control = permguard_core::identifier::Identifier::parse(
+    let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/billing",
     )
     .expect("an identifier");
@@ -2368,7 +2368,7 @@ fn sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space() {
 fn a_coordinating_sides_membership_change_is_recorded_in_its_spaces_trail_never_the_hosts() {
     let root = scratch("membership-space-root");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    let control = permguard_core::identifier::Identifier::parse(
+    let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/billing",
     )
     .expect("an identifier");
@@ -2428,7 +2428,7 @@ fn a_coordinating_spaces_registration_is_recorded_in_its_own_trail_never_the_hos
     let root = scratch("space-root");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let identifier = |path: &str| {
-        permguard_core::identifier::Identifier::parse(&format!(
+        permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/{path}"
         ))
         .expect("an identifier")
@@ -2586,7 +2586,7 @@ fn sec_018_two_planes_of_one_kind_keep_their_own_trails_by_plane_id() {
     let root = scratch("two-of-a-kind");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let identifier = |name: &str| {
-        permguard_core::identifier::Identifier::parse(&format!(
+        permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/control-plane/{name}"
         ))
         .expect("an identifier")
@@ -2803,7 +2803,7 @@ mod shipping {
     use std::sync::Mutex;
 
     use permguard_core::BoxFuture;
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use permguard_core::platform::{PlatformRecord, Predecessor, SharedPlane};
 
     use super::*;
@@ -3072,8 +3072,8 @@ mod shipping {
             .block_on(future)
     }
 
-    fn identifier(path: &str) -> Identifier {
-        Identifier::parse(&format!(
+    fn identifier(path: &str) -> PermguardId {
+        PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/{path}"
         ))
         .expect("parses")
@@ -3728,7 +3728,7 @@ mod shipping {
             1_800_000_000_000,
         )
         .expect("the registry");
-        let space_of = |identifier: &Identifier| {
+        let space_of = |identifier: &PermguardId| {
             *opened
                 .spaces
                 .of(identifier)

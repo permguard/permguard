@@ -30,7 +30,7 @@ use std::fmt;
 pub mod tenants;
 
 use permguard_core::codes::iam::SPACES_MISMATCH;
-use permguard_core::identifier::{Identifier, Kind, Tenant};
+use permguard_core::identifier::{Kind, PermguardId, Tenant};
 use permguard_objects::cbor::Value;
 
 use crate::identity::record::{Labelled, encode, uint, uuid_text, uuid_v7};
@@ -95,13 +95,13 @@ impl fmt::Debug for PlaneId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Space {
     plane_id: PlaneId,
-    identifier: Identifier,
+    identifier: PermguardId,
 }
 
 impl Space {
     /// The space `plane_id`, running the Plane `identifier`; `None` when `identifier` names no
     /// Plane a space runs (Kinds): a Host, an application, a principal or Enterprise's Tenant Plane.
-    pub fn new(plane_id: PlaneId, identifier: Identifier) -> Option<Self> {
+    pub fn new(plane_id: PlaneId, identifier: PermguardId) -> Option<Self> {
         runs_in_a_space(&identifier).then_some(Self {
             plane_id,
             identifier,
@@ -114,7 +114,7 @@ impl Space {
     }
 
     /// The identifier of the Plane it runs, for life.
-    pub fn identifier(&self) -> &Identifier {
+    pub fn identifier(&self) -> &PermguardId {
         &self.identifier
     }
 
@@ -132,7 +132,7 @@ impl Space {
 /// Whether `identifier` names a Plane Community runs in a space: a Plane kind under the tenant
 /// `platform`, never an object of an identity pool, a Host or the Tenant Plane, which Community
 /// parses and runs none of.
-fn runs_in_a_space(identifier: &Identifier) -> bool {
+fn runs_in_a_space(identifier: &PermguardId) -> bool {
     identifier.tenant() == Tenant::Platform
         && matches!(
             identifier.kind(),
@@ -163,7 +163,7 @@ impl Spaces {
     }
 
     /// The space running `identifier`.
-    pub fn of(&self, identifier: &Identifier) -> Option<&Space> {
+    pub fn of(&self, identifier: &PermguardId) -> Option<&Space> {
         self.spaces
             .iter()
             .find(|space| space.identifier == *identifier)
@@ -183,7 +183,7 @@ impl Spaces {
     /// instance does not hold the lease.
     pub fn reconcile(
         &self,
-        configured: &[Identifier],
+        configured: &[PermguardId],
         lease: Lease,
         mut mint: impl FnMut() -> Option<PlaneId>,
     ) -> Result<Reconciled, Mismatch> {
@@ -272,7 +272,7 @@ impl Spaces {
             let kind = entry.text(2).map_err(corrupt)?;
             let text = entry.text(3).map_err(corrupt)?;
             entry.finish().map_err(corrupt)?;
-            let identifier = Identifier::parse(&text)
+            let identifier = PermguardId::parse(&text)
                 .map_err(|error| format!("the space {plane_id} names `{text}`: {error}"))?;
             if identifier.kind().as_str() != kind {
                 return Err(format!(
@@ -617,7 +617,7 @@ impl fmt::Debug for SecurityCounter {
 /// before any Plane opens its state.
 pub fn open(
     store: &dyn SpaceStore,
-    configured: &[Identifier],
+    configured: &[PermguardId],
     unix_millis: u64,
 ) -> Result<Reconciled, OpenError> {
     // The lease first, then the registry: an instance that holds it reads the registry no other
@@ -766,14 +766,14 @@ pub mod testing {
         root: &std::path::Path,
         identifier: &str,
     ) -> Result<(Space, std::path::PathBuf), String> {
-        let identifier = Identifier::parse(identifier).map_err(|error| error.to_string())?;
+        let identifier = PermguardId::parse(identifier).map_err(|error| error.to_string())?;
         let volume = Volume::claim(
             root,
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .map_err(|error| error.to_string())?;
         let store = VolumeSpaces::new(&volume);
-        let mut configured: Vec<Identifier> = store
+        let mut configured: Vec<PermguardId> = store
             .load()?
             .unwrap_or_default()
             .iter()

@@ -1585,7 +1585,7 @@ pub struct Config {
     platform: Option<crate::platform::Platform>,
     platform_refresh: Duration,
     host_trust: crate::trust::HostTrust,
-    host_namespace: Option<crate::identifier::Prefix>,
+    host_namespace: Option<crate::identifier::PermguardIdPrefix>,
     credential: Option<crate::credential::Credential>,
     peer_addr: Option<String>,
     peer_public_url: Option<String>,
@@ -3565,7 +3565,7 @@ impl Config {
     }
 
     /// The org, partition and region an unfederated Host runs in; `None` on a federated Host.
-    pub fn host_namespace(&self) -> Option<&crate::identifier::Prefix> {
+    pub fn host_namespace(&self) -> Option<&crate::identifier::PermguardIdPrefix> {
         self.host_namespace.as_ref()
     }
 

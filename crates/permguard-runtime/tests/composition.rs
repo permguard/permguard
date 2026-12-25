@@ -256,7 +256,7 @@ async fn a_start_whose_configuration_drops_a_space_of_the_registry_stops_spaces_
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 
     // An earlier start of this Host ran a Control Plane: its space is in the registry.
-    let control = permguard_core::identifier::Identifier::parse(
+    let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/billing",
     )
     .expect("an identifier");

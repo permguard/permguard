@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use permguard_core::Config;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::platform::{
     Followed, PlatformRecord, SETTING_INFRASTRUCTURE_SOURCES, SourceKind,
 };
@@ -182,7 +182,7 @@ pub type Follower = Box<dyn Fn(&PlatformRecord) + Send + Sync>;
 /// The platform record a Host holds, and how the Platform Plane stands.
 pub struct HeldPlatform {
     /// The Platform Plane this Host follows: `platform.identifier`.
-    platform: Identifier,
+    platform: PermguardId,
     record: RwLock<Option<PlatformRecord>>,
     store: Option<Arc<dyn PlatformStore>>,
     recorder: Option<Arc<dyn PlatformRecorder>>,
@@ -284,7 +284,7 @@ impl std::fmt::Debug for HeldPlatform {
 impl HeldPlatform {
     /// The record of the Platform Plane `platform`, none held yet, kept nowhere: a test, or a
     /// client that holds what it reads for one run.
-    pub fn in_memory(platform: Identifier) -> Self {
+    pub fn in_memory(platform: PermguardId) -> Self {
         Self {
             platform,
             record: RwLock::default(),
@@ -304,7 +304,7 @@ impl HeldPlatform {
     /// The record of `platform` kept in `store`, what it held restored: a record of another
     /// Platform Plane, or one that no longer reads, is not held, and the Host is not ready until it
     /// reads the document again.
-    pub fn kept_in(platform: Identifier, store: Arc<dyn PlatformStore>) -> Self {
+    pub fn kept_in(platform: PermguardId, store: Arc<dyn PlatformStore>) -> Self {
         let held = match store.load() {
             Ok(Some(record)) if *record.platform() == platform => Some(record),
             Ok(Some(record)) => {
@@ -370,7 +370,7 @@ impl HeldPlatform {
     }
 
     /// The Platform Plane this Host follows.
-    pub fn platform(&self) -> &Identifier {
+    pub fn platform(&self) -> &PermguardId {
         &self.platform
     }
 
@@ -646,7 +646,7 @@ impl HeldPlatform {
 /// works without a Platform Plane answering, as one that read it before does.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use permguard_core::platform::{
         AuthorityPlane, PlatformRecord, SharedPlane, development_infrastructure,
     };
@@ -657,7 +657,7 @@ pub mod testing {
     /// proved by the development CA's source, `local`, as `autogenerate` names it.
     pub fn record(authority: &str) -> Result<PlatformRecord, String> {
         let id = |path: &str| {
-            Identifier::parse(&format!(
+            PermguardId::parse(&format!(
                 "permguard://cluster.local/global/local-region/platform/{path}"
             ))
             .map_err(|error| format!("{path}: {error}"))

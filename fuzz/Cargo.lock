@@ -721,6 +721,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "permguard-authority-contract",
+ "permguard-id",
  "serde",
  "serde_norway",
  "zeroize",
@@ -806,6 +807,13 @@ dependencies = [
  "tracing",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "permguard-id"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -32,7 +32,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::Principal;
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::security::SecuritySeq;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -288,7 +288,7 @@ impl Caller<'_> {
         self.stands.map_or(Ok(()), |stands| stands())
     }
 
-    fn subject(&self) -> Result<&Identifier, Refusal> {
+    fn subject(&self) -> Result<&PermguardId, Refusal> {
         match self.principal {
             Principal::Identifier { identifier, .. } => Ok(identifier),
             _ => Err(forbidden(
@@ -477,7 +477,7 @@ fn registered_space<'r>(
 }
 
 /// A space's identifier as the Host names it: `…/host/<host_id>`, of the host's own kind.
-fn host_of(identifier: &Identifier) -> Option<String> {
+fn host_of(identifier: &PermguardId) -> Option<String> {
     (identifier.kind() == Kind::Host)
         .then(|| identifier.name().map(ToString::to_string))
         .flatten()

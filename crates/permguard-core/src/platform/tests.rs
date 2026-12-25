@@ -42,8 +42,8 @@ fn refused(edit: impl Fn(String) -> String) -> String {
     )
 }
 
-fn identifier(text: &str) -> Identifier {
-    Identifier::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+fn identifier(text: &str) -> PermguardId {
+    PermguardId::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
 /// The audit block of a succession: the active Plane and its history, newest first.

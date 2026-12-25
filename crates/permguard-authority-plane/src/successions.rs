@@ -19,7 +19,7 @@
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_core::authz::operations;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::platform::PlatformRecord;
 use serde::{Deserialize, Serialize};
 
@@ -56,9 +56,9 @@ pub struct Succession {
     /// `audit-plane` or `inventory-plane`.
     pub kind: String,
     #[serde(default, with = "optional_identifier")]
-    pub from: Option<Identifier>,
+    pub from: Option<PermguardId>,
     #[serde(with = "identifier_text")]
-    pub to: Identifier,
+    pub to: PermguardId,
     /// T, in seconds.
     pub at: u64,
 }
@@ -97,11 +97,11 @@ impl Item for Held {
 }
 
 mod optional_identifier {
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use serde::{Deserialize as _, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(
-        identifier: &Option<Identifier>,
+        identifier: &Option<PermguardId>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         match identifier {
@@ -112,9 +112,9 @@ mod optional_identifier {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Option<Identifier>, D::Error> {
+    ) -> Result<Option<PermguardId>, D::Error> {
         Option::<String>::deserialize(deserializer)?
-            .map(|text| Identifier::parse(&text).map_err(serde::de::Error::custom))
+            .map(|text| PermguardId::parse(&text).map_err(serde::de::Error::custom))
             .transpose()
     }
 }
@@ -124,7 +124,7 @@ const KINDS: [Kind; 2] = [Kind::AuditPlane, Kind::InventoryPlane];
 
 /// The active Plane of `kind` the state holds: the last succession recorded for it, and its T and
 /// the Plane before it.
-pub fn active(held: &[Held], kind: Kind) -> Option<(&Identifier, Option<&Identifier>, u64)> {
+pub fn active(held: &[Held], kind: Kind) -> Option<(&PermguardId, Option<&PermguardId>, u64)> {
     held.iter()
         .filter_map(Held::succession)
         .filter(|succession| succession.kind == kind.as_str())
@@ -207,7 +207,7 @@ pub struct Standing<'a> {
 /// write token toward a kind whose record is no succession of the state.
 pub fn check(
     standing: &Standing<'_>,
-    destination: &Identifier,
+    destination: &PermguardId,
     details: &[AuthorizationDetail],
 ) -> Result<(), String> {
     let kind = destination.kind();
@@ -261,7 +261,7 @@ pub fn check(
             return Err(format!(
                 "{destination} succeeds {} past its cutover barrier, at {barrier}: no write token \
                  toward it before",
-                before.map(Identifier::to_string).unwrap_or_default()
+                before.map(PermguardId::to_string).unwrap_or_default()
             ));
         }
         return Ok(());

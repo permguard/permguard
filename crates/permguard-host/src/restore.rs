@@ -1197,7 +1197,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use permguard_core::assurance::AssuranceProfile;
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
 
     use super::*;
     use crate::operations::mutation::Mutations;
@@ -1504,8 +1504,8 @@ mod tests {
         );
     }
 
-    fn space(identifier: &str) -> Identifier {
-        Identifier::parse(identifier).expect("an identifier")
+    fn space(identifier: &str) -> PermguardId {
+        PermguardId::parse(identifier).expect("an identifier")
     }
 
     const AUTHORITY: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
@@ -1515,7 +1515,7 @@ mod tests {
     /// The spaces of `identifiers`, recorded in the volume's registry as a first start records
     /// them, each with a file in its data.
     fn registered(volume: &Volume, identifiers: &[&str]) -> Spaces {
-        let configured: Vec<Identifier> = identifiers.iter().map(|text| space(text)).collect();
+        let configured: Vec<PermguardId> = identifiers.iter().map(|text| space(text)).collect();
         let opened =
             crate::spaces::open(&VolumeSpaces::new(volume), &configured, 1_797_096_425_000)
                 .expect("the spaces open");

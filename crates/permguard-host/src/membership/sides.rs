@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 
 use super::{Held, Store};
 use crate::spaces::{PlaneId, Space};
@@ -80,7 +80,7 @@ impl Sides {
     }
 
     /// The side of the space that runs `identifier`.
-    pub fn named(&self, identifier: &Identifier) -> Option<&Side> {
+    pub fn named(&self, identifier: &PermguardId) -> Option<&Side> {
         self.0
             .iter()
             .find(|side| side.space.identifier() == identifier)
@@ -151,7 +151,7 @@ pub mod testing {
     pub fn space() -> Space {
         Space::new(
             SPACE,
-            permguard_core::identifier::Identifier::parse(
+            permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/local",
             )
             .expect("an identifier"),

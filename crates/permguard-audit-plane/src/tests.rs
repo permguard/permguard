@@ -16,7 +16,7 @@ use permguard_core::authz::{
     TokenGrant,
 };
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Tenant, TenantType};
+use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 use permguard_core::platform::{PlatformRecord, Predecessor, SharedPlane};
 use permguard_core::{AuditEvent, BoxFuture, Subject};
 use permguard_host::audit::ship::{
@@ -87,8 +87,8 @@ const REGISTRY: &[ActionSchema] = &[
     },
 ];
 
-fn identifier(path: &str) -> Identifier {
-    Identifier::parse(&format!(
+fn identifier(path: &str) -> PermguardId {
+    PermguardId::parse(&format!(
         "permguard://cluster.local/global/local-region/platform/{path}"
     ))
     .expect("parses")
@@ -125,13 +125,13 @@ fn record_naming(audit: &str, history: &[&str]) -> PlatformRecord {
         permguard_core::platform::development_infrastructure(),
         base.authority().clone(),
         SharedPlane {
-            identifier: Identifier::parse(audit).expect("parses"),
+            identifier: PermguardId::parse(audit).expect("parses"),
             peer: "https://localhost:5445".to_owned(),
             url: "https://localhost:9443".to_owned(),
             history: history
                 .iter()
                 .map(|former| Predecessor {
-                    identifier: Identifier::parse(former).expect("parses"),
+                    identifier: PermguardId::parse(former).expect("parses"),
                     url: "https://localhost:9443".to_owned(),
                 })
                 .collect(),
@@ -151,7 +151,7 @@ const LUCIA: &str =
 /// The `permguard_tenant` the Authority Plane issues `subject`, as step 7 requires it: the tenant
 /// of a pool object's `sub` and its record's type, here each person's; none for a Host or a Plane.
 fn claim_of(subject: &str) -> Option<TenantClaim> {
-    let identifier = Identifier::parse(subject).expect("parses");
+    let identifier = PermguardId::parse(subject).expect("parses");
     TenantClaim::required_for(&identifier)
         .expect("a caller")
         .map(|id| TenantClaim {
@@ -440,7 +440,7 @@ fn world_of(
     let store = store_at(data);
     let plane = Arc::new(
         AuditPlane::new(
-            Identifier::parse(own).expect("parses"),
+            PermguardId::parse(own).expect("parses"),
             Some(if options.on_the_registrants_host {
                 host_id
             } else {
@@ -1924,7 +1924,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
     let (credential, key) = host.issue("data-plane", data_uri);
     let data = TestSpace {
-        identifier: Identifier::parse(data_uri).unwrap(),
+        identifier: PermguardId::parse(data_uri).unwrap(),
         plane_id: PlaneId::from_bytes([2; 16]),
         credential,
         key,
@@ -2106,7 +2106,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     let inventory_uri = "permguard://cluster.local/global/local-region/platform/inventory-plane";
     let (credential, key) = host.issue("inventory-plane", inventory_uri);
     let inventory = TestSpace {
-        identifier: Identifier::parse(inventory_uri).unwrap(),
+        identifier: PermguardId::parse(inventory_uri).unwrap(),
         plane_id: PlaneId::from_bytes([4; 16]),
         credential,
         key,
@@ -2156,12 +2156,12 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     );
 
     let initiator = initiator();
-    let elsewhere = Identifier::parse(&format!(
+    let elsewhere = PermguardId::parse(&format!(
         "permguard://acme.com/global/eu-west-1/platform/host/{}",
         host.identity.host_id_text()
     ))
     .unwrap();
-    let stranger = Identifier::parse(
+    let stranger = PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/host/0198f2aa-0000-7000-8000-0000000000ff",
     )
     .unwrap();
@@ -3259,7 +3259,7 @@ fn second_plane(w: &World, tag: &str, own: &str) -> Arc<AuditPlane> {
     let data = permguard_host::storage::Dir::create_root(&root.join("audit-plane")).expect("dir");
     let store = store_at(data);
     let plane = Arc::new(AuditPlane::new(
-        Identifier::parse(own).expect("parses"),
+        PermguardId::parse(own).expect("parses"),
         Some([8; 16]),
         store,
         Arc::clone(&w.platform),
@@ -4163,7 +4163,7 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
 fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() {
     let fingerprint = "ab".repeat(32);
     let host = |host_id: &[u8; 16]| {
-        Identifier::parse(&format!(
+        PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/host/{}",
             uuid_text(host_id)
         ))

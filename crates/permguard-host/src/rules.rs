@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use permguard_authority_contract::published::{MapRule, RuleForm};
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 use crate::spiffe::{SCHEME as SPIFFE_SCHEME, SpiffeId};
 
@@ -205,7 +205,7 @@ pub fn check(
     rule: &MapRule,
     forms: &[RuleForm],
     trust_domain: Option<&str>,
-    own: &Identifier,
+    own: &PermguardId,
 ) -> Result<RuleForm, String> {
     let (form, text) = rule.pattern().ok_or_else(|| {
         "a rule states exactly one pattern, `spiffe`, `uri`, `dns` or `subject`, and its \
@@ -304,7 +304,7 @@ pub fn check(
 
 /// Checks a rule's `permguard`: an identifier of `own`'s trust domain and partition, written
 /// literally, each name a whole segment among `names`.
-fn check_target(rule: &MapRule, names: &[&str], own: &Identifier) -> Result<(), String> {
+fn check_target(rule: &MapRule, names: &[&str], own: &PermguardId) -> Result<(), String> {
     let Some(target) = rule
         .permguard
         .strip_prefix(permguard_core::identifier::SCHEME)
@@ -433,7 +433,7 @@ fn written(rule: &MapRule, bound: &BTreeMap<&str, &str>) -> String {
 pub fn map(
     rules: &[MapRule],
     subjects: &[(RuleForm, &str)],
-) -> Result<(usize, Identifier), String> {
+) -> Result<(usize, PermguardId), String> {
     let mut mapped = subjects
         .iter()
         .enumerate()
@@ -444,7 +444,7 @@ pub fn map(
         });
     match (mapped.next(), mapped.next()) {
         (Some((at, text)), None) => {
-            let identifier = Identifier::parse(&text).map_err(|error| {
+            let identifier = PermguardId::parse(&text).map_err(|error| {
                 format!(
                     "`{}` maps to `{text}`, which is no identifier: {error}",
                     subjects[at].1
@@ -464,7 +464,7 @@ pub fn map(
 }
 
 /// The identifier `rules` give the SPIFFE ID `id`: what a Host maps an SVID's by.
-pub fn map_spiffe(rules: &[MapRule], id: &SpiffeId) -> Result<Identifier, String> {
+pub fn map_spiffe(rules: &[MapRule], id: &SpiffeId) -> Result<PermguardId, String> {
     map(rules, &[(RuleForm::Spiffe, id.as_str())]).map(|(_, identifier)| identifier)
 }
 
@@ -477,8 +477,8 @@ mod tests {
     const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
     const ALL: &[RuleForm] = &[RuleForm::Spiffe, RuleForm::Uri, RuleForm::Dns];
 
-    fn own() -> Identifier {
-        Identifier::parse(AP).expect("an identifier")
+    fn own() -> PermguardId {
+        PermguardId::parse(AP).expect("an identifier")
     }
 
     fn rule(form: RuleForm, pattern: &str, permguard: &str) -> MapRule {

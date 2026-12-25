@@ -20,7 +20,7 @@
 //! `permguard-platform-plane-server`'s.
 
 use permguard_core::Config;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::planes::discovery::PlaneId;
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
 use permguard_host::credential::{self, PLATFORM_PLANE};
@@ -67,7 +67,7 @@ impl Platform {
 
 /// The Platform Plane's own identifier: the one URI SAN of its credential's certificate, of the
 /// kind `platform-plane`.
-pub fn own_identifier(config: &Config) -> Result<Identifier, String> {
+pub fn own_identifier(config: &Config) -> Result<PermguardId, String> {
     credential::own_identifier(config, &PLATFORM_PLANE)
 }
 
@@ -98,7 +98,7 @@ pub fn startup_check(config: &Config, section: Option<&PlatformPlaneConfig>) -> 
         None => PLATFORM_PLANE
             .development_identifier
             .ok_or_else(|| "the Platform Plane has no development identifier".to_owned())
-            .and_then(|text| Identifier::parse(text).map_err(|error| error.to_string()))?,
+            .and_then(|text| PermguardId::parse(text).map_err(|error| error.to_string()))?,
     };
     section
         .check_own(&own)

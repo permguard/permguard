@@ -24,7 +24,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::audit::ship::{self, Shipper};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::inventory;
@@ -49,7 +49,7 @@ struct Acked {
 fn deliver(
     sources: &Sources,
     anchor: &Arc<PlatformAnchor>,
-    plane: &Identifier,
+    plane: &PermguardId,
     peer: &str,
     space: Option<PlaneId>,
     path: &str,
@@ -204,7 +204,7 @@ impl OnPeer {
 impl SharedPeers for OnPeer {
     fn coordinator(
         &self,
-        identifier: &Identifier,
+        identifier: &PermguardId,
         peer: &str,
     ) -> Result<Arc<dyn Coordinator>, String> {
         Ok(Arc::new(PeerCoordinator::new(

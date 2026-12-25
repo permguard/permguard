@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::metrics::labels::OUTCOME;
 use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::platform::PlatformRecord;
@@ -127,7 +127,7 @@ impl Rollback {
 
 /// Records each trail newly found rolled back in the Host's trail, and reports what is held now:
 /// `degraded: audit_rollback`, naming the trails, and the gauge.
-fn report_rollback(shipped: &Shipped, audit_plane: &Identifier, new: &[RolledBack]) {
+fn report_rollback(shipped: &Shipped, audit_plane: &PermguardId, new: &[RolledBack]) {
     let audit_plane_text = audit_plane.to_string();
     for rolled in new {
         let plane_id = rolled
@@ -202,7 +202,7 @@ struct Registering<'a> {
 }
 
 impl Registering<'_> {
-    fn current(&self, audit_plane: &Identifier, shipper: Shipper) -> Result<(), Refusal> {
+    fn current(&self, audit_plane: &PermguardId, shipper: Shipper) -> Result<(), Refusal> {
         let plane_id = match shipper {
             Shipper::Host => PlaneId::HOST,
             Shipper::Space(plane_id) => PlaneId::from_bytes(plane_id),
@@ -411,7 +411,7 @@ pub async fn pass(
 /// under the boot `boot_id`: what its heartbeat names.
 fn held_generation(
     registered: &Registered,
-    audit_plane: &Identifier,
+    audit_plane: &PermguardId,
     boot_id: &[u8; 16],
 ) -> Option<Generation> {
     let made = registered
@@ -579,7 +579,7 @@ mod tests {
         let registered = registered();
         let link = Heard::default();
         let destination = Destination {
-            audit_plane: permguard_core::identifier::Identifier::parse(AUDIT)
+            audit_plane: permguard_core::identifier::PermguardId::parse(AUDIT)
                 .expect("an identifier"),
             peer: "https://audit-plane.localhost:5445".to_owned(),
         };

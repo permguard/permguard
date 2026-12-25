@@ -158,7 +158,7 @@ pub const SETTING_AUDIT_RECOVERY: &str = "PERMGUARD_AUDIT_RECOVERY";
 /// read over mutual TLS with no token, and its certificate's fingerprint, 64 lower-case hex.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryPrincipal {
-    pub host: crate::identifier::Identifier,
+    pub host: crate::identifier::PermguardId,
     pub fingerprint: String,
 }
 
@@ -185,7 +185,7 @@ fn recovery_principals(text: &str) -> Result<Vec<RecoveryPrincipal>> {
 }
 
 fn recovery_principal(host: &str, fingerprint: &str) -> Result<RecoveryPrincipal> {
-    let host = crate::identifier::Identifier::parse(host)
+    let host = crate::identifier::PermguardId::parse(host)
         .map_err(|error| anyhow::anyhow!("`host` `{host}`: {error}"))?;
     if host.kind() != crate::identifier::Kind::Host {
         anyhow::bail!(
@@ -1037,7 +1037,7 @@ pub fn authority_egress_allow(config: &Config) -> Result<Vec<Network>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FollowedControl {
     pub url: String,
-    pub identifier: crate::identifier::Identifier,
+    pub identifier: crate::identifier::PermguardId,
 }
 
 /// The Control Plane the Data Plane of `config` follows, as `dataPlane.control` states it: `None`
@@ -1056,7 +1056,7 @@ pub fn followed_control(config: &Config) -> Result<Option<FollowedControl>> {
              ({SETTING_DATA_CONTROL_URL}) and its `identifier` ({SETTING_DATA_CONTROL_IDENTIFIER})"
         ),
     };
-    let identifier = crate::identifier::Identifier::parse(identifier)
+    let identifier = crate::identifier::PermguardId::parse(identifier)
         .map_err(|error| anyhow::anyhow!("`dataPlane.control.identifier`: {error}"))?;
     if identifier.kind() != crate::identifier::Kind::ControlPlane {
         anyhow::bail!(
@@ -1894,7 +1894,7 @@ mod tests {
         assert_eq!(
             audit_recovery(&config).expect("read"),
             vec![RecoveryPrincipal {
-                host: crate::identifier::Identifier::parse(host).expect("a Host"),
+                host: crate::identifier::PermguardId::parse(host).expect("a Host"),
                 fingerprint: "ab".repeat(32),
             }]
         );

@@ -34,7 +34,7 @@ pub fn inspect_command(
     };
     let mut planes: Vec<(
         &'static str,
-        Option<permguard_core::identifier::Identifier>,
+        Option<permguard_core::identifier::PermguardId>,
         String,
     )> = Vec::new();
     // The Platform Plane first, when the configuration names it: by its identifier when given,

@@ -36,7 +36,7 @@ use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_contracts::audit::v1 as audit_pb;
 use permguard_contracts::inventory::v1 as inventory_pb;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 
 use support::hosts::{self, ADMINISTRATOR, AUTHORITY, Answered, Cli, PREFIX, Scratch};
@@ -180,7 +180,7 @@ fn source(first: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
             TlsOptions {
                 server_trust: Some(ServerTrusted(Arc::new(UnderAnchor::new(
                     Arc::new(PlatformAnchor::read(&first.join("tls/ca.pem")).expect("the anchor")),
-                    Identifier::parse(AUTHORITY).expect("an identifier"),
+                    PermguardId::parse(AUTHORITY).expect("an identifier"),
                 )))),
                 ..TlsOptions::default()
             },

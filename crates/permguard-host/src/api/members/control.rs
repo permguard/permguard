@@ -112,7 +112,7 @@ pub struct ControlReleased {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterLeft {
     /// The Control Plane the space follows now, `dataPlane.control.identifier`.
-    pub control: permguard_core::identifier::Identifier,
+    pub control: permguard_core::identifier::PermguardId,
     /// The memberships of the Control Planes it followed before, ended here `orphaned`.
     pub orphaned: Vec<String>,
     /// Whether any of their state was there to drop.

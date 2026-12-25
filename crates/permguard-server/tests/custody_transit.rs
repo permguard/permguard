@@ -632,7 +632,7 @@ async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proo
     let served =
         permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceCredential {
             space: Some(permguard_host::spaces::PlaneId::from_bytes([1; 16])),
-            identifier: permguard_core::identifier::Identifier::parse(identifier)
+            identifier: permguard_core::identifier::PermguardId::parse(identifier)
                 .expect("an identifier"),
             source: Source::Files {
                 certificate: certificate.clone(),

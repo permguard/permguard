@@ -39,7 +39,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::first_contact::SigningCredential;
 use permguard_host::identity::Identity;
@@ -70,7 +70,7 @@ pub const CLONE_WINDOW: permguard_core::metrics::Metric = permguard_core::metric
 /// One space as it registers: who it calls as, its identifier, its credential and its keys.
 pub struct Registers {
     pub registrant: Registrant,
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub credential: SigningCredential,
     pub keys: Vec<RingKey>,
 }
@@ -81,7 +81,7 @@ impl Registers {
     /// set it registers is not held or its credential cannot be read, said in the log.
     pub fn of(
         registrant: Registrant,
-        identifier: Identifier,
+        identifier: PermguardId,
         credential: Option<SigningCredential>,
         rings: &dyn Fn(
             Option<permguard_host::spaces::PlaneId>,
@@ -145,7 +145,7 @@ pub struct Driving {
     pub spaces: Vec<Registers>,
     /// The shared Planes an embedded Host's application composes beside it, facades it reaches in
     /// process: registered nowhere, shipped and reported to never (D-584, D-889).
-    pub local: Vec<Identifier>,
+    pub local: Vec<PermguardId>,
     /// The Host's `audit.ship`, when its trails are composed.
     pub shipping: Option<crate::audit_ship::Shipped>,
     /// The Host's `inventory.report`.

@@ -508,14 +508,14 @@ impl HostApi {
     pub(super) fn token_toward(
         &self,
         actor: &Actor,
-    ) -> Option<permguard_core::identifier::Identifier> {
+    ) -> Option<permguard_core::identifier::PermguardId> {
         let Actor::Authenticated(context) = actor else {
             return None;
         };
         context.token()?;
         context
             .audience()
-            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
+            .and_then(|audience| permguard_core::identifier::PermguardId::parse(audience).ok())
     }
 
     /// Refuses a token whose `aud` is not what the call is about: the operation's right is asked
@@ -524,7 +524,7 @@ impl HostApi {
     fn toward(
         &self,
         actor: &Actor,
-        about: impl Fn(&permguard_core::identifier::Identifier) -> bool,
+        about: impl Fn(&permguard_core::identifier::PermguardId) -> bool,
         what: &str,
     ) -> Result<(), Refusal> {
         let Actor::Authenticated(context) = actor else {
@@ -535,7 +535,7 @@ impl HostApi {
         }
         let toward = context
             .audience()
-            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok());
+            .and_then(|audience| permguard_core::identifier::PermguardId::parse(audience).ok());
         if toward.as_ref().is_some_and(about) {
             return Ok(());
         }
@@ -886,7 +886,7 @@ impl HostApi {
 /// The Plane tree a space's token carries its selectors on, `plane/<plane>`: the Authority Plane
 /// gives a destination selectors of its own Plane alone (Identities and permissions, Effective
 /// details).
-fn plane_of(space: &permguard_core::identifier::Identifier) -> Resource {
+fn plane_of(space: &permguard_core::identifier::PermguardId) -> Resource {
     let kind = space.kind().as_str();
     Resource::plane(kind.strip_suffix("-plane").unwrap_or(kind))
 }
@@ -1450,7 +1450,7 @@ pub(crate) mod testing {
                 // The Control Plane the facade's Data Plane follows, `dataPlane.control`.
                 control: Some(permguard_core::planes::settings::FollowedControl {
                     url: "https://coordinator:7443".to_owned(),
-                    identifier: permguard_core::identifier::Identifier::parse(
+                    identifier: permguard_core::identifier::PermguardId::parse(
                         crate::session::testing::CONTROL_PLANE,
                     )
                     .expect("an identifier"),
@@ -1506,7 +1506,7 @@ pub(crate) mod testing {
         }];
         // Toward a space, its key set read on its Plane, the selector the Authority Plane gives a
         // token toward that space.
-        if let Ok(space) = permguard_core::identifier::Identifier::parse(audience)
+        if let Ok(space) = permguard_core::identifier::PermguardId::parse(audience)
             && space.kind() != permguard_core::identifier::Kind::Host
         {
             scopes.push(permguard_core::authz::AuthorizationDetail {
@@ -1542,7 +1542,7 @@ mod tests {
     use super::*;
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
 
     /// An idempotency key is optional, and bounded and printable when given.
     #[test]
@@ -1593,7 +1593,7 @@ mod tests {
         let api = facade("credentials").with_credentials(vec![
             SpaceCredential {
                 space: None,
-                identifier: Identifier::parse(
+                identifier: PermguardId::parse(
                     "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
                 )
                 .expect("the Host"),
@@ -1604,7 +1604,7 @@ mod tests {
             },
             SpaceCredential {
                 space: Some(plane_id),
-                identifier: Identifier::parse(identifier).expect("the Data Plane"),
+                identifier: PermguardId::parse(identifier).expect("the Data Plane"),
                 source: Source::Files {
                     certificate: path.clone(),
                     chain: None,

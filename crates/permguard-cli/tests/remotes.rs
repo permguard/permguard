@@ -277,7 +277,7 @@ impl Prover {
 fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
     let id =
-        |text: &str| permguard_core::identifier::Identifier::parse(text).expect("an identifier");
+        |text: &str| permguard_core::identifier::PermguardId::parse(text).expect("an identifier");
     let shared = |text: &str| SharedPlane {
         identifier: id(text),
         peer: "https://localhost:5445".to_owned(),
@@ -475,7 +475,7 @@ fn a_program_proves_a_control_plane_by_the_cli_s_first_contact() {
     use permguard_cli::proof::{Platform, Unproved, first_contact};
     use permguard_client::narrate::Silent;
     use permguard_client::tls::TlsOptions;
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
 
     let lab = Lab::new("library");
     let anchor = Arc::new(
@@ -487,7 +487,7 @@ fn a_program_proves_a_control_plane_by_the_cli_s_first_contact() {
         .expect("a runtime")
         .block_on(permguard_client::authority_refresh::fetch_platform(
             &lab.platform,
-            &Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+            &PermguardId::parse(PLATFORM_PLANE).expect("an identifier"),
             Arc::clone(&anchor),
         ))
         .expect("the platform record");
@@ -501,7 +501,7 @@ fn a_program_proves_a_control_plane_by_the_cli_s_first_contact() {
         ca_file: Some(lab.anchor.clone()),
         ..TlsOptions::default()
     };
-    let billing = Identifier::parse(BILLING).expect("an identifier");
+    let billing = PermguardId::parse(BILLING).expect("an identifier");
 
     let (url, fingerprint) = control_plane(&lab.ca, &lab.ca, &lab.dir, BILLING);
     let proved = first_contact(&url, &tls, &billing, Box::new(Silent), platform).expect("proved");

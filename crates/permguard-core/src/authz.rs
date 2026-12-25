@@ -47,7 +47,7 @@ use std::fmt;
 
 use crate::AccessDenial;
 use crate::codes;
-use crate::identifier::{Identifier, Tenant, TenantType};
+use crate::identifier::{PermguardId, Tenant, TenantType};
 
 pub use assignments::{Assignment, AssignmentError, AssignmentReason, resolve};
 pub use claims::TenantClaim;
@@ -1215,7 +1215,7 @@ pub enum Principal {
         /// its issuer URL: what every record keeps beside the identifier, so a new URL changes no
         /// principal.
         issuer: String,
-        identifier: Identifier,
+        identifier: PermguardId,
     },
 }
 
@@ -1233,7 +1233,7 @@ impl Principal {
     /// The principal a token of `issuer` names by its `sub`: an identifier in its canonical form;
     /// any other subject is refused.
     pub fn of_subject(issuer: impl Into<String>, subject: &str) -> Result<Self, ParseError> {
-        Identifier::parse(subject)
+        PermguardId::parse(subject)
             .map(|identifier| Self::identified(issuer, identifier))
             .map_err(|_| {
                 let shown: String = subject
@@ -1246,7 +1246,7 @@ impl Principal {
     }
 
     /// The subject `identifier`, as a token of `issuer` names it.
-    pub fn identified(issuer: impl Into<String>, identifier: Identifier) -> Self {
+    pub fn identified(issuer: impl Into<String>, identifier: PermguardId) -> Self {
         Self::Identifier {
             issuer: issuer.into(),
             identifier,
@@ -1940,7 +1940,7 @@ pub struct Presented<'a> {
     pub profile: ListenerProfile,
     /// The identifiers the listener answers as: a token's `aud` is one of them, or the token is
     /// refused (`req1-iam-community.md` What a Plane checks, step 5).
-    pub audiences: &'a [Identifier],
+    pub audiences: &'a [PermguardId],
     /// How the `Authorization` header carried the token: `Bearer`, or `DPoP` with a proof.
     pub scheme: TokenScheme,
     /// The request's DPoP proof (RFC 9449): the `DPoP` header on HTTP, the `dpop` metadata on gRPC.
@@ -1989,7 +1989,7 @@ impl<'a> Presented<'a> {
 
     /// The same, on a listener of `profile` answering as `audiences`.
     #[must_use]
-    pub fn on(self, profile: ListenerProfile, audiences: &'a [Identifier]) -> Self {
+    pub fn on(self, profile: ListenerProfile, audiences: &'a [PermguardId]) -> Self {
         Self {
             profile,
             audiences,
@@ -2828,7 +2828,7 @@ mod tests {
     /// two principals.
     #[test]
     fn the_same_subject_under_two_issuers_is_two_principals() {
-        let lucia = Identifier::parse(
+        let lucia = PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/lucia",
         )
         .expect("an identifier");

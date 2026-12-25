@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use permguard_core::BoxFuture;
 use permguard_core::authz::Resource;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
 use permguard_objects::cbor::Value;
@@ -86,7 +86,7 @@ impl Shipper {
 /// Where the Host ships: the active Audit Plane of its platform record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Destination {
-    pub audit_plane: Identifier,
+    pub audit_plane: PermguardId,
     /// Its Peer API, where Hosts ship.
     pub peer: String,
 }

@@ -41,7 +41,7 @@ use crate::session::Refusal;
 use crate::session::record::Operation;
 use crate::spaces::{PlaneId, Space};
 use crate::time::TimeGuard;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 /// The progress state of a stream an incomplete drain left behind (WP-5.8).
 pub const UNSHIPPED: &str = "unshipped";
@@ -67,7 +67,7 @@ pub struct Target {
     pub address: String,
     /// The Control Plane, `control.identifier`: what the server's credential and its
     /// first-contact proof must name.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// The member's space, whose token and credential the session carries; `None` for the Host's
     /// own, only for `prove`.
     pub space: Option<PlaneId>,
@@ -121,7 +121,7 @@ pub struct TaskOpened {
 /// identity the proof bound to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvedPeer {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub host_id: [u8; 16],
     pub epoch: u64,
     /// The current epoch's key fingerprint.
@@ -492,7 +492,7 @@ impl Member<'_> {
     /// Control Plane's space follows none, and a space follows one Control Plane, the one its
     /// configuration names. Another space of a Host that runs a Control Plane follows the one it
     /// names, that one included (CL Memberships, D-606).
-    pub fn may_join(&self, coordinator: &Identifier) -> Result<(), MembershipError> {
+    pub fn may_join(&self, coordinator: &PermguardId) -> Result<(), MembershipError> {
         if self.space.kind() == permguard_core::identifier::Kind::ControlPlane {
             return Err(MembershipError::MembershipConflict(
                 "this space runs a Control Plane: a Control Plane's space follows no Control Plane"

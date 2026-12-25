@@ -249,7 +249,7 @@ pub struct ServerContext<'a> {
     /// [`HOST_IDENTIFIER`], and each Plane's, under its Plane id. A listener admits only tokens
     /// whose `aud` is the identifier of what it serves (`req1-iam-community.md` One audience a
     /// Plane).
-    identifiers: std::collections::BTreeMap<&'static str, crate::identifier::Identifier>,
+    identifiers: std::collections::BTreeMap<&'static str, crate::identifier::PermguardId>,
     /// The Planes this Host runs, each in its own space, by the kind's Plane id (`control`) in the
     /// order of the configuration: one for a kind whose section is a mapping, one per entry for a
     /// kind whose section is a list (`req1-iam-community.md` Host, several Planes of one kind).
@@ -414,7 +414,7 @@ impl<'a> ServerContext<'a> {
     pub fn with_identifier(
         mut self,
         plane: &'static str,
-        identifier: crate::identifier::Identifier,
+        identifier: crate::identifier::PermguardId,
     ) -> Self {
         self.identifiers.insert(plane, identifier);
 
@@ -423,13 +423,13 @@ impl<'a> ServerContext<'a> {
 
     /// What `plane`, a Plane id or [`HOST_IDENTIFIER`], answers as: the audience its listener
     /// admits; `None` when the composition read no credential for it.
-    pub fn identifier(&self, plane: &str) -> Option<&crate::identifier::Identifier> {
+    pub fn identifier(&self, plane: &str) -> Option<&crate::identifier::PermguardId> {
         self.identifiers.get(plane)
     }
 
     /// Every identifier this Host answers as: what its Operations API admits as an audience, the
     /// Host's own for its own resources and each space's for its memberships and grants.
-    pub fn identifiers(&self) -> Vec<crate::identifier::Identifier> {
+    pub fn identifiers(&self) -> Vec<crate::identifier::PermguardId> {
         self.identifiers.values().cloned().collect()
     }
 

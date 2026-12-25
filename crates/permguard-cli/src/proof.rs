@@ -26,7 +26,7 @@ use permguard_client::AnyRemote;
 use permguard_client::narrate::Narrator;
 use permguard_client::tls::TlsOptions;
 use permguard_client::verify::Anchor;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::first_contact;
@@ -51,7 +51,7 @@ pub struct Platform {
 /// statement that Host identity was read from.
 #[derive(Debug, Clone)]
 pub struct Proved {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub host_identity: Anchor,
     pub presentation: Vec<u8>,
     pub statement: Vec<u8>,
@@ -109,7 +109,7 @@ impl<E: fmt::Display> fmt::Display for Unproved<E> {
 pub fn first_contact<E>(
     address: &str,
     tls: &TlsOptions,
-    expected: &Identifier,
+    expected: &PermguardId,
     narrator: Box<dyn Narrator>,
     platform: impl FnOnce() -> Result<Platform, E>,
 ) -> Result<Proved, Unproved<E>> {
@@ -184,7 +184,7 @@ pub fn first_contact<E>(
 pub(crate) fn prove(
     address: &str,
     tls: &TlsOptions,
-    expected: &Identifier,
+    expected: &PermguardId,
     globals: &Globals,
     store: &Store,
     trace: &Trace,
@@ -269,7 +269,7 @@ pub(crate) fn prove(
 }
 
 /// A refusal of the remote that should be `expected`: never trusted, the operator's to fix.
-fn refused(expected: &Identifier, why: &str) -> Failure {
+fn refused(expected: &PermguardId, why: &str) -> Failure {
     Failure::usage(format!("the remote {expected} is refused: {why}")).named(
         "validation",
         permguard_core::codes::client::IDENTITY_MISMATCH,

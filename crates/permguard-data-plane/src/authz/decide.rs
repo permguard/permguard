@@ -1106,7 +1106,7 @@ impl Decider {
         // a second time, on top of the entity stores the contract already shares.
         // The tenant the request names, `platform` when it names none: its mirrors alone
         // answer to the zone and the ledger it names.
-        let tenant = Tenant::named(request.tenant.as_deref())?;
+        let tenant = permguard_core::identifier::named_tenant(request.tenant.as_deref())?;
         let resolved = Arc::new(request.resolve(self.max_evaluations).map_err(|malformed| {
             self.metrics.count(
                 &super::measure::REFUSALS,

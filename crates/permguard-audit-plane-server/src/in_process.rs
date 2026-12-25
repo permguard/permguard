@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use permguard_audit_plane::{AuditPlane, Composition};
 use permguard_core::authz::Actor;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, ErrorClass, PlaneContext, PlaneTask, codes};
 use permguard_host::api::Refusal as Answer;
 use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes};
@@ -46,7 +46,7 @@ pub struct Coordinating {
 }
 
 impl Coordinator for Coordinating {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         self.plane.identifier()
     }
 
@@ -152,7 +152,7 @@ fn unencoded(why: String) -> Answer {
 }
 
 impl PeerServed for Served {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         self.0.identifier()
     }
 

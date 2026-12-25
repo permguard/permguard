@@ -193,7 +193,7 @@ fn sec_005_a_grant_under_another_keeps_within_it_on_every_dimension() {
     // Another principal's grant is not one's own.
     let other = permguard_core::authz::Principal::identified(
         "permguard://cluster.local/global/local-region/platform/authority-plane",
-        permguard_core::identifier::Identifier::parse(
+        permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/lucia",
         )
         .expect("an identifier"),

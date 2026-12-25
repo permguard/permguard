@@ -39,7 +39,7 @@ use std::collections::BTreeSet;
 
 use permguard_authority_contract::published::RuleForm;
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
-use permguard_core::identifier::{Identifier, Tenant, TenantType};
+use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 use serde::{Deserialize, Serialize};
 
 pub mod check;
@@ -113,7 +113,7 @@ pub const POOL: &str = "default";
 
 /// The identifier of the source `reference` names, in the namespace of the Authority Plane `own`:
 /// `…/<tenant>/identity-pool/default/identity-source/<name>`, its region the Authority Plane's.
-pub fn identifier_of(own: &Identifier, reference: &SourceRef) -> String {
+pub fn identifier_of(own: &PermguardId, reference: &SourceRef) -> String {
     format!(
         "{}{}/{}/{}/{}/identity-pool/{POOL}/identity-source/{}",
         permguard_core::identifier::SCHEME,
@@ -128,8 +128,8 @@ pub fn identifier_of(own: &Identifier, reference: &SourceRef) -> String {
 /// The source the identifier `text` names, `…/<tenant>/identity-pool/default/identity-source/
 /// <name>`, as [`identifier_of`] writes it in the namespace of the Authority Plane `own`, its
 /// region included; `None` for any other text.
-pub fn named_by_identifier(own: &Identifier, text: &str) -> Option<SourceRef> {
-    let identifier = Identifier::parse(text).ok()?;
+pub fn named_by_identifier(own: &PermguardId, text: &str) -> Option<SourceRef> {
+    let identifier = PermguardId::parse(text).ok()?;
     (identifier.org() == own.org()
         && identifier.partition() == own.partition()
         && identifier.region() == own.region()
@@ -202,7 +202,7 @@ impl IdentitySource {
 
     /// Its identifier, `…/<tenant>/identity-pool/default/identity-source/<name>`, in the namespace
     /// of the Authority Plane `own`.
-    pub fn identifier(&self, own: &Identifier) -> String {
+    pub fn identifier(&self, own: &PermguardId) -> String {
         identifier_of(own, &self.reference())
     }
 
@@ -609,7 +609,7 @@ pub struct Proved {
     /// The subject the source vouched for, which its rules mapped.
     pub subject: Subject,
     /// The Permguard ID the subject maps to: the `sub` of the token, once its identity admits.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// The certificate that proved the caller over mTLS, when one did: without one, the token holds
     /// no privileged operation in `production` and is bound only to a key a DPoP proof proves.
     pub certificate: Option<CertificateProof>,

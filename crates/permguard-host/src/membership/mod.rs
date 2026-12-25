@@ -519,7 +519,7 @@ fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], [u8;
 /// the membership and its coordinator. A join granting no `control` task conflicts with nothing.
 fn control_conflict(
     state: &State,
-    coordinator: &permguard_core::identifier::Identifier,
+    coordinator: &permguard_core::identifier::PermguardId,
     tasks: &[Task],
     ending: &std::collections::BTreeSet<[u8; 16]>,
 ) -> Option<String> {
@@ -683,7 +683,7 @@ impl Coordinator<'_> {
     /// `identifier`, `plane_id`: its identity's epoch now, and its first fingerprint.
     fn party(
         &self,
-        identifier: &permguard_core::identifier::Identifier,
+        identifier: &permguard_core::identifier::PermguardId,
         plane_id: [u8; 16],
     ) -> SpaceRef {
         SpaceRef {
@@ -3251,7 +3251,7 @@ impl Store {
     /// `control` rule of iteration 05 (decision C3) against the memberships held now.
     pub fn control_conflict(
         &self,
-        coordinator: &permguard_core::identifier::Identifier,
+        coordinator: &permguard_core::identifier::PermguardId,
         tasks: &[Task],
     ) -> Option<String> {
         self.control_conflict_ending(coordinator, tasks, &std::collections::BTreeSet::new())
@@ -3261,7 +3261,7 @@ impl Store {
     /// before it ends them (iteration 05, decision C10).
     pub fn control_conflict_ending(
         &self,
-        coordinator: &permguard_core::identifier::Identifier,
+        coordinator: &permguard_core::identifier::PermguardId,
         tasks: &[Task],
         ending: &std::collections::BTreeSet<[u8; 16]>,
     ) -> Option<String> {
@@ -3272,7 +3272,7 @@ impl Store {
     fn conflict(
         &self,
         state: &State,
-        coordinator: &permguard_core::identifier::Identifier,
+        coordinator: &permguard_core::identifier::PermguardId,
         tasks: &[Task],
         ending: &std::collections::BTreeSet<[u8; 16]>,
     ) -> Option<String> {
@@ -3291,9 +3291,9 @@ impl Store {
     /// Uniqueness); a membership of no kind is not compared (iteration 05, C3).
     pub fn follows_another(
         &self,
-        coordinator: &permguard_core::identifier::Identifier,
+        coordinator: &permguard_core::identifier::PermguardId,
         plane_id: &[u8; 16],
-    ) -> Option<([u8; 16], permguard_core::identifier::Identifier)> {
+    ) -> Option<([u8; 16], permguard_core::identifier::PermguardId)> {
         #[cfg(test)]
         if self
             .before_the_rule

@@ -2053,7 +2053,7 @@ mod membering {
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
         let space = permguard_host::spaces::Space::new(
             MEMBERS_SPACE,
-            permguard_core::identifier::Identifier::parse(
+            permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/control-plane/billing",
             )
             .expect("an identifier"),
@@ -2061,7 +2061,7 @@ mod membering {
         .expect("a space");
         let maker = permguard_core::authz::Principal::identified(
             "permguard://cluster.local/global/local-region/platform/authority-plane",
-            permguard_core::identifier::Identifier::parse(
+            permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/mario",
             )
             .expect("an identifier"),

@@ -32,7 +32,7 @@ use permguard_client::token_source::TokenSource;
 use permguard_core::PlaneContext;
 use permguard_core::authz::{Actor, Authenticator, ListenerProfile, Presented};
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::credential::{SpaceCredential, SpaceCredentials};
 use permguard_host::membership::registration::host::{InProcess, Registrant};
@@ -54,7 +54,7 @@ const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 /// The Authority Plane as a coordinating Plane reaches it: its client, and where it answers.
 pub struct Authority {
     /// Its identifier, as the platform record names it.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub client: permguard_client::http::Client,
     pub endpoint: Endpoint,
 }
@@ -169,7 +169,7 @@ impl Registrants {
     /// A client of the Authority Plane the platform record names, proved under `platform.anchor`,
     /// every request carrying a token of the space attested as `identifier` toward it: what a
     /// coordinating Plane asks the Authority Plane with, its own token (`key-reporter`).
-    pub fn authority(&self, identifier: &Identifier) -> Result<Authority, String> {
+    pub fn authority(&self, identifier: &PermguardId) -> Result<Authority, String> {
         let space = self
             .credentials
             .of(identifier)
@@ -208,7 +208,7 @@ impl Registrants {
     pub fn acting<T>(
         &self,
         registrant: Registrant,
-        coordinator: &Identifier,
+        coordinator: &PermguardId,
         act: impl Fn(&Called) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         let attempt = || {
@@ -234,7 +234,7 @@ impl Registrants {
     pub fn call(
         &self,
         registrant: Registrant,
-        coordinator: &Identifier,
+        coordinator: &PermguardId,
     ) -> Result<Called, Refusal> {
         let credential = self
             .credential(registrant)

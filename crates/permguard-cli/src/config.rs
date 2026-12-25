@@ -321,12 +321,13 @@ fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
         "auth.client.platform" => Some(permguard_core::identifier::Kind::PlatformPlane),
         _ => None,
     } {
-        let identifier = permguard_core::identifier::Identifier::parse(value).map_err(|error| {
-            Error::InvalidValue {
-                key: setting.key.to_owned(),
-                detail: error.to_string(),
-            }
-        })?;
+        let identifier =
+            permguard_core::identifier::PermguardId::parse(value).map_err(|error| {
+                Error::InvalidValue {
+                    key: setting.key.to_owned(),
+                    detail: error.to_string(),
+                }
+            })?;
         if identifier.kind() != kind {
             return Err(Error::InvalidValue {
                 key: setting.key.to_owned(),

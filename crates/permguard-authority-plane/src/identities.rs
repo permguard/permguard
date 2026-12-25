@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{self, AuthorizationDetail, Selector};
-use permguard_core::identifier::{Identifier, Kind, ObjectKind, Tenant, TenantType};
+use permguard_core::identifier::{Kind, ObjectKind, PermguardId, Tenant, TenantType};
 use serde::{Deserialize, Serialize};
 
 use crate::identity_sources::SourceRef;
@@ -315,7 +315,7 @@ impl Identity {
 
     /// The destination that covers `resource`, the longest, alone (Identities and permissions,
     /// Longest destination), with its assignments.
-    pub fn destination(&self, resource: &Identifier) -> Option<(&Key, Vec<&Assignment>)> {
+    pub fn destination(&self, resource: &PermguardId) -> Option<(&Key, Vec<&Assignment>)> {
         self.destinations()
             .into_iter()
             .filter(|(key, _)| key.covers(resource))
@@ -355,7 +355,10 @@ impl Item for Identity {
 /// The identities of `identities` at the longest key that covers `identifier`, whatever their
 /// state, so a suspended identity still speaks for what it covers: one, or in `platform` two of
 /// different types sharing that key (D-015), never a shorter one.
-pub fn longest_among<'a>(identities: &'a [Identity], identifier: &Identifier) -> Vec<&'a Identity> {
+pub fn longest_among<'a>(
+    identities: &'a [Identity],
+    identifier: &PermguardId,
+) -> Vec<&'a Identity> {
     let Some(longest) = key::longest(identities, |identity| &identity.identifier, identifier)
     else {
         return Vec::new();
@@ -374,7 +377,7 @@ pub fn longest_among<'a>(identities: &'a [Identity], identifier: &Identifier) ->
 /// key is never consulted.
 pub fn applying_for<'a>(
     identities: &'a [Identity],
-    identifier: &Identifier,
+    identifier: &PermguardId,
     admits: impl Fn(&Identity) -> bool,
 ) -> Option<&'a Identity> {
     let longest = longest_among(identities, identifier);
@@ -402,7 +405,7 @@ pub fn applying_for<'a>(
 /// that type; none when no identity of it stands there.
 pub fn applying_typed<'a>(
     identities: &'a [Identity],
-    identifier: &Identifier,
+    identifier: &PermguardId,
     tenant_type: Option<TenantType>,
 ) -> Option<&'a Identity> {
     longest_among(identities, identifier)
@@ -488,9 +491,9 @@ pub fn effective<'a>(
 #[serde(deny_unknown_fields)]
 pub struct Move {
     #[serde(with = "identifier_text")]
-    pub data_plane: Identifier,
+    pub data_plane: PermguardId,
     #[serde(with = "identifier_text")]
-    pub control_plane: Identifier,
+    pub control_plane: PermguardId,
     /// The commit time of the removal, T, in seconds.
     pub at: u64,
 }
@@ -512,19 +515,21 @@ impl Item for Move {
 
 /// An identifier kept as its canonical text.
 pub(crate) mod identifier_text {
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(
-        identifier: &Identifier,
+        identifier: &PermguardId,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.collect_str(identifier)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Identifier, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PermguardId, D::Error> {
         let text = String::deserialize(deserializer)?;
-        Identifier::parse(&text).map_err(serde::de::Error::custom)
+        PermguardId::parse(&text).map_err(serde::de::Error::custom)
     }
 }
 
@@ -565,7 +570,7 @@ pub fn by_reference(identities: &[Identity]) -> BTreeMap<IdentityRef, &Identity>
 
 /// Whether `identifier` names a principal the Authority Plane `own` holds: a person or a workload
 /// of a tenant's pool in its trust domain and partition.
-pub fn is_principal_of(own: &Identifier, identifier: &Identifier) -> bool {
+pub fn is_principal_of(own: &PermguardId, identifier: &PermguardId) -> bool {
     identifier
         .object_kind()
         .is_some_and(ObjectKind::is_principal)
@@ -574,7 +579,7 @@ pub fn is_principal_of(own: &Identifier, identifier: &Identifier) -> bool {
 }
 
 /// Whether `identifier` is a person's, `…/identity-pool/<pool>/identity/<name>`.
-pub fn is_person(identifier: &Identifier) -> bool {
+pub fn is_person(identifier: &PermguardId) -> bool {
     identifier.object_kind() == Some(ObjectKind::Identity)
 }
 

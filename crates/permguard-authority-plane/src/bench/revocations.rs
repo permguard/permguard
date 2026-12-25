@@ -1029,7 +1029,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     let (registered_key, signer) = ring.prepare().expect("prepared");
     let challenge = permguard_host::first_contact::challenge().expect("a challenge");
     let body = Body {
-        identifier: permguard_core::identifier::Identifier::parse(DP).expect("an identifier"),
+        identifier: permguard_core::identifier::PermguardId::parse(DP).expect("an identifier"),
         host_id: identity.host_id(),
         host_key: identity.first_fingerprint().to_owned(),
         plane_id: [2; 16],
@@ -1175,20 +1175,20 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     let planes = "permguard://acme.com/global/eu-west-1/platform";
     let inventory = format!("{planes}/inventory-plane");
     let shared = |identifier: &str| SharedPlane {
-        identifier: Identifier::parse(identifier).expect("parses"),
+        identifier: PermguardId::parse(identifier).expect("parses"),
         peer: "https://peer.acme.internal:5445".to_owned(),
         url: "https://shared.acme.com".to_owned(),
         history: Vec::new(),
     };
     let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
-        Identifier::parse(&format!("{planes}/platform-plane")).expect("parses"),
+        PermguardId::parse(&format!("{planes}/platform-plane")).expect("parses"),
     ));
     platform.offer(
         permguard_host::platform::document::sealed(
-            Identifier::parse(&format!("{planes}/platform-plane")).expect("parses"),
+            PermguardId::parse(&format!("{planes}/platform-plane")).expect("parses"),
             permguard_core::platform::development_infrastructure(),
             AuthorityPlane {
-                identifier: Identifier::parse(AP).expect("parses"),
+                identifier: PermguardId::parse(AP).expect("parses"),
                 url: "https://authority.example:8443".to_owned(),
                 issuer: "https://authority.example:8443".to_owned(),
             },

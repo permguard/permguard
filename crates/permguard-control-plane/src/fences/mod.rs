@@ -560,7 +560,7 @@ fn invalid(message: impl Into<String>) -> Refusal {
 
 /// A tenant as a call names it: its canonical form, `platform` when it names none.
 pub fn tenant_of(named: Option<&str>) -> Result<Tenant, Refusal> {
-    Tenant::named(named).map_err(Refusal::from)
+    permguard_core::identifier::named_tenant(named).map_err(Refusal::from)
 }
 
 impl Fences {
@@ -751,7 +751,7 @@ impl Fences {
     ) -> Result<Changed, Refusal> {
         self.authorization
             .authorize(actor, operations::TENANTS_FENCE, &tenant_resource(tenant))?;
-        permguard_core::identifier::Identifier::parse(data_plane)
+        permguard_core::identifier::PermguardId::parse(data_plane)
             .ok()
             .filter(|identifier| identifier.kind() == permguard_core::identifier::Kind::DataPlane)
             .ok_or_else(|| invalid(format!("`{data_plane}` is not a Data Plane's identifier")))?;

@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use permguard_client::TlsOptions;
 use permguard_client::tls::ServerTrusted;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::platform::document::{WELL_KNOWN_PATH, decode};
@@ -82,14 +82,14 @@ pub fn anchor(globals: &Globals, store: &Store) -> Result<Option<Anchor>, Failur
 pub(crate) fn named(
     globals: &Globals,
     store: &Store,
-) -> Result<Option<(Option<Identifier>, String)>, Failure> {
+) -> Result<Option<(Option<PermguardId>, String)>, Failure> {
     let identifier = match &globals.platform {
         Some(value) => Some((value.clone(), "--platform".to_owned())),
         None => crate::target::setting_value("auth.client.platform", store)
             .map(|(value, _)| (value, "auth.client.platform".to_owned())),
     }
     .map(|(value, said)| {
-        let identifier = Identifier::parse(&value)
+        let identifier = PermguardId::parse(&value)
             .map_err(|error| Failure::usage(format!("{said} `{value}`: {error}")))?;
         if identifier.kind() != Kind::PlatformPlane {
             return Err(Failure::usage(format!(

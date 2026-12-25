@@ -22,7 +22,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::Ring;
 use permguard_host::operations::backup::{self, BackupStore as _, Refused, Signing};
@@ -267,9 +267,9 @@ fn start(path: &std::path::Path, identifiers: &[&str]) -> Opened {
         .expect("host.operations")
         .expect("configured");
     operations.maintain_now().expect("its first key");
-    let configured: Vec<Identifier> = identifiers
+    let configured: Vec<PermguardId> = identifiers
         .iter()
-        .map(|text| Identifier::parse(text).expect("an identifier"))
+        .map(|text| PermguardId::parse(text).expect("an identifier"))
         .collect();
     let store = (shared.spaces)();
     permguard_host::spaces::open(

@@ -382,7 +382,7 @@ mod tests {
         });
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
-            identifier: permguard_core::identifier::Identifier::parse(
+            identifier: permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
@@ -405,7 +405,7 @@ mod tests {
         let mut untouched = serde_json::json!({"zone": "from-file", "ledger": "from-file"});
         let ignored = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
-            identifier: permguard_core::identifier::Identifier::parse(
+            identifier: permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
@@ -434,7 +434,7 @@ mod tests {
         let mut payload = serde_json::json!({"tenant": "platform", "zone": "z", "ledger": "l"});
         let flags = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
-            identifier: permguard_core::identifier::Identifier::parse(
+            identifier: permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
@@ -465,7 +465,7 @@ mod tests {
         let mut payload = serde_json::json!({"subject": {"type": "user", "id": "alice"}});
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
-            identifier: permguard_core::identifier::Identifier::parse(
+            identifier: permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),
@@ -487,7 +487,7 @@ mod tests {
         let mut payload = serde_json::json!({"subject": {"type": "user", "id": "alice"}});
         let nothing = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
-            identifier: permguard_core::identifier::Identifier::parse(
+            identifier: permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/default",
             )
             .expect("an identifier"),

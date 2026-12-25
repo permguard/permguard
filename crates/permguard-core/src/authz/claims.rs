@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::identifier::{Identifier, Kind, ObjectKind, Tenant, TenantType};
+use crate::identifier::{Kind, ObjectKind, PermguardId, Tenant, TenantType};
 
 /// The value of `permguard_tenant`: the tenant its `sub` names, its fourth segment, and the type of
 /// the identity record that admitted the credential at `/token`, which decides how far it reaches
@@ -24,7 +24,7 @@ impl TenantClaim {
     /// `application` of an identity pool, whose token carries the claim; `None` for a Host or a
     /// Plane, whose token carries none. Any other `sub`, an `identity-source` or a pool without
     /// its object, is never issued, and refuses the token.
-    pub fn required_for(subject: &Identifier) -> Result<Option<Tenant>, &'static str> {
+    pub fn required_for(subject: &PermguardId) -> Result<Option<Tenant>, &'static str> {
         if subject.kind() != Kind::IdentityPool {
             return Ok(None);
         }
@@ -36,6 +36,8 @@ impl TenantClaim {
                 Err("its sub is an Identity Source, never a caller")
             }
             None => Err("its sub is an identity pool, not an object of one"),
+            // Parsed by every edition, never issued by Community's Authority Plane (D-021).
+            Some(_) => Err("its sub is an object kind Community does not serve"),
         }
     }
 
@@ -44,7 +46,7 @@ impl TenantClaim {
     /// token. A claim that does not read, a missing or unknown `type` among it, refuses the token
     /// before this, where the claim is read.
     pub fn check(
-        subject: &Identifier,
+        subject: &PermguardId,
         claim: Option<TenantClaim>,
     ) -> Result<Option<TenantClaim>, &'static str> {
         match (Self::required_for(subject)?, claim) {
@@ -125,8 +127,8 @@ mod tests {
         }
     }
 
-    fn identifier(text: &str) -> Identifier {
-        Identifier::parse(text).expect("an identifier")
+    fn identifier(text: &str) -> PermguardId {
+        PermguardId::parse(text).expect("an identifier")
     }
 
     /// Step 7: the claim is required, naming the tenant of `sub`, for an identity, a workload or
@@ -180,7 +182,7 @@ mod tests {
         for sub in [
             "platform/host/0198f2aa-0000-7000-8000-000000000001",
             "platform/data-plane/default",
-            "platform/control-plane",
+            "platform/control-plane/default",
             "platform/authority-plane",
         ] {
             let subject = identifier(&format!("{POOL}/{sub}"));
@@ -197,6 +199,9 @@ mod tests {
         for sub in [
             "platform/identity-pool/default/identity-source/acme-ca",
             "platform/identity-pool/default",
+            // Enterprise's object kinds: parsed, never issued by Community (D-021).
+            "platform/identity-pool/default/group/admins",
+            "platform/identity-pool/default/tool/read-file",
         ] {
             let subject = identifier(&format!("{POOL}/{sub}"));
             for carried in [None, claim(Tenant::Platform, TenantType::Administration)] {

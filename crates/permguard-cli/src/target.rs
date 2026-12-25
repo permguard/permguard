@@ -55,7 +55,7 @@ pub struct Target {
     /// The endpoint, resolved through the layers.
     pub endpoint: String,
     /// The Plane's identifier: what its token is asked for.
-    pub identifier: permguard_core::identifier::Identifier,
+    pub identifier: permguard_core::identifier::PermguardId,
     /// The tenant of the zone to act on: `--tenant`, `platform` when left out, or the tenant
     /// the workspace tracks (`req1-iam-community.md` CL CLI: "`--tenant` beside `--zone`").
     pub tenant: permguard_core::identifier::Tenant,
@@ -133,7 +133,7 @@ impl Plane {
 /// A Plane, by the identifier its token is asked for, and the address it is reached at.
 #[derive(Debug, Clone)]
 pub struct Reached {
-    pub identifier: permguard_core::identifier::Identifier,
+    pub identifier: permguard_core::identifier::PermguardId,
     pub endpoint: String,
 }
 
@@ -147,7 +147,7 @@ pub fn plane(
     store: &Store,
     trace: &Trace,
 ) -> Result<Reached, Failure> {
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     let (identifier_flag, endpoint_flag) = plane.flags();
     let flagged = match plane {
         Plane::Control => globals.control_plane.as_deref(),
@@ -170,7 +170,7 @@ pub fn plane(
             setting.env
         )));
     }
-    let identifier = Identifier::parse(named.value.trim())
+    let identifier = PermguardId::parse(named.value.trim())
         .ok()
         .filter(|identifier| identifier.kind() == plane.kind())
         .ok_or_else(|| {
@@ -355,7 +355,7 @@ pub fn tls(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-    resource: Option<&permguard_core::identifier::Identifier>,
+    resource: Option<&permguard_core::identifier::PermguardId>,
 ) -> Result<TlsOptions, Failure> {
     let mut options = base_tls(globals, store, trace)?;
     match crate::client_token::configured(globals, store, trace)? {
@@ -385,7 +385,7 @@ pub fn plane_tls(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-    identifier: &permguard_core::identifier::Identifier,
+    identifier: &permguard_core::identifier::PermguardId,
 ) -> Result<TlsOptions, Failure> {
     let mut options = tls(globals, store, trace, Some(identifier))?;
     trace.say(format!("its server must prove {identifier}"));
@@ -407,7 +407,7 @@ pub fn host_tls(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-    resource: Option<&permguard_core::identifier::Identifier>,
+    resource: Option<&permguard_core::identifier::PermguardId>,
 ) -> Result<TlsOptions, Failure> {
     if resource.is_some() && crate::platform::is_named(globals, store)? {
         return tls(globals, store, trace, resource);

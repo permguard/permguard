@@ -531,22 +531,162 @@
       "fuzz": "text_tokens"
     },
     {
-      "crate": "permguard-core",
-      "source": "crates/permguard-core/src/identifier/mod.rs",
-      "item": "Identifier::parse",
-      "entry": "permguard_core::identifier::Identifier::parse",
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/id.rs",
+      "item": "PermguardId::parse",
+      "entry": "permguard_id::PermguardId::parse",
       "max_input_bytes": 2048,
-      "limit": "`identifier::MAX_BYTES`, checked before the text is split: a certificate's URI SAN, a token's `sub` or `aud`, an identity's identifier or a flag",
+      "limit": "`MAX_BYTES`, checked before the text is split: a certificate's URI SAN, a token's `sub` or `aud`, an identity's identifier or a flag",
       "enforced_at_decoder": true,
       "fuzz": "text_tokens"
     },
     {
-      "crate": "permguard-core",
-      "source": "crates/permguard-core/src/identifier/mod.rs",
-      "item": "Prefix::parse",
-      "entry": "permguard_core::identifier::Prefix::parse",
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/id.rs",
+      "item": "PermguardId::from_str",
+      "entry": "permguard_id::PermguardId::from_str",
       "max_input_bytes": 2048,
-      "limit": "`identifier::MAX_BYTES`, checked before the text is split, as `Identifier::parse`",
+      "limit": "`MAX_BYTES`, as `PermguardId::parse`, which it calls",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/id.rs",
+      "item": "PermguardId::parse_leading",
+      "entry": "permguard_id::PermguardId::parse_leading",
+      "max_input_bytes": 2048,
+      "limit": "`MAX_BYTES`, checked before the text is split, as `PermguardId::parse`: the start of a reference below a Plane",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/id.rs",
+      "item": "PermguardId::from_spiffe",
+      "entry": "permguard_id::PermguardId::from_spiffe",
+      "max_input_bytes": 2048,
+      "limit": "`MAX_BYTES`, checked before the scheme is read: a SPIFFE ID of a Permguard ID, an SVID's URI SAN or a flag",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/prefix.rs",
+      "item": "PermguardIdPrefix::parse",
+      "entry": "permguard_id::PermguardIdPrefix::parse",
+      "max_input_bytes": 2048,
+      "limit": "`MAX_BYTES`, checked before the text is split, as `PermguardId::parse`",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/prefix.rs",
+      "item": "PermguardIdPrefix::from_str",
+      "entry": "permguard_id::PermguardIdPrefix::from_str",
+      "max_input_bytes": 2048,
+      "limit": "`MAX_BYTES`, as `PermguardIdPrefix::parse`, which it calls",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/name.rs",
+      "item": "Name::parse",
+      "entry": "permguard_id::Name::parse",
+      "max_input_bytes": 2048,
+      "limit": "`MAX_BYTES`, checked before a character is read: a `--name` flag, a field of the API or a segment of an identifier",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/name.rs",
+      "item": "Name::from_str",
+      "entry": "permguard_id::Name::from_str",
+      "max_input_bytes": 2048,
+      "limit": "`MAX_BYTES`, as `Name::parse`, which it calls",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Tenant::parse",
+      "entry": "permguard_id::Tenant::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a path segment, a query member or a field of the API, under the request line and body limits; `platform`, or an Account ID read by `AccountId::parse`",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "AccountId::parse",
+      "entry": "permguard_id::AccountId::parse",
+      "max_input_bytes": 16,
+      "limit": "exactly 16 bytes, checked before a digit is read: a tenant segment, a path segment, a query member or a field of the API",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Kind::parse",
+      "entry": "permguard_id::Kind::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: compared whole against the closed list of kinds, under the carrier's limits",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "ObjectKind::parse",
+      "entry": "permguard_id::ObjectKind::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: compared whole against the closed list of object kinds, under the carrier's limits",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Org::parse",
+      "entry": "permguard_id::Org::parse",
+      "max_input_bytes": 253,
+      "limit": "253 bytes, checked with the labels: the longest DNS name (RFC 1035)",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Partition::parse",
+      "entry": "permguard_id::Partition::parse",
+      "max_input_bytes": 36,
+      "limit": "`global` or 36 bytes, checked before a digit is read",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Segment::parse",
+      "entry": "permguard_id::Segment::parse",
+      "max_input_bytes": 63,
+      "limit": "63 bytes, checked before a character is read",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Uuid::parse",
+      "entry": "permguard_id::Uuid::parse",
+      "max_input_bytes": 36,
+      "limit": "exactly 36 bytes, checked before a digit is read",
       "enforced_at_decoder": true,
       "fuzz": "text_tokens"
     },
@@ -556,27 +696,7 @@
       "item": "Reference::parse",
       "entry": "permguard_core::identifier::Reference::parse",
       "max_input_bytes": 2048,
-      "limit": "`identifier::MAX_BYTES`, checked before the text is split, as `Identifier::parse`",
-      "enforced_at_decoder": true,
-      "fuzz": "text_tokens"
-    },
-    {
-      "crate": "permguard-core",
-      "source": "crates/permguard-core/src/identifier/parts.rs",
-      "item": "Tenant::parse",
-      "entry": "permguard_core::identifier::Tenant::parse",
-      "max_input_bytes": 8388608,
-      "limit": "no length check at the decoder: a path segment, a query member or a field of the API, under the request line and body limits; `platform`, or an Account ID read by `AccountId::parse`",
-      "enforced_at_decoder": false,
-      "fuzz": "text_tokens"
-    },
-    {
-      "crate": "permguard-core",
-      "source": "crates/permguard-core/src/identifier/parts.rs",
-      "item": "AccountId::parse",
-      "entry": "permguard_core::identifier::AccountId::parse",
-      "max_input_bytes": 16,
-      "limit": "exactly 16 bytes, checked before a digit is read: a tenant segment, a path segment, a query member or a field of the API",
+      "limit": "`identifier::MAX_BYTES`, checked before the text is split, as `PermguardId::parse`",
       "enforced_at_decoder": true,
       "fuzz": "text_tokens"
     },
@@ -1196,7 +1316,7 @@
       "item": "Admits::parse",
       "entry": "permguard_host::membership::record::Admits::parse",
       "max_input_bytes": 2048,
-      "limit": "`identifier::MAX_BYTES`, checked by `Prefix::parse` and `Identifier::parse`, which it calls: a grant's prefix in an Operations API body or a membership record",
+      "limit": "`identifier::MAX_BYTES`, checked by `PermguardIdPrefix::parse` and `PermguardId::parse`, which it calls: a grant's prefix in an Operations API body or a membership record",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -1486,7 +1606,7 @@
       "item": "Key::parse",
       "entry": "permguard_authority_plane::key::Key::parse",
       "max_input_bytes": 2048,
-      "limit": "`identifier::MAX_BYTES`, checked by `Identifier::parse` or `Prefix::parse` before the text is split: an identity's identifier or prefix, or a destination",
+      "limit": "`identifier::MAX_BYTES`, checked by `PermguardId::parse` or `PermguardIdPrefix::parse` before the text is split: an identity's identifier or prefix, or a destination",
       "enforced_at_decoder": true,
       "fuzz": "text_tokens"
     },
@@ -2166,6 +2286,11 @@
       "source": "crates/permguard-host/src/membership/registration/report.rs",
       "item": "verify",
       "reason": "parses only through `Enrollment::decode` and `Registration::decode`, both registered and fuzzed, a JWK through `serde_json`, and at most `MAX_REGISTRATIONS` registrations"
+    },
+    {
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Uuid::from_bytes",
+      "reason": "sixteen bytes already in memory, made by `Uuid::v7` or read by a decoder that is the boundary; every value of sixteen bytes is a UUID"
     }
   ]
 }

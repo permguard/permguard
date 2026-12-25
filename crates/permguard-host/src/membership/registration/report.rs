@@ -24,7 +24,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::authz::Principal;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use serde::{Deserialize, Serialize};
 
 use super::keys::CredentialKey;
@@ -62,8 +62,8 @@ pub struct KeyReport {
 /// The credential keys `report` proves were the revoked Host's, by thumbprint: every registration
 /// it carries names that Host, verifies under the identity key its enrollment binds to it, and
 /// under the credential key it names. Refused whole when one does not.
-pub fn verify(report: &KeyReport) -> Result<(Identifier, BTreeSet<String>), String> {
-    let host = Identifier::parse(&report.host)
+pub fn verify(report: &KeyReport) -> Result<(PermguardId, BTreeSet<String>), String> {
+    let host = PermguardId::parse(&report.host)
         .map_err(|why| format!("`{}` is not an identifier: {why}", report.host))?;
     if host.kind() != Kind::Host {
         return Err(format!("`{host}` is not a Host"));

@@ -204,7 +204,7 @@ impl HostApi {
         request: VerifyIdentity,
     ) -> Result<IdentityVerified, Refusal> {
         let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
-        let identifier = permguard_core::identifier::Identifier::parse(&request.identifier)
+        let identifier = permguard_core::identifier::PermguardId::parse(&request.identifier)
             .map_err(|error| {
                 Refusal::new(
                     ErrorClass::Validation,
@@ -548,7 +548,7 @@ mod tests {
                 .connector = Some(std::sync::Arc::new(Proof(peer)));
         };
         let proved_as = |identifier: &str| ProvedPeer {
-            identifier: permguard_core::identifier::Identifier::parse(identifier)
+            identifier: permguard_core::identifier::PermguardId::parse(identifier)
                 .expect("an identifier"),
             host_id: [7; 16],
             epoch: 4,

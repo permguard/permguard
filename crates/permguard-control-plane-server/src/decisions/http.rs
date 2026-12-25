@@ -211,7 +211,7 @@ async fn tenant_records(
 
 /// The tenant a read names, `?tenant=`: `application` when it names none.
 fn tenant_in(query: &crate::query::Query) -> Result<permguard_core::identifier::Tenant, ApiError> {
-    permguard_core::identifier::Tenant::named(query.value("tenant").as_deref())
+    permguard_core::identifier::named_tenant(query.value("tenant").as_deref())
 }
 
 async fn serve(

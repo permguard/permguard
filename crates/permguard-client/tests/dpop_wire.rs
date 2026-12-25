@@ -456,7 +456,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
         .tls(Some(&tls))
         .authenticator(Some(Arc::clone(&recording) as Arc<dyn Authenticator>))
         .serving(vec![
-            permguard_core::identifier::Identifier::parse(PLANE).expect("an identifier"),
+            permguard_core::identifier::PermguardId::parse(PLANE).expect("an identifier"),
         ])
         .public_url(Some(format!("https://{front_address}")))
         .start()
@@ -678,7 +678,7 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
         .tls(Some(&tls))
         .authenticator(Some(Arc::clone(&recording) as Arc<dyn Authenticator>))
         .serving(vec![
-            permguard_core::identifier::Identifier::parse(PLANE).expect("an identifier"),
+            permguard_core::identifier::PermguardId::parse(PLANE).expect("an identifier"),
         ])
         .public_url(Some(format!("https://{front_address}")))
         .start()
@@ -844,7 +844,7 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
         .tls(Some(&tls))
         .authenticator(Some(Arc::clone(&recording) as Arc<dyn Authenticator>))
         .serving(vec![
-            permguard_core::identifier::Identifier::parse(PLANE).expect("an identifier"),
+            permguard_core::identifier::PermguardId::parse(PLANE).expect("an identifier"),
         ])
         .public_url(Some(format!("https://{front_address}")))
         .start()
@@ -1037,7 +1037,7 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
         .tls(Some(&tls))
         .authenticator(Some(Arc::clone(&nagging) as Arc<dyn Authenticator>))
         .serving(vec![
-            permguard_core::identifier::Identifier::parse(PLANE).expect("an identifier"),
+            permguard_core::identifier::PermguardId::parse(PLANE).expect("an identifier"),
         ])
         .start()
         .await

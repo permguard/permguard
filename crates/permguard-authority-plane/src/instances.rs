@@ -175,7 +175,7 @@ fn parts(
             PLANE,
             permguard_host::spaces::Space::new(
                 space,
-                permguard_core::identifier::Identifier::parse(
+                permguard_core::identifier::PermguardId::parse(
                     "permguard://cluster.local/global/local-region/platform/authority-plane",
                 )
                 .expect("an identifier"),
@@ -233,7 +233,7 @@ fn parts(
             .expect("presented"),
     };
     Parts {
-        own: permguard_core::identifier::Identifier::parse(
+        own: permguard_core::identifier::PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/platform/authority-plane",
         )
         .expect("an identifier"),
@@ -786,7 +786,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
         .change(
             None,
             vec![crate::state::Written::put(Revoked::Host {
-                identifier: permguard_core::identifier::Identifier::parse(HOST)
+                identifier: permguard_core::identifier::PermguardId::parse(HOST)
                     .expect("an identifier"),
                 at: now,
             })],
@@ -1060,7 +1060,7 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
 fn a_succession_is_written_and_read_back_on_postgresql() {
     use crate::state::Table as _;
     use crate::successions::Held;
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use permguard_core::platform::{AuthorityPlane, PlatformRecord, Predecessor, SharedPlane};
 
     let Some(server) = server("a_succession_is_written_and_read_back_on_postgresql") else {
@@ -1072,7 +1072,7 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
         &std::env::temp_dir().join(format!("pg-authority-successions-{}", std::process::id())),
     );
     let planes = "permguard://acme.com/global/eu-west-1/platform";
-    let id = |text: &str| Identifier::parse(text).expect("an identifier");
+    let id = |text: &str| PermguardId::parse(text).expect("an identifier");
     let record = |active: &str, history: &[&str]| -> PlatformRecord {
         let shared = |active: &str, history: &[&str]| SharedPlane {
             identifier: id(active),

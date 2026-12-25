@@ -2861,6 +2861,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "permguard-authority-contract",
+ "permguard-id",
  "serde",
  "serde_json",
  "serde_norway",

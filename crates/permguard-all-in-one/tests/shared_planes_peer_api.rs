@@ -34,7 +34,7 @@ use permguard_client::host_v1 as proto;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_host::audit::ship::{Heartbeat, HeartbeatAck};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::inventory::{self, PlatformStanding, Report};
@@ -191,7 +191,7 @@ fn anchor(dir: &Path) -> Arc<PlatformAnchor> {
 fn proving(dir: &Path, identifier: &str) -> ServerTrusted {
     ServerTrusted(Arc::new(UnderAnchor::new(
         anchor(dir),
-        Identifier::parse(identifier).expect("an identifier"),
+        PermguardId::parse(identifier).expect("an identifier"),
     )))
 }
 

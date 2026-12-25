@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::authz::{Actor, Principal, Resource};
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::{AccessDenial, ErrorClass, codes};
 
 use base64::Engine as _;
@@ -53,7 +53,7 @@ const PLANE: &str = "control";
 
 /// A Control Plane's registrations, as its Host's Peer API serves them.
 pub struct ControlRegistrations {
-    own: Identifier,
+    own: PermguardId,
     registrar: Registrar,
     /// The live sessions of the Control Plane's side of the memberships, by space and boot.
     sessions: Arc<dyn Sessions>,
@@ -91,7 +91,7 @@ impl ControlRegistrations {
     /// the time `time` reads: degraded until the first read of the Authority Plane's revocations,
     /// then `max_staleness` after the last one.
     pub fn new(
-        own: Identifier,
+        own: PermguardId,
         registrar: Registrar,
         sessions: Arc<dyn Sessions>,
         authorization: Arc<Authorization>,
@@ -109,7 +109,7 @@ impl ControlRegistrations {
     }
 
     /// The Control Plane they are of.
-    pub fn identifier(&self) -> &Identifier {
+    pub fn identifier(&self) -> &PermguardId {
         &self.own
     }
 

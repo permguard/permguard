@@ -791,7 +791,7 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
 fn deletion_space(plane_id: [u8; 16], identifier: &str) -> permguard_host::spaces::Space {
     permguard_host::spaces::Space::new(
         permguard_host::spaces::PlaneId::from_bytes(plane_id),
-        permguard_core::identifier::Identifier::parse(identifier).expect("an identifier"),
+        permguard_core::identifier::PermguardId::parse(identifier).expect("an identifier"),
     )
     .expect("a space")
 }

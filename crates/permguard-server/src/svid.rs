@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_client::workload_api::WorkloadApi;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_runtime::composition::Published;
@@ -59,7 +59,7 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
     fn published(
         &self,
         url: &str,
-        platform: &Identifier,
+        platform: &PermguardId,
         anchor: Arc<PlatformAnchor>,
         record: Option<&PlatformRecord>,
         now: u64,

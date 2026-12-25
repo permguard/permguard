@@ -1089,7 +1089,7 @@ mod tests {
         // The Control Plane runs in a space of its own, whose set it presents.
         let space = permguard_host::spaces::Space::new(
             permguard_host::spaces::PlaneId::from_bytes([0x11; 16]),
-            permguard_core::identifier::Identifier::parse(
+            permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/control-plane/local",
             )
             .expect("an identifier"),

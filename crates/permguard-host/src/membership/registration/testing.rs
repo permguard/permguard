@@ -16,7 +16,7 @@ use base64::engine::general_purpose::STANDARD;
 use permguard_core::KeyManager as _;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Principal;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_objects::crypto::suite::Suite;
 
 use super::host::RegisteringKey;
@@ -50,8 +50,8 @@ pub fn scratch(tag: &str) -> std::path::PathBuf {
     path
 }
 
-pub fn identifier(text: &str) -> Identifier {
-    Identifier::parse(text).expect("an identifier")
+pub fn identifier(text: &str) -> PermguardId {
+    PermguardId::parse(text).expect("an identifier")
 }
 
 /// Who asks a test's challenges: any caller, a Data Plane.
@@ -147,7 +147,7 @@ impl TestHost {
         }
     }
 
-    pub fn host_identifier(&self) -> Identifier {
+    pub fn host_identifier(&self) -> PermguardId {
         identifier(&format!(
             "{}/platform/host/{}",
             self.org,
@@ -202,7 +202,7 @@ impl Sessions for Live {
 
 /// A space of the Host as the tests register it.
 pub struct TestSpace {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub plane_id: PlaneId,
     pub credential: SigningCredential,
     pub key: CredentialKey,

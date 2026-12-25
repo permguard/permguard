@@ -35,7 +35,7 @@
 use std::sync::Arc;
 
 use permguard_authority_contract::permissions::Permission;
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
@@ -107,7 +107,7 @@ pub trait IdentityDirectory: Send + Sync {
 
     /// Every identity, of any tenant, whose identifier is `identifier` or whose prefix covers it:
     /// the longest match is the longest of them.
-    fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError>;
+    fn covering(&self, identifier: &PermguardId) -> Result<Vec<Identity>, BackendError>;
 
     /// Writes `change` in one change, inside the operation `applying` names when one does: the
     /// identities' revision rises by one, and the revision of each tenant it touches by one.

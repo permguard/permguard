@@ -28,12 +28,12 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::{CertifiedKey, SigningKey};
 use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 /// The identifier of the space whose credential a connection's handshake showed: on every
 /// request of that connection, the one audience its tokens may name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShownSpace(pub Identifier);
+pub struct ShownSpace(pub PermguardId);
 
 /// Where one space's credential key is.
 pub enum ServedKey {
@@ -102,7 +102,7 @@ impl std::fmt::Display for Served {
 pub struct ServedCredential {
     /// The space's identifier: the credential's one URI SAN, or the one the published Identity
     /// Sources map its SPIFFE ID, or the names of a certificate an external PKI issued, to.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub source: Served,
 }
 
@@ -162,7 +162,7 @@ impl Credentials {
 
     /// Refuses two spaces that share a DNS name: the handshake could not tell them apart.
     fn check_names(&self) -> Result<()> {
-        let mut seen: Vec<(String, &Identifier)> = Vec::new();
+        let mut seen: Vec<(String, &PermguardId)> = Vec::new();
         for space in &self.spaces {
             let read = space.read.lock().unwrap_or_else(PoisonError::into_inner);
             for name in &read.names {
@@ -180,7 +180,7 @@ impl Credentials {
     }
 
     /// The identifiers of the spaces served.
-    pub fn identifiers(&self) -> Vec<Identifier> {
+    pub fn identifiers(&self) -> Vec<PermguardId> {
         self.spaces
             .iter()
             .map(|space| space.served.identifier.clone())
@@ -189,7 +189,7 @@ impl Credentials {
 
     /// The space whose credential a caller asking `server_name` is shown, and that credential as
     /// its files hold it now: `None` when no space holds the name.
-    pub fn pick(&self, server_name: &str) -> Option<(Identifier, Arc<CertifiedKey>)> {
+    pub fn pick(&self, server_name: &str) -> Option<(PermguardId, Arc<CertifiedKey>)> {
         let wanted = server_name.trim_end_matches('.').to_ascii_lowercase();
         self.spaces.iter().find_map(|space| {
             let mut read = space.read.lock().unwrap_or_else(PoisonError::into_inner);

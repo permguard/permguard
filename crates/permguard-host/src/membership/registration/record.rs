@@ -20,7 +20,7 @@
 //! credential and of each key it registers, and no other.
 
 use permguard_core::domains::protected;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_objects::cbor::Value;
 use permguard_objects::cose::{Sign, Sign1};
 use permguard_objects::crypto::suite::Suite;
@@ -243,7 +243,7 @@ impl EarlierEpoch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Body {
     /// The workload: the token's `sub`.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub host_id: [u8; 16],
     /// The Host identity's key, by the fingerprint of its first epoch: what a pin names.
     pub host_key: String,
@@ -318,7 +318,7 @@ impl Body {
             )));
         }
         let identifier = map.text(2)?;
-        let identifier = Identifier::parse(&identifier)
+        let identifier = PermguardId::parse(&identifier)
             .map_err(|why| RecordError(format!("a registration's identifier: {why}")))?;
         let host_id = map.id(3)?;
         let host_key = map.text(4)?;

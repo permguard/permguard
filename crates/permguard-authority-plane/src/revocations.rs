@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use serde::{Deserialize, Serialize};
 
 use crate::identities::identifier_text;
@@ -51,7 +51,7 @@ pub enum Revoked {
     /// A Host revoked: its identifier gets no token again.
     Host {
         #[serde(with = "identifier_text")]
-        identifier: Identifier,
+        identifier: PermguardId,
         /// When, in seconds.
         at: u64,
     },
@@ -71,14 +71,14 @@ pub enum Revoked {
         thumbprint: String,
         /// The revoked Host whose registration named it.
         #[serde(with = "identifier_text")]
-        host: Identifier,
+        host: PermguardId,
         /// When, in seconds.
         at: u64,
     },
 }
 
 /// The term a Host's revocation is found by.
-pub fn host_term(identifier: &Identifier) -> String {
+pub fn host_term(identifier: &PermguardId) -> String {
     format!("host/{identifier}")
 }
 
@@ -114,7 +114,7 @@ pub enum Revocation {
     /// A Host revoked, as [`Revoked::Host`].
     Host {
         #[serde(with = "identifier_text")]
-        identifier: Identifier,
+        identifier: PermguardId,
         at: u64,
     },
     /// A key denied, as [`Revoked::Key`].
@@ -128,7 +128,7 @@ pub enum Revocation {
     Reported {
         thumbprint: String,
         #[serde(with = "identifier_text")]
-        host: Identifier,
+        host: PermguardId,
         at: u64,
     },
     /// One token revoked by its `jti` (`tokens.revoke`).
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn a_revocation_reads_back_whole_and_nothing_else() {
         let host = Revoked::Host {
-            identifier: Identifier::parse(HOST).expect("an identifier"),
+            identifier: PermguardId::parse(HOST).expect("an identifier"),
             at: 7,
         };
         assert_eq!(host.key(), format!("host/{HOST}"));

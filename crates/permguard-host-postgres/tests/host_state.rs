@@ -13,7 +13,7 @@
 use std::sync::Barrier;
 use std::time::Duration;
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
 use permguard_core::security::SecuritySeq;
 use permguard_host::operations::journal::Initiator;
@@ -29,8 +29,8 @@ use permguard_postgres::{Database, lease};
 
 const PLANES: &str = "permguard://acme.com/global/eu-west-1/platform";
 
-fn id(path: &str) -> Identifier {
-    Identifier::parse(&format!("{PLANES}/{path}")).expect("an identifier")
+fn id(path: &str) -> PermguardId {
+    PermguardId::parse(&format!("{PLANES}/{path}")).expect("an identifier")
 }
 
 fn opened(store: &dyn SpaceStore, planes: &[&str]) -> Result<spaces::Reconciled, OpenError> {

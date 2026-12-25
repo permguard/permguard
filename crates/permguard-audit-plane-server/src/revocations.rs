@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_audit_plane::{AuditPlane, COMPONENT, Composition};
 use permguard_core::authz::Principal;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::membership::registration::report;
 use permguard_host::membership::registration::revocations::Revoked;
@@ -33,7 +33,7 @@ use permguard_server::plane::revocations::{Learning, Observed, Reporting, Watchi
 struct Learns(Arc<AuditPlane>);
 
 impl Learning for Learns {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         self.0.identifier()
     }
 

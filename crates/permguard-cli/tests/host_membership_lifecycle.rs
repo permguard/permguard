@@ -215,7 +215,7 @@ struct Endpoint {
     host_id: String,
     fingerprint: String,
     /// The Control Plane it runs, and the registrations that Control Plane holds.
-    control: permguard_core::identifier::Identifier,
+    control: permguard_core::identifier::PermguardId,
     registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
     /// Its facade and the Data Plane it runs: what its join at start asks.
     api: Arc<HostApi>,
@@ -244,7 +244,7 @@ impl Endpoint {
 /// keeps, where the member registers before any session.
 struct Follows {
     url: String,
-    control: permguard_core::identifier::Identifier,
+    control: permguard_core::identifier::PermguardId,
     registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
 }
 
@@ -468,7 +468,7 @@ fn launch_host(
                 // The Host's own credential (`host credential show`): its listener's certificate.
                 .with_credentials(vec![permguard_host::credential::SpaceCredential {
                     space: None,
-                    identifier: permguard_core::identifier::Identifier::parse(&format!(
+                    identifier: permguard_core::identifier::PermguardId::parse(&format!(
                         "permguard://cluster.local/global/local-region/platform/host/{}",
                         identity.host_id_text()
                     ))

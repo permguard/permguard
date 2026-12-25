@@ -186,11 +186,11 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     }
 
     // The Control Plane's and the Authority Plane's spaces, in the Host's registry.
-    let control = permguard_core::identifier::Identifier::parse(
+    let control = permguard_core::identifier::PermguardId::parse(
         "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
     )
     .expect("an identifier");
-    let identifier = permguard_core::identifier::Identifier::parse(
+    let identifier = permguard_core::identifier::PermguardId::parse(
         "permguard://acme.com/global/eu-west-1/platform/authority-plane",
     )
     .expect("an identifier");

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
@@ -60,7 +60,7 @@ impl IdentityDirectory for LocalDirectory {
             .map_err(BackendError::from)
     }
 
-    fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError> {
+    fn covering(&self, identifier: &PermguardId) -> Result<Vec<Identity>, BackendError> {
         Ok(self
             .table
             .matching(&key::candidates(identifier))?
@@ -195,7 +195,7 @@ mod tests {
                 .expect("read"),
             1
         );
-        let host = Identifier::parse(
+        let host = PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
         )
         .expect("an identifier");
@@ -203,7 +203,7 @@ mod tests {
             directory.covering(&host).expect("read"),
             vec![hosts.clone()]
         );
-        let workload = Identifier::parse(
+        let workload = PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/workload/billing",
         )
         .expect("an identifier");

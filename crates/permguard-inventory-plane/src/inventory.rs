@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind, Tenant};
+use permguard_core::identifier::{Kind, PermguardId, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass};
 use permguard_host::authz::Authorization;
@@ -150,7 +150,7 @@ pub enum Standing {
 
 impl Standing {
     /// How `own` stands in `record`.
-    pub fn of(record: Option<&PlatformRecord>, own: &Identifier) -> Self {
+    pub fn of(record: Option<&PlatformRecord>, own: &PermguardId) -> Self {
         let Some(record) = record else {
             return Self::Unread;
         };
@@ -197,7 +197,7 @@ pub const HOSTS: permguard_core::Metric = permguard_core::Metric::gauge(
 
 /// The Inventory Plane: the Hosts it keeps, read and changed under the token of each call.
 pub struct Inventory {
-    own: Identifier,
+    own: PermguardId,
     hosts: Arc<dyn HostStore>,
     authorization: Arc<Authorization>,
     platform: Arc<HeldPlatform>,
@@ -213,7 +213,7 @@ pub struct Inventory {
 
 /// Who reports: a Host of this partition, by its token's `sub`.
 struct Reporter {
-    host: Identifier,
+    host: PermguardId,
     host_id: [u8; 16],
 }
 
@@ -223,7 +223,7 @@ impl Inventory {
     /// with `registrar`, degraded past `max_staleness` without a read of the revocations.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        own: Identifier,
+        own: PermguardId,
         hosts: Arc<dyn HostStore>,
         authorization: Arc<Authorization>,
         platform: Arc<HeldPlatform>,
@@ -354,7 +354,7 @@ impl Inventory {
     }
 
     /// Its identifier, its credential's.
-    pub fn own(&self) -> &Identifier {
+    pub fn own(&self) -> &PermguardId {
         &self.own
     }
 
@@ -469,7 +469,8 @@ impl Inventory {
     /// `platform` when it names none, otherwise `platform` or an Account ID, anything else
     /// `invalid_argument` before anything is authorized.
     pub fn tenant(&self, actor: &Actor, tenant: &str) -> Result<TenantView, Refusal> {
-        let parsed = Tenant::named(Some(tenant)).map_err(Refusal::Api)?;
+        let parsed =
+            permguard_core::identifier::named_tenant(Some(tenant)).map_err(Refusal::Api)?;
         self.authorization.authorize(
             actor,
             operations::INVENTORY_READ,
@@ -609,7 +610,7 @@ impl Inventory {
     /// The report is the token's Host's, and what it names reads: every space a Plane of this
     /// partition, under `platform`, run in a space, each tenant in its form, each address `https`.
     fn check(&self, reporter: &Reporter, report: &Report) -> Result<(), Refusal> {
-        if Identifier::parse(&report.host).ok().as_ref() != Some(&reporter.host) {
+        if PermguardId::parse(&report.host).ok().as_ref() != Some(&reporter.host) {
             return Err(bound(&reporter.host, "its `host`"));
         }
         if report.host_id != reporter.host_id {
@@ -675,8 +676,8 @@ impl Inventory {
     }
 
     /// `text` read as an identifier of this Plane's org and partition.
-    fn of_partition(&self, text: &str, what: &str) -> Result<Identifier, Refusal> {
-        let identifier = Identifier::parse(text)
+    fn of_partition(&self, text: &str, what: &str) -> Result<PermguardId, Refusal> {
+        let identifier = PermguardId::parse(text)
             .map_err(|error| Refusal::invalid(format!("{what} `{text}`: {error}")))?;
         if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
             return Err(Refusal::invalid(format!(
@@ -687,8 +688,8 @@ impl Inventory {
     }
 
     /// A `host_id`, read as the name of a Host of this partition is.
-    fn host_identifier(&self, host_id: &str) -> Result<Identifier, Refusal> {
-        Identifier::parse(&format!(
+    fn host_identifier(&self, host_id: &str) -> Result<PermguardId, Refusal> {
+        PermguardId::parse(&format!(
             "permguard://{}/{}/{}/platform/host/{host_id}",
             self.own.org(),
             self.own.partition(),
@@ -699,7 +700,7 @@ impl Inventory {
 
     /// A region, read as the segment of an identifier is.
     fn region(&self, region: &str) -> Result<(), Refusal> {
-        Identifier::parse(&format!(
+        PermguardId::parse(&format!(
             "permguard://{}/{}/{region}/platform/inventory-plane",
             self.own.org(),
             self.own.partition()
@@ -859,7 +860,7 @@ fn taken_report(
 }
 
 /// A report or a heartbeat that is not the token's Host's: refused, never filed under another.
-fn bound(host: &Identifier, what: &str) -> Refusal {
+fn bound(host: &PermguardId, what: &str) -> Refusal {
     AccessDenial::forbidden(format!(
         "{what} is not that of the Host the token is for, {host}"
     ))

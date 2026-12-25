@@ -19,7 +19,7 @@
 
 use std::fmt;
 
-use crate::identifier::{Identifier, Kind};
+use crate::identifier::{Kind, PermguardId};
 
 /// The kind of an Identity Source that proves the partition's Hosts and Planes, and of the
 /// credential a Host proves itself with (`req1-iam-community.md` The infrastructure's sources): a
@@ -39,7 +39,7 @@ pub struct InfrastructureSource {
 /// The partition's Authority Plane: a new one is another installation, never followed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorityPlane {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// Its public listener.
     pub url: String,
     /// The `iss` its tokens carry, the only issuer a Plane accepts.
@@ -49,7 +49,7 @@ pub struct AuthorityPlane {
 /// The partition's active Audit or Inventory Plane, and the ones before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedPlane {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// Its Peer API, where Hosts ship and report.
     pub peer: String,
     /// Its public listener, where readers read.
@@ -61,7 +61,7 @@ pub struct SharedPlane {
 /// An Audit or Inventory Plane that came before the active one: it receives nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Predecessor {
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// Where readers read it.
     pub url: String,
 }
@@ -69,7 +69,7 @@ pub struct Predecessor {
 /// The Platform Plane's document, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformRecord {
-    platform: Identifier,
+    platform: PermguardId,
     infrastructure: Vec<InfrastructureSource>,
     authority: AuthorityPlane,
     audit: SharedPlane,
@@ -155,8 +155,8 @@ pub(crate) enum Misnamed {
 
 /// The one check of a succession's names, for the configuration and the record alike.
 pub(crate) fn check_succession(
-    active: &Identifier,
-    history: &[&Identifier],
+    active: &PermguardId,
+    history: &[&PermguardId],
 ) -> Result<(), Misnamed> {
     let mut seen = vec![active];
     for (at, former) in history.iter().enumerate() {
@@ -250,7 +250,7 @@ impl PlatformRecord {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         version: u64,
-        platform: Identifier,
+        platform: PermguardId,
         infrastructure: Vec<InfrastructureSource>,
         authority: AuthorityPlane,
         audit: SharedPlane,
@@ -271,10 +271,10 @@ impl PlatformRecord {
                 return Err(PlatformError::Infrastructure(source.name.clone()));
             }
         }
-        let of_partition = |identifier: &Identifier| {
+        let of_partition = |identifier: &PermguardId| {
             identifier.org() == platform.org() && identifier.partition() == platform.partition()
         };
-        let named = |field: &'static str, identifier: &Identifier, kind: Kind| {
+        let named = |field: &'static str, identifier: &PermguardId, kind: Kind| {
             // The parser already refused a name on a kind that takes none.
             (identifier.kind() == kind && of_partition(identifier))
                 .then_some(())
@@ -305,7 +305,7 @@ impl PlatformRecord {
                     identifier: before.identifier.to_string(),
                 });
             }
-            let history: Vec<&Identifier> = plane
+            let history: Vec<&PermguardId> = plane
                 .history
                 .iter()
                 .map(|before| &before.identifier)
@@ -342,7 +342,7 @@ impl PlatformRecord {
     }
 
     /// The Platform Plane that publishes the document.
-    pub fn platform(&self) -> &Identifier {
+    pub fn platform(&self) -> &PermguardId {
         &self.platform
     }
 
@@ -401,7 +401,7 @@ impl PlatformRecord {
             (&self.audit, &offered.audit),
             (&self.inventory, &offered.inventory),
         ] {
-            let identifiers = |plane: &SharedPlane| -> Vec<Identifier> {
+            let identifiers = |plane: &SharedPlane| -> Vec<PermguardId> {
                 plane
                     .history
                     .iter()
@@ -447,8 +447,8 @@ mod tests {
 
     const ROOT: &str = "permguard://acme.com/global/eu-west-1/platform";
 
-    fn id(path: &str) -> Identifier {
-        Identifier::parse(&format!("{ROOT}/{path}")).expect("an identifier")
+    fn id(path: &str) -> PermguardId {
+        PermguardId::parse(&format!("{ROOT}/{path}")).expect("an identifier")
     }
 
     fn infrastructure() -> Vec<InfrastructureSource> {
@@ -530,7 +530,7 @@ mod tests {
         ] {
             assert!(record(audit, inventory).is_err());
         }
-        let foreign = Identifier::parse(
+        let foreign = PermguardId::parse(
             "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/platform/audit-plane",
         )
         .expect("an identifier");
@@ -670,7 +670,7 @@ mod tests {
         ));
         let mut elsewhere = held.clone();
         elsewhere.authority.identifier =
-            Identifier::parse("permguard://acme.com/global/us-east-1/platform/authority-plane")
+            PermguardId::parse("permguard://acme.com/global/us-east-1/platform/authority-plane")
                 .expect("an identifier");
         assert!(matches!(
             held.follow(&elsewhere),

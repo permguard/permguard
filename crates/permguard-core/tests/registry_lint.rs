@@ -34,6 +34,9 @@ fn sources() -> Vec<PathBuf> {
                 && !text.contains("/tests/")
                 && !text.ends_with("permguard-core/src/domains.rs")
                 && !text.ends_with("permguard-core/src/codes.rs")
+                // `permguard-id` depends on no Permguard crate, so it spells the one code it
+                // returns; `the_identifier_crate_returns_the_registered_code` keeps it equal.
+                && !text.ends_with("permguard-id/src/error.rs")
         })
         .collect()
 }
@@ -462,5 +465,15 @@ fn test_a_function_that_names_a_code_answers_registered_codes_only() {
         offences.is_empty(),
         "codes named by a code function and not registered:\n{}",
         offences.join("\n")
+    );
+}
+
+/// The one code `permguard-id` spells, outside the registry because the crate depends on no
+/// Permguard crate, is the registered `invalid_argument`.
+#[test]
+fn the_identifier_crate_returns_the_registered_code() {
+    assert_eq!(
+        permguard_core::identifier::INVALID_ARGUMENT,
+        codes::common::INVALID_ARGUMENT
     );
 }

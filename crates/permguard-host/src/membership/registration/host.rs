@@ -30,7 +30,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::keys::{PublicSet as _, Sign as _};
 use permguard_core::platform::PlatformRecord;
 use permguard_objects::cose::Sign;
@@ -57,7 +57,7 @@ use crate::spaces::PlaneId;
 /// or the Inventory Plane, never one of a `history`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Destination {
-    pub coordinator: Identifier,
+    pub coordinator: PermguardId,
     /// Its Peer API, where Hosts enroll, register, ship and report.
     pub peer: String,
 }
@@ -91,7 +91,7 @@ pub enum Registrant {
 /// token toward it.
 pub trait Coordinator: Send + Sync {
     /// The coordinator's identifier: the `aud` of every token sent to it.
-    fn identifier(&self) -> &Identifier;
+    fn identifier(&self) -> &PermguardId;
     /// A single-use challenge.
     fn challenge(&self, registrant: Registrant) -> BoxFuture<'_, Result<String, Refusal>>;
     /// Sends the Host's enrollment, with the Host's own token (`hosts.enroll`).
@@ -274,7 +274,7 @@ impl Countersigner for CredentialSigner<'_> {
 /// A space as it registers: who it calls as, its identifier, its credential and its keys.
 pub struct Space<'a> {
     pub registrant: Registrant,
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     pub credential: &'a SigningCredential,
     pub keys: Vec<&'a dyn RegisteringKey>,
     /// The Host's own space at an Audit Plane only: the earlier `host.operations` epochs whose
@@ -742,7 +742,7 @@ pub trait SharedPeers: Send + Sync {
     /// spaces register.
     fn coordinator(
         &self,
-        identifier: &Identifier,
+        identifier: &PermguardId,
         peer: &str,
     ) -> Result<Arc<dyn Coordinator>, String>;
     /// `audit.ship` on the Peer API of the Audit Plane each call names.
@@ -787,7 +787,7 @@ impl Registered {
     /// ships (`req1-iam-community.md` Key registration; Audit Plane, Heartbeat).
     pub fn current(
         &self,
-        coordinator: &Identifier,
+        coordinator: &PermguardId,
         plane_id: PlaneId,
         boot_id: &[u8; 16],
         generation: Generation,

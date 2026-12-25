@@ -477,14 +477,14 @@ pub enum WorkspaceOp {
 
 /// A remote's identifier: a Control Plane's, in canonical form (`req1-iam-community.md` Workspace
 /// remotes, Only a Control Plane).
-fn remote_identifier(text: &str) -> Result<permguard_core::identifier::Identifier, Failure> {
+fn remote_identifier(text: &str) -> Result<permguard_core::identifier::PermguardId, Failure> {
     let invalid = |detail: String| {
         Failure::usage(detail).named(
             "validation",
             permguard_core::codes::common::INVALID_ARGUMENT,
         )
     };
-    let identifier = permguard_core::identifier::Identifier::parse(text)
+    let identifier = permguard_core::identifier::PermguardId::parse(text)
         .map_err(|error| invalid(error.to_string()))?;
     if identifier.kind() != permguard_core::identifier::Kind::ControlPlane {
         return Err(invalid(format!(
@@ -1420,13 +1420,18 @@ pub fn workspace_command(
                     let entries = open_store(globals, trace)
                         .map(|settings| settings.file().resolve_entries().clone())
                         .unwrap_or_default();
-                    let address = permguard_core::identifier::Identifier::parse(&origin.identifier)
-                        .ok()
-                        .and_then(|identifier| {
-                            crate::resolve::address(&identifier, origin.url.as_deref(), &entries)
+                    let address =
+                        permguard_core::identifier::PermguardId::parse(&origin.identifier)
+                            .ok()
+                            .and_then(|identifier| {
+                                crate::resolve::address(
+                                    &identifier,
+                                    origin.url.as_deref(),
+                                    &entries,
+                                )
                                 .ok()
-                        })
-                        .map(|resolved| resolved.address);
+                            })
+                            .map(|resolved| resolved.address);
                     (Some(reference), address)
                 }
                 _ => (None, None),

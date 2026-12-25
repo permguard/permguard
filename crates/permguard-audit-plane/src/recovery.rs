@@ -18,7 +18,7 @@
 
 use serde::Serialize;
 
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::planes::settings::RecoveryPrincipal;
 use permguard_core::{AccessDenial, AuditEvent, Fact, Subject};
 use permguard_host::composition::AuditSchema;
@@ -107,7 +107,7 @@ impl AuditPlane {
             .iter()
             .find(|(_, held)| {
                 held.host_id == host
-                    && Identifier::parse(&held.identifier)
+                    && PermguardId::parse(&held.identifier)
                         .is_ok_and(|identifier| identifier.kind() == Kind::AuthorityPlane)
             })
             .map(|(plane_id, held)| (plane_id.clone(), held.identifier.clone()))
@@ -166,6 +166,6 @@ impl AuditPlane {
 }
 
 /// The `host_id` of a Host's identifier.
-fn host_of(identifier: &Identifier) -> Option<String> {
+fn host_of(identifier: &PermguardId) -> Option<String> {
     identifier.name().map(ToString::to_string)
 }

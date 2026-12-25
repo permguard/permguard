@@ -62,7 +62,7 @@ fn sealed_volume(tag: &str) -> (PathBuf, PathBuf) {
 /// [`sealed_volume`] on a Host whose registry holds the spaces of `planes`.
 fn sealed_volume_with(
     tag: &str,
-    planes: &[permguard_core::identifier::Identifier],
+    planes: &[permguard_core::identifier::PermguardId],
 ) -> (PathBuf, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
@@ -175,7 +175,7 @@ async fn verify_with_independent_keys_reports_every_trail() {
 /// volume's verification covers them beside the Host's own, with the same keys.
 #[tokio::test]
 async fn verify_reports_every_spaces_trails_beside_the_hosts() {
-    let control = permguard_core::identifier::Identifier::parse(
+    let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/billing",
     )
     .expect("an identifier");

@@ -50,8 +50,8 @@ pub(crate) fn volume_of(globals: &Globals) -> Result<std::path::PathBuf, Failure
 /// streams, trails, imports and key sets; its token is asked for that destination.
 #[derive(Debug, Clone, Default)]
 pub struct About {
-    pub host: Option<permguard_core::identifier::Identifier>,
-    pub space: Option<permguard_core::identifier::Identifier>,
+    pub host: Option<permguard_core::identifier::PermguardId>,
+    pub space: Option<permguard_core::identifier::PermguardId>,
 }
 
 /// Which of `--host` and `--space` a command takes.
@@ -70,10 +70,10 @@ pub(crate) enum Takes {
 impl About {
     /// `--host`, a `host` identifier, and `--space`, a Plane's, read; one at most.
     pub fn parse(host: Option<&str>, space: Option<&str>) -> Result<Self, Failure> {
-        use permguard_core::identifier::{Identifier, Kind};
+        use permguard_core::identifier::{Kind, PermguardId};
         let host = host
             .map(|named| {
-                Identifier::parse(named)
+                PermguardId::parse(named)
                     .ok()
                     .filter(|identifier| identifier.kind() == Kind::Host)
                     .ok_or_else(|| {
@@ -86,7 +86,7 @@ impl About {
             .transpose()?;
         let space = space
             .map(|named| {
-                Identifier::parse(named)
+                PermguardId::parse(named)
                     .map_err(|error| Failure::usage(format!("--space `{named}`: {error}")))
                     .and_then(|identifier| {
                         if identifier.kind() == Kind::Host {
@@ -133,7 +133,7 @@ impl About {
     }
 
     /// The destination a call's token is asked for, when one is named.
-    pub(super) fn resource(&self) -> Option<&permguard_core::identifier::Identifier> {
+    pub(super) fn resource(&self) -> Option<&permguard_core::identifier::PermguardId> {
         self.space.as_ref().or(self.host.as_ref())
     }
 }
@@ -1069,7 +1069,7 @@ fn identity(
             identifier,
             fingerprint,
         } => {
-            let identifier = permguard_core::identifier::Identifier::parse(&identifier)
+            let identifier = permguard_core::identifier::PermguardId::parse(&identifier)
                 .map_err(|error| Failure::usage(format!("--identifier: {error}")))?;
             let answer = online_host_about(globals, trace, about.resource())?
                 .verify_identity(&permguard_host::api::VerifyIdentity {
@@ -1144,7 +1144,7 @@ pub(super) fn online_host(
 pub(super) fn online_host_toward(
     globals: &Globals,
     trace: &Trace,
-    resource: &permguard_core::identifier::Identifier,
+    resource: &permguard_core::identifier::PermguardId,
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let url = crate::session::resolve_endpoint_url(
@@ -1161,7 +1161,7 @@ pub(super) fn online_host_toward(
 pub(super) fn online_host_about(
     globals: &Globals,
     trace: &Trace,
-    space: Option<&permguard_core::identifier::Identifier>,
+    space: Option<&permguard_core::identifier::PermguardId>,
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
     match space {
         Some(space) => online_host_toward(globals, trace, space),
@@ -1174,7 +1174,7 @@ fn online_host_with_store(
     trace: &Trace,
     url: &str,
     store: &crate::settings::Store,
-    resource: Option<&permguard_core::identifier::Identifier>,
+    resource: Option<&permguard_core::identifier::PermguardId>,
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
     let tls = crate::target::host_tls(globals, store, trace, resource)?;
     permguard_client::host::client(url, &tls, crate::narrator::for_run(globals.verbose))

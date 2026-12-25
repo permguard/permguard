@@ -81,7 +81,7 @@ pub mod status {
 /// platform's): the one its `sub` names, every identifier names one; `platform` for a Host or a
 /// Plane, and for a subject that does not parse.
 pub fn tenant_of(subject: &str) -> Tenant {
-    permguard_core::identifier::Identifier::parse(subject)
+    permguard_core::identifier::PermguardId::parse(subject)
         .map_or(Tenant::Platform, |identifier| identifier.tenant())
 }
 

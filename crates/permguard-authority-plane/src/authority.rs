@@ -67,7 +67,7 @@ use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
 use permguard_core::extension::{Admission, PermissionPolicy, TenantDirectory};
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Subject, codes};
 use permguard_host::authz::{AuthorityTrust, Authorization};
@@ -693,7 +693,7 @@ pub fn source_key(source: &str) -> String {
 pub struct Parts {
     /// The Authority Plane's own identifier, read from its credential: its trust domain and
     /// partition are everything it governs.
-    pub own: Identifier,
+    pub own: PermguardId,
     pub registry: Arc<dyn TokenStore>,
     /// The identities, each with its assignments and the sources it admits.
     pub identities: Arc<dyn IdentityDirectory>,
@@ -761,7 +761,7 @@ pub struct Parts {
 
 /// The Authority Plane's facade: one per process, shared by both transports.
 pub struct Authority {
-    own: Identifier,
+    own: PermguardId,
     registry: Arc<dyn TokenStore>,
     identities: Arc<dyn IdentityDirectory>,
     identity_sources: Arc<dyn IdentitySourceRegistry>,
@@ -970,7 +970,7 @@ impl Authority {
     }
 
     /// The Authority Plane's own identifier.
-    pub fn own(&self) -> &Identifier {
+    pub fn own(&self) -> &PermguardId {
         &self.own
     }
 
@@ -1386,7 +1386,7 @@ impl Authority {
     /// without it (`2-security/8` Token endpoint).
     pub async fn record_refused(&self, client_id: &str, source: &str, refusal: &TokenRefusal) {
         // What a caller claims is said only when it has the form of an identifier.
-        let claimed = if Identifier::parse(client_id).is_ok() {
+        let claimed = if PermguardId::parse(client_id).is_ok() {
             client_id
         } else {
             "unknown"
@@ -1470,7 +1470,7 @@ impl Authority {
     /// the subject now, by its type, and `plane/authority` when none does, or for a Host or a
     /// Plane.
     fn token_owner(&self, token: &IssuedToken) -> Result<Resource, String> {
-        let Ok(subject) = Identifier::parse(&token.subject) else {
+        let Ok(subject) = PermguardId::parse(&token.subject) else {
             return Ok(resource());
         };
         let tenant = subject.tenant();
@@ -1545,7 +1545,7 @@ impl Authority {
             .into_iter()
             .filter(|token| {
                 held.as_ref().is_none_or(|held| {
-                    Identifier::parse(&token.subject).is_ok_and(|subject| {
+                    PermguardId::parse(&token.subject).is_ok_and(|subject| {
                         crate::identities::applying_for(&identities, &subject, |identity| {
                             admits_token(identity, token)
                         })
@@ -1608,7 +1608,7 @@ impl Authority {
                     // Plane: its identifier is kept beside the principal's.
                     initiator: Initiator::Principal {
                         name: principal.to_owned(),
-                        issuer: Identifier::parse(principal)
+                        issuer: PermguardId::parse(principal)
                             .ok()
                             .map(|_| self.own.to_string()),
                     },

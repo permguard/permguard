@@ -58,7 +58,7 @@ const AT: u64 = 1_800_000_000;
 /// The membership's parties: the Control Plane's space and the Data Plane's, each on its Host.
 fn parties(v: &Value) -> (SpaceRef, SpaceRef) {
     let identifier = |value: &Value| {
-        permguard_core::identifier::Identifier::parse(&text(value)).expect("an identifier")
+        permguard_core::identifier::PermguardId::parse(&text(value)).expect("an identifier")
     };
     let p = &v["parties"];
     (

@@ -7,8 +7,8 @@ const CONTROL: &str = "permguard://acme.com/global/eu-west-1/platform/control-pl
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
 const DATA: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
 
-fn id(text: &str) -> Identifier {
-    Identifier::parse(text).expect("an identifier")
+fn id(text: &str) -> PermguardId {
+    PermguardId::parse(text).expect("an identifier")
 }
 
 fn minted() -> impl FnMut() -> Option<PlaneId> {

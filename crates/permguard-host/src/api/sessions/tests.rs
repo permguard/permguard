@@ -74,7 +74,7 @@ fn sec_047_a_session_reaches_only_the_coordinating_space_its_token_is_for() {
         context: Some(c.context.clone()),
         spaces: vec![c.coordinating().clone()],
     };
-    let token = |audience: &permguard_core::identifier::Identifier| {
+    let token = |audience: &permguard_core::identifier::PermguardId| {
         space_token(member.data_space().identifier(), audience, now() + 600)
     };
     let ours = token(&c.coordinating().identifier);
@@ -95,7 +95,8 @@ fn sec_047_a_session_reaches_only_the_coordinating_space_its_token_is_for() {
         "permguard://cluster.local/global/local-region/platform/control-plane/payments",
         "permguard://cluster.local/global/local-region/platform/data-plane/local",
     ] {
-        let other = token(&permguard_core::identifier::Identifier::parse(audience).expect("an id"));
+        let other =
+            token(&permguard_core::identifier::PermguardId::parse(audience).expect("an id"));
         assert_eq!(
             refused_with(
                 api.peer_responder(
@@ -260,17 +261,17 @@ fn sec_014_one_principal_never_spends_anothers_share_of_sessions_and_saturation_
     let (api, _volume) = bounded("sessions-saturation", &c, 2, 3, &counted);
     let member = crate::membership::tests::Host::new("sessions-saturation-m");
     // Three principals, three Data Planes' identifiers.
-    let members: Vec<permguard_core::identifier::Identifier> = ["dp-a", "dp-b", "dp-c"]
+    let members: Vec<permguard_core::identifier::PermguardId> = ["dp-a", "dp-b", "dp-c"]
         .iter()
         .map(|name| {
-            permguard_core::identifier::Identifier::parse(&format!(
+            permguard_core::identifier::PermguardId::parse(&format!(
                 "permguard://cluster.local/global/local-region/platform/data-plane/{name}"
             ))
             .expect("an identifier")
         })
         .collect();
     let mut binding = 0u8;
-    let mut open = |subject: &permguard_core::identifier::Identifier| {
+    let mut open = |subject: &permguard_core::identifier::PermguardId| {
         binding += 1;
         api.peer_responder(
             &space_token(subject, &c.coordinating().identifier, now() + 600),

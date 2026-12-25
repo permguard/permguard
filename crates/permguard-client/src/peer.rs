@@ -780,7 +780,7 @@ use Failed::{Answered, Unreached};
 /// endpoint only when one cannot connect (owner decision X164).
 fn unproved(
     address: &str,
-    identifier: &permguard_core::identifier::Identifier,
+    identifier: &permguard_core::identifier::PermguardId,
     refusal: Refusal,
 ) -> Refusal {
     Refusal {

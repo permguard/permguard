@@ -19,7 +19,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_authority_contract::keys::{HOST, KEY_SETS, KeySetStatements, KeysDocument};
 use permguard_authority_contract::published::{IdentitySources, PublishedIdentitySource};
-use permguard_core::identifier::{Identifier, Kind, Tenant};
+use permguard_core::identifier::{Kind, PermguardId, Tenant};
 use sha2::{Digest as _, Sha256};
 
 use super::status_lists::{PinnedKey, keys_of};
@@ -207,7 +207,7 @@ impl KeySets {
 
 /// The document of `identity_sources` at `revision`, issued at `issued_at` for [`LIFETIME`].
 pub fn document(
-    authority_plane: &Identifier,
+    authority_plane: &PermguardId,
     revision: u64,
     issued_at: u64,
     identity_sources: Vec<PublishedIdentitySource>,
@@ -395,7 +395,7 @@ pub fn verify_document(
             "the document's digest is not the one of its Identity Sources".to_owned(),
         ));
     }
-    let plane = Identifier::parse(&claims.authority_plane)
+    let plane = PermguardId::parse(&claims.authority_plane)
         .map_err(|error| malformed(format!("`authority_plane`: {error}")))?;
     if plane.kind() != Kind::AuthorityPlane || plane.tenant() != Tenant::Platform {
         return Err(malformed(format!(

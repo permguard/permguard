@@ -29,7 +29,7 @@ use permguard_core::PeerIdentity;
 use permguard_core::authz::{
     Actor, Authenticator, ListenerProfile, Presented, RequestLine, TokenScheme,
 };
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 
 /// The request header of a DPoP proof (RFC 9449, section 4.1); the `dpop` metadata on gRPC.
 const DPOP: &str = "dpop";
@@ -42,7 +42,7 @@ pub struct ActorLayer {
     client_authentication: Arc<[String]>,
     own_tokens: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
-    serving: Arc<[Identifier]>,
+    serving: Arc<[PermguardId]>,
     public_url: Option<Arc<str>>,
 }
 
@@ -69,7 +69,7 @@ impl ActorLayer {
     }
 
     /// The identifiers the listener answers as: a token's `aud` must be one of them.
-    pub fn serving(mut self, identifiers: impl IntoIterator<Item = Identifier>) -> Self {
+    pub fn serving(mut self, identifiers: impl IntoIterator<Item = PermguardId>) -> Self {
         self.serving = identifiers.into_iter().collect::<Vec<_>>().into();
         self
     }
@@ -141,7 +141,7 @@ pub struct Actored<S> {
     client_authentication: Arc<[String]>,
     own_tokens: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
-    serving: Arc<[Identifier]>,
+    serving: Arc<[PermguardId]>,
     public_url: Option<Arc<str>>,
 }
 
@@ -387,7 +387,7 @@ struct Presenting {
     method: String,
     path: String,
     profile: ListenerProfile,
-    serving: Arc<[Identifier]>,
+    serving: Arc<[PermguardId]>,
     public_url: Option<Arc<str>>,
 }
 

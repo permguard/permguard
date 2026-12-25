@@ -16,7 +16,7 @@ fn anchor() -> &'static Anchor {
     static ANCHOR: OnceLock<Anchor> = OnceLock::new();
     ANCHOR.get_or_init(|| Anchor {
         issuer: ISSUER.to_owned(),
-        authority: permguard_core::identifier::Identifier::parse(
+        authority: permguard_core::identifier::PermguardId::parse(
             "permguard://authority.example/global/local-region/platform/authority-plane",
         )
         .unwrap_or_else(|_| unreachable!("a constant identifier")),

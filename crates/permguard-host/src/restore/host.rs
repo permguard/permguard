@@ -199,7 +199,7 @@ fn decode_space_removed(record: &[u8]) -> Result<Mutation, String> {
         .map(PlaneId::from_bytes)
         .filter(|plane_id| *plane_id != PlaneId::HOST)
         .ok_or_else(|| format!("`{}` is not a space's plane id", read.removed))?;
-    permguard_core::identifier::Identifier::parse(&read.identifier)
+    permguard_core::identifier::PermguardId::parse(&read.identifier)
         .map_err(|error| format!("a space removal names `{}`: {error}", read.identifier))?;
     Ok(Mutation::SpaceRemoved {
         plane_id: plane_id.to_string(),

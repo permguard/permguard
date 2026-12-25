@@ -27,7 +27,7 @@ use std::time::Duration;
 use permguard_authority_contract::paths::{REVOCATIONS, REVOKED_KEYS};
 use permguard_authority_contract::revocations::{HOST, KEY, RevocationList};
 use permguard_core::authz::Principal;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, codes};
 use permguard_host::membership::registration::report::{KeyReport, KeyReports};
 use permguard_host::membership::registration::revocations::Revoked;
@@ -127,7 +127,7 @@ fn absorb(body: &str, revoked: &mut Revoked) -> Result<Option<String>, String> {
                     .ok_or("a Host revoked names no identifier")?;
                 revoked
                     .hosts
-                    .push(Identifier::parse(&identifier).map_err(|error| {
+                    .push(PermguardId::parse(&identifier).map_err(|error| {
                         format!("a Host revoked, `{identifier}`, does not read: {error}")
                     })?);
             }
@@ -145,7 +145,7 @@ fn absorb(body: &str, revoked: &mut Revoked) -> Result<Option<String>, String> {
 /// What a coordinating Plane does with the revocations it read.
 pub trait Learning: Send + Sync + 'static {
     /// The Plane's own identifier: what it reads as.
-    fn identifier(&self) -> &Identifier;
+    fn identifier(&self) -> &PermguardId;
 
     /// Applies `revoked`, read whole now from `authority`, as `initiator`, on `runtime`: answers
     /// what changed, for the log, `None` when nothing did.
@@ -178,7 +178,7 @@ impl Observed {
     }
 
     /// Reports the Plane `identifier`, `degraded` or not.
-    fn report(&self, identifier: &Identifier, degraded: bool) {
+    fn report(&self, identifier: &PermguardId, degraded: bool) {
         self.metrics.set(
             &DEGRADED,
             &[(
@@ -350,8 +350,9 @@ mod tests {
             health: permguard_core::plane::PlaneHealth::new(health.clone(), "audit"),
             metrics: permguard_core::Metrics::new(gauges.clone()),
         };
-        let audit = Identifier::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
-            .expect("the Audit Plane");
+        let audit =
+            PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/audit-plane")
+                .expect("the Audit Plane");
         let degraded = |component: &permguard_core::lifecycle::Component| {
             component
                 .degraded
@@ -405,7 +406,7 @@ mod tests {
             metrics: permguard_core::Metrics::new(gauges.clone()),
         };
         let inventory =
-            Identifier::parse("permguard://acme.com/global/eu-west-1/platform/inventory-plane")
+            PermguardId::parse("permguard://acme.com/global/eu-west-1/platform/inventory-plane")
                 .expect("the Inventory Plane");
         let gauge = || {
             gauges
@@ -463,7 +464,7 @@ mod tests {
             }
         });
         Authority {
-            identifier: Identifier::parse(
+            identifier: PermguardId::parse(
                 "permguard://acme.com/global/eu-west-1/platform/authority-plane",
             )
             .expect("an identifier"),
@@ -501,7 +502,7 @@ mod tests {
         assert_eq!(
             revoked,
             Revoked {
-                hosts: vec![Identifier::parse(HOST).expect("an identifier")],
+                hosts: vec![PermguardId::parse(HOST).expect("an identifier")],
                 keys: vec!["pjWakjxuKS".to_owned()],
             }
         );

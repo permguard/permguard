@@ -258,7 +258,7 @@ pub(crate) fn not_found(why: impl Into<String>) -> Refusal {
 /// The tenant a read names: `platform` when it names none, otherwise `platform` or an Account ID,
 /// anything else `invalid_argument` before anything is authorized.
 fn tenant_of(text: &str) -> Result<Tenant, Refusal> {
-    Tenant::named(Some(text)).map_err(Refusal::Api)
+    permguard_core::identifier::named_tenant(Some(text)).map_err(Refusal::Api)
 }
 
 fn page_size(asked: Option<usize>) -> Result<usize, Refusal> {

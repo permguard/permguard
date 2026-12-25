@@ -4212,7 +4212,7 @@ fn embedded_connector(
 /// with the tokens it obtains.
 struct Registers {
     trusted: Arc<Trusted>,
-    identifier: permguard_core::identifier::Identifier,
+    identifier: permguard_core::identifier::PermguardId,
     url: String,
 }
 

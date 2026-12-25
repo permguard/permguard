@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use permguard_client::credentials::CertificateCredential;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
@@ -287,7 +287,7 @@ fn administrator(dir: &Path, ports: Ports) -> permguard_client::http::Client {
     let anchored = TlsOptions {
         server_trust: Some(ServerTrusted(Arc::new(UnderAnchor::new(
             Arc::new(PlatformAnchor::read(&dir.join("tls/ca.pem")).expect("the anchor")),
-            Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
+            PermguardId::parse(AUTHORITY_PLANE).expect("an identifier"),
         )))),
         ..TlsOptions::default()
     };

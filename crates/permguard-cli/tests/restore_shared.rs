@@ -17,7 +17,7 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_host::spaces::{PlaneId, Spaces};
 
 const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
@@ -37,8 +37,8 @@ fn json(output: &Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("the JSON output parses")
 }
 
-fn identifier(text: &str) -> Identifier {
-    Identifier::parse(text).expect("an identifier")
+fn identifier(text: &str) -> PermguardId {
+    PermguardId::parse(text).expect("an identifier")
 }
 
 /// A Host on `postgresql-s3` that started once: its identity provisioned in a schema of the test's
@@ -256,7 +256,8 @@ impl Snapshot {
             .expect("configured")
             .maintain_now()
             .expect("its first key");
-        let configured: Vec<Identifier> = identifiers.iter().map(|text| identifier(text)).collect();
+        let configured: Vec<PermguardId> =
+            identifiers.iter().map(|text| identifier(text)).collect();
         let store = (shared.spaces)();
         let spaces = permguard_host::spaces::open(
             store.as_ref(),

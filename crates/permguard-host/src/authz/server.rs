@@ -23,7 +23,7 @@ use std::sync::Arc;
 use permguard_authority_contract::published::{
     IdentityState, PublishedIdentity, PublishedIdentitySource, RuleForm, SourceKind, SourceState,
 };
-use permguard_core::identifier::{Identifier, Prefix, Tenant};
+use permguard_core::identifier::{PermguardId, PermguardIdPrefix, Tenant};
 use permguard_core::platform::InfrastructureSource;
 use permguard_core::tls::ServerTrust;
 
@@ -65,7 +65,7 @@ impl PlatformAnchor {
     fn verify(
         &self,
         chain: &[Vec<u8>],
-        expected: &Identifier,
+        expected: &PermguardId,
         now: u64,
     ) -> Result<x509::Proved, String> {
         let proved = x509::verify_server(chain, &self.anchors, None, now)
@@ -79,16 +79,16 @@ impl PlatformAnchor {
 #[derive(Debug, Clone)]
 pub struct UnderAnchor {
     anchor: Arc<PlatformAnchor>,
-    expected: Identifier,
+    expected: PermguardId,
 }
 
 impl UnderAnchor {
-    pub fn new(anchor: Arc<PlatformAnchor>, expected: Identifier) -> Self {
+    pub fn new(anchor: Arc<PlatformAnchor>, expected: PermguardId) -> Self {
         Self { anchor, expected }
     }
 
     /// The identifier the server must prove.
-    pub fn expected(&self) -> &Identifier {
+    pub fn expected(&self) -> &PermguardId {
         &self.expected
     }
 }
@@ -105,7 +105,7 @@ impl ServerTrust for UnderAnchor {
 #[derive(Clone)]
 pub struct UnderPublished {
     trust: Arc<super::authority::AuthorityTrust>,
-    expected: Identifier,
+    expected: PermguardId,
 }
 
 impl std::fmt::Debug for UnderPublished {
@@ -117,7 +117,7 @@ impl std::fmt::Debug for UnderPublished {
 }
 
 impl UnderPublished {
-    pub fn new(trust: Arc<super::authority::AuthorityTrust>, expected: Identifier) -> Self {
+    pub fn new(trust: Arc<super::authority::AuthorityTrust>, expected: PermguardId) -> Self {
         Self { trust, expected }
     }
 }
@@ -151,7 +151,7 @@ pub fn verify_peer(
     document: Option<&PublishedDocument>,
     infrastructure: &[InfrastructureSource],
     chain: &[Vec<u8>],
-    expected: &Identifier,
+    expected: &PermguardId,
     now: u64,
 ) -> Result<x509::Proved, String> {
     let document = document
@@ -209,9 +209,9 @@ pub fn mapped_space(
     kind: permguard_core::identifier::Kind,
     by: permguard_core::platform::SourceKind,
     now: u64,
-) -> Result<Identifier, String> {
+) -> Result<PermguardId, String> {
     let sources = &document.claims.identity_sources;
-    let mut mapped: Vec<Identifier> = Vec::new();
+    let mut mapped: Vec<PermguardId> = Vec::new();
     let mut last = format!(
         "no Identity Source of kind `{}` that maps names is published",
         by.as_str()
@@ -350,7 +350,7 @@ fn mapped_by(
                         named(source)
                     ));
                 };
-                let identifier = Identifier::parse(uri)
+                let identifier = PermguardId::parse(uri)
                     .map_err(|error| format!("its SAN URI is not an identifier: {error}"))?;
                 (uri.clone(), identifier)
             } else {
@@ -429,7 +429,7 @@ fn crls_of(source: &PublishedIdentitySource) -> Result<Vec<Vec<u8>>, String> {
 /// identifier, with it everything below it, segment by segment.
 fn admitting<'a>(
     sources: &'a [PublishedIdentitySource],
-    identifier: &Identifier,
+    identifier: &PermguardId,
 ) -> Option<(&'a PublishedIdentity, Vec<&'a PublishedIdentitySource>)> {
     let covering = |source: &'a PublishedIdentitySource| {
         source.identities.iter().filter_map(move |identity| {
@@ -450,18 +450,18 @@ fn admitting<'a>(
 }
 
 /// How many segments `identity` names below the partition, when it covers `identifier`.
-fn depth_covering(identity: &str, identifier: &Identifier) -> Option<usize> {
+fn depth_covering(identity: &str, identifier: &PermguardId) -> Option<usize> {
     if identity.ends_with('/') {
-        let prefix = Prefix::parse(identity).ok()?;
+        let prefix = PermguardIdPrefix::parse(identity).ok()?;
         prefix.covers(identifier).then(|| prefix.segments().len())
     } else {
-        let one = Identifier::parse(identity).ok()?;
+        let one = PermguardId::parse(identity).ok()?;
         (one == *identifier).then(|| one.path().len())
     }
 }
 
 /// `proved`, when its one URI SAN is `expected`.
-fn proves(proved: x509::Proved, expected: &Identifier) -> Result<x509::Proved, String> {
+fn proves(proved: x509::Proved, expected: &PermguardId) -> Result<x509::Proved, String> {
     if proved.identifier != *expected {
         return Err(format!(
             "it is proved as `{}`, not `{expected}`",
@@ -502,8 +502,8 @@ mod tests {
         .collect()
     }
 
-    fn id(text: &str) -> Identifier {
-        Identifier::parse(text).expect("an identifier")
+    fn id(text: &str) -> PermguardId {
+        PermguardId::parse(text).expect("an identifier")
     }
 
     fn now() -> u64 {

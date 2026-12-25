@@ -9,14 +9,13 @@
 //! {control plane}/tenants/{tenant}/profile/native/zones/{zone}/ledgers/{ledger}[@{ref}]
 //! ```
 //!
-//! The Plane's identifier is the new grammar's, `…/{region}/{tenant}/{kind}[/{name}]`. A tenant's
-//! first Control Plane has no name, so `tenants`, never a name, is what tells its references from
-//! a further Control Plane's.
+//! The Plane's identifier is a [`PermguardId`], read by `permguard-id`: the Authority Plane's
+//! without a name, every other Plane's with one (D-019). `tenants` opens what the Plane holds of a
+//! tenant.
 
 use std::fmt;
 
-use super::parts::{Kind, Org, Tenant, Uuid};
-use super::{Expected, Identifier, ParseError, Reason, TENANTS, segments, split, tenant_segment};
+use super::{Expected, Kind, ParseError, PermguardId, Reason, TENANTS, Tenant, Uuid};
 use crate::catalog::{self, Selector};
 use crate::names;
 
@@ -24,13 +23,13 @@ use crate::names;
 const NATIVE: &str = "native";
 
 /// A tenant of a Plane, and on a Control or Data Plane a zone of it, and on a Control Plane a
-/// ledger of that zone and a ref: never an [`Identifier`], whose part it starts with.
+/// ledger of that zone and a ref: never a [`PermguardId`], whose part it starts with.
 ///
 /// The resource profile is checked and kept nowhere: `native` is the only one, which the canonical
 /// form writes between the tenant and the zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
-    plane: Identifier,
+    plane: PermguardId,
     tenant: Tenant,
     zone: Option<Selector>,
     ledger: Option<Selector>,
@@ -42,40 +41,35 @@ impl Reference {
     /// than `native`, a zone without the profile before it and `profile/*` among them.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         let refused = |reason| ParseError::new(Expected::Reference, text, reason);
-        let (org, path) = split(text).map_err(refused)?;
-        let path = path.ok_or(Reason::Shape).map_err(refused)?;
-        let (path, ref_name) = match path.split_once('@') {
-            Some((path, ref_name)) => (path, Some(ref_name)),
-            None => (path, None),
-        };
-        if path.ends_with('/') {
-            return Err(refused(Reason::TrailingSlash));
-        }
-        let segments = segments(path).map_err(refused)?;
-        Self::from_segments(org, &segments, ref_name).map_err(refused)
+        let (plane, below) = PermguardId::parse_leading(text, Expected::Reference)?;
+        Self::below(plane, below).map_err(refused)
     }
 
-    fn from_segments(org: Org, segments: &[&str], ref_name: Option<&str>) -> Result<Self, Reason> {
-        let [_partition, _region, owner, kind, tail @ ..] = segments else {
-            return Err(Reason::Shape);
+    /// The reference whose Plane is `plane` and whose text after it is `below`, `/` first.
+    fn below(plane: PermguardId, below: &str) -> Result<Self, Reason> {
+        let (path, ref_name) = match below.split_once('@') {
+            Some((path, ref_name)) => (path, Some(ref_name)),
+            None => (below, None),
         };
-        // The fourth segment is read first, so that a reference of the form before Permguard IDs
-        // is refused for its missing tenant.
-        tenant_segment(owner)?;
-        // The Plane's identifier ends where its kind says: a name for a Data Plane; for a Control,
-        // Audit or Inventory Plane, a name unless `tenants` follows the kind (a tenant's first
-        // Control Plane, the active Audit or Inventory Plane); none for the Authority Plane.
-        let named = match Kind::parse(kind).ok_or(Reason::Kind)? {
-            Kind::DataPlane => 1,
-            Kind::ControlPlane | Kind::AuditPlane | Kind::InventoryPlane => {
-                usize::from(tail.first().is_some_and(|first| *first != TENANTS))
-            }
-            Kind::AuthorityPlane => 0,
-            _ => return Err(Reason::NotAPlane),
-        };
-        let (plane, below) = segments.split_at((4 + named).min(segments.len()));
-        let plane = Identifier::from_segments(org, plane)?;
-        let [TENANTS, tenant, after @ ..] = below else {
+        if path.ends_with('/') {
+            return Err(Reason::TrailingSlash);
+        }
+        if !matches!(
+            plane.kind(),
+            Kind::AuthorityPlane
+                | Kind::AuditPlane
+                | Kind::InventoryPlane
+                | Kind::ControlPlane
+                | Kind::DataPlane
+        ) {
+            return Err(Reason::NotAPlane);
+        }
+        let path = path.strip_prefix('/').ok_or(Reason::Shape)?;
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.iter().any(|part| part.is_empty()) {
+            return Err(Reason::EmptySegment);
+        }
+        let [TENANTS, tenant, after @ ..] = parts.as_slice() else {
             return Err(Reason::Shape);
         };
         let tenant = Tenant::parse(tenant).ok_or(Reason::Tenant)?;
@@ -110,7 +104,7 @@ impl Reference {
     }
 
     /// The Plane that holds what the reference names: the token's `resource`.
-    pub fn identifier(&self) -> &Identifier {
+    pub fn identifier(&self) -> &PermguardId {
         &self.plane
     }
 

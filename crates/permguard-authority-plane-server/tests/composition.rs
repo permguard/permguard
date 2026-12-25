@@ -37,7 +37,7 @@ use permguard_authority_plane::ports::{
 };
 use permguard_conformance::authority_plane::wire::{Request, Wire};
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
-use permguard_core::identifier::{Identifier, Tenant, TenantType};
+use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 use permguard_core::{ProductIdentity, brand, build};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
@@ -156,7 +156,7 @@ impl IdentityDirectory for Memory {
             .cloned())
     }
 
-    fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError> {
+    fn covering(&self, identifier: &PermguardId) -> Result<Vec<Identity>, BackendError> {
         Ok(self
             .identities()
             .items

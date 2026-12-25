@@ -2835,7 +2835,7 @@ impl Submitter {
                     )
                 })
         };
-        let tenant = permguard_core::identifier::Tenant::named(store.tenant.as_deref())
+        let tenant = permguard_core::identifier::named_tenant(store.tenant.as_deref())
             .inspect_err(|_| {
                 self.metrics.count(
                     &measure::REFUSALS,

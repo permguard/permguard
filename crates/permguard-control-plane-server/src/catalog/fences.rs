@@ -210,7 +210,7 @@ fn invalid(message: impl Into<String>) -> wire::Refusal {
 
 /// The tenant a route names, `platform` or an Account ID, read as every route reads it.
 fn tenant(named: &str) -> Result<Tenant, wire::Refusal> {
-    Tenant::named(Some(named)).map_err(Into::into)
+    permguard_core::identifier::named_tenant(Some(named)).map_err(Into::into)
 }
 
 fn state(named: &str) -> Result<FenceState, wire::Refusal> {

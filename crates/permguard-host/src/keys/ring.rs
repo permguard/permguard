@@ -81,7 +81,7 @@ pub mod testing {
         ]
         .into_iter()
         .filter_map(|(plane_id, path)| {
-            let identifier = permguard_core::identifier::Identifier::parse(&format!(
+            let identifier = permguard_core::identifier::PermguardId::parse(&format!(
                 "permguard://cluster.local/global/local-region/platform/{path}"
             ))
             .ok()?;

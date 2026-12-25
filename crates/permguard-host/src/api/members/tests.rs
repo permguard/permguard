@@ -3249,7 +3249,7 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
     let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let billing_space = crate::spaces::Space::new(
         crate::spaces::PlaneId::from_bytes([0x25; 16]),
-        permguard_core::identifier::Identifier::parse(BILLING).expect("an identifier"),
+        permguard_core::identifier::PermguardId::parse(BILLING).expect("an identifier"),
     )
     .expect("a space");
     let billing_store = crate::membership::Store::open(&volume, billing_space.plane_id())

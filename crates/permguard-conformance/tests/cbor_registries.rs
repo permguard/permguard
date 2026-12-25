@@ -921,7 +921,7 @@ fn drain_receipt_samples() -> Vec<Sample> {
 }
 
 fn registration_samples() -> Vec<Sample> {
-    use permguard_core::identifier::Identifier;
+    use permguard_core::identifier::PermguardId;
     use permguard_host::membership::registration::record::{
         Body, EnrollmentBody, Generation, RegisteredKey,
     };
@@ -937,7 +937,7 @@ fn registration_samples() -> Vec<Sample> {
         public: vec![7; 32],
     };
     let body = |generation: Generation, previous: Option<Digest>| Body {
-        identifier: Identifier::parse(
+        identifier: PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         )
         .expect("an identifier"),
@@ -1382,7 +1382,7 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_objects::digest::Digest;
 
     let host = |id: [u8; 16]| SpaceRef {
-        identifier: permguard_core::identifier::Identifier::parse(
+        identifier: permguard_core::identifier::PermguardId::parse(
             "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         )
         .expect("an identifier"),

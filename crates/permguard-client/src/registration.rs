@@ -29,7 +29,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use permguard_core::tls::ServerTrust;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::credential::{KeyAt, Source, SpaceCredentials};
@@ -196,7 +196,7 @@ impl SpaceSources {
 
 /// A Control Plane elsewhere, as the Host enrolls and registers its spaces' keys there.
 pub struct PeerCoordinator {
-    identifier: Identifier,
+    identifier: PermguardId,
     endpoint: Endpoint,
     sources: Sources,
     trust: ServerTrusted,
@@ -246,7 +246,7 @@ impl PeerCoordinator {
     /// registrant's credential from `sources`, on a connection whose server `trust` proves to be
     /// `identifier`.
     pub fn new(
-        identifier: Identifier,
+        identifier: PermguardId,
         url: &str,
         sources: Sources,
         trust: Arc<dyn ServerTrust>,
@@ -289,7 +289,7 @@ impl PeerCoordinator {
 }
 
 impl Coordinator for PeerCoordinator {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         &self.identifier
     }
 

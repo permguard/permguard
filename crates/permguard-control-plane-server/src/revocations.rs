@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::authz::Principal;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{Registration, RevokedHosts};
 use permguard_host::membership::registration::report;
@@ -39,7 +39,7 @@ use permguard_server::plane::revocations::{Learning, Observed, Reporting, Watchi
 const COMPONENT: &str = "control-plane";
 
 /// The `host_id` of each Host identifier among `revoked`; any other identifier names no Host.
-pub fn host_ids(revoked: &[Identifier]) -> BTreeSet<[u8; 16]> {
+pub fn host_ids(revoked: &[PermguardId]) -> BTreeSet<[u8; 16]> {
     revoked
         .iter()
         .filter(|identifier| identifier.kind() == Kind::Host)
@@ -52,13 +52,13 @@ pub fn host_ids(revoked: &[Identifier]) -> BTreeSet<[u8; 16]> {
 /// memberships its space coordinates, and its registration with the Host, which holds the
 /// registrations its space coordinates once it opened them.
 struct Learns {
-    identifier: Identifier,
+    identifier: PermguardId,
     coordinator: Arc<dyn RevokedHosts>,
     registration: Arc<Registration>,
 }
 
 impl Learning for Learns {
-    fn identifier(&self) -> &Identifier {
+    fn identifier(&self) -> &PermguardId {
         &self.identifier
     }
 
@@ -161,7 +161,7 @@ mod tests {
     /// Only a Host's identifier names a `host_id`: a Plane or a principal revoked names none.
     #[test]
     fn a_revocation_names_a_host_by_its_host_id() {
-        let parse = |text: &str| Identifier::parse(text).expect("an identifier");
+        let parse = |text: &str| PermguardId::parse(text).expect("an identifier");
         let ids = host_ids(&[
             parse(
                 "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",

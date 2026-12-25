@@ -31,8 +31,8 @@ use permguard_objects::crypto::thumbprint::{self, KeySet};
 pub const AUDIENCE: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/test";
 
 /// [`AUDIENCE`], as a listener that admits the test tokens answers as.
-pub fn audience() -> permguard_core::identifier::Identifier {
-    permguard_core::identifier::Identifier::parse(AUDIENCE).expect("the test audience")
+pub fn audience() -> permguard_core::identifier::PermguardId {
+    permguard_core::identifier::PermguardId::parse(AUDIENCE).expect("the test audience")
 }
 
 /// The certificate the test tokens of [`TestAuthority::token`] are bound to (`cnf.x5t#S256`), as
@@ -62,8 +62,8 @@ pub const LIST_ID: &str = "0198f2aa-0000-7000-8000-000000000001";
 pub const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
 
 /// [`AUTHORITY_PLANE`], as a trust that expects it names it.
-pub fn authority_plane() -> permguard_core::identifier::Identifier {
-    permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE)
+pub fn authority_plane() -> permguard_core::identifier::PermguardId {
+    permguard_core::identifier::PermguardId::parse(AUTHORITY_PLANE)
         .expect("the test Authority Plane")
 }
 
@@ -206,7 +206,7 @@ pub fn signed_identity_sources(
     identity_sources: Vec<PublishedIdentitySource>,
 ) -> String {
     let document = published::document(
-        &permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
+        &permguard_core::identifier::PermguardId::parse(AUTHORITY_PLANE).expect("an identifier"),
         revision,
         issued_at,
         identity_sources,
@@ -688,7 +688,7 @@ impl TestAuthority {
         lifetime: u64,
     ) -> String {
         let identifier =
-            permguard_core::identifier::Identifier::parse(subject).expect("an identifier");
+            permguard_core::identifier::PermguardId::parse(subject).expect("an identifier");
         let tenant = permguard_core::authz::TenantClaim::required_for(&identifier)
             .expect("a caller")
             .expect("an object of an identity pool");

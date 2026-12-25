@@ -180,7 +180,7 @@ impl HostApi {
             Actor::Anonymous | Actor::Unmapped { .. } => None,
         };
         let space = audience
-            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
+            .and_then(|audience| permguard_core::identifier::PermguardId::parse(audience).ok())
             .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
         let (plane, handler) = self
             .gc

@@ -29,7 +29,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::PermguardId;
 use sha2::Digest as _;
 
 use crate::spiffe::SpiffeId;
@@ -51,7 +51,7 @@ const P384: &str = "1.3.132.0.34";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proved {
     /// The end entity's one URI SAN.
-    pub identifier: Identifier,
+    pub identifier: PermguardId,
     /// `x5t#S256`: the SHA-256 of the end entity's DER, unpadded base64url (RFC 8705).
     pub certificate: String,
     /// The RFC 7638 thumbprint of its public key, unpadded base64url: what `cnf.jkt` names for
@@ -277,7 +277,7 @@ pub struct Svid {
 
 impl Svid {
     /// What the chain proved, for the identifier the SPIFFE ID's source maps it to.
-    pub fn proved(&self, identifier: Identifier) -> Proved {
+    pub fn proved(&self, identifier: PermguardId) -> Proved {
         self.chain.clone().proved(identifier)
     }
 
@@ -385,7 +385,7 @@ impl Named {
     }
 
     /// What the chain proved, for the identifier its source maps one of its names to.
-    pub fn proved(&self, identifier: Identifier) -> Proved {
+    pub fn proved(&self, identifier: PermguardId) -> Proved {
         self.chain.clone().proved(identifier)
     }
 }
@@ -446,7 +446,7 @@ impl Chained {
         }
     }
 
-    fn proved(self, identifier: Identifier) -> Proved {
+    fn proved(self, identifier: PermguardId) -> Proved {
         Proved {
             identifier,
             certificate: self.certificate,
@@ -470,7 +470,7 @@ impl Chained {
 
     /// What it proved, its one URI SAN an identifier.
     fn identified(self) -> Result<Proved, Refused> {
-        let identifier = Identifier::parse(self.one_uri()?)
+        let identifier = PermguardId::parse(self.one_uri()?)
             .map_err(|error| refused(format!("its URI SAN is not an identifier: {error}")))?;
         Ok(self.proved(identifier))
     }

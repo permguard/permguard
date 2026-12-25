@@ -206,7 +206,7 @@ pub async fn evaluate(
             }
             // The tenant the request names, `platform` when it names none: read, not looked
             // up, so a malformed one is the caller's to fix before anything is authorized.
-            let tenant = permguard_core::identifier::Tenant::named(wire.tenant.as_deref())
+            let tenant = permguard_core::identifier::named_tenant(wire.tenant.as_deref())
                 .map_err(Refused::Failed)?;
             // Authorization before evaluation, and before the mirror is looked up (WP-2.4, P8).
             let authorized = crate::authz::gate::evaluation(
@@ -243,7 +243,7 @@ pub async fn evaluate(
             {
                 // The tenant the submission names beside its zone, `platform` when it names
                 // none, read before anything is authorized, as a decision request's is.
-                let tenant = permguard_core::identifier::Tenant::named(
+                let tenant = permguard_core::identifier::named_tenant(
                     wire.store
                         .as_ref()
                         .and_then(|store| store.tenant.as_deref()),
