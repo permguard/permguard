@@ -545,7 +545,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
         )
         .expect_err("the other cluster's ledger");
         assert!(
-            refused.starts_with("forbidden") || refused.starts_with("not_found"),
+            refused.starts_with("ledger_not_served"),
             "{}: {refused}",
             cluster.data_plane
         );

@@ -418,14 +418,15 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
         assert_eq!(code(&refused), "forbidden", "{scheme}: {refused}");
 
         // At the Data Plane, the call's resource is the ledger under the tenant its mirror names
-        // (D-WP39-1): ids no mirror answers to are refused as another tenant's ledger is, to a
-        // caller whose token does not cover the whole Plane; the narrowed token is refused too.
+        // (D-WP39-1): ids no mirror answers to are a ledger not served to a caller whose token
+        // covers the tenant's native resources, as to the anonymous caller of a public grant; the
+        // token narrowed to another zone is refused as for any ledger out of its scope.
         let deciding = token(&authority, dir, "developer", &developer, DATA_PLANE, None);
         let unmirrored = decide(&data, dir, "developer", &deciding, &zone.id, &main.id)
             .expect_err("no mirror of a ledger just created");
         assert!(
-            unmirrored.starts_with("forbidden"),
-            "{scheme}: answered as any ledger out of scope: {unmirrored}"
+            unmirrored.starts_with("ledger_not_served"),
+            "{scheme}: answered as a ledger not served yet: {unmirrored}"
         );
         let narrowed = token(
             &authority,

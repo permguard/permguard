@@ -1095,19 +1095,19 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
         .to_owned();
 
     // Each decides on its own listener, for a token toward itself, from its own mirrors, which
-    // hold no head of a ledger just created: answered as any ledger out of scope. The other refuses
-    // that token before any decision.
+    // hold no head of a ledger just created: a ledger not served yet, to a token covering the
+    // tenant's native resources. The other refuses that token before any decision.
     let for_billing = developer_toward(&dir, ports, BILLING_DP);
     let answered = decided(&dir, ports.billing_dp, &for_billing, &zone, &ledger)
         .expect_err("no mirror of a ledger with no head");
-    assert!(answered.starts_with("forbidden"), "{answered}");
+    assert!(answered.starts_with("ledger_not_served"), "{answered}");
     let crossed = decided(&dir, ports.payments_dp, &for_billing, &zone, &ledger)
         .expect_err("a token for billing's Data Plane");
     assert!(crossed.starts_with("unauthenticated"), "{crossed}");
     let for_payments = developer_toward(&dir, ports, PAYMENTS_DP);
     let answered = decided(&dir, ports.payments_dp, &for_payments, &zone, &ledger)
         .expect_err("no mirror of a ledger with no head");
-    assert!(answered.starts_with("forbidden"), "{answered}");
+    assert!(answered.starts_with("ledger_not_served"), "{answered}");
     let crossed = decided(&dir, ports.billing_dp, &for_payments, &zone, &ledger)
         .expect_err("a token for payments' Data Plane");
     assert!(crossed.starts_with("unauthenticated"), "{crossed}");

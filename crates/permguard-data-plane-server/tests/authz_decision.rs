@@ -6896,6 +6896,124 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     );
 }
 
+/// A ledger applied and not mirrored yet answers a token covering the tenant's native resources
+/// `ledger_not_served`, word for word what the anonymous caller of a public grant gets, never a
+/// `forbidden` that reads as a missing permission; a token scoped to one zone still gets
+/// `forbidden`, the same for a ledger this Plane does not serve as for one it serves outside the
+/// scope.
+#[tokio::test]
+async fn a_ledger_not_served_yet_is_not_found_to_a_token_covering_the_tenant() {
+    use permguard_core::authz::operations::DECISION_EVALUATE;
+    use permguard_core::authz::{
+        Actor, ActorContext, AuthorizationDetail, Principal, Selector, TokenGrant,
+    };
+    use permguard_host::authz::PublicGrant;
+    use permguard_host::composition::Authorization;
+
+    let root = scratch("token-not-served").join("mirrors");
+    provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest(&[("app", "cedar", false)], ">=0.0.0"),
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let decider = decider(&root);
+    let token = |target: &str| {
+        Arc::new(Actor::Authenticated(ActorContext::of_token(
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator",
+            )
+            .expect("a principal"),
+            TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once(DECISION_EVALUATE.to_owned()).collect(),
+                    selector: Selector::parse(target).expect("a selector"),
+                }],
+                jti: "j".to_owned(),
+                list_uri: "https://authority.example/authority/v1/status-lists/l".to_owned(),
+                list_iat: 1,
+                list_digest: [0; 32],
+                list_index: 0,
+            },
+        )))
+    };
+    let ask = |authorization: Authorization, actor: Arc<Actor>, ledger: &str| {
+        let router = permguard_data_plane_server::authz::http::routes(http::Surface {
+            authorization: Arc::new(authorization),
+            decider: Arc::clone(&decider),
+            disclosure: Disclosure::Full,
+            base_url: "http://127.0.0.1:7443".to_owned(),
+            describer: permguard_core::stages::Describer::detached("data-plane"),
+        });
+        let request = Request::builder()
+            .method("POST")
+            .uri("/access/v1/evaluation")
+            .header("content-type", "application/json")
+            .extension(actor)
+            .body(Body::from(
+                json!({
+                    "zone": "acme", "ledger": ledger,
+                    "subject": {"type": "user", "id": "alice"},
+                    "resource": {"type": "document", "id": "budget"},
+                    "action": {"name": "read"},
+                })
+                .to_string(),
+            ))
+            .expect("the request builds");
+        async move {
+            let answer = router.oneshot(request).await.expect("answers");
+            let status = answer.status();
+            let body = answer
+                .into_body()
+                .collect()
+                .await
+                .expect("the body reads")
+                .to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&body).expect("a JSON body"),
+            )
+        }
+    };
+    let public = || {
+        Authorization::public_only(&[PublicGrant::new(
+            &[DECISION_EVALUATE],
+            Selector::parse("plane/data/*").expect("a selector"),
+        )])
+    };
+
+    let (status, anonymous) = ask(public(), Arc::new(Actor::Anonymous), "new-ledger").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(anonymous["code"], json!("ledger_not_served"));
+    let native = token("plane/data/tenant/application/profile/native/*");
+    let (status, tokened) = ask(Authorization::closed(), Arc::clone(&native), "new-ledger").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        tokened, anonymous,
+        "the anonymous caller's answer, word for word"
+    );
+    let (status, decided) = ask(Authorization::closed(), native, "main-ledger").await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+
+    let zone = token(&format!(
+        "plane/data/tenant/application/profile/native/zone/{}/*",
+        uuid_of("other")
+    ));
+    let (status, unserved) = ask(Authorization::closed(), Arc::clone(&zone), "new-ledger").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(unserved["code"], json!("forbidden"));
+    let (status, outside) = ask(Authorization::closed(), zone, "main-ledger").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(unserved, outside, "nothing told of what this Plane serves");
+}
+
 /// BUG-0012: over gRPC a stated profile is a stated profile, even empty: it is refused
 /// `profile_unknown` naming the ledger's profiles, as over HTTP, and only an absent one is
 /// `default`.

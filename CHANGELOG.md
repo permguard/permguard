@@ -293,6 +293,9 @@ Nothing yet.
   It decides as well for the trust fetcher, the Vault Transit custody, the S3 and PostgreSQL backends and the conformance profile.
   Windows' resolver answers a name under `localhost` with "No such host is known".
   On Windows a Host or the CLI could not reach the Audit and Inventory Planes the shipped configurations publish there.
+- A token covering the tenant's native resources is answered `ledger_not_served` (404) on a ledger the Data Plane does not mirror yet, as the anonymous caller of a public grant is.
+  Right after `apply` it was refused `forbidden`, "carries no scope for `decision.evaluate`", which reads as a missing permission, until the mirror held the ledger.
+  A token scoped narrower still gets `forbidden`, the same for a ledger the Plane does not serve as for one it serves outside the scope.
 
 ### Upgrade
 
