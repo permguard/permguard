@@ -133,13 +133,13 @@ import { withBase } from 'vitepress'
 
 ```bash
 permguard authority identities permissions attach hosts \
-  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane \
+  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane/default \
   --permission "host-member@plane/audit/*"
 permguard authority identities permissions attach control-planes \
-  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane \
+  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane/default \
   --permission "audit-member@plane/audit/*"
 permguard authority identities permissions attach billing-dp-01 \
-  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane \
+  --resource permguard://acme.com/global/eu-west-1/platform/audit-plane/default \
   --permission "audit-member@plane/audit/*"
 ```
 

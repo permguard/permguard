@@ -93,7 +93,8 @@ The all-in-one mirrors its own Control Plane in-process, and ships its Data Plan
 
 ### Who may call it: the Authority Plane
 
-Every caller is named by an identifier, a Permguard ID, `permguard://<org>/<partition>/<region>/<tenant>/<kind>[/<name>]`: a Plane or a Host of the tenant `platform`, such as `…/platform/control-plane`, `…/platform/data-plane/<name>` or `…/platform/host/<host_id>`.
+Every caller is named by an identifier, a Permguard ID, `permguard://<org>/<partition>/<region>/<tenant>/<kind>[/<name>]`: a Plane or a Host of the tenant `platform`, such as `…/platform/control-plane/<name>`, `…/platform/data-plane/<name>` or `…/platform/host/<host_id>`.
+A singleton, such as `…/platform/platform-plane` or `…/platform/authority-plane`, is never named; every other Plane and Host always is, by a UUID v7 or a chosen name, `default` for the Planes the shipped configurations run.
 A person, a workload or an application is an object of its tenant's identity pool `default`: `…/<tenant>/identity-pool/default/identity/<name>`, `…/workload/<name>` or `…/application/<name>`.
 It proves who it is at `POST /authority/v1/token` with what its own source issued it: a certificate, an X.509-SVID, or a JWT of an issuer presented as a client assertion with a DPoP proof.
 The Identity Sources that vouch for callers, CAs (`x509`), SPIFFE trust domains (`spiffe`) and issuers of JWTs (`oidc`), each of one tenant with the rules that map what it proves to a Permguard ID, and in `platform` of one type, are managed at runtime with `permguard authority identity-sources`.
@@ -316,8 +317,8 @@ curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:11443/.well
   "org": "cluster.local",
   "partition": "global",
   "authority": { "identifier": "permguard://cluster.local/global/local-region/platform/authority-plane", "url": "https://localhost:8443", "issuer": "https://localhost:8443" },
-  "audit": { "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane", "peer": "https://audit-plane.localhost:5445", "url": "https://audit-plane.localhost:9443", "history": [] },
-  "inventory": { "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane", "peer": "https://inventory-plane.localhost:5445", "url": "https://inventory-plane.localhost:10443", "history": [] },
+  "audit": { "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane/default", "peer": "https://audit-plane.localhost:5445", "url": "https://audit-plane.localhost:9443", "history": [] },
+  "inventory": { "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane/default", "peer": "https://inventory-plane.localhost:5445", "url": "https://inventory-plane.localhost:10443", "history": [] },
   "digest": "sha256:…"
 }
 ```
@@ -590,7 +591,7 @@ id=permguard://cluster.local/global/local-region/platform
 permguard config set auth.client.platform $id/platform-plane      # reached at https://localhost:11443
 permguard config set auth.client.platform_anchor $v/tls/ca.pem    # the CA the Platform and Authority Planes chain to
 permguard config set tls.ca_file $v/tls/ca.pem                    # what signed every Plane's certificate
-permguard config set control-plane.identifier $id/control-plane
+permguard config set control-plane.identifier $id/control-plane/default
 permguard config set data-plane.identifier $id/data-plane/default
 ```
 
@@ -604,7 +605,7 @@ The administrator creates a zone, once it has attached the permission to its own
 permguard config set credential.cert $v/tls/administrator.pem
 permguard config set credential.key $v/tls/administrator.key
 permguard authority identities permissions attach administrator \
-  --resource $id/control-plane --permission "zone-manager@plane/control/*"
+  --resource $id/control-plane/default --permission "zone-manager@plane/control/*"
 permguard zones create acme              # a zone of the tenant `platform`
 ```
 
@@ -616,7 +617,7 @@ permguard config set credential.key $v/tls/developer.key
 permguard ledgers create main-ledger --zone acme
 
 permguard -w examples/basics init basics --language cedar,rego   # the example ships the sources; this tracks them
-permguard -w examples/basics remote add origin $id/control-plane
+permguard -w examples/basics remote add origin $id/control-plane/default
 permguard -w examples/basics checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 permguard -w examples/basics plan
 permguard -w examples/basics apply -m "lab policies"
@@ -806,6 +807,7 @@ cargo run -p permguard-control-plane-server --bin permguard-control-plane -- \
 ```
 
 A server reads its settings from the configuration file, then from `PERMGUARD_*` environment variables, then from these flags.
+The shipped configurations name every Plane that is an instance `default` (`controlPlane.name`, `dataPlane.name`, `auditPlane.name`, `inventoryPlane.name`); under `autogenerate` a Plane left unnamed is given a UUID v7 once, kept with its state.
 Each plane listens at the address of its own section (`platformPlane.public`, `authorityPlane.public`, `auditPlane.public`, `inventoryPlane.public`, `controlPlane.public`, `dataPlane.public`), the Operations API at `admin` and the Peer API at `peer`; `--public-http-addr` and `--public-grpc-addr` set the process's own public listener, which only a composition serving a plane there uses, and the first-party servers refuse them by name rather than accept an address nothing listens on.
 A Host runs several Control Planes when `controlPlane` is a list of such mappings, one entry per Plane, each with its own `credential` and `public` listeners: each answers as its own identifier and keeps its own zones, ledgers and audit trails in its own space, `spaces/<plane_id>/`.
 An environment variable named like a setting the server does not have stops the start by name, so a misspelt setting is never ignored.
@@ -825,6 +827,8 @@ Each server crate ships `config.local.yml` and `config.template.yml`, every sett
 
 The Helm chart, `charts/permguard/`, deploys the Platform, Audit and Inventory Planes, the Control Plane, the Data Plane groups or the all-in-one, each enabled on its own.
 One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's credentials are Secrets, or SVIDs from the SPIFFE Workload API.
+The Control, Audit and Inventory Plane are named by `controlPlane.name`, `auditPlane.name` and `inventoryPlane.name`, `default` as shipped.
+Left empty, a name is a UUID v7 the chart generates at the first install and keeps in the ConfigMap `<fullname>-names`, which every upgrade reads back and an uninstall leaves in place: no upgrade renames a Plane, and a name stated that is not the one kept is refused.
 A workload that runs the Platform Plane or the Authority Plane takes Secrets alone: the SVIDs of every other Host are mapped by what it publishes, so it starts from `platform.anchor` and never waits on itself.
 `platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
 No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
@@ -868,9 +872,9 @@ Name the partition and the Planes once, with the credential to act with: a certi
 permguard config set auth.client.platform permguard://cluster.local/global/local-region/platform/platform-plane
 permguard config set auth.client.platform_anchor <ca.pem>
 permguard config set tls.ca_file <ca.pem>
-permguard config set control-plane.identifier permguard://cluster.local/global/local-region/platform/control-plane
+permguard config set control-plane.identifier permguard://cluster.local/global/local-region/platform/control-plane/default
 permguard config set data-plane.identifier permguard://cluster.local/global/local-region/platform/data-plane/default
-permguard config resolve add permguard://cluster.local/global/local-region/platform/control-plane https://localhost:6443
+permguard config resolve add permguard://cluster.local/global/local-region/platform/control-plane/default https://localhost:6443
 permguard config resolve list
 permguard config show
 ```
@@ -905,7 +909,7 @@ Author and publish policies:
 ```sh
 mkdir my-policies
 permguard -w my-policies init my-policies --language cedar
-permguard -w my-policies remote add origin permguard://cluster.local/global/local-region/platform/control-plane
+permguard -w my-policies remote add origin permguard://cluster.local/global/local-region/platform/control-plane/default
 permguard -w my-policies checkout origin/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 permguard -w my-policies refresh
 permguard -w my-policies validate
@@ -914,7 +918,7 @@ permguard -w my-policies apply -m "update policies"
 permguard -w my-policies status
 permguard -w my-policies history
 permguard -w my-policies verify
-permguard clone permguard://cluster.local/global/local-region/platform/control-plane/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
+permguard clone permguard://cluster.local/global/local-region/platform/control-plane/default/tenants/platform/profile/native/zones/acme/ledgers/main-ledger
 ```
 
 Inspect local objects:

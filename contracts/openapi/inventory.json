@@ -868,7 +868,7 @@
           },
           "identifier": {
             "type": "string",
-            "description": "The identifier its credential proves, `…/inventory-plane`, the one the Platform Plane names."
+            "description": "The identifier its credential proves, `…/inventory-plane/<name>`, the one the Platform Plane names."
           },
           "transports": {
             "type": "object",

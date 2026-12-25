@@ -164,8 +164,8 @@ platform:
   "partition": "global",
   "infrastructure": { "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] },
   "authority": { "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
-  "audit": { "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
-  "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/platform/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
+  "audit": { "identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane/default", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
+  "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
   "digest": "sha256:…"
 }
 ```
@@ -206,12 +206,12 @@ platformPlane:
     identifier: "permguard://acme.com/global/eu-west-1/platform/authority-plane"
     url: "https://ap.acme.com:8443"
   audit:
-    identifier: "permguard://acme.com/global/eu-west-1/platform/audit-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/audit-plane/default"
     peer: "https://audit.acme.internal:5445"
     url: "https://audit.acme.com:9443"
     history: []
   inventory:
-    identifier: "permguard://acme.com/global/eu-west-1/platform/inventory-plane"
+    identifier: "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"
     peer: "https://inventory.acme.internal:5445"
     url: "https://inventory.acme.com:10443"
     history: []

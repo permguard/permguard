@@ -43,14 +43,16 @@ Every Plane, like every Host, is of the [tenant](./glossary#tenant) `platform`, 
 | --------------- | ------: | ---------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Platform Plane  | `11443` | names the partition's Authority, Audit and Inventory Plane | `permguard://acme.com/global/eu-west-1/platform/platform-plane`           |
 | Authority Plane |  `8443` | turns a credential into a token; keeps the identities      | `permguard://acme.com/global/eu-west-1/platform/authority-plane`          |
-| Audit Plane     |  `9443` | keeps the audit trails of every Host and space             | `permguard://acme.com/global/eu-west-1/platform/audit-plane`              |
-| Inventory Plane | `10443` | shows what every Host runs                                 | `permguard://acme.com/global/eu-west-1/platform/inventory-plane`          |
+| Audit Plane     |  `9443` | keeps the audit trails of every Host and space             | `permguard://acme.com/global/eu-west-1/platform/audit-plane/default`      |
+| Inventory Plane | `10443` | shows what every Host runs                                 | `permguard://acme.com/global/eu-west-1/platform/inventory-plane/default`  |
 | Control Plane   |  `6443` | policies, decision logs, events, memberships               | `permguard://acme.com/global/eu-west-1/platform/control-plane/billing`    |
 | Data Plane      |  `7443` | decisions, beside the workload                             | `permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01` |
 
-The first four are shared: one of each serves the whole partition, every cluster and every region, so their kind is enough to name them.
+The first four are shared: one of each serves the whole partition, every cluster and every region.
+The Platform and Authority Plane are singletons, named by their kind alone; every other Plane, like every Host, always has a name, the last part of its identifier.
+A name is a UUID v7 or one you choose, such as `billing`, and the shipped configurations name each Plane `default`.
 Every Host and every client starts at the Platform Plane, which says which Authority, Audit and Inventory Plane to use: no Host names them in its own configuration.
-A tenant's first Control Plane needs no name, `…/platform/control-plane`; each further Control Plane, `…/platform/control-plane/billing`, and every Data Plane take one, as many as you need; a Control Plane and the Data Planes that follow it make a [cluster](./glossary#cluster).
+There are as many Control and Data Planes as you need, each by its own name, `…/platform/control-plane/billing`; a Control Plane and the Data Planes that follow it make a [cluster](./glossary#cluster).
 
 Run every Plane in one process, all-in-one, or split them so that each process runs one Host with the Planes you choose.
 The ports stay the same either way.
@@ -110,13 +112,13 @@ permguard platform show -o json
     "issuer": "https://localhost:8443"
   },
   "audit": {
-    "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/audit-plane/default",
     "peer": "https://audit-plane.localhost:5445",
     "url": "https://audit-plane.localhost:9443",
     "history": []
   },
   "inventory": {
-    "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane",
+    "identifier": "permguard://cluster.local/global/local-region/platform/inventory-plane/default",
     "peer": "https://inventory-plane.localhost:5445",
     "url": "https://inventory-plane.localhost:10443",
     "history": []

@@ -29,8 +29,8 @@ The [Changelog](https://github.com/permguard/permguard/blob/main/CHANGELOG.md) l
 | The principal's type     | `administration` or `application`, on each identity's record, given by `identities create --type` and never changed; every check reads it as it read the tenant before |
 | Typed Identity Sources   | A source of `platform` is of type `administration` or `application`, `identity-sources create --type`; one of type `application` vouches only for that type            |
 | Tokens                   | `permguard_tenant`, `{ id, type }`, on the token of every person, workload and application, its type read from the identity's record                                   |
-| The first Control Plane  | A tenant's first Control Plane has no name, `…/platform/control-plane`; each further one keeps its own, `…/platform/control-plane/billing`                             |
-| Selectors and references | `plane/control/tenant/platform/profile/native/…`; `…/platform/control-plane/tenants/platform/profile/native/zones/<zone>/ledgers/<ledger>`                             |
+| Named Planes             | The Platform and Authority Plane have no name; every other Plane always has one, a UUID v7 or a chosen name, `…/platform/control-plane/default` as shipped             |
+| Selectors and references | `plane/control/tenant/platform/profile/native/…`; `…/platform/control-plane/default/tenants/platform/profile/native/zones/<zone>/ledgers/<ledger>`                     |
 | Community's defaults     | The organisation `cluster.local`, the partition `global`, the region `local-region`, the tenant `platform`, the Data Plane `default` and the identity pool `default`   |
 | SPIFFE IDs               | The lab's SVIDs carry the Permguard ID's path under the trust domain: `spiffe://{org}/global/local-region/platform/{kind}/{name}`                                      |
 

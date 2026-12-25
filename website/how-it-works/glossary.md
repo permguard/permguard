@@ -77,7 +77,8 @@ See [Server, Host & Planes](./architecture#spaces).
 ### Identifier {#identifier}
 
 The name every Permguard workload and principal proves, a Permguard ID, as `permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`: organization, partition, region, tenant, kind and name.
-A tenant's first Control Plane has no name, `…/platform/control-plane`; each further one has its own, `…/platform/control-plane/billing`.
+A Plane of which a partition has one, the Platform or the Authority Plane, has no name, `…/platform/authority-plane`.
+Every other Plane, and every Host, always has one: a UUID v7 or a name you choose, such as `…/platform/control-plane/billing`; the shipped configurations name each Plane `default`.
 A person, a workload or an application is an object of an identity pool, `…/platform/identity-pool/default/identity/lucia`.
 It is the URI in its certificate, and it never changes.
 
