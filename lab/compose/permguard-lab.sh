@@ -837,7 +837,7 @@ map:
   - spiffe: spiffe://${org}/global/{region}/platform/{kind}/{name}
     permguard: permguard://${org}/global/{region}/platform/{kind}/{name}
 EOF
-    pg authority identity-sources get local-spire >/dev/null 2>&1 ||
+    pg authority identity-sources get local-spire --type administration >/dev/null 2>&1 ||
         pg authority identity-sources create --file "${file}" --type administration >/dev/null ||
         fail "local-spire was not created"
     pg authority identities update hosts --source local --source local-spire >/dev/null ||
