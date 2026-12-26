@@ -51,7 +51,7 @@ use crate::identity_sources::settings::{
     self, Material, Profile, RefusedMaterial, SpiffeSettings, X509Settings, pem_of,
 };
 use crate::identity_sources::{
-    ANCHOR, DOMAIN, IdentitySource, SPIFFE, Settings, SourceRef, SourceState, actions,
+    ANCHOR, DOMAIN, IdentitySource, OIDC, SPIFFE, Settings, SourceRef, SourceState, actions, oidc,
 };
 use crate::ports::IdentitySourcesChange;
 use crate::revocations::{Revocation, Revoked, Standing};
@@ -1387,6 +1387,7 @@ impl Authority {
             if !(source.state == SourceState::Retired && source.settings.is_empty()) {
                 check::check(source, &self.own, &self.kinds).map_err(invalid_source)?;
                 self.anchor_is_the_platform_s(source)?;
+                self.tls_anchor_in_force(held, source)?;
             }
             let endpoint_held = source.kind != SPIFFE
                 || settings::read::<SpiffeSettings>(&source.settings)
@@ -1454,6 +1455,27 @@ impl Authority {
             after,
             tenant_revision,
         })
+    }
+
+    /// Checks that `source`, an `oidc` source whose `tls.anchor` this change gives or changes
+    /// against `held`, names CA certificates within their validity now
+    /// (`req3-oidc-private-issuers.md` Content); an anchor the source holds already is judged by
+    /// its fetches (Expiry later), so a change that keeps it, a disable among them, is never
+    /// refused for its dates.
+    fn tls_anchor_in_force(
+        &self,
+        held: &[IdentitySource],
+        source: &IdentitySource,
+    ) -> Result<(), ChangeError> {
+        let kept = held.iter().any(|before| {
+            before.reference() == source.reference()
+                && before.settings.get("tls") == source.settings.get("tls")
+        });
+        if source.kind != OIDC || kept {
+            return Ok(());
+        }
+        oidc::check_anchor_in_force(&source.settings, self.now())
+            .map_err(|why| invalid_source(Invalid::Argument(format!("`{}`: {why}", source.name))))
     }
 
     /// Checks that `source`, when it is `anchor`, the trust root's, holds the CA certificates of

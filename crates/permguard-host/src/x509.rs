@@ -154,6 +154,22 @@ pub fn check_anchor(der: &[u8]) -> Result<(), String> {
     check_no_uri_subtree(der)
 }
 
+/// Checks that the certificate `der` is within its validity at `now`, seconds since the epoch:
+/// neither before its `notBefore` nor past its `notAfter`.
+pub fn check_valid_at(der: &[u8], now: u64) -> Result<(), String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("a certificate does not read: {error}"))?;
+    within_dates(&certificate, now).map_err(|_| {
+        let validity = certificate.validity();
+        format!(
+            "`{}` is outside its validity, {} to {}",
+            certificate.subject(),
+            validity.not_before,
+            validity.not_after
+        )
+    })
+}
+
 /// Checks that the certificate `der` states no URI subtree in its name constraints, permitted or
 /// excluded (`req1-iam-community.md` Credentials, 1. Create the CA): every TLS client that verifies
 /// a server with `rustls-webpki`, the CLI among them, refuses each certificate with a URI SAN under
@@ -1139,6 +1155,15 @@ pub mod testing {
             Self::signed(params)
         }
 
+        /// A CA named `name` valid in 2000 only, so expired now; what it signs keeps rcgen's
+        /// default validity.
+        pub fn expired(name: &str) -> Self {
+            let mut params = Self::params(name);
+            params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2000, 12, 31);
+            Self::signed(params)
+        }
+
         /// A root that issues through intermediates: its path length unconstrained.
         pub fn root(name: &str) -> Self {
             let mut params = Self::params(name);
@@ -1517,6 +1542,26 @@ mod tests {
                 "a name is outside the permitted subtrees".to_owned()
             ))
         );
+    }
+
+    /// A certificate is within its validity from its `notBefore` to its `notAfter`, both
+    /// included, and outside it before and after, naming its subject and its dates.
+    #[test]
+    fn a_certificate_is_valid_between_its_dates_only() {
+        let expired = Ca::expired("old CA").der();
+        let start = 946_684_800; // 2000-01-01T00:00:00Z
+        let end = 978_220_800; // 2000-12-31T00:00:00Z
+        check_valid_at(&expired, start).expect("its first second");
+        check_valid_at(&expired, end).expect("its last second");
+        for outside in [start - 1, end + 1, now()] {
+            let refused = check_valid_at(&expired, outside).expect_err("outside");
+            assert!(
+                refused.contains("old CA") && refused.contains("outside its validity"),
+                "{refused}"
+            );
+        }
+        check_valid_at(&Ca::new("acme CA", None).der(), now()).expect("in force");
+        assert!(check_valid_at(b"not a certificate", now()).is_err());
     }
 
     /// An anchor that constrains URI names is refused where it is configured, naming why and the

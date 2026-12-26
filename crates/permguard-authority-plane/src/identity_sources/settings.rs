@@ -9,7 +9,7 @@
 //! | -------- | ---------------------------------------------------------------------------------------------- |
 //! | `x509`   | `anchor`, 1 to 16 CA certificates; `crl`, at most 16, one CRL a CA, each a `url` or a `pem`, with the `issuer` that signs it when it is not an anchor; `map` |
 //! | `spiffe` | `trust_domain`; `bundle`, its endpoint, or `anchor`, a fixed root, one of the two; `map`       |
-//! | `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `algorithms`; `claim`; `max_lifetime`; `map` |
+//! | `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `tls.anchor`, 1 to 16 CA certificates its fetches trust alone; `algorithms`; `claim`; `max_lifetime`; `map` |
 //!
 //! A source holds its certificates whole, never a path: the command line reads a file and sends
 //! its content. What the fetcher reads, a bundle, a CRL or a JWKS, is the source's [`Material`],
@@ -201,6 +201,16 @@ pub struct Jwks {
     pub max_age: Option<String>,
 }
 
+/// How an `oidc` source's fetches verify its issuer's TLS (`req3-oidc-private-issuers.md`): its
+/// discovery document and its JWKS under `anchor` alone, never under the platform's roots, and no
+/// other source's fetches under it. No member turns verification off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tls {
+    /// The CA certificates the issuer is served under, as an `x509` source's anchor is written.
+    pub anchor: Anchor,
+}
+
 /// An `oidc` source's settings: an issuer of JWTs, which publishes the keys that verify them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,6 +221,9 @@ pub struct OidcSettings {
     pub audience: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks: Option<Jwks>,
+    /// The CA certificates its fetches trust alone; the platform's roots when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<Tls>,
     /// The signing algorithms admitted, 1 to 9, never `none` or an `HS*`.
     pub algorithms: Vec<String>,
     /// The top-level claim mapped, a string; [`SUBJECT_CLAIM`] when left out.
@@ -261,6 +274,11 @@ impl OidcSettings {
     /// The JWKS URL the source names, when it names one.
     pub fn jwks_url(&self) -> Option<&str> {
         self.jwks.as_ref().and_then(|jwks| jwks.url.as_deref())
+    }
+
+    /// The CA certificates its fetches trust alone, when it names them.
+    pub fn anchor(&self) -> Option<&Anchor> {
+        self.tls.as_ref().map(|tls| &tls.anchor)
     }
 }
 

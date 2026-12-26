@@ -1365,3 +1365,170 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
         FirstJwks::Answered(None)
     ));
 }
+
+/// SEC-069, `req3-oidc-private-issuers.md` Content and Change, on a whole Authority: an `oidc`
+/// source's `tls.anchor` that is not a CA, is expired, holds 17 certificates, or carries a key
+/// `tls` does not name is refused `invalid_argument` at a create and at an update, the source
+/// unchanged and no revision raised; one accepted is held in the one armour a source holds
+/// certificates in, so the same certificates in another armour change nothing. An anchor held
+/// already is judged by its fetches once it expires (Expiry later): a disable, or an update that
+/// keeps it, is never refused for its dates, and only an anchor given or changed is.
+#[test]
+fn sec_069_a_tls_anchor_refused_leaves_the_source_unchanged() {
+    use crate::authority::IdentitySourceAnswer;
+    use crate::identity_sources::OIDC;
+    use crate::identity_sources::settings::pem_of;
+
+    let bench = bench("oidc-tls-anchor");
+    let private = Ca::new("corp private CA", None);
+    let body = |tls: Option<serde_json::Value>| {
+        let mut source = source(Tenant::Platform, CORP_IDP, rules(), None);
+        if let Some(tls) = tls {
+            source.settings.insert("tls".to_owned(), tls);
+        }
+        write(source_body(
+            CORP_IDP,
+            OIDC,
+            serde_json::Value::Object(source.settings),
+        ))
+    };
+    let anchored = |pem: String| Some(serde_json::json!({ "anchor": { "pem": pem } }));
+    let invalid_argument = |result: Result<IdentitySourceAnswer, Refusal>, why: &str| match result {
+        Err(Refusal::Api(error)) => {
+            assert_eq!(
+                error.code(),
+                codes::common::INVALID_ARGUMENT,
+                "{why}: {error:?}"
+            );
+        }
+        other => panic!("{why}: refused invalid_argument, not {other:?}"),
+    };
+    let (leaf, _) = private.issue_server_dns(&["idp.acme.com"]);
+    let mut skipping = body(anchored(private.pem()));
+    skipping
+        .identity_source
+        .settings
+        .insert("tls_skip_verify".to_owned(), serde_json::json!(true));
+    let refused = || {
+        vec![
+            ("not a CA", body(anchored(pem_of(&leaf)))),
+            ("expired", body(anchored(Ca::expired("corp old CA").pem()))),
+            (
+                "17 certificates",
+                body(anchored((0..17).map(|_| private.pem()).collect())),
+            ),
+            (
+                "tls.skip_verify",
+                body(Some(serde_json::json!({
+                    "anchor": { "pem": private.pem() },
+                    "skip_verify": true,
+                }))),
+            ),
+            ("tls_skip_verify", skipping.clone()),
+        ]
+    };
+    let revision = || bench.authority.identity_sources().revision().expect("read");
+
+    // At a create: refused, and nothing is held.
+    let before = revision();
+    for (why, write) in refused() {
+        invalid_argument(
+            bench
+                .authority
+                .create_identity_source(&operator(), "platform", write),
+            why,
+        );
+        assert!(
+            bench
+                .authority
+                .identity_sources()
+                .get(&SourceRef {
+                    tenant: Tenant::Platform,
+                    name: CORP_IDP.to_owned(),
+                })
+                .expect("read")
+                .is_none(),
+            "{why}: no source"
+        );
+    }
+    assert_eq!(revision(), before, "no revision raised");
+
+    // Accepted, sent in another armour: held in the one armour, and the canonical armour sent
+    // again is no change.
+    let created = bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "platform",
+            body(anchored(rewrapped(&private.pem()))),
+        )
+        .expect("a CA in force");
+    assert_eq!(
+        created.identity_source.settings["tls"]["anchor"]["pem"],
+        private.pem().as_str(),
+        "re-armoured"
+    );
+    let accepted = held_source(&bench);
+    let before = revision();
+    bench
+        .authority
+        .update_identity_source(
+            &operator(),
+            "platform",
+            CORP_IDP,
+            body(anchored(private.pem())),
+        )
+        .expect("the same certificates");
+    assert_eq!(revision(), before, "the same certificates are no change");
+    assert_eq!(held_source(&bench), accepted);
+
+    // At an update: refused, the source unchanged.
+    for (why, write) in refused() {
+        invalid_argument(
+            bench
+                .authority
+                .update_identity_source(&operator(), "platform", CORP_IDP, write),
+            why,
+        );
+        assert_eq!(held_source(&bench), accepted, "{why}: unchanged");
+    }
+    assert_eq!(revision(), before, "no revision raised");
+
+    // An anchor held that has expired since: a disable and an update that keeps it pass, one
+    // that changes it to another expired CA does not.
+    let old = Ca::expired("corp old CA");
+    let mut expired = accepted.clone();
+    expired.settings.insert(
+        "tls".to_owned(),
+        serde_json::json!({ "anchor": { "pem": old.pem() } }),
+    );
+    bench.trust(&expired);
+    let mut keeping = body(anchored(old.pem()));
+    keeping
+        .identity_source
+        .settings
+        .insert("max_lifetime".to_owned(), serde_json::json!("5m"));
+    bench
+        .authority
+        .update_identity_source(&operator(), "platform", CORP_IDP, keeping)
+        .expect("the anchor held, kept");
+    bench
+        .authority
+        .set_identity_source_state(
+            &operator(),
+            "platform",
+            CORP_IDP,
+            false,
+            crate::authority::IdentitySourceAction::default(),
+        )
+        .expect("disabled whatever its anchor's dates");
+    invalid_argument(
+        bench.authority.update_identity_source(
+            &operator(),
+            "platform",
+            CORP_IDP,
+            body(anchored(Ca::expired("corp older CA").pem())),
+        ),
+        "another expired anchor",
+    );
+}

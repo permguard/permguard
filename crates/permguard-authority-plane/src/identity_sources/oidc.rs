@@ -96,14 +96,18 @@ fn check_https(url: &str, what: &str) -> Result<(), String> {
 }
 
 /// Checks an `oidc` source's settings, what its schema states and what it cannot: its issuer and
-/// JWKS URL `https`, its algorithms 1 to 9 of [`ALGORITHMS`], `none` and `HS*` refused by name, its
-/// durations, `max_lifetime` at most one hour, and 1 to 64 rules, which the Authority Plane checks
-/// with the rest of its `map`.
+/// JWKS URL `https`, its `tls.anchor`, when given, as an `x509` source's anchor is checked, its
+/// algorithms 1 to 9 of [`ALGORITHMS`], `none` and `HS*` refused by name, its durations,
+/// `max_lifetime` at most one hour, and 1 to 64 rules, which the Authority Plane checks with the
+/// rest of its `map`. An anchor's validity depends on the time: [`check_anchor_in_force`].
 pub fn check(settings: &Settings) -> Result<OidcSettings, String> {
     let held: OidcSettings = settings::read(settings)?;
     check_https(&held.issuer, "issuer")?;
     if held.audience.is_empty() {
         return Err("`audience` names the one value each JWT's `aud` holds".to_owned());
+    }
+    if let Some(anchor) = held.anchor() {
+        super::kinds::check_anchor(anchor).map_err(|why| format!("`tls.anchor`: {why}"))?;
     }
     if let Some(jwks) = &held.jwks {
         if let Some(url) = &jwks.url {
@@ -163,6 +167,23 @@ pub fn check(settings: &Settings) -> Result<OidcSettings, String> {
         ));
     }
     Ok(held)
+}
+
+/// Checks that each CA certificate of the `tls.anchor` of `settings`, an `oidc` source's, is
+/// within its validity at `now` (`req3-oidc-private-issuers.md` Content): judged when the anchor
+/// is given or changed, at a create, an update or an apply. One that expires once accepted fails
+/// the source's fetches instead (Expiry later), and never refuses a change that keeps it, such as
+/// a disable.
+pub fn check_anchor_in_force(settings: &Settings, now: u64) -> Result<(), String> {
+    let held: OidcSettings = settings::read(settings)?;
+    let Some(anchor) = held.anchor() else {
+        return Ok(());
+    };
+    for der in anchor.der()? {
+        permguard_host::x509::check_valid_at(&der, now)
+            .map_err(|why| format!("`tls.anchor`: {why}"))?;
+    }
+    Ok(())
 }
 
 // conformance: boundary

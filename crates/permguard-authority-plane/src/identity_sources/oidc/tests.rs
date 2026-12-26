@@ -345,6 +345,85 @@ fn the_discovery_document_names_the_jwks_of_its_own_issuer_only() {
     );
 }
 
+/// SEC-069, `req3-oidc-private-issuers.md` Content: `tls.anchor.pem` holds one to 16 CA
+/// certificates, PEM, each a CA and, when it is given or changed, within its validity; a
+/// certificate that is not a CA, 17 of them, an empty `tls`, and any key `tls` or the settings do
+/// not name, a `skip_verify` above all, are refused, each naming why.
+#[test]
+fn sec_069_a_tls_anchor_is_ca_certificates_within_their_validity() {
+    use permguard_host::x509::testing::Ca;
+
+    let with_tls = |tls: serde_json::Value| {
+        let mut settings = settings_of(serde_json::json!({
+            "issuer": ISSUER, "audience": AUDIENCE, "algorithms": ["ES256"], "map": users(),
+        }));
+        settings.insert("tls".to_owned(), tls);
+        settings
+    };
+    let anchored = |pem: String| with_tls(serde_json::json!({ "anchor": { "pem": pem } }));
+    let private = Ca::new("corp private CA", None);
+    let rotated = Ca::new("corp private CA 2", None);
+    let held = check(&anchored(format!("{}{}", rotated.pem(), private.pem())))
+        .expect("two CA certificates");
+    assert_eq!(
+        held.anchor().expect("an anchor").der(),
+        Ok(vec![rotated.der(), private.der()])
+    );
+    check_anchor_in_force(&anchored(private.pem()), NOW).expect("in force");
+    assert_eq!(
+        check(&settings_of(serde_json::json!({
+            "issuer": ISSUER, "audience": AUDIENCE, "algorithms": ["ES256"], "map": users(),
+        })))
+        .expect("no anchor")
+        .anchor(),
+        None,
+        "the platform's roots"
+    );
+
+    let refusing = |settings: Settings, why: &str| {
+        let message = check(&settings).expect_err(why);
+        assert!(message.contains(why), "{why}: {message}");
+    };
+    let (leaf, _) = private.issue_server_dns(&["idp.acme.com"]);
+    refusing(anchored(settings::pem_of(&leaf)), "is not a CA certificate");
+    refusing(
+        anchored((0..17).map(|_| private.pem()).collect()),
+        "an anchor holds 1 to 16 CA certificates",
+    );
+    check(&anchored((0..16).map(|_| private.pem()).collect())).expect("16 at most");
+    refusing(anchored("not a PEM".to_owned()), "`tls.anchor`");
+    refusing(with_tls(serde_json::json!({})), "missing field `anchor`");
+    for unknown in [
+        serde_json::json!({ "anchor": { "pem": private.pem() }, "skip_verify": true }),
+        serde_json::json!({ "anchor": { "pem": private.pem(), "skip_verify": true } }),
+        serde_json::json!({ "anchor": { "pem": private.pem(), "file": "ca.pem" } }),
+        serde_json::json!({ "anchor": { "pem": private.pem() }, "roots": "platform" }),
+    ] {
+        refusing(with_tls(unknown), "unknown field");
+    }
+    let mut skipping = anchored(private.pem());
+    skipping.insert("tls_skip_verify".to_owned(), serde_json::json!(true));
+    refusing(skipping, "unknown field `tls_skip_verify`");
+
+    // Its validity, at the time it is given.
+    let expired = Ca::expired("corp old CA");
+    check(&anchored(expired.pem())).expect("a CA, whatever its dates");
+    let refused = check_anchor_in_force(
+        &anchored(format!("{}{}", private.pem(), expired.pem())),
+        NOW,
+    )
+    .expect_err("one certificate expired");
+    assert!(
+        refused.starts_with("`tls.anchor`: ")
+            && refused.contains("corp old CA")
+            && refused.contains("outside its validity"),
+        "{refused}"
+    );
+    let not_yet = Ca::new("corp future CA", None);
+    let starts = u64::try_from(not_yet.params.not_before.unix_timestamp()).expect("after 1970");
+    assert!(check_anchor_in_force(&anchored(not_yet.pem()), starts - 1).is_err());
+}
+
 fn malformed(text: &str) {
     match Assertion::read(text) {
         Err(refused) => assert_eq!(refused.code, iam::ASSERTION_MALFORMED, "{text}"),
