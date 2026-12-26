@@ -487,9 +487,10 @@ a name is a UUID v7 in lower case, or a chosen name, [a-z0-9] then [a-z0-9-], 1 
 The names of the Planes this release runs that are instances (`req1-iam-community.md` Names): the
 Control, Audit and Inventory Plane, each the last segment of its identifier. Each is its values'
 (`controlPlane.identifier`'s last segment when stated, else `<plane>.name`), the one this release
-kept at its first install in `<release>-names` when they leave it empty, else a UUID v7 generated
-now and kept from then on: no upgrade changes it. A name stated that is not the one kept is refused:
-a Plane is never renamed. Worked out once per render, so every template reads the same names.
+kept at its first install in `<release>-names` when they leave it empty, else, at an install only,
+a UUID v7 generated now and kept from then on: no upgrade changes it, and an upgrade that finds a
+name neither stated nor kept fails (WP-11). A name stated that is not the one kept is refused: a
+Plane is never renamed. Worked out once per render, so every template reads the same names.
 Answers `{"control-plane", "audit-plane", "inventory-plane"}` as JSON.
 */}}
 {{- define "permguard.planeNames" -}}
@@ -504,6 +505,10 @@ Answers `{"control-plane", "audit-plane", "inventory-plane"}` as JSON.
 {{- $held := toString (get $kept $kind) -}}
 {{- if and $held $name (ne $held $name) -}}
 {{- fail (printf "the %s of this release is named %q, kept in %s-names since its first install, and the values name it %q: a Plane is never renamed, another name is another Plane. Leave its name empty, or state %q." $kind $held (include "permguard.fullname" $) $name $held) -}}
+{{- end -}}
+{{- if and (not $held) (not $name) $.Release.IsUpgrade -}}
+{{- $value := get (dict "control-plane" "controlPlane.name" "audit-plane" "auditPlane.name" "inventory-plane" "inventoryPlane.name") $kind -}}
+{{- fail (printf "on this upgrade the %s of this release has no name: %s is empty and %s-names keeps none, deleted or unread by a renderer that never sees the cluster (helm template, a GitOps tool). A name is generated at the first install only, and a new one renames the Plane. State %s, the name the Plane runs with." $kind $value (include "permguard.fullname" $) $value) -}}
 {{- end -}}
 {{- $_ := set $names $kind ($held | default $name | default (include "permguard.uuidV7" $)) -}}
 {{- end -}}

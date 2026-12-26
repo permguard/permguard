@@ -80,9 +80,12 @@ cli:
 # A Plane that is an instance, a Control, Audit or Inventory Plane, is always named
 # (`req1-iam-community.md` Names): its `name`, `default` as shipped, a chosen name (`[a-z0-9]`, then
 # `[a-z0-9-]`, 1 to 63, ending with a letter or a digit) or a UUID v7. Left empty, the chart
-# generates a UUID v7 at the first install. Either is kept in the release's ConfigMap
-# `<release>-names` and read back by every upgrade, so no upgrade changes it; a name stated later
-# that is not the one kept is refused, since a Plane is never renamed: another name is another Plane.
+# generates a UUID v7 at the first install, which needs `helm install` against the cluster. Either
+# is kept in the release's ConfigMap `<release>-names` and read back by every upgrade, so no upgrade
+# changes it; a name stated later that is not the one kept is refused, since a Plane is never
+# renamed: another name is another Plane. An upgrade that finds a name neither stated nor kept fails
+# the render rather than generate another. `helm template`, `--dry-run` and GitOps tools (Argo CD,
+# Flux) never read the cluster: there, state every name.
 #   anchor.secretName: a Secret whose `anchor.key` (`ca.crt` unless stated) is the CA the Platform
 #     Plane's credential and the Authority Plane's chain to, mounted read-only at
 #     /etc/permguard-platform.
@@ -123,7 +126,8 @@ controlPlane:
   # The image's digest, `sha256:<hex>`: what `imageVerification` verifies and the Pod runs.
   digest: ""
   # Its name (see `platform` above): the last segment of its identifier, `default` as shipped,
-  # generated once and kept when empty; the all-in-one's Control Plane takes it too. Under
+  # generated at the first install and kept when empty (stated under GitOps and `helm template`);
+  # the all-in-one's Control Plane takes it too. Under
   # `autogenerate` the Host names its development credential by it.
   name: default
   # The Control Plane's identifier, the URI SAN of its credential,
@@ -817,7 +821,8 @@ auditPlane:
   enabled: false
   repository: audit-plane
   # Its name (see `platform` above): `…/platform/audit-plane/<name>`, `default` as shipped,
-  # generated once and kept when empty; the all-in-one's Audit Plane takes it too. A successor is
+  # generated at the first install and kept when empty (stated under GitOps and `helm template`);
+  # the all-in-one's Audit Plane takes it too. A successor is
   # another Audit Plane, another name (Changing the Audit Plane).
   name: default
   digest: ""
@@ -880,7 +885,8 @@ inventoryPlane:
   enabled: false
   repository: inventory-plane
   # Its name (see `platform` above): `…/platform/inventory-plane/<name>`, `default` as shipped,
-  # generated once and kept when empty; the all-in-one's Inventory Plane takes it too.
+  # generated at the first install and kept when empty (stated under GitOps and `helm template`);
+  # the all-in-one's Inventory Plane takes it too.
   name: default
   digest: ""
   replicaCount: 1

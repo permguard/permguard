@@ -901,7 +901,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "The Control Plane's name, the last segment of its identifier: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 once and keeps it in the release's `<release>-names` ConfigMap; a name kept there is never changed by an upgrade.",
+          "description": "The Control Plane's name, the last segment of its identifier: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 at the first install and keeps it in the release's `<release>-names` ConfigMap; a name kept there is never changed by an upgrade, and an upgrade that finds none fails. State it under GitOps and `helm template`, which never read the cluster.",
           "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
         },
         "identifier": {
@@ -1330,7 +1330,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "The Audit Plane's name, the last segment of `\u2026/platform/audit-plane/<name>`: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 once and keeps it in the release's `<release>-names` ConfigMap.",
+          "description": "The Audit Plane's name, the last segment of `\u2026/platform/audit-plane/<name>`: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 at the first install and keeps it in the release's `<release>-names` ConfigMap; an upgrade that finds none fails. State it under GitOps and `helm template`, which never read the cluster.",
           "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
         },
         "credentials": {
@@ -1377,7 +1377,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "The Inventory Plane's name, the last segment of `\u2026/platform/inventory-plane/<name>`: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 once and keeps it in the release's `<release>-names` ConfigMap.",
+          "description": "The Inventory Plane's name, the last segment of `\u2026/platform/inventory-plane/<name>`: a chosen name or a UUID v7. Empty: the chart generates a UUID v7 at the first install and keeps it in the release's `<release>-names` ConfigMap; an upgrade that finds none fails. State it under GitOps and `helm template`, which never read the cluster.",
           "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"
         },
         "credentials": {

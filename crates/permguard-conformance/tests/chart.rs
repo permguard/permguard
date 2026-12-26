@@ -3540,6 +3540,34 @@ fn every_plane_the_release_names_is_named_and_a_generated_name_is_kept() {
     }
 }
 
+/// WP-11 (fresh eyes 2), SEC-068: a name generated once is generated at the first install only.
+/// On an upgrade, a name left empty that `<release>-names` does not keep, deleted, or unread by a
+/// renderer that never sees the cluster, fails the render, naming the ConfigMap and the value,
+/// never a new UUID v7 that would rename the Plane; a name stated renders on an upgrade as on an
+/// install.
+#[test]
+fn an_upgrade_never_generates_a_plane_s_name() {
+    let empty = "controlPlane: { identifier: \"\", name: \"\" }\nauditPlane: { name: \"\" }\ninventoryPlane: { name: \"\" }\n";
+    match render_with(empty, &["--is-upgrade"]) {
+        Ok(_) => panic!("an upgrade generated a Plane's name"),
+        Err(error) => assert!(
+            error.contains("permguard-names")
+                && error.contains("auditPlane.name")
+                && error.contains("generated at the first install only"),
+            "refused, but not for the name kept: {error}"
+        ),
+    }
+    let stated = render_with(
+        "auditPlane: { name: lab-a }\ninventoryPlane: { name: default }\n",
+        &["--is-upgrade"],
+    )
+    .unwrap_or_else(|error| panic!("the names stated render on an upgrade: {error}"));
+    assert_eq!(
+        stated.get("ConfigMap", "permguard-names")["data"],
+        json!({ "control-plane": "default", "audit-plane": "lab-a", "inventory-plane": "default" })
+    );
+}
+
 /// `req1-iam-community.md` Run a Plane with its credential, The key is the identity: every Host's
 /// and every Plane's credential is stated, but under `autogenerate`; a key from a Secret, a file
 /// the Pod's group reads, only under `development`; `{ordinal}` only where replicas have one; and a
