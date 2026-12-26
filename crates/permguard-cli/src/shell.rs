@@ -108,6 +108,15 @@ impl Invocation<'_> {
     }
 }
 
+/// Environment variable holding a comma-separated allowlist of top-level commands to keep enabled
+/// at runtime (e.g. `zones,ledgers,init,remote,checkout,pull,validate,plan,apply,check,objects`).
+/// `help` and `version` are always preserved.
+pub const ENV_ENABLE_COMMANDS: &str = "PERMGUARD_CLI_ENABLE_COMMANDS";
+
+/// Environment variable holding a comma-separated denylist of command paths to hide and disable at
+/// runtime (e.g. `host,database,tenants,authority,completions` or `host grants`).
+pub const ENV_DISABLE_COMMANDS: &str = "PERMGUARD_CLI_DISABLE_COMMANDS";
+
 /// What a program changes of this CLI, for [`run_with`] (`req1-iam-community.md` Extension points
 /// for Enterprise, CLI): the commands it adds beside the CLI's own, parsed by the same parser and
 /// listed in the same help; the commands of the CLI it withholds, gone from the help, the completion
@@ -122,15 +131,6 @@ impl Invocation<'_> {
 /// names; or when the command it puts at a path is named otherwise. The forms the CLI refuses as
 /// removed, `--endpoint` among them, are refused on every command line, an added command's
 /// included.
-/// Environment variable holding a comma-separated allowlist of top-level commands to keep enabled
-/// at runtime (e.g. `zones,ledgers,init,remote,checkout,pull,validate,plan,apply,check,objects`).
-/// `help` and `version` are always preserved.
-pub const ENV_ENABLE_COMMANDS: &str = "PERMGUARD_CLI_ENABLE_COMMANDS";
-
-/// Environment variable holding a comma-separated denylist of command paths to hide and disable at
-/// runtime (e.g. `host,database,tenants,authority,completions` or `host grants`).
-pub const ENV_DISABLE_COMMANDS: &str = "PERMGUARD_CLI_DISABLE_COMMANDS";
-
 #[derive(Default)]
 pub struct Extensions {
     commands: Vec<(clap::Command, Box<Handler>)>,
@@ -158,38 +158,18 @@ fn at<'a>(tree: &'a clap::Command, path: &[&str]) -> Option<&'a clap::Command> {
     })
 }
 
-/// Static command name for any built-in parent command that owns subcommands, so `args::without`
-/// can rebuild it without enabling `clap/string` or leaking memory.
-fn static_parent_name(name: &str) -> Option<&'static str> {
-    const PARENTS: &[&str] = &[
-        "authority",
-        "config",
-        "database",
-        "decisions",
-        "events",
-        "host",
-        "ledgers",
-        "objects",
-        "remote",
-        "tenants",
-        "zones",
-    ];
-    PARENTS.iter().copied().find(|&known| known == name)
-}
-
 /// `tree`, named `named`, without the command at `path` below it: its parent built again without
 /// it.
-fn withheld(mut tree: clap::Command, named: &'static str, path: &[&str]) -> clap::Command {
+fn withheld(mut tree: clap::Command, named: &str, path: &[&str]) -> clap::Command {
     match path {
         [] => tree,
         [name] => args::without(&tree, named, name),
         [first, rest @ ..] => {
-            if let Some(static_first) = static_parent_name(first)
-                && let Some(child) = tree
-                    .get_subcommands_mut()
-                    .find(|subcommand| subcommand.get_name() == static_first)
+            if let Some(child) = tree
+                .get_subcommands_mut()
+                .find(|subcommand| subcommand.get_name() == *first)
             {
-                *child = withheld(child.clone(), static_first, rest);
+                *child = withheld(child.clone(), first, rest);
             }
             tree
         }
@@ -1762,11 +1742,21 @@ mod tests {
     fn runtime_disable_commands_hides_top_level_and_subcommands() {
         let extensions =
             Extensions::default().withhold_lists(None, Some("host,authority identities,unknown"));
-        let help = capture(vec!["permguard".into(), "--help".into()], false, &extensions);
+        let help = capture(
+            vec!["permguard".into(), "--help".into()],
+            false,
+            &extensions,
+        );
         assert_eq!(help.status, 0);
         let help_text = text(&help.stdout);
-        assert!(!help_text.contains("\n  host "), "host must be hidden:\n{help_text}");
-        assert!(help_text.contains("zones"), "zones must remain:\n{help_text}");
+        assert!(
+            !help_text.contains("\n  host "),
+            "host must be hidden:\n{help_text}"
+        );
+        assert!(
+            help_text.contains("zones"),
+            "zones must remain:\n{help_text}"
+        );
 
         let refused_top = capture(vec!["permguard".into(), "host".into()], false, &extensions);
         assert_eq!(refused_top.status, EXIT_USAGE);
@@ -1782,7 +1772,11 @@ mod tests {
     #[test]
     fn runtime_enable_commands_keeps_only_allowlist_plus_help_and_version() {
         let extensions = Extensions::default().withhold_lists(Some("zones,ledgers,check"), None);
-        let help = capture(vec!["permguard".into(), "--help".into()], false, &extensions);
+        let help = capture(
+            vec!["permguard".into(), "--help".into()],
+            false,
+            &extensions,
+        );
         assert_eq!(help.status, 0);
         let help_text = text(&help.stdout);
         assert!(help_text.contains("zones"));
@@ -1792,21 +1786,80 @@ mod tests {
         assert!(!help_text.contains("\n  host "));
         assert!(!help_text.contains("\n  config "));
 
-        let refused = capture(vec!["permguard".into(), "config".into()], false, &extensions);
+        let refused = capture(
+            vec!["permguard".into(), "config".into()],
+            false,
+            &extensions,
+        );
         assert_eq!(refused.status, EXIT_USAGE);
 
-        let version = capture(vec!["permguard".into(), "version".into()], false, &extensions);
+        let version = capture(
+            vec!["permguard".into(), "version".into()],
+            false,
+            &extensions,
+        );
         assert_eq!(version.status, 0);
+    }
+
+    /// A path is withheld at any depth and under any command, the program's or the run's: no
+    /// command of the tree is out of reach because of its parent's name.
+    #[test]
+    fn a_path_is_withheld_at_any_depth_under_any_command() {
+        let deep = [
+            "gc objects",
+            "restore reconcile",
+            "host members grants",
+            "tenants fence",
+        ];
+        let tree = args::declared();
+        for path in deep {
+            assert!(
+                at(&tree, &words(path)).is_some(),
+                "`{path}` is a command of the CLI"
+            );
+        }
+        let built_in = deep
+            .into_iter()
+            .fold(Extensions::default(), Extensions::withhold);
+        let at_run_time = Extensions::default().withhold_lists(None, Some(&deep.join(",")));
+        for extensions in [&built_in, &at_run_time] {
+            for path in deep {
+                let path_words = words(path);
+                assert!(
+                    at(&extensions.tree(), &path_words).is_none(),
+                    "`{path}` is withheld"
+                );
+                let mut argv: Vec<std::ffi::OsString> = vec!["permguard".into()];
+                argv.extend(path_words.iter().map(Into::into));
+                argv.push("--help".into());
+                let refused = capture(argv, false, extensions);
+                assert_eq!(refused.status, EXIT_USAGE, "`{path} --help` is refused");
+            }
+            for kept in ["gc tenant", "host members", "tenants"] {
+                assert!(
+                    at(&extensions.tree(), &words(kept)).is_some(),
+                    "`{kept}` is kept"
+                );
+            }
+        }
     }
 
     #[test]
     fn runtime_enable_and_disable_compose() {
         let extensions =
             Extensions::default().withhold_lists(Some("zones,ledgers"), Some("ledgers"));
-        let refused = capture(vec!["permguard".into(), "ledgers".into()], false, &extensions);
+        let refused = capture(
+            vec!["permguard".into(), "ledgers".into()],
+            false,
+            &extensions,
+        );
         assert_eq!(refused.status, EXIT_USAGE);
 
-        let help = capture(vec!["permguard".into(), "--help".into()], false, &extensions);
+        let help = capture(
+            vec!["permguard".into(), "--help".into()],
+            false,
+            &extensions,
+        );
         assert_eq!(help.status, 0);
         let help_text = text(&help.stdout);
         assert!(help_text.contains("zones"));

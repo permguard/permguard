@@ -124,8 +124,8 @@ pub fn command_with(shape: impl FnOnce(clap::Command) -> clap::Command) -> clap:
 /// arguments, groups and the settings this CLI's commands use as they were, and every other
 /// subcommand in its order. A command withheld is so gone from the help, the completion and the
 /// parser alike, as if never declared.
-pub fn without(command: &clap::Command, named: &'static str, child: &str) -> clap::Command {
-    let mut rebuilt = clap::Command::new(named)
+pub fn without(command: &clap::Command, named: &str, child: &str) -> clap::Command {
+    let mut rebuilt = clap::Command::new(named.to_owned())
         .hide(command.is_hide_set())
         .subcommand_required(command.is_subcommand_required_set())
         .arg_required_else_help(command.is_arg_required_else_help_set())
