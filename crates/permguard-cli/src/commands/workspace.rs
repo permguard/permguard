@@ -1575,14 +1575,21 @@ pub fn workspace_command(
                 }
                 let decoded = object::decode(&bytes)
                     .map_err(|error| Failure::usage(format!("{digest}: {error}")))?;
-                if inspect {
+                if inspect
+                    || (format != crate::output::OutputFormat::Terminal && !content && !human)
+                {
                     render(&inspect_report(&digest, &bytes, &decoded), format, trace)?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 match (&decoded, content, human) {
-                    // The default for a blob is its content; asking for it
-                    // explicitly on anything else is an error, not a guess.
-                    (Object::Blob(blob), _, false) if !human => {
+                    // Explicit `--content` always streams the exact blob payload bytes.
+                    (Object::Blob(blob), true, _) => {
+                        let _ = crate::streams::out(|out| out.write_all(&blob.data));
+                    }
+                    // Default for non-CBOR blobs is their content; CBOR blobs (such as
+                    // the manifest) fall through to the decoded human view so terminals
+                    // never receive raw binary bytes by default.
+                    (Object::Blob(blob), false, false) if !blob.media_type.ends_with("+cbor") => {
                         let _ = crate::streams::out(|out| out.write_all(&blob.data));
                     }
                     (_, true, _) => {
@@ -1591,7 +1598,7 @@ pub fn workspace_command(
                         )));
                     }
                     _ => {
-                        // The human reading, also the default for trees and commits.
+                        // The human reading, also the default for trees, commits, and CBOR blobs.
                         let _ = crate::streams::out(|out| write_human(out, &digest, &decoded));
                     }
                 }
