@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use permguard_authority_contract::published::{MapRule, RuleForm};
-use permguard_core::identifier::{PermguardId, PermguardIdPrefix};
+use permguard_core::identifier::{ObjectKind, PermguardId, PermguardIdPrefix, community_serves};
 
 use crate::spiffe::{SCHEME as SPIFFE_SCHEME, SpiffeId};
 
@@ -302,21 +302,96 @@ pub fn check(
     Ok(form)
 }
 
+/// A mapping rule's `permguard`, a template of a Permguard ID, read once: the one reader of its
+/// grammar, which the Host and the Authority Plane share. After `permguard://` come whole segments,
+/// each a literal or a `{name}` its pattern binds; the text it writes for a subject is read by
+/// [`PermguardId::parse`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Template<'a> {
+    segments: Vec<Part<'a>>,
+}
+
+/// Where an object kind stands in a pool object's identifier, after
+/// `{org}/{partition}/{region}/{tenant}/identity-pool/{pool}/`.
+const OBJECT_KIND_AT: usize = 6;
+/// How many segments a pool object's identifier has after `permguard://`.
+const POOL_OBJECT_SEGMENTS: usize = 8;
+
+impl<'a> Template<'a> {
+    /// Reads `text`: `permguard://`, then segments, each a literal or a whole `{name}`.
+    pub fn read(text: &'a str) -> Result<Self, String> {
+        let Some(target) = text.strip_prefix(permguard_core::identifier::SCHEME) else {
+            return Err(format!(
+                "the rule's identifier `{text}` is not `permguard://…`"
+            ));
+        };
+        let segments = target
+            .split('/')
+            .map(|segment| match name_of(segment) {
+                Some(name) => Ok(Part::Name(name)),
+                None if segment.contains(['{', '}']) => Err(format!(
+                    "the rule's identifier `{text}` holds a name that is not a whole segment"
+                )),
+                None => Ok(Part::Literal(segment)),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self { segments })
+    }
+
+    /// The names it uses, in their order.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.segments.iter().filter_map(|part| match part {
+            Part::Name(name) => Some(*name),
+            Part::Literal(_) => None,
+        })
+    }
+
+    /// Whether `literal` is one of its literal segments.
+    pub fn holds_literal(&self, literal: &str) -> bool {
+        self.segments
+            .iter()
+            .any(|part| matches!(part, Part::Literal(text) if *text == literal))
+    }
+
+    /// The literal segment at `at`, when it is one.
+    fn literal(&self, at: usize) -> Option<&'a str> {
+        match self.segments.get(at) {
+            Some(Part::Literal(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The text it writes, each name replaced by what `bound` binds it to, left as `{name}` when
+    /// unbound.
+    pub fn write<'b>(&self, bound: impl Fn(&str) -> Option<&'b str>) -> String {
+        let mut text = permguard_core::identifier::SCHEME.to_owned();
+        for (at, part) in self.segments.iter().enumerate() {
+            if at > 0 {
+                text.push('/');
+            }
+            match part {
+                Part::Literal(literal) => text.push_str(literal),
+                Part::Name(name) => match bound(name) {
+                    Some(value) => text.push_str(value),
+                    None => {
+                        text.push('{');
+                        text.push_str(name);
+                        text.push('}');
+                    }
+                },
+            }
+        }
+        text
+    }
+}
+
 /// Checks a rule's `permguard`: an identifier of `own`'s trust domain and partition, written
-/// literally, each name a whole segment among `names`.
+/// literally, each name a whole segment among `names`; a pool object's of an object kind Community
+/// serves, written literally, and never an Identity Source, which is no caller (D-021).
 fn check_target(rule: &MapRule, names: &[&str], own: &PermguardId) -> Result<(), String> {
-    let Some(target) = rule
-        .permguard
-        .strip_prefix(permguard_core::identifier::SCHEME)
-    else {
-        return Err(format!(
-            "the rule's identifier `{}` is not `permguard://…`",
-            rule.permguard
-        ));
-    };
-    let segments: Vec<&str> = target.split('/').collect();
-    let (org, partition) = (segments.first(), segments.get(1));
-    if org != Some(&own.org().as_str()) || partition != Some(&own.partition().to_string().as_str())
+    let template = Template::read(&rule.permguard)?;
+    if template.literal(0) != Some(own.org().as_str())
+        || template.literal(1) != Some(own.partition().to_string().as_str())
     {
         return Err(format!(
             "the rule's identifier `{}` is outside this Authority Plane's trust domain and \
@@ -325,18 +400,36 @@ fn check_target(rule: &MapRule, names: &[&str], own: &PermguardId) -> Result<(),
             PermguardIdPrefix::for_partition(own.org(), own.partition())
         ));
     }
-    for segment in &segments {
-        if let Some(name) = name_of(segment) {
-            if !names.contains(&name) {
-                return Err(format!(
-                    "the rule's identifier `{}` uses `{{{name}}}`, which its pattern does not \
-                     name",
-                    rule.permguard
-                ));
-            }
-        } else if segment.contains(['{', '}']) {
+    if let Some(name) = template.names().find(|name| !names.contains(name)) {
+        return Err(format!(
+            "the rule's identifier `{}` uses `{{{name}}}`, which its pattern does not name",
+            rule.permguard
+        ));
+    }
+    if template.segments.len() == POOL_OBJECT_SEGMENTS {
+        let Some(text) = template.literal(OBJECT_KIND_AT) else {
             return Err(format!(
-                "the rule's identifier `{}` holds a name that is not a whole segment",
+                "the rule's identifier `{}` names a pool object's kind by a name: an object kind \
+                 is written literally",
+                rule.permguard
+            ));
+        };
+        let object_kind = ObjectKind::parse(text).ok_or_else(|| {
+            format!(
+                "the rule's identifier `{}` names `{text}`, which is no object kind",
+                rule.permguard
+            )
+        })?;
+        community_serves(Some(object_kind)).map_err(|error| {
+            format!(
+                "the rule's identifier `{}`: {}",
+                rule.permguard,
+                error.message()
+            )
+        })?;
+        if object_kind == ObjectKind::IdentitySource {
+            return Err(format!(
+                "the rule's identifier `{}` names an Identity Source, which is never a caller",
                 rule.permguard
             ));
         }
@@ -388,7 +481,7 @@ fn apply(rule: &MapRule, form: RuleForm, subject: &str) -> Option<String> {
     if form == RuleForm::Subject {
         // A value the pattern matches two ways names no one identifier: no rule maps it.
         let [bound] = subject_bindings(&pattern.parts, subject).try_into().ok()?;
-        return Some(written(rule, &bound.into_iter().collect()));
+        return written(rule, &bound.into_iter().collect());
     }
     let (origin, segments) = subject_of(form, subject)?;
     if origin != pattern.origin || segments.len() != pattern.parts.len() {
@@ -410,19 +503,15 @@ fn apply(rule: &MapRule, form: RuleForm, subject: &str) -> Option<String> {
             }
         }
     }
-    Some(written(rule, &bound))
+    written(rule, &bound)
 }
 
-/// `rule`'s Permguard ID, each of its names replaced by what `bound` binds it to.
-fn written(rule: &MapRule, bound: &BTreeMap<&str, &str>) -> String {
-    rule.permguard
-        .split('/')
-        .map(|segment| match name_of(segment) {
-            Some(name) => bound.get(name).copied().unwrap_or(segment),
-            None => segment,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+/// `rule`'s Permguard ID, each of its names replaced by what `bound` binds it to; nothing when its
+/// `permguard` is no template, which [`check`] refuses before any rule maps.
+fn written(rule: &MapRule, bound: &BTreeMap<&str, &str>) -> Option<String> {
+    Template::read(&rule.permguard)
+        .ok()
+        .map(|template| template.write(|name| bound.get(name).copied()))
 }
 
 /// What `rules` map of `subjects`: the one subject exactly one rule maps, by its index, and the
@@ -776,5 +865,52 @@ mod tests {
             permguard: app.to_owned(),
         };
         assert!(check(&none, ALL, None, &own()).is_err(), "no pattern");
+    }
+
+    /// D-021 where a rule is written (WP-11 F-4): a rule's `permguard` that names a pool object
+    /// names one of an object kind Community serves, written literally, never a `{name}`; the
+    /// others are refused when the source is written, not first at `/token`.
+    #[test]
+    fn a_rule_maps_only_to_an_object_kind_community_serves() {
+        let pool = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default";
+        for served in ["identity", "workload", "application"] {
+            check(
+                &rule(
+                    RuleForm::Spiffe,
+                    "spiffe://acme.com/ns/{name}",
+                    &format!("{pool}/{served}/{{name}}"),
+                ),
+                ALL,
+                Some("acme.com"),
+                &own(),
+            )
+            .unwrap_or_else(|refused| panic!("{served}: {refused}"));
+        }
+        for (object_kind, why) in [
+            (
+                "group",
+                "`group` is an object kind Community does not serve",
+            ),
+            ("role", "`role` is an object kind Community does not serve"),
+            (
+                "mcp-server",
+                "`mcp-server` is an object kind Community does not serve",
+            ),
+            ("{kind}", "an object kind is written literally"),
+            ("people", "is no object kind"),
+        ] {
+            let refused = check(
+                &rule(
+                    RuleForm::Spiffe,
+                    "spiffe://acme.com/ns/{kind}/{name}",
+                    &format!("{pool}/{object_kind}/{{name}}"),
+                ),
+                ALL,
+                Some("acme.com"),
+                &own(),
+            )
+            .expect_err(object_kind);
+            assert!(refused.contains(why), "{object_kind}: {refused}");
+        }
     }
 }

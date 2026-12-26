@@ -3,9 +3,9 @@
   "allowed": [
     {
       "source": "crates/permguard-host/src/rules.rs",
-      "item": "check_target",
+      "item": "read",
       "form": "scheme",
-      "reason": "A mapping rule's `permguard` is a template, `permguard://acme.com/global/{region}/platform/{kind}/{name}`, written by the operator: its placeholders are no segment the parser reads, so its literal segments are checked here, and the text it writes is read by `PermguardId::parse` (D-WP06b-1-12)."
+      "reason": "`Template::read`, the one reader of a mapping rule's `permguard`, which the Host and the Authority Plane share: a template, `permguard://acme.com/global/{region}/platform/{kind}/{name}`, written by the operator, whose placeholders are no segment the parser reads, so its literal segments are checked by `check_target`, and the text `Template::write` makes of it for a subject is read by `PermguardId::parse` (D-WP06b-1-12, WP-11)."
     }
   ]
 }

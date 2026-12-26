@@ -137,26 +137,14 @@ pub fn check(
 }
 
 /// Whether every Permguard ID `rule` writes lies inside `tenant`'s identifiers: its literal
-/// segments place it there whatever its names stand for.
+/// segments place it there whatever its names stand for. The template is read by the Host's one
+/// reader of it, [`permguard_host::rules::Template`].
 fn maps_inside(rule: &MapRule, own: &PermguardId, tenant: Tenant) -> bool {
-    let written = rule
-        .permguard
-        .split('/')
-        .map(|segment| {
-            if segment.starts_with('{') && segment.ends_with('}') {
-                "x"
-            } else {
-                segment
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    let named_tenant_literally = rule
-        .permguard
-        .split('/')
-        .any(|segment| segment == tenant.to_string());
-    named_tenant_literally
-        && PermguardId::parse(&written).is_ok_and(|identifier| {
+    let Ok(template) = permguard_host::rules::Template::read(&rule.permguard) else {
+        return false;
+    };
+    template.holds_literal(&tenant.to_string())
+        && PermguardId::parse(&template.write(|_| Some("x"))).is_ok_and(|identifier| {
             crate::subject::Subject::Exact(identifier).within_tenant(own, tenant)
         })
 }
