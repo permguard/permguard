@@ -674,12 +674,14 @@ async fn report_keys(
 }
 
 /// The tenant a list names: `-` every tenant the caller manages, none of them by name; an empty
-/// one names nothing and is refused. Shared by both transports.
+/// one names nothing and is refused, and so is one with whitespace around it, never trimmed
+/// (WP-11 F-5). Shared by both transports.
 pub(crate) fn listed(tenant: &str) -> Result<Option<&str>, Refusal> {
-    match tenant.trim() {
+    match tenant {
         EVERY_TENANT => Ok(None),
-        "" => Err(invalid_argument(
-            "`tenant` names a tenant, or `-` every tenant the caller manages",
+        named if named.is_empty() || named.trim() != named => Err(invalid_argument(
+            "`tenant` names a tenant, or `-` every tenant the caller manages, spelled once, with \
+             no whitespace around it",
         )),
         named => Ok(Some(named)),
     }
@@ -1511,7 +1513,7 @@ mod tests {
     fn a_list_names_a_tenant_or_every_one_with_a_dash() {
         assert_eq!(listed("platform").ok(), Some(Some("platform")));
         assert_eq!(listed("-").ok(), Some(None));
-        for empty in ["", "  "] {
+        for empty in ["", "  ", " -", "platform ", " platform"] {
             let Err(Refusal::Api(refused)) = listed(empty) else {
                 panic!("`{empty}` is refused");
             };

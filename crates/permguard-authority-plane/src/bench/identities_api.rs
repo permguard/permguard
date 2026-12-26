@@ -2135,3 +2135,109 @@ fn an_application_below_an_administration_identity_is_created_only_by_who_manage
         an_application_below_an_administration_identity_is_created_only_by_who_manages_administration,
     );
 }
+
+/// One spelling, never normalised (WP-11 F-5; req2): a tenant, a name, an identifier or a subject
+/// with whitespace around it is refused, never trimmed into the value acted on, so what a request
+/// names is what an audit or a filter of it reads.
+#[test]
+fn whitespace_around_a_tenant_a_name_an_identifier_or_a_subject_is_refused() {
+    let bench = bench("identities-whitespace");
+    let admin = bench.administrator();
+    assert_eq!(
+        code(bench.authority.tenant(" platform")),
+        codes::iam::TENANT_UNKNOWN
+    );
+    bench.authority.tenant("platform").expect("platform");
+    assert_eq!(
+        code(bench.authority.create_identity(
+            &admin,
+            Tenant::Platform,
+            create(" mario", &["acme-ca"], Some(MARIO), None),
+        )),
+        codes::common::INVALID_ARGUMENT,
+        "a name"
+    );
+    assert_eq!(
+        code(bench.authority.create_identity(
+            &admin,
+            Tenant::Platform,
+            create("mario", &["acme-ca"], Some(&format!(" {MARIO}")), None),
+        )),
+        codes::iam::SUBJECT_OUTSIDE_SOURCE,
+        "a subject, which its source maps as written"
+    );
+    assert_eq!(
+        code(bench.authority.create_identity(
+            &admin,
+            Tenant::Platform,
+            create("mario", &[" acme-ca"], Some(MARIO), None),
+        )),
+        codes::common::INVALID_ARGUMENT,
+        "a source's name"
+    );
+    let acme_ca = format!("{}/identity-source/acme-ca", POOL);
+    assert_eq!(
+        code(bench.authority.create_identity(
+            &admin,
+            Tenant::Platform,
+            create("mario", &[&format!(" {acme_ca} ")], Some(MARIO), None),
+        )),
+        codes::common::INVALID_ARGUMENT,
+        "a source named by its identifier"
+    );
+    bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Platform,
+            create("mario", &["acme-ca"], Some(MARIO), None),
+        )
+        .expect("mario, spelled once");
+    assert_eq!(
+        code(bench.authority.explain_identity(
+            &admin,
+            Tenant::Platform,
+            "mario",
+            &format!(" {AP}")
+        )),
+        codes::common::INVALID_ARGUMENT,
+        "an identifier"
+    );
+    let refused = code(bench.authority.delete_identity(
+        &admin,
+        Tenant::Platform,
+        " mario",
+        removal(false),
+    ));
+    assert_ne!(refused, "", "a name with a space names no identity");
+    bench
+        .authority
+        .get_identity(&admin, Tenant::Platform, "mario")
+        .expect("mario stays");
+    assert_eq!(
+        code(bench.authority.create_identity_source(
+            &operator(),
+            "platform",
+            write(source_body(
+                " corp-ca",
+                "x509",
+                serde_json::json!({ "anchor": { "pem": Ca::new("corp", None).pem() } }),
+            )),
+        )),
+        codes::common::INVALID_ARGUMENT,
+        "a source's name"
+    );
+    assert_eq!(
+        code(bench.authority.create_identity_source(
+            &operator(),
+            " platform",
+            write(source_body(
+                "corp-ca",
+                "x509",
+                serde_json::json!({ "anchor": { "pem": Ca::new("corp", None).pem() } }),
+            )),
+        )),
+        codes::iam::TENANT_UNKNOWN,
+        "a tenant"
+    );
+}

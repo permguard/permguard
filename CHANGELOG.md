@@ -64,6 +64,8 @@ is cut.
   `controlPlane.identifier`, when stated, is `…/platform/control-plane/<name>`; left empty, it is the platform's base and `controlPlane.name`.
 - **An identity of type `application` whose key lies strictly below an identity of type `administration`, such as `…/platform/identity-pool/default/workload/deployer` below `…/platform/identity-pool/default/workload/`, is created only by a giver that manages type `administration`.**
   It would take that identifier from the administrators' identity by the longest match; any other giver is refused `owner_forbidden`.
+- **The Authority Plane's API refuses a tenant, a name, an identifier or a subject with whitespace around it, `invalid_argument`, `tenant_unknown` or `not_found`, instead of trimming it.**
+  `DELETE …/tenants/%20platform/identities/%20mario` no longer deletes `platform/mario`: what a request names is what is acted on.
 
 ### Added
 

@@ -1443,7 +1443,7 @@ impl Authority {
                 format!("`{name}` is not a tenant of this Authority Plane"),
             )
         };
-        let tenant = Tenant::parse(name.trim()).ok_or_else(unknown)?;
+        let tenant = Tenant::parse(name).ok_or_else(unknown)?;
         self.directory.tenant(tenant).ok_or_else(unknown)?;
         Ok(tenant)
     }

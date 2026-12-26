@@ -254,7 +254,7 @@ impl Authority {
     pub fn revoke_host(&self, actor: &Actor, revoke: RevokeHost) -> Result<HostRevoked, Refusal> {
         let principal = self.admit_on(actor, operations::TOKENS_REVOKE, &resource())?;
         self.admitted(actor, None, operations::TOKENS_REVOKE)?;
-        let identifier = PermguardId::parse(revoke.identifier.trim()).map_err(|why| {
+        let identifier = PermguardId::parse(revoke.identifier.as_str()).map_err(|why| {
             invalid(format!(
                 "`{}` is not an identifier: {why}",
                 revoke.identifier
@@ -364,7 +364,7 @@ impl Authority {
     pub fn report_keys(&self, actor: &Actor, report: ReportKeys) -> Result<KeysReported, Refusal> {
         let principal = self.admit_on(actor, operations::KEYS_REPORT, &resource())?;
         self.admitted(actor, None, operations::KEYS_REPORT)?;
-        let host = PermguardId::parse(report.host.trim())
+        let host = PermguardId::parse(report.host.as_str())
             .map_err(|why| invalid(format!("`{}` is not an identifier: {why}", report.host)))?;
         let (host, keys) = key_report::verify(&KeyReport {
             host,

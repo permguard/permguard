@@ -450,7 +450,7 @@ fn state_failure(error: state::StateError) -> Failure<ChangeError> {
 }
 
 fn key_of(text: &str) -> Result<Subject, Refusal> {
-    Subject::parse(text.trim())
+    Subject::parse(text)
         .map_err(|why| invalid(format!("`{text}` is not an identifier or a prefix: {why}")))
 }
 
@@ -710,8 +710,7 @@ impl Authority {
         let identity = self.held_identity(tenant, name)?;
         if !reach.admits(&identity) {
             return Err(not_found(format!(
-                "no identity `{}` in the tenant `{tenant}`",
-                name.trim()
+                "no identity `{name}` in the tenant `{tenant}`"
             )));
         }
         Ok((self.admit_identity(actor, operation, &identity)?, identity))
@@ -722,7 +721,7 @@ impl Authority {
         self.identities
             .get(&IdentityRef {
                 tenant,
-                name: name.trim().to_owned(),
+                name: name.to_owned(),
             })
             .map_err(unavailable)?
             .ok_or_else(|| not_found(format!("no identity `{name}` in the tenant `{tenant}`")))
@@ -763,7 +762,6 @@ impl Authority {
         names
             .iter()
             .map(|text| {
-                let text = text.trim();
                 if permguard_core::identifier::has_scheme(text) {
                     return identity_sources::named_by_identifier(&self.own, text)
                         .filter(|named| named.tenant == tenant || named.tenant == Tenant::Platform)
@@ -777,7 +775,7 @@ impl Authority {
                 }
                 if !held
                     .iter()
-                    .any(|source| source.tenant == tenant && source.name == text)
+                    .any(|source| source.tenant == tenant && source.name == *text)
                 {
                     return Err(invalid(format!(
                         "`{text}` is no Identity Source of the tenant `{tenant}`: a bare name is \
@@ -815,7 +813,7 @@ impl Authority {
         for reference in sources {
             kinds.push(self.source_held(reference)?);
         }
-        match (subject.map(str::trim), identifier.map(str::trim)) {
+        match (subject, identifier) {
             (Some(subject), None) => {
                 let [source] = kinds.as_slice() else {
                     return Err(invalid(
@@ -1115,7 +1113,7 @@ impl Authority {
     /// would carry and their operations, and for an operation standing alone the permissions that
     /// give the same.
     fn explained(&self, identity: &Identity, resource: &str) -> Result<Explained, Refusal> {
-        let toward = PermguardId::parse(resource.trim())
+        let toward = PermguardId::parse(resource)
             .map_err(|why| invalid(format!("`{resource}` is not an identifier: {why}")))?;
         permguard_core::identifier::community_serves(toward.object_kind()).map_err(Refusal::Api)?;
         let Some((destination, assignments)) = identity.destination(&toward) else {
@@ -1288,7 +1286,7 @@ impl Authority {
 
     fn permission_held(&self, name: &str) -> Result<Permission, Refusal> {
         self.permissions
-            .permission(name.trim())
+            .permission(name)
             .map_err(unavailable)?
             .ok_or_else(|| {
                 Refusal::Api(ApiError::new(
@@ -1374,7 +1372,7 @@ impl Authority {
             self.admit_on(actor, op::WRITE, &identities_resource(tenant, tenant_type))?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
-        let name = create.name.trim().to_owned();
+        let name = create.name.clone();
         identities::check_name(&name).map_err(invalid)?;
         let sources = self.sources_named(tenant, &create.sources)?;
         let (identifier, subject) = self.identifier_of(
@@ -1501,7 +1499,7 @@ impl Authority {
         let now = self.now();
         let reference = IdentityRef {
             tenant,
-            name: name.trim().to_owned(),
+            name: name.to_owned(),
         };
         let target = reference.to_string();
         self.transact(
@@ -1655,7 +1653,7 @@ impl Authority {
         let now = self.now();
         let reference = IdentityRef {
             tenant,
-            name: name.trim().to_owned(),
+            name: name.to_owned(),
         };
         let target = reference.to_string();
         let (answer, _) = self.transact(
@@ -1770,7 +1768,7 @@ impl Authority {
         };
         let reference = IdentityRef {
             tenant,
-            name: name.trim().to_owned(),
+            name: name.to_owned(),
         };
         let target = reference.to_string();
         // A stopped barrier is the operator's statement: under dual control, a second principal's.
@@ -1931,7 +1929,7 @@ impl Authority {
         let now = self.now();
         let reference = IdentityRef {
             tenant,
-            name: name.trim().to_owned(),
+            name: name.to_owned(),
         };
         let target = reference.to_string();
         let (answer, _) = self.transact(
@@ -2033,7 +2031,7 @@ impl Authority {
         let mut named = BTreeSet::new();
         let mut identities = Vec::with_capacity(documents.len());
         for document in documents {
-            let name = document.name.trim().to_owned();
+            let name = document.name.clone();
             identities::check_name(&name).map_err(invalid)?;
             if !named.insert(name.clone()) {
                 return Err(invalid(format!("the file names `{name}` twice")));
@@ -2140,7 +2138,7 @@ impl Authority {
         if apply.document.version != 1 {
             return Err(invalid("the file is version 1"));
         }
-        if apply.document.tenant.trim() != tenant.to_string() {
+        if apply.document.tenant != tenant.to_string() {
             return Err(invalid(format!(
                 "the file is the tenant `{}`'s, not `{tenant}`'s",
                 apply.document.tenant
@@ -2231,7 +2229,7 @@ impl Authority {
         if bundle.version != 1 {
             return Err(invalid("the bootstrap bundle is version 1"));
         }
-        if bundle.tenant.trim() != Tenant::Platform.to_string() {
+        if bundle.tenant != Tenant::Platform.to_string() {
             return Err(invalid(
                 "the bootstrap bundle is the tenant `platform`'s: the platform's own",
             ));
@@ -2244,7 +2242,7 @@ impl Authority {
                 return Err(invalid(format!(
                     "`{}`: each identity of a pool in the bootstrap bundle is of type \
                      `administration`",
-                    identity.name.trim()
+                    identity.name
                 )));
             }
         }
@@ -2322,7 +2320,7 @@ impl Authority {
             identity.sources.iter().all(|admitted| {
                 admitted.tenant == Tenant::Platform
                     && sources.iter().any(|source| {
-                        source.name.trim() == admitted.name && source.kind == identity_sources::X509
+                        source.name == admitted.name && source.kind == identity_sources::X509
                     })
             })
         };

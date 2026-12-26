@@ -99,7 +99,7 @@ impl IdentitySourceBody {
         state: SourceState,
         now: u64,
     ) -> Result<IdentitySource, Refusal> {
-        let name = self.name.trim().to_owned();
+        let name = self.name.clone();
         let tenant_type = type_named(self.r#type.as_deref())?;
         let mut settings = self.settings.clone();
         crate::identity_sources::armoured_again(&mut settings)
@@ -457,7 +457,7 @@ impl Authority {
 
     /// The tenant a call names, which every call on the sources but `list` names.
     fn sources_tenant(&self, tenant: &str) -> Result<Tenant, Refusal> {
-        if tenant.trim().is_empty() {
+        if tenant.is_empty() {
             return Err(invalid(
                 "`tenant` names the tenant whose Identity Sources the call acts on",
             ));
@@ -684,7 +684,7 @@ impl Authority {
         let mut body = write.identity_source.clone();
         // A source the request names none is named here, once, a UUID v7 (Names): never by its
         // client, and answered, so its identifier is known as soon as it exists.
-        if body.name.trim().is_empty() {
+        if body.name.is_empty() {
             body.name = generated_name(now)?.to_string();
         }
         let proposed = body.read(tenant, SourceState::Active, now)?;
@@ -722,7 +722,7 @@ impl Authority {
         write: WriteIdentitySource,
     ) -> Result<IdentitySourceAnswer, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
-        if write.identity_source.name.trim() != name {
+        if write.identity_source.name != name {
             return Err(invalid(format!(
                 "the body names the source `{}`, the path `{name}`",
                 write.identity_source.name
