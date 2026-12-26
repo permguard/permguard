@@ -126,17 +126,13 @@ impl Subject {
                 // Above the kinds, a prefix covers every one of them.
                 None => kind != Kind::IdentityPool,
                 // Below `…/<kind>/` lie the instances of a kind, each named: a tenant's Control
-                // Planes, its Data Planes, its Hosts, its Audit and Inventory Planes.
+                // Planes, its Data Planes, its Hosts, its unfederated Hosts, its Audit and
+                // Inventory Planes, every kind the crate always names but the pool, as the exact
+                // identifier of one reaches it (WP-11).
                 Some(named) => {
                     named == kind
-                        && matches!(
-                            kind,
-                            Kind::ControlPlane
-                                | Kind::DataPlane
-                                | Kind::Host
-                                | Kind::AuditPlane
-                                | Kind::InventoryPlane
-                        )
+                        && kind.naming() == permguard_core::identifier::Naming::Always
+                        && kind != Kind::IdentityPool
                 }
             },
         }
@@ -400,6 +396,16 @@ mod tests {
         assert_eq!(key("permguard://acme.com/global/eu-west-1/").tenant(), None);
         let hosts = key("permguard://acme.com/global/eu-west-1/platform/host/");
         assert!(!hosts.above_pool() && !hosts.in_pool() && hosts.reaches_host_or_plane());
+        // WP-11 (fresh eyes 8): the prefix of the unfederated Hosts reaches them as the exact
+        // identifier of one does, so it holds member permissions only.
+        for unfederated in [
+            "permguard://acme.com/global/eu-west-1/platform/infrastructure-host/",
+            "permguard://acme.com/global/eu-west-1/platform/infrastructure-host/0198f2aa-0000-7000-8000-000000000001",
+        ] {
+            let unfederated = key(unfederated);
+            assert!(unfederated.reaches_host_or_plane(), "{unfederated}");
+            assert!(!unfederated.in_pool() && !unfederated.above_pool());
+        }
         assert!(!key(DP).within_tenant(&own, Tenant::Platform));
         assert!(!key(DP).in_pool());
         let elsewhere =
