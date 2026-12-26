@@ -89,13 +89,13 @@ permguard authority identity-sources apply [OPTIONS] [--type <TYPE>] --file <FIL
 | `--plan <PLAN>`           | every change under `operations.dual_control`: the plan another principal approved                                                                                                                   |
 
 A source file names `name`, `kind` and the settings of its kind, which the Authority Plane's discovery declares as a JSON Schema; `create` refuses a kind it does not serve, `invalid_argument`.
-The CLI reads every file the source names, its anchor, a CRL given as a file and its issuer, a bundle's first root, and sends its content, so the Authority Plane keeps the certificates, never a path.
+The CLI reads every file the source names, its anchor, a CRL given as a file and its issuer, a bundle's first root, an `oidc` source's `tls.anchor`, and sends its content, so the Authority Plane keeps the certificates, never a path.
 
 | Kind     | Settings                                                                                                                                                                                                                                                                   |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `x509`   | `anchor`, 1 to 16 CA certificates; `crl`, at most 16, one entry for each CA of its chains, `{ url }` or `{ file }`, signed by an anchor or by the intermediate its `issuer: { file }` names; `map`, rules from a SAN URI (`uri:`) or a DNS name (`dns:`) to a Permguard ID |
 | `spiffe` | `trust_domain`; `bundle`, its endpoint `{ url }` or a fixed root; `map`, rules from a SPIFFE ID (`spiffe:`) to a Permguard ID                                                                                                                                              |
-| `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `algorithms`; `claim`; `max_lifetime`; `map`, rules from the claim's value (`subject:`) to a Permguard ID                                                                                                           |
+| `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `tls.anchor`, 1 to 16 CA certificates its issuer is served under; `algorithms`; `claim`; `max_lifetime`; `map`, rules from the claim's value (`subject:`) to a Permguard ID                                         |
 
 An `x509` source without `map` takes the certificate's one SAN URI as the Permguard ID, as a CA that writes Permguard's identifiers does:
 
@@ -125,6 +125,31 @@ map:
   - subject: "pipeline/{name}"
     permguard: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/{name}
 ```
+
+An issuer served under a private CA names that CA as `tls.anchor`, as an `x509` source names its anchor, with `{ file }` or `{ pem }`:
+
+```yaml
+# corp-idp.yml
+name: corp-idp
+kind: oidc
+issuer: https://keycloak.corp.internal/realms/acme
+audience: https://ap.acme.com:8443/authority/v1/token
+algorithms: [ RS256 ]
+# the CA certificates the issuer is served under, in place of the platform's roots
+tls:
+  anchor: { file: ./corp-ca.pem }
+map:
+  - subject: "{name}"
+    permguard: permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/{name}
+```
+
+The source's discovery document and its JWKS are then verified under those certificates alone, never under the platform's roots, and no other source's fetches trust them.
+The verification is complete: the chain, each certificate's validity, its key usage, and the server's name against the URL's host.
+Each certificate must be a CA within its validity, or the create or the update is refused `invalid_argument`, and the source is left as it was.
+An anchor that expires after it was accepted fails the source's fetches: the last good JWKS serves until `jwks.max_age`, then no token is issued under the source.
+Changing or removing the anchor reads the JWKS again under the new trust.
+The anchor opens no address: an issuer at a private address still needs `authorityPlane.egress.allow`.
+No setting turns certificate verification off.
 
 ```sh
 permguard authority identity-sources create --file acme-ca.yml --type administration
@@ -183,6 +208,7 @@ fetched:       2026-12-23T10:00:00Z, serves until 2026-12-24T10:00:00Z
 identities:    1
 ```
 
+An `oidc` source that names a `tls.anchor` prints it as `tls.anchor:`, the SHA-256 of each certificate, as an `x509` source prints its `anchor:`.
 A `spiffe` source whose last bundle read was refused prints why, and since when, as `refused:`, while the bundle it holds serves.
 
 `apply` prints a line for each source it adds (`+`), changes (`~`) or retires (`-`), then what it applied, or `nothing applied (--dry-run)`.

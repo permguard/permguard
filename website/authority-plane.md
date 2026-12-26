@@ -203,7 +203,7 @@ crl:
 ```
 
 </div>
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>An issuer of JWTs</b><span>Its issuer, the audience its JWTs name for this Authority Plane, the algorithms admitted, and the rules from a claim's value to a Permguard ID. Its JWKS is fetched and refreshed; past <code>max_age</code> without a good fetch, no token is issued under it.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>An issuer of JWTs</b><span>Its issuer, the audience its JWTs name for this Authority Plane, the algorithms admitted, and the rules from a claim's value to a Permguard ID. Its JWKS is fetched and refreshed; past <code>max_age</code> without a good fetch, no token is issued under it. An issuer served under a private CA names that CA as <code>tls.anchor</code>, and the source's fetches trust it alone.</span></div>
 
 ```yaml
 # corp-idp.yml

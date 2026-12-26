@@ -284,9 +284,12 @@ fn trust(source: &IdentitySource) -> String {
 
 /// The `sha256:<hex>` of each certificate a source's `anchor` holds, in its order.
 fn anchors(source: &IdentitySource) -> Vec<String> {
-    source
-        .settings
-        .get("anchor")
+    digests(source.settings.get("anchor"))
+}
+
+/// The `sha256:<hex>` of each certificate `anchor`, `{ pem }`, holds, in its order.
+fn digests(anchor: Option<&Value>) -> Vec<String> {
+    anchor
         .and_then(|anchor| anchor.get("pem"))
         .and_then(Value::as_str)
         .and_then(|pem| permguard_host::x509::pem_certificates(pem).ok())
@@ -377,6 +380,10 @@ impl Terminal for SourceView {
                     .and_then(|jwks| jwks.get("max_age"))
                     .map_or_else(|| "24h".to_owned(), setting);
                 field(out, width, "max_age", &max_age)?;
+                if let Some(tls) = settings.get("tls") {
+                    shown.push("tls");
+                    fields(out, width, "tls.anchor", &digests(tls.get("anchor")))?;
+                }
             }
             "spiffe" => {
                 shown.extend(["trust_domain", "bundle", "anchor"]);
@@ -1379,6 +1386,56 @@ mod tests {
                  identities:    1\n",
                 time(fetched),
                 time(fetched + 86_400)
+            )
+        );
+    }
+
+    /// `req3-oidc-private-issuers.md` Reads: `get` of an `oidc` source that names a `tls.anchor`
+    /// prints it as an `x509` source's anchor is printed, the SHA-256 of each certificate, never
+    /// the PEM.
+    #[test]
+    fn an_oidc_source_prints_its_tls_anchor_by_digest() {
+        let ca = permguard_host::x509::testing::Ca::root("corp private CA");
+        let printed = terminal_of(&SourceView(IdentitySourceGot {
+            identity_source: IdentitySource {
+                name: "corp-idp".to_owned(),
+                kind: "oidc".to_owned(),
+                r#type: Some("application".to_owned()),
+                state: Some("active".to_owned()),
+                settings: serde_json::json!({
+                    "issuer": "https://keycloak.corp.internal/realms/acme",
+                    "audience": "https://ap.acme.com:8443/authority/v1/token",
+                    "tls": { "anchor": { "pem": ca.pem() } },
+                    "algorithms": ["RS256"],
+                    "map": [{}],
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            },
+            revision: 8,
+            identities: 0,
+            jwks: None,
+            refused_material: None,
+        }));
+        assert_eq!(
+            printed,
+            format!(
+                "name:          corp-idp\n\
+                 type:          application\n\
+                 kind:          oidc\n\
+                 state:         active\n\
+                 issuer:        https://keycloak.corp.internal/realms/acme\n\
+                 audience:      https://ap.acme.com:8443/authority/v1/token\n\
+                 jwks:          from discovery\n\
+                 algorithms:    RS256\n\
+                 claim:         sub\n\
+                 max_lifetime:  10m\n\
+                 max_age:       24h\n\
+                 tls.anchor:    sha256:{}\n\
+                 rules:         1\n\
+                 identities:    0\n",
+                permguard_host::x509::sha256_hex(&ca.der())
             )
         );
     }

@@ -720,8 +720,9 @@ fn material(base: &Path, member: &mut serde_json::Value, label: &str) -> Result<
 /// The Identity Source `path` holds, as `identity-sources create` and `update` read it: `name`,
 /// `kind` and the members of its kind's settings, sent as they are written, so any kind the
 /// Authority Plane's discovery declares is written the same way; but for the files it names, each
-/// read and sent in place of its path: `anchor: { file }`, each `crl`'s `{ file }` and its
-/// `issuer: { file }`, and `bundle.initial`.
+/// read and sent in place of its path: `anchor: { file }`, an `oidc` source's
+/// `tls: { anchor: { file } }`, each `crl`'s `{ file }` and its `issuer: { file }`, and
+/// `bundle.initial`.
 fn source_file(globals: &Globals, path: &Path) -> Result<IdentitySource, Failure> {
     let path = rooted_file(globals, path);
     let bytes = crate::confirm::read_named(&path, "--file", "Identity Source", MOST_READ)?;
@@ -736,6 +737,13 @@ fn source_file(globals: &Globals, path: &Path) -> Result<IdentitySource, Failure
     };
     if let Some(anchor) = source.settings.get_mut("anchor") {
         material(base, anchor, "anchor").map_err(named)?;
+    }
+    if let Some(anchor) = source
+        .settings
+        .get_mut("tls")
+        .and_then(|tls| tls.get_mut("anchor"))
+    {
+        material(base, anchor, "tls.anchor").map_err(named)?;
     }
     // Each CRL, `{ file }`, `{ pem }` or `{ url }`, with the `issuer: { file }` that signs it
     // when it is not an anchor.
@@ -1816,6 +1824,68 @@ mod tests {
             .unwrap_or_else(|| unreachable!("a file beside a pem"));
         assert!(
             refused.message.contains("`anchor` is one of"),
+            "{}",
+            refused.message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `req3-oidc-private-issuers.md`: an `oidc` source's `tls: { anchor: { file } }` is read as
+    /// an `x509` source's anchor is, and its content sent as `tls.anchor.pem`, never its path; one
+    /// written `{ pem }` is sent as it is, and a file beside a `pem` is refused.
+    #[test]
+    fn an_oidc_source_file_sends_its_tls_anchor_never_its_path() {
+        let dir = std::env::temp_dir().join(format!("permguard-cli-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let pem = "-----BEGIN CERTIFICATE-----\r\nAA==\r\n-----END CERTIFICATE-----\r\n";
+        std::fs::write(dir.join("corp-ca.pem"), pem).expect("written");
+        let source = |anchor: &str| {
+            format!(
+                "name: corp-idp\nkind: oidc\nissuer: https://keycloak.corp.internal/realms/acme\n\
+                 audience: https://ap.acme.com:8443/authority/v1/token\nalgorithms: [ RS256 ]\n\
+                 tls:\n  anchor: {anchor}\n"
+            )
+        };
+        std::fs::write(dir.join("corp-idp.yml"), source("{ file: ./corp-ca.pem }"))
+            .expect("written");
+        let read = source_file(&globals_in(&dir), Path::new("corp-idp.yml"))
+            .unwrap_or_else(|_| unreachable!("the file reads"));
+        assert_eq!(
+            read.settings["tls"],
+            serde_json::json!({ "anchor": { "pem": pem } })
+        );
+        assert!(
+            !serde_json::to_string(&read)
+                .unwrap_or_default()
+                .contains("corp-ca.pem")
+        );
+        std::fs::write(dir.join("inline.yml"), source("{ pem: x }")).expect("written");
+        let read = source_file(&globals_in(&dir), Path::new("inline.yml"))
+            .unwrap_or_else(|_| unreachable!("the file reads"));
+        assert_eq!(
+            read.settings["tls"]["anchor"],
+            serde_json::json!({ "pem": "x" })
+        );
+        std::fs::write(
+            dir.join("both.yml"),
+            source("{ file: corp-ca.pem, pem: x }"),
+        )
+        .expect("written");
+        let refused = source_file(&globals_in(&dir), Path::new("both.yml"))
+            .err()
+            .unwrap_or_else(|| unreachable!("a file beside a pem"));
+        assert!(
+            refused.message.contains("`tls.anchor` is one of"),
+            "{}",
+            refused.message
+        );
+        std::fs::write(dir.join("der.yml"), source("{ file: corp-ca.der }")).expect("written");
+        std::fs::write(dir.join("corp-ca.der"), [0x30, 0x03, 0x02, 0x01, 0x01]).expect("written");
+        let refused = source_file(&globals_in(&dir), Path::new("der.yml"))
+            .err()
+            .unwrap_or_else(|| unreachable!("not PEM"));
+        assert!(
+            refused.message.contains("the anchor is PEM certificates"),
             "{}",
             refused.message
         );

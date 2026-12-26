@@ -17,7 +17,14 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **An Identity Source of kind `oidc` may name the CA certificates its issuer is served under, `tls.anchor.pem`: its discovery document and its JWKS are then verified under them alone, never under the platform's roots, and no other source's fetches trust them (SEC-069).**
+  The shape is the `x509` kind's `anchor`, one to 16 CA certificates in PEM, each a CA within its validity when the anchor is given or changed; anything else is refused `invalid_argument`, the source left as it was.
+  `permguard authority identity-sources create` and `update` read `tls: { anchor: { file } }` and send the file's content, and `get` prints `tls.anchor:`, the SHA-256 of each certificate.
+  The server's certificate is verified in full under the anchor, its name against the URL's host included; an anchor that expires once accepted fails the source's fetches, so its last good JWKS serves until `jwks.max_age` (SEC-065), and changing or removing the anchor reads the JWKS again under the new trust.
+  An anchor opens no address: an issuer at a private address still needs `authorityPlane.egress.allow`, and no setting turns certificate verification off.
+  A private CA added to the platform's roots for one issuer, through `SSL_CERT_FILE` or the image's store, can move to that source's `tls.anchor`, so that no other source trusts it.
 
 ## [0.4.1] - 2026-12-26
 
