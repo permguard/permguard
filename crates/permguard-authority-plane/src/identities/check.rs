@@ -142,13 +142,16 @@ pub fn privileged(operation: &str) -> bool {
 /// and permissions, Owner): one of type `application` on `plane/authority/tenant/<t>`, which
 /// `plane/authority` covers; one of type `administration`, and every identity outside a pool, a
 /// Host's or a Plane's, the platform's, on `plane/authority` alone. A tenant named by an Account
-/// ID admits type `application` only (D-008), so its identities are all on its own resource.
+/// ID admits type `application` only (D-008), so its identities of a pool are on its own resource;
+/// a key outside a pool under it, which [`Rules`] refuses, is never (WP-11 F-2).
 pub fn identities_resource(tenant: Tenant, tenant_type: Option<TenantType>) -> Resource {
     match (tenant, tenant_type) {
-        (Tenant::Platform, Some(TenantType::Application)) | (Tenant::Account(_), _) => {
+        (Tenant::Platform, Some(TenantType::Application)) | (Tenant::Account(_), Some(_)) => {
             Resource::plane_tenant(crate::PLANE, tenant)
         }
-        (Tenant::Platform, _) => Resource::plane(crate::PLANE),
+        (_, None) | (Tenant::Platform, Some(TenantType::Administration)) => {
+            Resource::plane(crate::PLANE)
+        }
     }
 }
 
@@ -516,6 +519,16 @@ impl Rules<'_> {
                 return Err(invalid(format!(
                     "`{}` is a Host's or a Plane's identity, outside every pool: it carries no type",
                     identity.name
+                )));
+            }
+            // A Host or a Plane is the platform's: none runs under a tenant named by an Account
+            // ID (D-WP01-A-8), so no tenant's manager writes an identity of one (WP-11 F-2).
+            (false, None) if identity.tenant != Tenant::Platform => {
+                return Err(invalid(format!(
+                    "{key} lies outside every pool under the tenant `{}`: a Host's or a Plane's \
+                     identity is the platform's, and no Host or Plane runs under a tenant named by \
+                     an Account ID",
+                    identity.tenant
                 )));
             }
             _ => {}
@@ -1508,6 +1521,41 @@ mod tests {
         assert_eq!(
             refused_with(judge(&[star])),
             codes::common::INVALID_ARGUMENT
+        );
+    }
+
+    /// Owner (WP-11 F-2; D-WP01-A-8, D-WP01-B-3): every identity outside a pool, a Host's or a
+    /// Plane's, is the platform's and managed on `plane/authority` alone. A key outside a pool
+    /// under a tenant named by an Account ID is refused, whoever writes it, and its owner's
+    /// resource is never the tenant's own.
+    #[test]
+    fn a_host_s_or_a_plane_s_identity_is_never_an_account_id_tenant_s() {
+        for key in [
+            format!("{ACCOUNT}/data-plane/"),
+            format!("{ACCOUNT}/control-plane/billing"),
+            format!("{ACCOUNT}/data-plane/billing-dp-01"),
+        ] {
+            let plane = identity(
+                crate::test_account(),
+                "planes",
+                &key,
+                vec![reference(Tenant::Platform, "acme-ca")],
+            );
+            assert_eq!(plane.r#type, None, "{key}: outside every pool");
+            assert_eq!(
+                refused_with(judge(&[plane])),
+                codes::common::INVALID_ARGUMENT,
+                "{key}: no Plane runs under an Account ID"
+            );
+        }
+        assert_eq!(
+            identities_resource(crate::test_account(), None),
+            Resource::plane(crate::PLANE),
+            "an identity outside a pool is managed on `plane/authority` alone"
+        );
+        assert_eq!(
+            identities_resource(crate::test_account(), Some(TenantType::Application)),
+            Resource::plane_tenant(crate::PLANE, crate::test_account())
         );
     }
 
