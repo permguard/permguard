@@ -831,9 +831,11 @@ impl std::fmt::Debug for Authority {
 #[derive(Debug, Clone)]
 pub struct Issued {
     pub answer: TokenAnswer,
-    /// Its `sub`.
-    pub subject: String,
-    /// What the request named as its client: the identifier its credential proves.
+    /// Its `sub`, a Permguard ID (D-023).
+    pub subject: PermguardId,
+    /// What the request named as its client, as written: the identifier its credential proves when
+    /// it names none. A request may name its client otherwise, a SPIFFE ID for an SVID, so this is
+    /// the request's text, recorded as it came, never read back as an identifier.
     pub client_id: String,
     pub jti: String,
     pub expires_at: u64,
@@ -1359,7 +1361,7 @@ impl Authority {
         let Some(audit) = &self.audit else {
             return;
         };
-        let principal = issued.subject.clone();
+        let principal = issued.subject.to_string();
         let facts = [
             ("client_id", Fact::Text(&issued.client_id)),
             ("scope", Fact::Text(&issued.answer.scope)),

@@ -126,6 +126,19 @@ impl Reference {
     pub fn ref_name(&self) -> Option<&str> {
         self.ref_name.as_deref()
     }
+
+    /// The same reference, naming `ref_name` when it names no ref: `None` when it names no ledger,
+    /// which takes no ref, or when `ref_name` is not a ref's name. A ref it names stays.
+    pub fn or_ref(mut self, ref_name: &str) -> Option<Self> {
+        if self.ref_name.is_some() {
+            return Some(self);
+        }
+        if self.ledger.is_none() || !names::is_ref_name(ref_name) {
+            return None;
+        }
+        self.ref_name = Some(ref_name.to_owned());
+        Some(self)
+    }
 }
 
 impl fmt::Display for Reference {

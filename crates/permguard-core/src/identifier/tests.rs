@@ -385,3 +385,29 @@ fn an_administration_principal_is_an_identity_or_a_workload_of_that_type() {
         Some(ObjectKind::Identity)
     ));
 }
+
+/// WP-11 (fresh eyes 6): a reference that names a ledger and no ref is given one, and written by
+/// `Reference` itself; a ref it names stays; one without a ledger, or a ref that is no ref's name,
+/// is given none.
+#[test]
+fn a_reference_with_a_ledger_takes_a_ref_when_it_names_none() {
+    let cp = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+    let ledger = format!("{cp}/tenants/platform/profile/native/zones/delivery/ledgers/release");
+    assert_eq!(
+        reference(&ledger)
+            .or_ref("main")
+            .map(|named| named.to_string()),
+        Some(format!("{ledger}@main"))
+    );
+    assert_eq!(
+        reference(&format!("{ledger}@v2"))
+            .or_ref("main")
+            .map(|named| named.to_string()),
+        Some(format!("{ledger}@v2"))
+    );
+    assert_eq!(
+        reference(&format!("{cp}/tenants/platform")).or_ref("main"),
+        None
+    );
+    assert_eq!(reference(&ledger).or_ref("no ref"), None);
+}

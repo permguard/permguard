@@ -84,7 +84,11 @@ pub(crate) fn report(context: &super::round::Context, authority: &str) -> permgu
     fences.sort_by_key(|fence| fence.tenant);
     fences.dedup_by_key(|fence| fence.tenant);
     permguard_notp::Round {
-        data_plane: context.data_plane.clone(),
+        data_plane: context
+            .data_plane
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
         plane_id: context.plane_id.clone(),
         expire_after: context.expire_after.map(|bound| bound.as_secs()),
         fences,
@@ -204,7 +208,7 @@ mod tests {
         super::super::round::Context {
             cleanup: Some(spool as Arc<dyn Cleanup>),
             expire_after: None,
-            data_plane: String::new(),
+            data_plane: None,
             plane_id: String::new(),
             tasks: None,
             selections: Default::default(),
@@ -236,9 +240,12 @@ mod tests {
         let plane_id = "0198f2aa-0000-7000-8000-0000000000dd";
         let context = super::super::round::Context {
             expire_after: Some(std::time::Duration::from_secs(600)),
-            data_plane:
-                "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01"
-                    .to_owned(),
+            data_plane: Some(
+                permguard_core::identifier::PermguardId::parse(
+                    "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01",
+                )
+                .expect("an identifier"),
+            ),
             plane_id: plane_id.to_owned(),
             cleanup: None,
             tasks: None,

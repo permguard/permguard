@@ -258,10 +258,7 @@ impl PlaneTask for MirrorService {
                 parallelism: config.mirrors_parallelism(),
                 stale_after: config.mirrors_stale_after(),
                 expire_after: config.mirrors_expire_after(),
-                data_plane: context
-                    .identifier()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
+                data_plane: context.identifier().cloned(),
                 plane_id: crate::handles::plane_id(context),
                 cleanup: Some(Arc::new(Cleanup::of(context))),
                 reap_grace: config.mirrors_reap_grace(),

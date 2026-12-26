@@ -1113,7 +1113,7 @@ mod tests {
         let context = std::sync::Arc::new(super::super::round::Context {
             cleanup: None,
             expire_after: None,
-            data_plane: String::new(),
+            data_plane: None,
             plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
@@ -1227,7 +1227,7 @@ mod tests {
         let context = std::sync::Arc::new(super::super::round::Context {
             cleanup: None,
             expire_after: None,
-            data_plane: String::new(),
+            data_plane: None,
             plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
@@ -1340,7 +1340,7 @@ mod tests {
         std::sync::Arc::new(super::super::round::Context {
             cleanup: None,
             expire_after: None,
-            data_plane: String::new(),
+            data_plane: None,
             plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),

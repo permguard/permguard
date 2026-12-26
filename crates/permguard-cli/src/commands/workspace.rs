@@ -1172,7 +1172,7 @@ pub fn workspace_command(
                 tls_ca_file: None,
                 identity: None,
             };
-            let (remote, proved, _) = connect(&origin, Some(&named.tenant), trace)?;
+            let (remote, proved, _) = connect(&origin, Some(&named.tenant.to_string()), trace)?;
             // A clone is a first contact: its Host identity is pinned before a byte is pulled
             // (iteration 06, D8), and kept under `origin`.
             let (remote, pin) = anchored(
@@ -1188,7 +1188,7 @@ pub fn workspace_command(
                     identity: pin,
                     ..origin
                 },
-                &named.tenant,
+                &named.tenant.to_string(),
                 &named.zone,
                 &named.ledger,
                 &remote,
@@ -1249,7 +1249,7 @@ pub fn workspace_command(
                 },
             };
             let remembered = config.remotes.contains_key(&remote_name);
-            let (remote, proved, _) = connect(&origin, Some(&named.tenant), trace)?;
+            let (remote, proved, _) = connect(&origin, Some(&named.tenant.to_string()), trace)?;
             let (remote, pin) = anchored(
                 remote,
                 proved,
@@ -1261,7 +1261,7 @@ pub fn workspace_command(
                 .checkout(
                     &remote,
                     &remote_name,
-                    &named.tenant,
+                    &named.tenant.to_string(),
                     &named.zone,
                     &named.ledger,
                     &named.r#ref,

@@ -327,7 +327,7 @@ impl Authority {
                     .map(AuthorizationDetail::written)
                     .collect(),
             },
-            subject: token.subject.to_string(),
+            subject: token.subject.clone(),
             client_id: if request.client_id.is_empty() {
                 token.subject.to_string()
             } else {

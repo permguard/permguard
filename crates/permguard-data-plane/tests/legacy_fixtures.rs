@@ -138,7 +138,7 @@ async fn test_a_mirror_in_the_first_shape_is_no_mirror_and_no_round_reads_it() {
         permguard_data_plane::mirrors::round::Context {
             cleanup: None,
             expire_after: None,
-            data_plane: String::new(),
+            data_plane: None,
             plane_id: String::new(),
             tasks: None,
             selections: Default::default(),

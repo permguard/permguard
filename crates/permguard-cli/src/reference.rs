@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use permguard_core::catalog::Selector;
-use permguard_core::identifier::{self, Kind, PermguardId, Reference};
+use permguard_core::identifier::{self, Kind, PermguardId, Reference, Tenant};
 
 use crate::engine::workspace::config::{LedgerConfig, RemoteConfig};
 
@@ -32,19 +32,19 @@ pub struct Named {
     /// The remote's name, when the reference was written under one.
     pub remote: Option<String>,
     pub identifier: PermguardId,
-    pub tenant: String,
+    pub tenant: Tenant,
     pub zone: String,
     pub ledger: String,
     pub r#ref: String,
+    /// The reference read, its ref named: what [`Named::reference`] writes.
+    read: Reference,
 }
 
 impl Named {
-    /// The full reference, as the canonical form writes it.
+    /// The full reference, its ref named, as the core's `Reference` writes it: the one writer of
+    /// the grammar.
     pub fn reference(&self) -> String {
-        format!(
-            "{}/tenants/{}/profile/native/zones/{}/ledgers/{}@{}",
-            self.identifier, self.tenant, self.zone, self.ledger, self.r#ref
-        )
+        self.read.to_string()
     }
 }
 
@@ -95,13 +95,18 @@ fn of(remote: Option<&str>, text: &str) -> Result<Named, String> {
         Selector::Id(id) => id.clone(),
         Selector::Name(name) => name.clone(),
     };
+    let (zone, ledger) = (written(zone), written(ledger));
+    let read = reference
+        .or_ref(DEFAULT_REF)
+        .ok_or_else(|| format!("`{text}` names no ledger: {FORMS}"))?;
     Ok(Named {
         remote: remote.map(str::to_owned),
-        identifier: reference.identifier().clone(),
-        tenant: reference.tenant().to_string(),
-        zone: written(zone),
-        ledger: written(ledger),
-        r#ref: reference.ref_name().unwrap_or(DEFAULT_REF).to_owned(),
+        identifier: read.identifier().clone(),
+        tenant: read.tenant(),
+        zone,
+        ledger,
+        r#ref: read.ref_name().unwrap_or(DEFAULT_REF).to_owned(),
+        read,
     })
 }
 
@@ -153,7 +158,7 @@ mod tests {
         assert_eq!(full.identifier, under.identifier);
         assert_eq!(
             (
-                full.tenant.as_str(),
+                full.tenant.to_string().as_str(),
                 full.zone.as_str(),
                 full.ledger.as_str(),
                 full.r#ref.as_str()
@@ -187,7 +192,7 @@ mod tests {
             named.identifier.to_string(),
             "permguard://acme.com/global/eu-west-1/platform/control-plane/default"
         );
-        assert_eq!(named.tenant, "2000000000000077");
+        assert_eq!(named.tenant.to_string(), "2000000000000077");
         assert_eq!(named.reference(), text);
     }
 
