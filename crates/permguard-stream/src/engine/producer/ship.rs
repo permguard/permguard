@@ -584,6 +584,14 @@ pub(super) fn backoff_ceiling(deferrals: u32) -> u64 {
         .min(BACKOFF_CAP_MS)
 }
 
+/// How long the next try waits after `deferrals` that found no room or no answer, in milliseconds:
+/// a full-jitter draw under [`backoff_ceiling`], and at least one millisecond, since a draw of 0,
+/// one in 101 on the first deferral, would leave what was deferred due at once, deferred in name
+/// only.
+pub(super) fn hold_off_ms(deferrals: u32) -> u64 {
+    jitter(backoff_ceiling(deferrals)).max(1)
+}
+
 /// Uniform in `[0, n]`, from the OS random source; 0 when it refuses.
 pub(super) fn jitter(n: u64) -> u64 {
     use ring::rand::SecureRandom as _;
@@ -1981,9 +1989,9 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         let held = backoff
             .entry(Self::backoff_key(resource, subscribed))
             .or_insert((0, now));
-        let ceiling = backoff_ceiling(held.0);
+        let wait = hold_off_ms(held.0);
         held.0 = held.0.saturating_add(1);
-        held.1 = now.saturating_add(jitter(ceiling));
+        held.1 = now.saturating_add(wait);
         Ok(())
     }
 
@@ -2076,7 +2084,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
 
 #[cfg(test)]
 mod tests {
-    use super::{backoff_ceiling, jitter};
+    use super::{backoff_ceiling, hold_off_ms, jitter};
 
     /// `4-data-plane-decision-log.md` (Shipping): a deferral backs off with full-jitter
     /// exponential backoff, 100 ms doubled per deferral up to 30 s, and never beyond it however
@@ -2115,5 +2123,18 @@ mod tests {
         let distinct: std::collections::BTreeSet<_> = draws.iter().collect();
         assert!(distinct.len() > 100, "spread, not a few fixed values");
         assert_eq!(jitter(0), 0, "a zero ceiling holds nothing off");
+    }
+
+    /// A deferral always holds off: a draw of 0 is a millisecond, and nothing waits past the
+    /// ceiling.
+    #[test]
+    fn a_deferral_always_holds_off_and_never_past_the_ceiling() {
+        for deferrals in 0..12 {
+            for _ in 0..2_000 {
+                let wait = hold_off_ms(deferrals);
+                assert!(wait >= 1, "{deferrals} deferrals: held off");
+                assert!(wait <= backoff_ceiling(deferrals), "{deferrals} deferrals");
+            }
+        }
     }
 }

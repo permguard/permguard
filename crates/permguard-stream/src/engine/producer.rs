@@ -841,7 +841,7 @@ pub(crate) fn monotonic_ms(context: &Context) -> u64 {
 /// When a retry after `attempts` that found no room is due, from `now`: a full-jitter backoff,
 /// 100 ms doubled each time up to 30 s, as a subscription's.
 fn retry_at(now: u64, attempts: u32) -> u64 {
-    now.saturating_add(ship::jitter(ship::backoff_ceiling(attempts)))
+    now.saturating_add(ship::hold_off_ms(attempts))
 }
 
 /// One physical stream: a stream key and its runs.
