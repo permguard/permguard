@@ -827,3 +827,190 @@ async fn sec_069_an_anchor_opens_no_address() {
     .await
     .expect("allowed, under its anchor");
 }
+
+/// A port of 127.0.0.1 nothing listens on: bound, then released, so a connection to it is refused.
+async fn closed_port() -> SocketAddr {
+    tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bound")
+        .local_addr()
+        .expect("an address")
+}
+
+/// The issuer `idp.test`, its certificate from `ca`, at the addresses a test resolves it to: the
+/// fetcher, the target and the endpoint [`HttpFetch::exchange_at`] is asked with.
+fn idp(ca: &Ca, egress: Egress) -> (HttpFetch, Target, Endpoint) {
+    let target = egress
+        .target("https://idp.test/bundle")
+        .expect("an https URL");
+    (HttpFetch::new(egress, web_roots(ca)), target, Endpoint::Web)
+}
+
+/// `req3-oidc-private-issuers.md` Every address the issuer resolves to, Order: a first address that
+/// refuses the connection is passed over for the next, which answers.
+#[tokio::test]
+async fn every_address_a_first_address_that_refuses_is_passed_over_for_the_next() {
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = server_certificate(&ca, "idp.test");
+    let (good, connections) = serve(certificate, &key, Answer::Ok(b"{}".to_vec())).await;
+    let (fetcher, target, endpoint) = idp(&ca, loopback());
+    let fetched = fetcher
+        .exchange_at(
+            "https://idp.test/bundle",
+            "application/json",
+            &target,
+            &endpoint,
+            &[closed_port().await, good],
+        )
+        .await
+        .expect("the second address answers");
+    assert_eq!(fetched.body, b"{}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+/// `req3-oidc-private-issuers.md` Every address the issuer resolves to, Bound: a first address that
+/// never answers, a documentation address the egress rules list, takes [`CONNECT_TIMEOUT`] at
+/// most, and the next one answers within the fetch's own bound.
+#[tokio::test]
+async fn every_address_a_first_address_that_never_answers_is_given_up_within_its_bound() {
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = server_certificate(&ca, "idp.test");
+    let (good, connections) = serve(certificate, &key, Answer::Ok(b"{}".to_vec())).await;
+    let egress = Egress::new(
+        vec![
+            "127.0.0.1".parse().expect("a network"),
+            "192.0.2.0/24".parse().expect("a network"),
+        ],
+        false,
+    );
+    let (fetcher, target, endpoint) = idp(&ca, egress);
+    let black_hole: SocketAddr = "192.0.2.1:443".parse().expect("an address");
+    let started = std::time::Instant::now();
+    let fetched = tokio::time::timeout(
+        FETCH_TIMEOUT,
+        fetcher.exchange_at(
+            "https://idp.test/bundle",
+            "application/json",
+            &target,
+            &endpoint,
+            &[black_hole, good],
+        ),
+    )
+    .await
+    .expect("within the fetch's bound")
+    .expect("the second address answers");
+    assert_eq!(fetched.body, b"{}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert!(
+        started.elapsed() < CONNECT_TIMEOUT + std::time::Duration::from_secs(2),
+        "the first address given up after {:?}",
+        started.elapsed()
+    );
+}
+
+/// `req3-oidc-private-issuers.md` Every address the issuer resolves to, Failure: when no address
+/// accepts the connection, the fetch is refused naming each address tried.
+#[tokio::test]
+async fn every_address_when_none_connects_the_failure_names_each() {
+    let ca = Ca::new("public CA", None);
+    let (fetcher, target, endpoint) = idp(&ca, loopback());
+    let addresses = [closed_port().await, closed_port().await];
+    let refused = fetcher
+        .exchange_at(
+            "https://idp.test/bundle",
+            "application/json",
+            &target,
+            &endpoint,
+            &addresses,
+        )
+        .await
+        .expect_err("no address connects");
+    let Refused::Failed(text) = &refused else {
+        panic!("a failure, not {refused:?}");
+    };
+    assert!(
+        text.starts_with("https://idp.test/bundle: connecting: no address accepted a connection: "),
+        "{text}"
+    );
+    for address in addresses {
+        assert!(
+            text.contains(&format!("{address}: ")),
+            "{address} in {text}"
+        );
+    }
+    let refused = fetcher
+        .exchange_at(
+            "https://idp.test/bundle",
+            "application/json",
+            &target,
+            &endpoint,
+            &[],
+        )
+        .await
+        .expect_err("no address at all");
+    assert_eq!(
+        refused_text(&refused),
+        "https://idp.test/bundle: its host resolves to nothing"
+    );
+}
+
+/// `req3-oidc-private-issuers.md` Every address the issuer resolves to, Egress: one address the
+/// rules refuse, among addresses that answer, refuses the whole fetch before any is tried.
+#[tokio::test]
+async fn every_address_one_the_egress_rules_refuse_refuses_the_whole_fetch() {
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = server_certificate(&ca, "idp.test");
+    let (good, connections) = serve(certificate, &key, Answer::Ok(b"{}".to_vec())).await;
+    let (fetcher, target, endpoint) = idp(&ca, loopback());
+    let private: SocketAddr = "10.0.0.1:443".parse().expect("an address");
+    for addresses in [[good, private], [private, good]] {
+        let refused = fetcher
+            .exchange_at(
+                "https://idp.test/bundle",
+                "application/json",
+                &target,
+                &endpoint,
+                &addresses,
+            )
+            .await
+            .expect_err("10.0.0.1 is not listed");
+        assert!(matches!(refused, Refused::Egress(_)), "{refused:?}");
+    }
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "nothing is tried once one address is refused"
+    );
+}
+
+/// `req3-oidc-private-issuers.md` Every address the issuer resolves to, Once joined: once an
+/// address accepts the connection, a failure of TLS or of HTTP is the fetch's own, and the next
+/// address, which would answer, is never tried.
+#[tokio::test]
+async fn every_address_a_failure_once_joined_is_the_fetchs_own() {
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = server_certificate(&ca, "idp.test");
+    let (good, after) = serve(certificate.clone(), &key, Answer::Ok(b"{}".to_vec())).await;
+    let (other_name, other_key) = server_certificate(&ca, "other.test");
+    let (wrong_name, first_tls) = serve(other_name, &other_key, Answer::Ok(b"{}".to_vec())).await;
+    let (failing, first_http) = serve(certificate, &key, Answer::Status(500)).await;
+    let (fetcher, target, endpoint) = idp(&ca, loopback());
+    for (first, joined, why) in [
+        (wrong_name, &first_tls, "the TLS handshake"),
+        (failing, &first_http, "answered 500"),
+    ] {
+        let refused = fetcher
+            .exchange_at(
+                "https://idp.test/bundle",
+                "application/json",
+                &target,
+                &endpoint,
+                &[first, good],
+            )
+            .await
+            .expect_err("the first address joined, then failed");
+        assert!(refused_text(&refused).contains(why), "{refused:?}");
+        assert_eq!(joined.load(Ordering::SeqCst), 1);
+    }
+    assert_eq!(after.load(Ordering::SeqCst), 0, "no other address tried");
+}

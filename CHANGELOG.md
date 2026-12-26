@@ -26,6 +26,13 @@ is cut.
   An anchor opens no address: an issuer at a private address still needs `authorityPlane.egress.allow`, and no setting turns certificate verification off.
   A private CA added to the platform's roots for one issuer, through `SSL_CERT_FILE` or the image's store, can move to that source's `tls.anchor`, so that no other source trusts it.
 
+### Fixed
+
+- **The Authority Plane's trust fetcher tries every address an issuer's or a bundle endpoint's name resolves to, in the resolver's order, not only the first.**
+  Each address is given 3 seconds to accept the connection, within the fetch's 10, so an IPv6 address first on a network without IPv6 egress, or a first address that is down, no longer stops the fetch.
+  Every address is still checked against `authorityPlane.egress.allow` before any is tried, and one the rules refuse still refuses the whole fetch.
+  Once an address accepts the connection, a TLS or HTTP failure is the fetch's own and no other address is tried; when none connects, the failure names each address tried.
+
 ## [0.4.1] - 2026-12-26
 
 ### Added

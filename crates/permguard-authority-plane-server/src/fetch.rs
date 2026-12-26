@@ -8,7 +8,8 @@
 //!
 //! | Rule        | Here                                                                             |
 //! | ----------- | -------------------------------------------------------------------------------- |
-//! | DNS         | the host resolved once, by [`permguard_core::resolve`], every address admitted by [`Egress`], the connection made to the first |
+//! | DNS         | the host resolved once, by [`permguard_core::resolve`], every address admitted by [`Egress`] before any is tried |
+//! | Addresses   | tried in the resolver's order, each within [`CONNECT_TIMEOUT`], the next only when the connection to the one before fails; once one is joined, a TLS or HTTP failure is the fetch's own (`req3-oidc-private-issuers.md` Every address the issuer resolves to) |
 //! | Redirects   | refused, as every status but 200                                                 |
 //! | Limits      | [`FETCH_TIMEOUT`] the whole fetch, [`MAX_ANSWER_BYTES`] the answer               |
 //! | Credentials | none: no client certificate, no header but `Host` and `Accept`                  |
@@ -17,13 +18,22 @@
 //! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the source holds      |
 //! | `oidc` with `tls.anchor` | the server's certificate for its host, verified as for the platform's roots but under the anchor's CA certificates alone, each within its validity |
 
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use permguard_authority_plane::fetcher::{
     Egress, Endpoint, FETCH_TIMEOUT, Fetch, Fetched, MAX_ANSWER_BYTES, Refused, Target, max_age_of,
 };
 use permguard_host::spiffe::SpiffeId;
 use permguard_host::x509;
+
+/// How long one address is given to accept the connection before the next is tried
+/// (`req3-oidc-private-issuers.md` Every address the issuer resolves to, Bound): 3 seconds, so an
+/// address that never answers, an IPv6 one on a network without IPv6 egress, takes 3 of
+/// [`FETCH_TIMEOUT`]'s 10 and leaves 7 for the next address, the TLS handshake and the answer. A
+/// server that is up accepts a connection in milliseconds, even across regions.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The fetcher: the egress rules and the platform's roots an `https_web` endpoint is trusted by.
 pub struct HttpFetch {
@@ -88,22 +98,43 @@ impl HttpFetch {
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             Refused::Failed(format!("{url}: {what}: {error}"))
         };
-        // Resolved once, every address checked, and the connection made to one of them.
+        // Resolved once; every address is checked, then tried in turn.
         let (host, port) = (target.host.clone(), target.port);
         let addresses =
             tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&host, port))
                 .await
                 .map_err(|error| failed("resolving its host", &error))?
                 .map_err(|error| failed("resolving its host", &error))?;
-        let Some(first) = addresses.first().copied() else {
+        self.exchange_at(url, accept, target, endpoint, &addresses)
+            .await
+    }
+
+    /// [`Self::exchange`] once `target`'s host has resolved to `addresses`, in the resolver's
+    /// order (`req3-oidc-private-issuers.md` Every address the issuer resolves to): every address
+    /// admitted by the egress rules before any is tried, one refused refusing the whole fetch; then
+    /// each tried in turn, within [`CONNECT_TIMEOUT`], until one accepts the connection. A failure
+    /// after that, of TLS or of HTTP, is the fetch's own: no other address is tried, so a server
+    /// never gets one request twice.
+    async fn exchange_at(
+        &self,
+        url: &str,
+        accept: &str,
+        target: &Target,
+        endpoint: &Endpoint,
+        addresses: &[SocketAddr],
+    ) -> Result<Fetched, Refused> {
+        let failed = |what: &str, error: &dyn std::fmt::Display| {
+            Refused::Failed(format!("{url}: {what}: {error}"))
+        };
+        if addresses.is_empty() {
             return Err(Refused::Failed(format!(
                 "{url}: its host resolves to nothing"
             )));
-        };
-        for address in &addresses {
+        }
+        for address in addresses {
             self.egress.admits(address.ip())?;
         }
-        let tcp = tokio::net::TcpStream::connect(first)
+        let tcp = connect(addresses)
             .await
             .map_err(|error| failed("connecting", &error))?;
         let request = http::Request::get(&target.path)
@@ -176,6 +207,27 @@ impl HttpFetch {
         };
         Ok(Arc::new(config))
     }
+}
+
+/// A connection to the first of `addresses` that accepts one, tried in order, each within
+/// [`CONNECT_TIMEOUT`] (`req3-oidc-private-issuers.md` Every address the issuer resolves to, Order,
+/// Bound, Failure); when none does, the failure names each address and why it was not joined.
+async fn connect(addresses: &[SocketAddr]) -> Result<tokio::net::TcpStream, String> {
+    let mut tried = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => tried.push(format!("{address}: {error}")),
+            Err(_) => tried.push(format!(
+                "{address}: no connection within {}s",
+                CONNECT_TIMEOUT.as_secs()
+            )),
+        }
+    }
+    Err(format!(
+        "no address accepted a connection: {}",
+        tried.join("; ")
+    ))
 }
 
 /// The roots of an `oidc` source's `tls.anchor` (`req3-oidc-private-issuers.md` Replaces,
