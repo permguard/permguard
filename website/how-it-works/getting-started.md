@@ -63,11 +63,14 @@ permguard config set auth.client.platform_anchor "$T/ca.pem"
 permguard config set tls.ca_file "$T/ca.pem"
 permguard config set credential.cert "$T/administrator.pem"
 permguard config set credential.key "$T/administrator.key"
-permguard config set control-plane.identifier "$L/control-plane"
+permguard config set control-plane.identifier "$L/control-plane/default"
 permguard config set data-plane.identifier "$L/data-plane/default"
+permguard config resolve add "$L/control-plane/default" https://localhost:6443
+permguard config resolve add "$L/data-plane/default" https://localhost:7443
 ```
 
-Every Plane is named by its [identifier](./glossary#identifier), and the CLI checks that the server it reaches proves it before it sends anything:
+Every Plane is named by its [identifier](./glossary#identifier), and the CLI checks that the server it reaches proves it before it sends anything.
+`cluster.local` resolves nowhere on a laptop, so the two `resolve add` lines say where the Control and Data Plane listen.
 
 ```sh
 permguard inspect
@@ -80,7 +83,7 @@ Attach the [permissions](./glossary#permission) this quickstart needs, on the Co
 
 ```sh
 permguard authority identities permissions attach administrator \
-  --resource "$L/control-plane" \
+  --resource "$L/control-plane/default" \
   --permission "zone-manager@plane/control/*" \
   --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
   --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*" \
@@ -154,7 +157,7 @@ Create a zone of the tenant `platform`, a ledger in it, and bind the workspace t
 permguard zones create quickstart
 permguard ledgers create policies --zone quickstart
 
-permguard -w /tmp/permguard-quickstart remote add origin "$L/control-plane"
+permguard -w /tmp/permguard-quickstart remote add origin "$L/control-plane/default"
 permguard -w /tmp/permguard-quickstart checkout \
   origin/tenants/platform/profile/native/zones/quickstart/ledgers/policies
 permguard -w /tmp/permguard-quickstart plan
