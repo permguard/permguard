@@ -137,7 +137,7 @@ A captured answer, from an all-in-one whose ports were moved:
 ## audit
 
 Reads the partition's Audit Plane, the one the Platform Plane names: a tenant's trails, the records in them, and each Host's liveness.
-Every read asks `audit.read`, toward `…/audit-plane`: on `plane/audit/tenant/<tenant>/*` for one tenant's trails, on `plane/audit/*` for `audit hosts`.
+Every read asks `audit.read`, toward `…/platform/audit-plane/<name>` (`default` as shipped): on `plane/audit/tenant/<tenant>/*` for one tenant's trails, on `plane/audit/*` for `audit hosts`.
 
 ```sh
 permguard audit trails [OPTIONS]
@@ -180,7 +180,7 @@ A Host's own trails, and a Plane's that touched no tenant, are `platform`'s, rea
 ## inventory
 
 Reads the partition's Inventory Plane, the one the Platform Plane names: what every Host reports it runs.
-Every read asks `inventory.read`, a platform operation, toward `…/inventory-plane`: on `plane/inventory/*`, or on `plane/inventory/tenant/<tenant>/*` for one tenant.
+Every read asks `inventory.read`, a platform operation, toward `…/platform/inventory-plane/<name>` (`default` as shipped): on `plane/inventory/*`, or on `plane/inventory/tenant/<tenant>/*` for one tenant.
 The Inventory is advisory: no authorization reads it.
 
 ```sh

@@ -56,7 +56,8 @@ credential:
 # This Host's own trail and report: shipped to the Audit Plane, a batch or a heartbeat every
 # `audit.ship_interval`, a checkpoint of each trail sealed every `audit.checkpoint_interval`;
 # reported to the Inventory Plane every `inventory.report_interval`. Give `…/authority-plane`
-# `audit-member@plane/audit/*` toward `…/audit-plane`, and `…/host/` its `host-member` rows.
+# `audit-member@plane/audit/*` toward `…/platform/audit-plane/<name>` (`default` as shipped), and
+# `…/host/` its `host-member` rows.
 # audit:
 #   ship_interval: "60s"               # the default
 #   checkpoint_interval: "1h"          # the default
