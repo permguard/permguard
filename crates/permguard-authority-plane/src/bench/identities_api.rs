@@ -1998,3 +1998,140 @@ fn platform_holds_one_identity_of_each_type_at_a_key_and_one_revision() {
         "read before a change of the other type"
     );
 }
+
+/// Tenant branches (WP-11 F-1, D-027): an identity of type `application` whose key lies strictly
+/// below the key of an identity of type `administration` is created only by a giver that manages
+/// type `administration`, since it would take, by the longest match, the identifiers that the
+/// identity of type `administration` resolves today; for each object kind of the pool. One that
+/// stood there before the identity of type `administration` came above it stays its manager's.
+#[test]
+fn an_application_below_an_administration_identity_is_created_only_by_who_manages_administration() {
+    use permguard_core::identifier::TenantType;
+    let bench = bench("identities-shadow");
+    let admin = bench.administrator();
+    bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Platform,
+            create("mario", &["acme-ca"], Some(MARIO), None),
+        )
+        .expect("mario");
+    bench
+        .authority
+        .attach_permission(
+            &admin,
+            Tenant::Platform,
+            "mario",
+            attach(AP, &["identities.write@plane/authority/tenant/platform"]),
+        )
+        .expect("mario manages the identities of type application");
+    let mario = bearer(
+        MARIO,
+        &[(
+            &[permguard_core::authz::operations::IDENTITIES_WRITE],
+            "plane/authority",
+        )],
+    );
+    let typed =
+        |name: &str, subject: Option<&str>, prefix: Option<&str>, tenant_type: TenantType| {
+            CreateIdentity {
+                r#type: Some(tenant_type.as_str().to_owned()),
+                ..create(name, &["acme-ca"], subject, prefix)
+            }
+        };
+    for kind in ["identity", "workload", "application"] {
+        let below = |name: &str| format!("{POOL}/{kind}/{name}");
+        bench
+            .authority
+            .create_identity(
+                &mario,
+                Tenant::Platform,
+                typed(
+                    &format!("{kind}-early"),
+                    Some(&below("early")),
+                    None,
+                    TenantType::Application,
+                ),
+            )
+            .unwrap_or_else(|refused| panic!("{kind}: nothing above it yet: {refused:?}"));
+        bench
+            .authority
+            .create_identity(
+                &admin,
+                Tenant::Platform,
+                typed(
+                    &format!("{kind}-administrators"),
+                    None,
+                    Some(&format!("{POOL}/{kind}/")),
+                    TenantType::Administration,
+                ),
+            )
+            .unwrap_or_else(|refused| panic!("{kind}: the administrators' prefix: {refused:?}"));
+        assert_eq!(
+            code(bench.authority.create_identity(
+                &mario,
+                Tenant::Platform,
+                typed(
+                    &format!("{kind}-shadow"),
+                    Some(&below("deployer")),
+                    None,
+                    TenantType::Application,
+                ),
+            )),
+            codes::iam::OWNER_FORBIDDEN,
+            "{kind}: it would take the deployer from the administrators' prefix"
+        );
+        assert!(
+            bench
+                .identities
+                .get(&IdentityRef {
+                    tenant: Tenant::Platform,
+                    name: format!("{kind}-shadow"),
+                })
+                .expect("read")
+                .is_none(),
+            "{kind}: nothing written"
+        );
+        bench
+            .authority
+            .update_identity(
+                &mario,
+                Tenant::Platform,
+                &format!("{kind}-early"),
+                UpdateIdentity {
+                    idempotency: Idempotency::none(),
+                    description: Some("still his".to_owned()),
+                    sources: None,
+                    expected_revision: None,
+                },
+            )
+            .unwrap_or_else(|refused| panic!("{kind}: it stood there before: {refused:?}"));
+        bench
+            .authority
+            .create_identity(
+                &admin,
+                Tenant::Platform,
+                typed(
+                    &format!("{kind}-shadow"),
+                    Some(&below("deployer")),
+                    None,
+                    TenantType::Application,
+                ),
+            )
+            .unwrap_or_else(|refused| {
+                panic!("{kind}: the platform's root manages both: {refused:?}")
+            });
+    }
+}
+
+/// [`an_application_below_an_administration_identity_is_created_only_by_who_manages_administration`]
+/// on `postgresql-s3`.
+#[test]
+fn an_application_below_an_administration_identity_is_created_only_by_who_manages_administration_on_postgresql()
+ {
+    on_postgresql(
+        "an_application_below_an_administration_identity_is_created_only_by_who_manages_administration_on_postgresql",
+        an_application_below_an_administration_identity_is_created_only_by_who_manages_administration,
+    );
+}

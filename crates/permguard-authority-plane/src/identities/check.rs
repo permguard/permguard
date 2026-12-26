@@ -10,7 +10,7 @@
 //!
 //! | Rule                                                      | Refusal                     |
 //! | --------------------------------------------------------- | --------------------------- |
-//! | Owner                                                     | `owner_forbidden`           |
+//! | Owner, an `application` below an `administration` (D-027) | `owner_forbidden`           |
 //! | Name, namespace, destination, sources, subject, never an `oidc` source for the infrastructure | `invalid_argument` |
 //! | One key, one identity of each type in `platform` (D-015)  | `conflict`                  |
 //! | A tenant's source outside its tenant, a source's type     | `identity_source_forbidden` |
@@ -945,6 +945,9 @@ pub fn check(
         }
         if let Some(identity) = after_identity {
             rules.identity(identity, giver_type)?;
+            if before_identity.is_none() {
+                shadows_none(rules, &standing, identity, after)?;
+            }
             one_cluster(before_identity, identity)?;
             for (resource, assignments) in identity.destinations() {
                 let held = before_identity
@@ -1034,6 +1037,44 @@ pub fn check(
         }
     }
     Ok(Checked { changes })
+}
+
+/// Tenant branches (D-027): an identity of type `application` whose key lies strictly below the
+/// key of an identity of type `administration` takes, by the longest match, identifiers the latter
+/// resolves, and no shorter key is ever tried for them (D-015). It is created only by a giver that
+/// manages the identity of type `administration` it lies below, or else `owner_forbidden`: a giver
+/// of type `application` never takes an administrator's identifier from it. The opposite
+/// direction, one of type `administration` below one of type `application`, is its manager's,
+/// who manages both.
+fn shadows_none(
+    rules: &Rules<'_>,
+    standing: &Standing<'_>,
+    identity: &Identity,
+    after: &[Identity],
+) -> Result<(), Refused> {
+    if identity.r#type != Some(TenantType::Application) {
+        return Ok(());
+    }
+    let key = &identity.identifier;
+    let above = after.iter().find(|other| {
+        other.r#type == Some(TenantType::Administration)
+            && other.identifier != *key
+            && other.identifier.covers_key(key)
+            && !standing.manages(rules.own, other.tenant, other.r#type)
+    });
+    match above {
+        Some(above) => Err(Refused::Forbidden(
+            codes::iam::OWNER_FORBIDDEN,
+            format!(
+                "{key} lies below {}, the identity {} of type `administration`: an identity of \
+                 type `application` there takes its identifiers from it, so it is created only \
+                 by a giver that manages type `administration`",
+                above.identifier,
+                above.reference()
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// One key, one identity (Identities and permissions, Exact or prefix; D-015): in `platform` at

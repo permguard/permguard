@@ -62,6 +62,8 @@ is cut.
 - **The Helm chart names its Control, Audit and Inventory Plane: `controlPlane.name`, `auditPlane.name`, `inventoryPlane.name`, `default` as shipped.**
   Left empty, a name is a UUID v7 the chart generates at the first install and keeps in the ConfigMap `<fullname>-names`, `helm.sh/resource-policy: keep`, which every upgrade reads back: no upgrade renames a Plane, and a name stated that is not the one kept is refused at render.
   `controlPlane.identifier`, when stated, is `…/platform/control-plane/<name>`; left empty, it is the platform's base and `controlPlane.name`.
+- **An identity of type `application` whose key lies strictly below an identity of type `administration`, such as `…/platform/identity-pool/default/workload/deployer` below `…/platform/identity-pool/default/workload/`, is created only by a giver that manages type `administration`.**
+  It would take that identifier from the administrators' identity by the longest match; any other giver is refused `owner_forbidden`.
 
 ### Added
 
