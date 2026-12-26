@@ -32,6 +32,10 @@ is cut.
   Each address is given 3 seconds to accept the connection, within the fetch's 10, so an IPv6 address first on a network without IPv6 egress, or a first address that is down, no longer stops the fetch.
   Every address is still checked against `authorityPlane.egress.allow` before any is tried, and one the rules refuse still refuses the whole fetch.
   Once an address accepts the connection, a TLS or HTTP failure is the fetch's own and no other address is tried; when none connects, the failure names each address tried.
+- **A Host proved by an X.509-SVID waits for it at start, 30 seconds at most, instead of stopping when the SPIRE agent has not synced its entry yet.**
+  The Workload API's stream is read on until a message gives the SVID the space names, or one SVID when it names none, and a refusal (`no identity issued`) or a failed connection is asked again after a short pause.
+  Past 30 seconds the Host refuses to start as before, naming the SPIFFE ID and the Workload API's last answer; the CLI and the Rust client library wait the same way for their first SVID.
+  A renewal, once half the SVID's validity has passed, never waits.
 
 ## [0.4.1] - 2026-12-26
 

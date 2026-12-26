@@ -143,6 +143,7 @@ error: one credential per configuration: a certificate and a JWT file are config
 ```
 
 An SVID is used only when `credential.spiffe.socket` names the Workload API: `SPIFFE_ENDPOINT_SOCKET` alone never changes the CLI's credential.
+The first SVID is waited for, 30 seconds at most, as an agent gives a workload registered a moment ago its SVID only once it has synced the entry: past that the command is refused, naming the SPIFFE ID and the Workload API's last answer.
 A CLI with an SVID is a workload, as an application with an SDK is: its `sub` is the Permguard ID its Identity Source's mapping gives the SVID, and its permissions are those of the identity that ID matches.
 With a JWT the CLI reads `credential.jwt.file` again each time it asks a token, so the agent that writes it keeps it fresh; a JWT is spent at the token endpoint, and one already used is refused, which the CLI reports as a JWT to replace.
 It binds the token with DPoP to an EC P-256 key it makes when it first asks one, kept owner-only in `tokens/jwt-key.pem` beside the tokens it binds.
