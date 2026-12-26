@@ -66,6 +66,8 @@ is cut.
   It would take that identifier from the administrators' identity by the longest match; any other giver is refused `owner_forbidden`.
 - **The Authority Plane's API refuses a tenant, a name, an identifier or a subject with whitespace around it, `invalid_argument`, `tenant_unknown` or `not_found`, instead of trimming it.**
   `DELETE …/tenants/%20platform/identities/%20mario` no longer deletes `platform/mario`: what a request names is what is acted on.
+- **Under `autogenerate`, the development Authority Plane names the Audit and Inventory Planes in its seeded identities as the Host names them, `auditPlane.name` and `inventoryPlane.name` or the name the volume keeps, and a development Platform Plane whose record names another is refused at start.**
+  Before, the seeded identities always named `…/audit-plane/default` and `…/inventory-plane/default`, so a Plane of another name never became ready; a Plane run beside the Platform Plane with no name, which a start would name with a UUID v7, is refused too: state its name as the record does.
 
 ### Added
 

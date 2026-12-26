@@ -344,7 +344,9 @@ auditPlane:
   # Its name, the last segment of `…/platform/audit-plane/<name>`, read under `autogenerate` only,
   # where the Host issues the Plane's development credential: stated, kept on the volume; left
   # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
-  # identifier its credential proves names it.
+  # identifier its credential proves names it. Beside the Platform Plane above, state it as
+  # `platformPlane.audit.identifier` names it: a start that would generate one, or keeps
+  # another, is refused, since the record names the Plane that runs.
   # name: default
   # Its own credential (target), the credential its space proves who it is with, `…/audit-plane/<name>`
   # (`default` in the shipped configurations, a successor another name), and the certificate its
@@ -378,7 +380,9 @@ inventoryPlane:
   # Its name, the last segment of `…/platform/inventory-plane/<name>`, read under `autogenerate` only,
   # where the Host issues the Plane's development credential: stated, kept on the volume; left
   # out, a UUID v7 the Host generates once (`req1-iam-community.md` Names). Elsewhere the
-  # identifier its credential proves names it.
+  # identifier its credential proves names it. Beside the Platform Plane above, state it as
+  # `platformPlane.inventory.identifier` names it: a start that would generate one, or keeps
+  # another, is refused, since the record names the Plane that runs.
   # name: default
   # Its own credential (target), the credential its space proves who it is with,
   # `…/inventory-plane/<name>` (`default` in the shipped configurations, a successor another name),

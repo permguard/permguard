@@ -102,7 +102,57 @@ pub fn startup_check(config: &Config, section: Option<&PlatformPlaneConfig>) -> 
     };
     section
         .check_own(&own)
-        .map_err(|error| format!("{error:#}"))
+        .map_err(|error| format!("{error:#}"))?;
+    if config.autogenerate() {
+        names_the_host_s(config, section)?;
+    }
+    Ok(())
+}
+
+/// Under `autogenerate`, the record names the Audit and Inventory Planes the Host names in
+/// development (WP-11): the name each one's configuration states or its volume keeps, the one the
+/// development Authority Plane seeds their identities from. A Plane whose credential is stated is
+/// named by it, and one run elsewhere by its own process: neither is checked here.
+fn names_the_host_s(config: &Config, section: &PlatformPlaneConfig) -> Result<(), String> {
+    use permguard_core::planes::settings::PlaneSettingKeys;
+
+    for (plane, keys, space, named) in [
+        (
+            "audit",
+            PlaneSettingKeys::AUDIT,
+            credential::AUDIT_PLANE,
+            section.audit().identifier(),
+        ),
+        (
+            "inventory",
+            PlaneSettingKeys::INVENTORY,
+            credential::INVENTORY_PLANE,
+            section.inventory().identifier(),
+        ),
+    ] {
+        let setting = format!("{plane}Plane.name");
+        let hosted = credential::runs_here(config, plane, keys);
+        match credential::in_development(config, &space, hosted)? {
+            credential::InDevelopment::Named(identifier) if identifier != *named => {
+                return Err(format!(
+                    "platformPlane.{plane}.identifier names `{named}`, but this Host names {} \
+                     `{identifier}` in development ({setting}, or the name its volume keeps): \
+                     the record names the Plane that runs, so state one name in both",
+                    space.what
+                ));
+            }
+            credential::InDevelopment::Generated => {
+                return Err(format!(
+                    "platformPlane.{plane}.identifier names `{named}`, but {} runs here with no \
+                     name: this start would name it with a UUID v7 the record does not name; \
+                     state {setting} as the record's name",
+                    space.what
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

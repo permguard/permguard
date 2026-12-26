@@ -277,6 +277,56 @@ pub fn development_identifier(
     name.map(|name| instance(space, &name)).transpose()
 }
 
+/// What this process knows, at start, of the identifier of `space`, a Plane that is an instance,
+/// under `autogenerate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InDevelopment {
+    /// Its configuration states its credential, which names it: not provisioning's to name.
+    Stated,
+    /// The name its configuration states or its volume keeps, the one provisioning writes into its
+    /// development credential.
+    Named(PermguardId),
+    /// Run here with no credential and no name: provisioning generates its name, a UUID v7, at
+    /// this start, so nothing can name it before.
+    Generated,
+    /// Not run in this process, nor named in its configuration: another process names it.
+    Elsewhere,
+}
+
+/// [`InDevelopment`] of `space` under `config`: what the development Authority Plane seeds its
+/// identities from, and what a development Platform Plane's record must name (WP-11): the one
+/// source of a development Plane's name is the Host's, [`name_in_development`]. `hosted` says
+/// whether this process runs the Plane, as `runtime.planes` selects it.
+pub fn in_development(
+    config: &Config,
+    space: &Space,
+    hosted: bool,
+) -> Result<InDevelopment, String> {
+    if stated(config, space)?.is_some() {
+        return Ok(InDevelopment::Stated);
+    }
+    Ok(match development_identifier(config, space)? {
+        Some(identifier) => InDevelopment::Named(identifier),
+        None if hosted => InDevelopment::Generated,
+        None => InDevelopment::Elsewhere,
+    })
+}
+
+/// Whether this process runs the Plane `plane`, its settings `keys`: selected by `runtime.planes`
+/// and given a listener, so not dormant: the hosting [`in_development`] takes.
+pub fn runs_here(
+    config: &Config,
+    plane: &str,
+    keys: permguard_core::planes::settings::PlaneSettingKeys,
+) -> bool {
+    permguard_core::planes::discovery::plane_enabled(config, plane)
+        && [keys.http().addr, keys.grpc().addr].into_iter().any(|key| {
+            config
+                .setting(key)
+                .is_some_and(|address| !address.trim().is_empty())
+        })
+}
+
 /// The Host's identifier in development, `…/platform/host/<host_id>`, its name its `host_id`.
 pub fn host_development_identifier(host_id: &str) -> Result<PermguardId, String> {
     let name = Name::parse(host_id).map_err(|error| format!("the Host's `host_id` {error}"))?;

@@ -794,9 +794,19 @@ fn seed_development(
         std::fs::read_to_string(path)
             .map_err(|error| format!("reading {}: {error}", path.display()))
     };
-    let seeded =
-        crate::development::seed(own, directory, sources, &read(&anchor)?, &read(&crl)?, now)
-            .map_err(|error| error.to_string())?;
+    // The Audit and Inventory Planes as this Host names them in development, the names the
+    // development Platform Plane's record is checked against at start (WP-11).
+    let planes = crate::development::shared_planes(config)?;
+    let seeded = crate::development::seed(
+        own,
+        &planes,
+        directory,
+        sources,
+        &read(&anchor)?,
+        &read(&crl)?,
+        now,
+    )
+    .map_err(|error| error.to_string())?;
     if seeded == crate::development::Seeded::Now {
         let [administrator, developer] = crate::development::identities();
         tracing::warn!(

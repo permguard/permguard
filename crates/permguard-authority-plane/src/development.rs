@@ -17,11 +17,12 @@
 //! | `…/platform/host/`                                            | none             | the Audit and the Inventory Plane | `host-member@plane/audit/*`, `host-member@plane/inventory/*`         |
 //! | `…/platform/control-plane/`                                   | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
 //! | `…/platform/data-plane/`, `…/platform/authority-plane`        | none             | the Audit Plane                   | `audit-member@plane/audit/*`                                         |
-//! | `…/platform/inventory-plane/default`                          | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
-//! | `…/platform/audit-plane/default`                              | none             | the Authority Plane               | `key-reporter@plane/authority`                                       |
+//! | `…/platform/inventory-plane/<name>`                           | none             | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority`         |
+//! | `…/platform/audit-plane/<name>`                               | none             | the Authority Plane               | `key-reporter@plane/authority`                                       |
 //!
-//! The Audit and the Inventory Plane are the ones the shipped configurations name `default`
-//! (D-019 of iteration 3); one prefix covers every Control Plane, each named.
+//! The Audit and the Inventory Plane are named as this process's Host names them in development,
+//! `default` in the shipped configurations ([`shared_planes`]; D-019 of iteration 3, WP-11); one
+//! prefix covers every Control Plane, each named.
 //!
 //! Seeded once, through the store, never through the API: the first start is the one whose state
 //! holds no `local` source. The identities are written first and the source last, so a start a
@@ -83,6 +84,75 @@ fn local() -> SourceRef {
 /// The name the shipped configurations give the development Audit and Inventory Planes (D-019 of
 /// iteration 3).
 const DEFAULT_PLANE: &str = "default";
+
+/// The Audit and the Inventory Plane the member identities name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedPlanes {
+    pub audit: PermguardId,
+    pub inventory: PermguardId,
+}
+
+impl SharedPlanes {
+    /// The two of the shipped configurations, named `default`, in the scope of `own`.
+    pub fn shipped(own: &PermguardId) -> Result<Self, StateError> {
+        let invalid =
+            |error: permguard_core::identifier::ParseError| StateError::Invalid(error.to_string());
+        let default = Name::parse(DEFAULT_PLANE).map_err(invalid)?;
+        let named = |kind: Kind| {
+            PermguardId::instance(own.scope(), Tenant::Platform, kind, &default).map_err(invalid)
+        };
+        Ok(Self {
+            audit: named(Kind::AuditPlane)?,
+            inventory: named(Kind::InventoryPlane)?,
+        })
+    }
+}
+
+/// The Audit and the Inventory Plane as this process's Host names each in development (WP-11,
+/// fresh eyes 1), the same names a development Platform Plane's record must name, which its start
+/// checks: the identifier its stated credential proves, or the name its configuration states or its
+/// volume keeps ([`permguard_host::credential::name_in_development`]); `default`, the shipped name,
+/// for one named nowhere here, run by another process.
+pub fn shared_planes(config: &permguard_core::Config) -> Result<SharedPlanes, String> {
+    use permguard_core::planes::settings::PlaneSettingKeys;
+    use permguard_host::credential::{self, InDevelopment};
+
+    let development =
+        PermguardId::singleton(&credential::development_scope()?, Kind::AuthorityPlane)
+            .map_err(|error| error.to_string())?;
+    let shipped = SharedPlanes::shipped(&development).map_err(|error| error.to_string())?;
+    let named = |plane: &str,
+                 keys: PlaneSettingKeys,
+                 space: &credential::Space,
+                 shipped: PermguardId|
+     -> Result<PermguardId, String> {
+        let hosted = credential::runs_here(config, plane, keys);
+        Ok(match credential::in_development(config, space, hosted)? {
+            InDevelopment::Named(identifier) => identifier,
+            // A stated certificate names it; an SVID only once its Host maps it at start, which
+            // the shipped name stands for here.
+            InDevelopment::Stated => credential::own_identifier_if_any(config, space)
+                .ok()
+                .flatten()
+                .unwrap_or(shipped),
+            InDevelopment::Generated | InDevelopment::Elsewhere => shipped,
+        })
+    };
+    Ok(SharedPlanes {
+        audit: named(
+            "audit",
+            PlaneSettingKeys::AUDIT,
+            &credential::AUDIT_PLANE,
+            shipped.audit,
+        )?,
+        inventory: named(
+            "inventory",
+            PlaneSettingKeys::INVENTORY,
+            &credential::INVENTORY_PLANE,
+            shipped.inventory,
+        )?,
+    })
+}
 
 /// An identity of the development partition, active, admitting `local`, of `tenant_type` when it
 /// lies in a pool, its assignments each `(destination, <permission>@<selector>)`: exact, its
@@ -183,24 +253,22 @@ pub fn people(own: &PermguardId, now: u64) -> Result<[Identity; 2], StateError> 
 /// (D-WP24a-6, D-WP88-3). A prefix that covers Data Planes names no Control Plane: that is each
 /// Data Plane's own exact identity. One prefix covers every Control Plane, each named, the first
 /// among them (D-019 of iteration 3). Each is `platform`'s and carries no type.
-pub fn members(own: &PermguardId, now: u64) -> Result<Vec<Identity>, StateError> {
+pub fn members(
+    own: &PermguardId,
+    planes: &SharedPlanes,
+    now: u64,
+) -> Result<Vec<Identity>, StateError> {
     let scope = own.scope();
     let platform = Tenant::Platform;
     let invalid =
         |error: permguard_core::identifier::ParseError| StateError::Invalid(error.to_string());
-    let default = Name::parse(DEFAULT_PLANE).map_err(invalid)?;
-    let named = |kind: Kind| -> Result<Subject, StateError> {
-        PermguardId::instance(scope, platform, kind, &default)
-            .map(Subject::Exact)
-            .map_err(invalid)
-    };
     let every = |kind: Kind| -> Result<Subject, StateError> {
         PermguardIdPrefix::for_instances(scope, platform, kind)
             .map(Subject::Prefix)
             .map_err(invalid)
     };
-    let audit_plane = named(Kind::AuditPlane)?;
-    let inventory_plane = named(Kind::InventoryPlane)?;
+    let audit_plane = Subject::Exact(planes.audit.clone());
+    let inventory_plane = Subject::Exact(planes.inventory.clone());
     let authority_plane =
         Subject::Exact(PermguardId::singleton(scope, Kind::AuthorityPlane).map_err(invalid)?);
     let (audit_member, key_reporter) =
@@ -272,6 +340,7 @@ fn unavailable(error: BackendError) -> StateError {
 /// the member identities ([`members`]), each admitting it.
 pub fn seed(
     own: &PermguardId,
+    planes: &SharedPlanes,
     directory: &Arc<dyn IdentityDirectory>,
     sources: &dyn IdentitySourceRegistry,
     anchor: &str,
@@ -286,7 +355,10 @@ pub fn seed(
         .map_err(|why| StateError::Invalid(format!("the local CA: {why}")))?;
     x509::pem_crl(crl).map_err(|why| StateError::Invalid(format!("the local CRL: {why}")))?;
     let mut seeding = Vec::new();
-    for identity in people(own, now)?.into_iter().chain(members(own, now)?) {
+    for identity in people(own, now)?
+        .into_iter()
+        .chain(members(own, planes, now)?)
+    {
         if directory
             .get(&identity.reference())
             .map_err(unavailable)?
@@ -393,7 +465,16 @@ mod tests {
         };
 
         assert_eq!(
-            seed(&own, &directory, &sources, &crlf(&ca.pem()), &crlf(&crl), 1).expect("seeded"),
+            seed(
+                &own,
+                &SharedPlanes::shipped(&own).expect("named"),
+                &directory,
+                &sources,
+                &crlf(&ca.pem()),
+                &crlf(&crl),
+                1
+            )
+            .expect("seeded"),
             Seeded::Now
         );
         let local = sources
@@ -468,7 +549,16 @@ mod tests {
             )
             .expect("removed");
         assert_eq!(
-            seed(&own, &directory, &sources, &ca.pem(), &crl, 3).expect("read"),
+            seed(
+                &own,
+                &SharedPlanes::shipped(&own).expect("named"),
+                &directory,
+                &sources,
+                &ca.pem(),
+                &crl,
+                3
+            )
+            .expect("read"),
             Seeded::Before
         );
         assert!(directory.get(&given.reference()).expect("read").is_none());
@@ -536,7 +626,8 @@ mod tests {
             permissions: &permguard_authority_contract::permissions::catalog().permissions,
         };
         let mut seeded: Vec<Identity> = people(&own, 1).expect("the people").into();
-        let members = members(&own, 1).expect("the members");
+        let members =
+            members(&own, &SharedPlanes::shipped(&own).expect("named"), 1).expect("the members");
         seeded.extend(members.clone());
         check(&rules, &Giver::Offline, &[], &seeded, false).expect("the one check passes");
 
@@ -570,5 +661,99 @@ mod tests {
             "no exact identity of a first Control Plane"
         );
         assert!(members.iter().all(|identity| identity.r#type.is_none()));
+    }
+
+    /// WP-11 (fresh eyes 1): the member identities name the Audit and the Inventory Plane this
+    /// process's Host names in development, the same names a development Platform Plane's record
+    /// must name: the name each one's configuration states, or the UUID v7 its volume keeps;
+    /// `default`, the shipped name, only for one named nowhere here.
+    #[test]
+    fn the_members_name_the_audit_and_inventory_planes_the_host_names() {
+        use permguard_core::planes::settings::{
+            PlaneSettingKeys, SETTING_AUDIT_PLANE_NAME, SETTING_INVENTORY_PLANE_NAME,
+        };
+        use permguard_host::credential::{AUDIT_PLANE, name_in_development};
+
+        let root = std::env::temp_dir().join(format!("pg-authority-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch");
+        let config = |names: &[(&str, &str)]| {
+            let mut file = vec![
+                (
+                    permguard_core::config::SETTING_AUTOGENERATE.to_owned(),
+                    "true".to_owned(),
+                ),
+                (
+                    permguard_core::config::SETTING_WORKING_DIR.to_owned(),
+                    root.display().to_string(),
+                ),
+            ];
+            file.extend(
+                names
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+            );
+            permguard_core::Config::from_layers(
+                permguard_core::BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+                [
+                    PlaneSettingKeys::AUDIT.settings(),
+                    PlaneSettingKeys::INVENTORY.settings(),
+                ]
+                .concat(),
+                permguard_core::config::Layers {
+                    file: file.into_iter().collect(),
+                    ..Default::default()
+                },
+            )
+            .expect("the test configuration builds")
+        };
+        let own = PermguardId::parse(AP).expect("an identifier");
+        let plane = |path: &str| {
+            PermguardId::parse(&format!(
+                "permguard://cluster.local/global/local-region/platform/{path}"
+            ))
+            .expect("an identifier")
+        };
+        let named = |planes: &SharedPlanes| -> Vec<String> {
+            members(&own, planes, 1)
+                .expect("the members")
+                .iter()
+                .flat_map(|identity| {
+                    std::iter::once(identity.identifier.to_string()).chain(
+                        identity
+                            .assignments
+                            .iter()
+                            .map(|assignment| assignment.resource.to_string()),
+                    )
+                })
+                .filter(|text| text.contains("audit-plane") || text.contains("inventory-plane"))
+                .collect()
+        };
+
+        let stated = shared_planes(&config(&[
+            (SETTING_AUDIT_PLANE_NAME, "lab-a"),
+            (SETTING_INVENTORY_PLANE_NAME, "lab-b"),
+        ]))
+        .expect("read");
+        assert_eq!(stated.audit, plane("audit-plane/lab-a"));
+        assert_eq!(stated.inventory, plane("inventory-plane/lab-b"));
+        let written = named(&stated);
+        assert!(!written.is_empty());
+        for text in &written {
+            assert!(
+                text.ends_with("/audit-plane/lab-a") || text.ends_with("/inventory-plane/lab-b"),
+                "{text}"
+            );
+        }
+
+        let nowhere = shared_planes(&config(&[])).expect("read");
+        assert_eq!(nowhere.audit, plane("audit-plane/default"));
+        assert_eq!(nowhere.inventory, plane("inventory-plane/default"));
+
+        let kept = name_in_development(&config(&[]), &AUDIT_PLANE, 1_767_225_600_000, [7; 10])
+            .expect("named and kept");
+        assert_ne!(kept, plane("audit-plane/default"));
+        assert_eq!(shared_planes(&config(&[])).expect("read").audit, kept);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

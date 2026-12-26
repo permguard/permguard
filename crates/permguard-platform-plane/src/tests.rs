@@ -279,3 +279,105 @@ fn the_platform_planes_listener_takes_its_key_from_the_custody() {
         "an SVID stays refused"
     );
 }
+
+/// WP-11 (fresh eyes 1): under `autogenerate` the record a development Platform Plane publishes
+/// names the Audit and Inventory Planes the Host names in development, the same source the
+/// development Authority Plane seeds their identities from: a Plane named `lab-a` while the record
+/// names `…/default`, or one the Host would name with a UUID v7 at this start, is refused at start,
+/// naming both settings; the name the record states passes.
+#[test]
+fn under_autogenerate_the_record_names_the_planes_the_host_names() {
+    use permguard_core::planes::settings::{
+        SETTING_AUDIT_PLANE_NAME, SETTING_INVENTORY_PLANE_NAME,
+    };
+    let dir = scratch("development-names");
+    let local: permguard_core::Value = serde_norway::from_str(
+        "public:
+  http: { addr: 0.0.0.0:11443 }
+authority:
+  identifier: permguard://cluster.local/global/local-region/platform/authority-plane
+  url: https://localhost:8443
+audit:
+  identifier: permguard://cluster.local/global/local-region/platform/audit-plane/lab-a
+  peer: https://localhost:5445
+  url: https://localhost:9443
+inventory:
+  identifier: permguard://cluster.local/global/local-region/platform/inventory-plane/default
+  peer: https://localhost:5445
+  url: https://localhost:10443
+",
+    )
+    .expect("YAML");
+    let parsed = PlatformPlaneConfig::parse(&local).expect("parsed");
+    let developing = |names: &[(&str, &str)]| {
+        let mut settings = platform_plane_settings(&local).expect("the section's settings");
+        settings.extend([
+            (
+                permguard_core::config::SETTING_AUTOGENERATE.to_owned(),
+                "true".to_owned(),
+            ),
+            (
+                permguard_core::config::SETTING_WORKING_DIR.to_owned(),
+                dir.display().to_string(),
+            ),
+        ]);
+        settings.extend(
+            names
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+        );
+        Config::from_layers(
+            permguard_core::BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+            [
+                PlaneSettingKeys::PLATFORM.settings(),
+                PlaneSettingKeys::AUDIT.settings(),
+                PlaneSettingKeys::INVENTORY.settings(),
+            ]
+            .concat(),
+            permguard_core::config::Layers {
+                file: settings.into_iter().collect(),
+                ..Default::default()
+            },
+        )
+        .expect("the test configuration builds")
+    };
+    startup_check(
+        &developing(&[
+            (SETTING_AUDIT_PLANE_NAME, "lab-a"),
+            (SETTING_INVENTORY_PLANE_NAME, "default"),
+        ]),
+        Some(&parsed),
+    )
+    .expect("the record names the Planes the Host names");
+    let said = startup_check(
+        &developing(&[
+            (SETTING_AUDIT_PLANE_NAME, "lab-b"),
+            (SETTING_INVENTORY_PLANE_NAME, "default"),
+        ]),
+        Some(&parsed),
+    )
+    .expect_err("another name");
+    assert!(
+        said.contains("platformPlane.audit.identifier") && said.contains("audit-plane/lab-b"),
+        "{said}"
+    );
+    let listening = PlaneSettingKeys::INVENTORY.http().addr;
+    startup_check(
+        &developing(&[(SETTING_AUDIT_PLANE_NAME, "lab-a")]),
+        Some(&parsed),
+    )
+    .expect("an Inventory Plane with no listener runs elsewhere");
+    let said = startup_check(
+        &developing(&[
+            (SETTING_AUDIT_PLANE_NAME, "lab-a"),
+            (listening, "127.0.0.1:10443"),
+        ]),
+        Some(&parsed),
+    )
+    .expect_err("a name generated at this start");
+    assert!(
+        said.contains("platformPlane.inventory.identifier") && said.contains("inventoryPlane.name"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
