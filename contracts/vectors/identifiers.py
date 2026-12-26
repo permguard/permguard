@@ -647,6 +647,73 @@ CONSTRUCTED_REFUSED = [
      "a Host's name is its host_id, a UUID v7"),
 ]
 
+# Construction of prefixes (`PermguardIdPrefix::for_scope`, `for_tenant`, `for_instances`,
+# `for_pool`, `for_pool_objects`): what a constructor makes is what the parser reads as a prefix,
+# and `for_instances` refuses what no prefix of instances can be (WP-11).
+PREFIXES_CONSTRUCTED = [
+    ({"constructor": "for_scope"}, R + "/"),
+    ({"constructor": "for_tenant", "tenant": "platform"}, P + "/"),
+    ({"constructor": "for_tenant", "tenant": A}, T + "/"),
+    ({"constructor": "for_instances", "tenant": "platform", "kind": "control-plane"}, P + "/control-plane/"),
+    ({"constructor": "for_instances", "tenant": "platform", "kind": "host"}, P + "/host/"),
+    ({"constructor": "for_instances", "tenant": "platform", "kind": "infrastructure-host"},
+     P + "/infrastructure-host/"),
+    ({"constructor": "for_instances", "tenant": A, "kind": "data-plane"}, T + "/data-plane/"),
+    ({"constructor": "for_pool", "tenant": "platform", "pool": "default"}, POOL_P + "/"),
+    ({"constructor": "for_pool", "tenant": A, "pool": POOL}, T + "/identity-pool/" + POOL + "/"),
+    ({"constructor": "for_pool_objects", "tenant": "platform", "pool": "default", "object_kind": "workload"},
+     POOL_P + "/workload/"),
+    ({"constructor": "for_pool_objects", "tenant": A, "pool": POOL, "object_kind": "role"},
+     T + "/identity-pool/" + POOL + "/role/"),
+]
+PREFIXES_CONSTRUCTED_REFUSED = [
+    ({"constructor": "for_instances", "tenant": "platform", "kind": "authority-plane"}, "covers_nothing",
+     "nothing lies below a singleton"),
+    ({"constructor": "for_instances", "tenant": A, "kind": "audit-plane"}, "platform_kind",
+     "the Audit Plane is `platform`'s, never an Account ID's"),
+    ({"constructor": "for_instances", "tenant": A, "kind": "host"}, "platform_kind",
+     "a Host is `platform`'s, never an Account ID's"),
+]
+
+# The UUID v7 `Name::generate_v7` makes of a time in milliseconds and ten random bytes (RFC 9562):
+# the time's low 48 bits big-endian, then the random bytes, the version nibble 7 over the high
+# nibble of the first and the variant `10` over the two high bits of the third (WP-11).
+GENERATED_V7 = [
+    (0, "00000000000000000000"),
+    (1_767_225_600_000, "07070707070707070707"),
+    (1_700_000_000_123, "0123456789abcdef0123"),
+    (0xFFFFFFFFFFFF, "ffffffffffffffffffff"),
+    ((1 << 48) + 5, "a5a5a5a5a5a5a5a5a5a5"),
+]
+
+
+def uuid_v7(unix_millis, random_hex):
+    """The text of the UUID v7 of `unix_millis` and `random_hex`, ten bytes."""
+    random = bytes.fromhex(random_hex)
+    check(len(random) == 10)
+    raw = bytearray((unix_millis & 0xFFFFFFFFFFFF).to_bytes(6, "big") + random)
+    raw[6] = (raw[6] & 0x0F) | 0x70
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    hexed = raw.hex()
+    return "-".join((hexed[0:8], hexed[8:12], hexed[12:16], hexed[16:20], hexed[20:32]))
+
+
+def constructed_prefix(parts):
+    """The canonical text a prefix constructor writes of `parts`, before the parser checks it."""
+    tenant = parts.get("tenant", "platform")
+    head = R + "/" + tenant
+    match parts["constructor"]:
+        case "for_scope":
+            return R + "/"
+        case "for_tenant":
+            return head + "/"
+        case "for_instances":
+            return head + "/" + parts["kind"] + "/"
+        case "for_pool":
+            return head + "/identity-pool/" + parts["pool"] + "/"
+        case "for_pool_objects":
+            return head + "/identity-pool/" + parts["pool"] + "/" + parts["object_kind"] + "/"
+
 
 def constructed_text(parts):
     """The canonical text a constructor writes of `parts`, before the parser checks it."""
@@ -702,6 +769,8 @@ out = {
     },
     "spiffe": {"refused": [refused(parse_spiffe, text, reason, why) for text, reason, why in SPIFFE_REFUSED]},
     "construction": {"scope": SCOPE, "accepted": [], "refused": []},
+    "prefix_construction": {"scope": SCOPE, "accepted": [], "refused": []},
+    "uuid_v7": [],
 }
 
 for text, covered, not_covered in PREFIXES_ACCEPTED:
@@ -725,6 +794,21 @@ for parts, reason, why in CONSTRUCTED_REFUSED:
     if outcome(parse_identifier, constructed_text(parts)) is not None:
         raise SystemExit(f"the generator accepts what the specification refuses: {parts}")
     out["construction"]["refused"].append(dict(parts, code=CODE, reason=reason, why=why))
+
+for parts, text in PREFIXES_CONSTRUCTED:
+    written = constructed_prefix(parts)
+    if written != text or outcome(parse_prefix, written) is None:
+        raise SystemExit(f"{parts} is not constructed as {text}")
+    out["prefix_construction"]["accepted"].append(dict(parts, text=text))
+for parts, reason, why in PREFIXES_CONSTRUCTED_REFUSED:
+    if outcome(parse_prefix, constructed_prefix(parts)) is not None:
+        raise SystemExit(f"the generator accepts what the specification refuses: {parts}")
+    out["prefix_construction"]["refused"].append(dict(parts, code=CODE, reason=reason, why=why))
+for unix_millis, random_hex in GENERATED_V7:
+    text = uuid_v7(unix_millis, random_hex)
+    if parse_name(text) is None:
+        raise SystemExit(f"{text}, the UUID v7 of {unix_millis} and {random_hex}, is no name")
+    out["uuid_v7"].append({"unix_millis": unix_millis, "random": random_hex, "text": text})
 
 # Each form is its own: an accepted text of one section is never another's.
 parsers = {"identifiers": parse_identifier, "prefixes": parse_prefix, "references": parse_reference}

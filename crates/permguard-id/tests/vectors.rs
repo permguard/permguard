@@ -361,3 +361,88 @@ fn a_constructor_makes_what_the_parser_reads_and_refuses_what_it_refuses() {
         assert_eq!(error.expected(), Expected::Identifier, "{entry}");
     }
 }
+
+/// The construction vectors' scope.
+fn scope_of(vectors: &Value, section: &str) -> Scope {
+    let scope = &vectors[section]["scope"];
+    Scope::new(
+        Org::parse(text(&scope["org"])).expect("an org"),
+        Partition::parse(text(&scope["partition"])).expect("a partition"),
+        Segment::parse(text(&scope["region"])).expect("a region"),
+    )
+}
+
+impl Parts<'_> {
+    /// What the prefix constructor the vector names makes of its parts.
+    fn construct_prefix(&self, scope: &Scope) -> Result<PermguardIdPrefix, ParseError> {
+        match text(&self.entry["constructor"]) {
+            "for_scope" => Ok(PermguardIdPrefix::for_scope(scope)),
+            "for_tenant" => Ok(PermguardIdPrefix::for_tenant(scope, self.tenant())),
+            "for_instances" => PermguardIdPrefix::for_instances(scope, self.tenant(), self.kind()),
+            "for_pool" => Ok(PermguardIdPrefix::for_pool(
+                scope,
+                self.tenant(),
+                &self.name("pool"),
+            )),
+            "for_pool_objects" => Ok(PermguardIdPrefix::for_pool_objects(
+                scope,
+                self.tenant(),
+                &self.name("pool"),
+                self.object_kind(),
+            )),
+            other => panic!("{other} is no prefix constructor"),
+        }
+    }
+}
+
+/// WP-11 (fresh eyes 4 and 9): a prefix constructor makes what the parser reads as a prefix, and
+/// `for_instances` refuses a singleton's kind and a kind only `platform` has under an Account ID,
+/// for the reason the vector names.
+#[test]
+fn a_prefix_constructor_makes_what_the_parser_reads_and_refuses_what_it_refuses() {
+    let vectors = vectors();
+    let scope = scope_of(&vectors, "prefix_construction");
+    for entry in entries(&vectors, "prefix_construction", "accepted") {
+        let made = Parts { entry }
+            .construct_prefix(&scope)
+            .unwrap_or_else(|error| panic!("{entry}: {error}"));
+        assert_eq!(made.to_string(), text(&entry["text"]), "{entry}");
+        assert_eq!(
+            PermguardIdPrefix::parse(text(&entry["text"])).as_ref(),
+            Ok(&made)
+        );
+    }
+    for entry in entries(&vectors, "prefix_construction", "refused") {
+        let error = Parts { entry }
+            .construct_prefix(&scope)
+            .expect_err(&format!("refused: {entry}"));
+        assert_eq!(error.code(), text(&entry["code"]), "{entry}");
+        assert_eq!(error.reason().as_str(), text(&entry["reason"]), "{entry}");
+        assert_eq!(error.expected(), Expected::Prefix, "{entry}");
+    }
+}
+
+/// WP-11 (fresh eyes 9): `Name::generate_v7` lays out a time in milliseconds and ten random bytes
+/// exactly as the vectors' independent generator does, version 7 and the RFC variant, so every
+/// implementation's generator writes the same text, a name its own parser reads.
+#[test]
+fn a_generated_name_is_the_uuid_v7_of_its_time_and_random_bytes() {
+    let vectors = vectors();
+    let cases = vectors["uuid_v7"].as_array().expect("uuid_v7 is a list");
+    assert!(!cases.is_empty(), "uuid_v7 holds vectors");
+    for case in cases {
+        let unix_millis = case["unix_millis"]
+            .as_u64()
+            .expect("a time in milliseconds");
+        let hex = text(&case["random"]);
+        let random: [u8; 10] = (0..10)
+            .map(|at| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).expect("hex"))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("ten bytes");
+        let name = Name::generate_v7(unix_millis, random);
+        assert_eq!(name.as_str(), text(&case["text"]), "{case}");
+        assert!(name.is_uuid(), "{case}");
+        assert_eq!(Name::parse(name.as_str()).as_ref(), Ok(&name), "{case}");
+    }
+}

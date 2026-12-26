@@ -2800,5 +2800,131 @@
         "why": "a Host's name is its host_id, a UUID v7"
       }
     ]
-  }
+  },
+  "prefix_construction": {
+    "scope": {
+      "org": "acme.com",
+      "partition": "global",
+      "region": "eu-west-1"
+    },
+    "accepted": [
+      {
+        "constructor": "for_scope",
+        "text": "permguard://acme.com/global/eu-west-1/"
+      },
+      {
+        "constructor": "for_tenant",
+        "tenant": "platform",
+        "text": "permguard://acme.com/global/eu-west-1/platform/"
+      },
+      {
+        "constructor": "for_tenant",
+        "tenant": "1048293746102938",
+        "text": "permguard://acme.com/global/eu-west-1/1048293746102938/"
+      },
+      {
+        "constructor": "for_instances",
+        "tenant": "platform",
+        "kind": "control-plane",
+        "text": "permguard://acme.com/global/eu-west-1/platform/control-plane/"
+      },
+      {
+        "constructor": "for_instances",
+        "tenant": "platform",
+        "kind": "host",
+        "text": "permguard://acme.com/global/eu-west-1/platform/host/"
+      },
+      {
+        "constructor": "for_instances",
+        "tenant": "platform",
+        "kind": "infrastructure-host",
+        "text": "permguard://acme.com/global/eu-west-1/platform/infrastructure-host/"
+      },
+      {
+        "constructor": "for_instances",
+        "tenant": "1048293746102938",
+        "kind": "data-plane",
+        "text": "permguard://acme.com/global/eu-west-1/1048293746102938/data-plane/"
+      },
+      {
+        "constructor": "for_pool",
+        "tenant": "platform",
+        "pool": "default",
+        "text": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/"
+      },
+      {
+        "constructor": "for_pool",
+        "tenant": "1048293746102938",
+        "pool": "019b0001-7a12-7e34-b567-89abcdef0001",
+        "text": "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/019b0001-7a12-7e34-b567-89abcdef0001/"
+      },
+      {
+        "constructor": "for_pool_objects",
+        "tenant": "platform",
+        "pool": "default",
+        "object_kind": "workload",
+        "text": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/"
+      },
+      {
+        "constructor": "for_pool_objects",
+        "tenant": "1048293746102938",
+        "pool": "019b0001-7a12-7e34-b567-89abcdef0001",
+        "object_kind": "role",
+        "text": "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/019b0001-7a12-7e34-b567-89abcdef0001/role/"
+      }
+    ],
+    "refused": [
+      {
+        "constructor": "for_instances",
+        "tenant": "platform",
+        "kind": "authority-plane",
+        "code": "invalid_argument",
+        "reason": "covers_nothing",
+        "why": "nothing lies below a singleton"
+      },
+      {
+        "constructor": "for_instances",
+        "tenant": "1048293746102938",
+        "kind": "audit-plane",
+        "code": "invalid_argument",
+        "reason": "platform_kind",
+        "why": "the Audit Plane is `platform`'s, never an Account ID's"
+      },
+      {
+        "constructor": "for_instances",
+        "tenant": "1048293746102938",
+        "kind": "host",
+        "code": "invalid_argument",
+        "reason": "platform_kind",
+        "why": "a Host is `platform`'s, never an Account ID's"
+      }
+    ]
+  },
+  "uuid_v7": [
+    {
+      "unix_millis": 0,
+      "random": "00000000000000000000",
+      "text": "00000000-0000-7000-8000-000000000000"
+    },
+    {
+      "unix_millis": 1767225600000,
+      "random": "07070707070707070707",
+      "text": "019b76da-a800-7707-8707-070707070707"
+    },
+    {
+      "unix_millis": 1700000000123,
+      "random": "0123456789abcdef0123",
+      "text": "018bcfe5-687b-7123-8567-89abcdef0123"
+    },
+    {
+      "unix_millis": 281474976710655,
+      "random": "ffffffffffffffffffff",
+      "text": "ffffffff-ffff-7fff-bfff-ffffffffffff"
+    },
+    {
+      "unix_millis": 281474976710661,
+      "random": "a5a5a5a5a5a5a5a5a5a5",
+      "text": "00000000-0005-75a5-a5a5-a5a5a5a5a5a5"
+    }
+  ]
 }
