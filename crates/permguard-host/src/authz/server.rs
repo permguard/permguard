@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use permguard_authority_contract::published::{
     IdentityState, PublishedIdentity, PublishedIdentitySource, RuleForm, SourceKind, SourceState,
+    SourceType,
 };
 use permguard_core::identifier::{PermguardId, PermguardIdPrefix, Tenant};
 use permguard_core::platform::InfrastructureSource;
@@ -256,16 +257,20 @@ pub fn mapped_space(
     }
 }
 
-/// Whether `source` is one of the infrastructure's: `anchor`, the trust root's, or one
-/// `infrastructure`, the platform record held, names by its name and its kind.
+/// Whether `source` is one of the infrastructure's: `platform`'s, of type `administration`, as
+/// `/token` requires (WP-11 F-3), and `anchor`, the trust root's, or one `infrastructure`, the
+/// platform record held, names by its name and its kind. A source's name is unique in its tenant
+/// only, so another tenant's of the same name is never one.
 fn infrastructure_s(
     source: &PublishedIdentitySource,
     infrastructure: &[InfrastructureSource],
 ) -> bool {
-    source.name == permguard_core::platform::ANCHOR
-        || infrastructure
-            .iter()
-            .any(|named| named.name == source.name && named.kind == source.kind)
+    Tenant::parse(&source.tenant) == Some(Tenant::Platform)
+        && source.r#type == SourceType::Administration
+        && (source.name == permguard_core::platform::ANCHOR
+            || infrastructure
+                .iter()
+                .any(|named| named.name == source.name && named.kind == source.kind))
 }
 
 /// How a chain is shown: by a peer server, whose end entity must allow server authentication
@@ -655,6 +660,45 @@ mod tests {
             now(),
         )
         .expect("`anchor` before any record");
+    }
+
+    /// WP-11 F-3, SEC-054 at the Host as at `/token`: a source is the infrastructure's only when it
+    /// is `platform`'s and of type `administration`, besides its name and its kind; a tenant's
+    /// source, or `platform`'s of type `application`, of the name the record lists proves no peer.
+    #[test]
+    fn only_platform_s_administration_sources_are_the_infrastructure_s() {
+        use permguard_authority_contract::published::SourceType;
+        let ca = Ca::new("acme region CA", None);
+        let (billing, _) = ca.issue_server(CONTROL_PLANE, &["cp.billing.acme.internal"]);
+        let platform_s = source("acme-ca", "active", &ca, &[CONTROL_PLANE]);
+        assert!(infrastructure_s(&platform_s, &infrastructure()));
+        for (tenant, source_type) in [
+            ("1048293746102938", SourceType::Application),
+            ("1048293746102938", SourceType::Administration),
+            ("platform", SourceType::Application),
+        ] {
+            for name in ["acme-ca", permguard_core::platform::ANCHOR] {
+                let other = PublishedIdentitySource {
+                    tenant: tenant.to_owned(),
+                    r#type: source_type,
+                    ..source(name, "active", &ca, &[CONTROL_PLANE])
+                };
+                assert!(
+                    !infrastructure_s(&other, &infrastructure()),
+                    "{name} of {tenant}, of type {}",
+                    source_type.as_str()
+                );
+                let held = document(vec![other], now());
+                verify_peer(
+                    Some(&held),
+                    &infrastructure(),
+                    std::slice::from_ref(&billing),
+                    &id(CONTROL_PLANE),
+                    now(),
+                )
+                .expect_err("not the infrastructure's");
+            }
+        }
     }
 
     /// A peer is checked under the sources of the identity that is the longest to cover the
