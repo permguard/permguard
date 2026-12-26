@@ -68,12 +68,11 @@ pub fn inspect_report(
 /// the ledger manifest renders as its canonical YAML (via `manifest_file::to_yaml`),
 /// and any other canonical CBOR blob renders as pretty JSON.
 fn decode_cbor_blob_for_human(blob: &permguard_objects::object::Blob) -> Option<String> {
-    if blob.media_type == permguard_objects::manifest::MEDIA_TYPE {
-        if let Ok(manifest) = permguard_objects::manifest::Manifest::decode(&blob.data)
-            && let Ok(yaml) = crate::engine::workspace::manifest_file::to_yaml(&manifest)
-        {
-            return Some(yaml);
-        }
+    if blob.media_type == permguard_objects::manifest::MEDIA_TYPE
+        && let Ok(manifest) = permguard_objects::manifest::Manifest::decode(&blob.data)
+        && let Ok(yaml) = crate::engine::workspace::manifest_file::to_yaml(&manifest)
+    {
+        return Some(yaml);
     }
     if blob.media_type.ends_with("+cbor")
         && let Ok(value) = permguard_objects::cbor::decode_canonical(&blob.data)

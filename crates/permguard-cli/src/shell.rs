@@ -122,10 +122,21 @@ impl Invocation<'_> {
 /// names; or when the command it puts at a path is named otherwise. The forms the CLI refuses as
 /// removed, `--endpoint` among them, are refused on every command line, an added command's
 /// included.
+/// Environment variable holding a comma-separated allowlist of top-level commands to keep enabled
+/// at runtime (e.g. `zones,ledgers,init,remote,checkout,pull,validate,plan,apply,check,objects`).
+/// `help` and `version` are always preserved.
+pub const ENV_ENABLE_COMMANDS: &str = "PERMGUARD_CLI_ENABLE_COMMANDS";
+
+/// Environment variable holding a comma-separated denylist of command paths to hide and disable at
+/// runtime (e.g. `host,database,tenants,authority,completions` or `host grants`).
+pub const ENV_DISABLE_COMMANDS: &str = "PERMGUARD_CLI_DISABLE_COMMANDS";
+
 #[derive(Default)]
 pub struct Extensions {
     commands: Vec<(clap::Command, Box<Handler>)>,
     withheld: Vec<&'static str>,
+    runtime_withheld: Vec<String>,
+    runtime_enable: Option<Vec<String>>,
     replaced: Vec<(&'static str, clap::Command, Box<Handler>)>,
     title: Option<&'static str>,
 }
@@ -134,7 +145,7 @@ pub struct Extensions {
 const ROOT: &str = "permguard";
 
 /// The command names a path is written with, `authority identities`.
-fn words(path: &'static str) -> Vec<&'static str> {
+fn words(path: &str) -> Vec<&str> {
     path.split_whitespace().collect()
 }
 
@@ -147,18 +158,38 @@ fn at<'a>(tree: &'a clap::Command, path: &[&str]) -> Option<&'a clap::Command> {
     })
 }
 
+/// Static command name for any built-in parent command that owns subcommands, so `args::without`
+/// can rebuild it without enabling `clap/string` or leaking memory.
+fn static_parent_name(name: &str) -> Option<&'static str> {
+    const PARENTS: &[&str] = &[
+        "authority",
+        "config",
+        "database",
+        "decisions",
+        "events",
+        "host",
+        "ledgers",
+        "objects",
+        "remote",
+        "tenants",
+        "zones",
+    ];
+    PARENTS.iter().copied().find(|&known| known == name)
+}
+
 /// `tree`, named `named`, without the command at `path` below it: its parent built again without
 /// it.
-fn withheld(mut tree: clap::Command, named: &'static str, path: &[&'static str]) -> clap::Command {
+fn withheld(mut tree: clap::Command, named: &'static str, path: &[&str]) -> clap::Command {
     match path {
         [] => tree,
         [name] => args::without(&tree, named, name),
         [first, rest @ ..] => {
-            if let Some(child) = tree
-                .get_subcommands_mut()
-                .find(|subcommand| subcommand.get_name() == *first)
+            if let Some(static_first) = static_parent_name(first)
+                && let Some(child) = tree
+                    .get_subcommands_mut()
+                    .find(|subcommand| subcommand.get_name() == static_first)
             {
-                *child = withheld(child.clone(), first, rest);
+                *child = withheld(child.clone(), static_first, rest);
             }
             tree
         }
@@ -221,6 +252,41 @@ impl Extensions {
     #[must_use]
     pub fn withhold(mut self, path: &'static str) -> Self {
         self.withheld.push(path);
+        self
+    }
+
+    /// Applies runtime command visibility filters from [`ENV_ENABLE_COMMANDS`] and
+    /// [`ENV_DISABLE_COMMANDS`]. Unknown or already-withheld paths are ignored so the same
+    /// bootstrap configuration works across Community, Enterprise, and WASM environments.
+    #[must_use]
+    pub fn withhold_env(self) -> Self {
+        let enable = std::env::var(ENV_ENABLE_COMMANDS).ok();
+        let disable = std::env::var(ENV_DISABLE_COMMANDS).ok();
+        self.withhold_lists(enable.as_deref(), disable.as_deref())
+    }
+
+    /// Applies explicit comma-separated `enable` (allowlist of top-level commands; `help` and
+    /// `version` are always kept) and `disable` (denylist of command or subcommand paths) filters.
+    #[must_use]
+    pub fn withhold_lists(mut self, enable: Option<&str>, disable: Option<&str>) -> Self {
+        if let Some(raw) = enable {
+            let parsed: Vec<String> = raw
+                .split(',')
+                .map(|entry| entry.trim().to_ascii_lowercase())
+                .filter(|entry| !entry.is_empty())
+                .collect();
+            if !parsed.is_empty() {
+                self.runtime_enable = Some(parsed);
+            }
+        }
+        if let Some(raw) = disable {
+            for entry in raw.split(',') {
+                let trimmed = entry.trim();
+                if !trimmed.is_empty() {
+                    self.runtime_withheld.push(trimmed.to_owned());
+                }
+            }
+        }
         self
     }
 
@@ -300,7 +366,7 @@ impl Extensions {
     }
 
     /// The whole command tree: the CLI's own commands, those withheld taken away and those
-    /// replaced put in place, then the added ones.
+    /// replaced put in place, then the added ones, then any runtime enable/disable filters.
     fn tree(&self) -> clap::Command {
         args::command_with(|mut tree| {
             for path in &self.withheld {
@@ -309,7 +375,28 @@ impl Extensions {
             for (path, command, _) in &self.replaced {
                 tree = replaced(tree, &words(path), command);
             }
-            tree.subcommands(self.commands.iter().map(|(command, _)| command.clone()))
+            tree = tree.subcommands(self.commands.iter().map(|(command, _)| command.clone()));
+            if let Some(enabled) = &self.runtime_enable {
+                let to_drop: Vec<String> = tree
+                    .get_subcommands()
+                    .map(|sub| sub.get_name().to_owned())
+                    .filter(|name| {
+                        name != "help"
+                            && name != "version"
+                            && !enabled.iter().any(|allowed| allowed == name)
+                    })
+                    .collect();
+                for name in to_drop {
+                    tree = withheld(tree, ROOT, &[name.as_str()]);
+                }
+            }
+            for path in &self.runtime_withheld {
+                let path_words = words(path);
+                if !path_words.is_empty() && at(&tree, &path_words).is_some() {
+                    tree = withheld(tree, ROOT, &path_words);
+                }
+            }
+            tree
         })
     }
 
@@ -354,13 +441,15 @@ where
     run_with(args, Extensions::default())
 }
 
-/// [`run`], with the commands `extensions` adds beside the CLI's own.
+/// [`run`], with the commands `extensions` adds beside the CLI's own, plus any runtime command
+/// filters from [`ENV_ENABLE_COMMANDS`] / [`ENV_DISABLE_COMMANDS`].
 pub fn run_with<I, T>(args: I, extensions: Extensions) -> ExitCode
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
     let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let extensions = extensions.withhold_env();
     with_headroom(move || run_command(args, &extensions))
 }
 
@@ -1667,5 +1756,60 @@ mod tests {
                 text(&captured.stderr)
             );
         }
+    }
+
+    #[test]
+    fn runtime_disable_commands_hides_top_level_and_subcommands() {
+        let extensions =
+            Extensions::default().withhold_lists(None, Some("host,authority identities,unknown"));
+        let help = capture(vec!["permguard".into(), "--help".into()], false, &extensions);
+        assert_eq!(help.status, 0);
+        let help_text = text(&help.stdout);
+        assert!(!help_text.contains("\n  host "), "host must be hidden:\n{help_text}");
+        assert!(help_text.contains("zones"), "zones must remain:\n{help_text}");
+
+        let refused_top = capture(vec!["permguard".into(), "host".into()], false, &extensions);
+        assert_eq!(refused_top.status, EXIT_USAGE);
+
+        let refused_sub = capture(
+            vec!["permguard".into(), "authority".into(), "identities".into()],
+            false,
+            &extensions,
+        );
+        assert_eq!(refused_sub.status, EXIT_USAGE);
+    }
+
+    #[test]
+    fn runtime_enable_commands_keeps_only_allowlist_plus_help_and_version() {
+        let extensions = Extensions::default().withhold_lists(Some("zones,ledgers,check"), None);
+        let help = capture(vec!["permguard".into(), "--help".into()], false, &extensions);
+        assert_eq!(help.status, 0);
+        let help_text = text(&help.stdout);
+        assert!(help_text.contains("zones"));
+        assert!(help_text.contains("ledgers"));
+        assert!(help_text.contains("check"));
+        assert!(help_text.contains("version"));
+        assert!(!help_text.contains("\n  host "));
+        assert!(!help_text.contains("\n  config "));
+
+        let refused = capture(vec!["permguard".into(), "config".into()], false, &extensions);
+        assert_eq!(refused.status, EXIT_USAGE);
+
+        let version = capture(vec!["permguard".into(), "version".into()], false, &extensions);
+        assert_eq!(version.status, 0);
+    }
+
+    #[test]
+    fn runtime_enable_and_disable_compose() {
+        let extensions =
+            Extensions::default().withhold_lists(Some("zones,ledgers"), Some("ledgers"));
+        let refused = capture(vec!["permguard".into(), "ledgers".into()], false, &extensions);
+        assert_eq!(refused.status, EXIT_USAGE);
+
+        let help = capture(vec!["permguard".into(), "--help".into()], false, &extensions);
+        assert_eq!(help.status, 0);
+        let help_text = text(&help.stdout);
+        assert!(help_text.contains("zones"));
+        assert!(!help_text.contains("\n  ledgers "));
     }
 }

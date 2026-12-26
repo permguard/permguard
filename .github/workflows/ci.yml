@@ -106,14 +106,17 @@ jobs:
         with:
           tool: nextest
       - name: tests
+        id: tests
         # --all-features because `permguard-std` keeps `provision` outside its default set, and a
         # plain run would never compile the tests that cover it.
         run: |
           cargo nextest run --workspace --all-features --locked
           cargo test --workspace --all-features --locked --doc
       # WP-7.13: what the traceability test checked, every section and finding of the blueprint to
-      # the code and the tests above, kept with the run.
-      - if: always()
+      # the code and the tests above, kept with the run. Also after failed tests, but not when an
+      # earlier step failed and the tests never ran: no file then, and a second error would hide
+      # the first.
+      - if: always() && steps.tests.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: traceability
