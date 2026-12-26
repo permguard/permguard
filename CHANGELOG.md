@@ -76,6 +76,7 @@ is cut.
   `PermguardId` and `PermguardIdPrefix` are valid by construction, compare by their canonical text and are read and written by serde as it; `Name::generate_v7` makes a name.
 - **`task check:identifiers`, in `task check` and the CI's `checks` job: outside `crates/permguard-id` and test code, no crate writes a Permguard ID with `format!`, tests its scheme with `starts_with` or splits one on `/`.**
   It reads every crate's syntax tree; an exception is listed with its reason in `crates/permguard-conformance/identifiers.json`.
+  A constant holding an identifier's start counts as the scheme wherever a `format!` expands it, and a split of a value typed `PermguardId`, `PermguardIdPrefix` or `Subject` counts whatever its name.
 
 ## [0.5.0] - 2026-12-24
 

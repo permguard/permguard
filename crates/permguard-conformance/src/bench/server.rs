@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
+use permguard_core::identifier::{Kind, Name, Naming, PermguardId, Tenant};
+
 use super::report::{Dataset, Expected, Workload};
 
 /// The zone and ledger the dataset is applied to.
@@ -104,15 +106,27 @@ impl Ports {
     }
 }
 
-/// The identifiers of the development partition `autogenerate` provisions.
-const PARTITION: &str = "permguard://cluster.local/global/local-region/platform";
+/// The identifier of a Plane of the development partition `autogenerate` provisions, built by the
+/// crate (D-022): `cluster.local`, `global`, `local-region`, the tenant `platform`; an instance
+/// named `default`, the name the platform record names (D-019).
+fn development(kind: Kind) -> Result<PermguardId, String> {
+    let scope = permguard_host::credential::development_scope()?;
+    match kind.naming() {
+        Naming::Never => PermguardId::singleton(&scope, kind),
+        _ => {
+            let default = Name::parse("default").map_err(|error| error.to_string())?;
+            PermguardId::instance(&scope, Tenant::Platform, kind, &default)
+        }
+    }
+    .map_err(|error| error.to_string())
+}
 
 /// The configuration the run writes: the development profile on loopback, every Plane in one
 /// process, the Platform Plane first; the Platform, Authority, Audit, Inventory and Control Planes
 /// each served over TLS with its development credential, the Data Plane in the clear with
 /// decisions open to the run, and the evidence mode the run asks for. The capacity settings travel
 /// as environment, by the names the report records.
-pub fn configuration(ports: Ports, evidence: &str) -> String {
+pub fn configuration(ports: Ports, evidence: &str) -> Result<String, String> {
     // The Control Plane stores decision batches only from a Data Plane that ships them.
     let store = if evidence == "required" {
         "true"
@@ -142,7 +156,7 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
             "{section}:\n{named}  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://{name}:{port}\", tls: {{ cert: tls/{file}.pem, key: tls/{file}.key }} }}\n"
         )
     };
-    format!(
+    Ok(format!(
         concat!(
             "development_mode: true\n",
             "autogenerate: true\n",
@@ -156,19 +170,19 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
             "runtime: {{ planes: [platform, authority, audit, control, data, inventory] }}\n",
             "platform:\n",
             "  url: \"https://localhost:{platform}\"\n",
-            "  identifier: \"{id}/platform-plane\"\n",
+            "  identifier: \"{platform_plane}\"\n",
             "  anchor: tls/ca.pem\n",
             "platformPlane:\n",
             "  public:\n",
             "    http: {{ addr: 127.0.0.1:{platform}, public_url: \"https://localhost:{platform}\" }}\n",
-            "  authority: {{ identifier: \"{id}/authority-plane\", url: \"https://localhost:{authority}\" }}\n",
+            "  authority: {{ identifier: \"{authority_plane_id}\", url: \"https://localhost:{authority}\" }}\n",
             "  audit:\n",
-            "    identifier: \"{id}/audit-plane/default\"\n",
+            "    identifier: \"{audit_plane_id}\"\n",
             "    peer: \"https://audit-plane.localhost:{audit}\"\n",
             "    url: \"https://audit-plane.localhost:{audit}\"\n",
             "    history: []\n",
             "  inventory:\n",
-            "    identifier: \"{id}/inventory-plane/default\"\n",
+            "    identifier: \"{inventory_plane_id}\"\n",
             "    peer: \"https://inventory-plane.localhost:{inventory}\"\n",
             "    url: \"https://inventory-plane.localhost:{inventory}\"\n",
             "    history: []\n",
@@ -206,7 +220,10 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
         inventory = ports.inventory,
         control = ports.control,
         data = ports.data,
-        id = PARTITION,
+        platform_plane = development(Kind::PlatformPlane)?,
+        authority_plane_id = development(Kind::AuthorityPlane)?,
+        audit_plane_id = development(Kind::AuditPlane)?,
+        inventory_plane_id = development(Kind::InventoryPlane)?,
         authority_plane = served(
             "authorityPlane",
             "authority-plane",
@@ -230,7 +247,7 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
         ),
         store = store,
         log = log,
-    )
+    ))
 }
 
 /// The settings every run passes, before its own: every client of the benchmark connects from
@@ -264,7 +281,7 @@ pub fn start(
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let ports = Ports::free().map_err(|error| error.to_string())?;
     let config = directory.join("config.yml");
-    std::fs::write(&config, configuration(ports, evidence)).map_err(|error| error.to_string())?;
+    std::fs::write(&config, configuration(ports, evidence)?).map_err(|error| error.to_string())?;
     let identity = provision(binaries, directory)?;
     let log = directory.join("server.log");
     let stdout = std::fs::File::create(&log).map_err(|error| error.to_string())?;
@@ -440,7 +457,7 @@ fn configure(binaries: &Binaries, server: &Server) -> Result<(), String> {
     for (key, value) in [
         (
             "auth.client.platform",
-            format!("{PARTITION}/platform-plane"),
+            development(Kind::PlatformPlane)?.to_string(),
         ),
         (
             "auth.client.platform_endpoint",
@@ -450,7 +467,7 @@ fn configure(binaries: &Binaries, server: &Server) -> Result<(), String> {
         ("tls.ca_file", ca),
         (
             "control-plane.identifier",
-            format!("{PARTITION}/control-plane/default"),
+            development(Kind::ControlPlane)?.to_string(),
         ),
         (
             "control-plane.endpoint",
@@ -489,7 +506,7 @@ pub fn apply(
     languages: &str,
 ) -> Result<(), String> {
     let directory = &server.directory;
-    let control = format!("{PARTITION}/control-plane/default");
+    let control = development(Kind::ControlPlane)?.to_string();
     configure(binaries, server)?;
     let run = |person: Person, rest: &[&str]| -> Result<String, String> {
         let mut args = as_person(server, person);

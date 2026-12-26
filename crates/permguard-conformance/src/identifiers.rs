@@ -15,11 +15,14 @@
 //! | splitting one on `/` | `.split`, `.rsplit`, `.splitn`, `.rsplitn`, `.split_once`, `.rsplit_once` or `.split_terminator` on `'/'` or `"/"`, of a receiver that names an identifier |
 //!
 //! The crate's `SCHEME` is named through `identifier::` or `permguard_id::`, or bare in a file
-//! that imports it from there; SPIFFE's `SCHEME` is another. A message that shows the grammar,
+//! that imports it from there; SPIFFE's `SCHEME` is another. A `const` or `static` of the file
+//! whose text starts an identifier, `permguard://cluster.local/…`, is the scheme too, wherever a
+//! `format!` expands it, inline or as an argument (WP-11). A message that shows the grammar,
 //! `permguard://<org>/…`, writes no identifier. A receiver is judged by the names it is written
-//! with, as a reviewer reads it: a name holding `identifier`, `permguard_id`, or a literal holding
-//! the scheme; a path, a selector, a SPIFFE ID or a mapping rule's template split on `/` is not
-//! an identifier.
+//! with, as a reviewer reads it: a name holding `identifier`, `permguard_id`, a literal holding
+//! the scheme, or a name its function binds to a `PermguardId`, a `PermguardIdPrefix` or a
+//! `Subject`, by a parameter's or a `let`'s type, whatever the name (WP-11); a path, a selector, a
+//! SPIFFE ID or a mapping rule's template split on `/` is not an identifier.
 //!
 //! Test code is not scanned: a test writes identifiers as text on purpose, to check what the
 //! parser makes of them. It is a `#[cfg(test)]` item, an item gated on `test` or on a feature
@@ -173,9 +176,13 @@ pub fn scan(source: &str, text: &str) -> Vec<Hit> {
             }];
         }
     };
+    let mut constants = SchemeConstants::default();
+    constants.visit_file(&file);
     let mut scanner = Scanner {
         source,
         imports_scheme: imports_scheme(&file),
+        scheme_constants: constants.names,
+        typed: Vec::new(),
         item: Vec::new(),
         found: Vec::new(),
     };
@@ -277,6 +284,12 @@ struct Scanner<'a> {
     source: &'a str,
     /// Whether the file imports the crate's `SCHEME`, so that a bare `SCHEME` is it.
     imports_scheme: bool,
+    /// The file's `const` and `static` items whose text holds the scheme: each is the scheme
+    /// wherever a `format!` expands it (WP-11).
+    scheme_constants: BTreeSet<String>,
+    /// The names bound, in each enclosing function, to a value typed as a Permguard ID, a prefix
+    /// or a key: a split of one is a split of an identifier whatever its name (WP-11).
+    typed: Vec<BTreeSet<String>>,
     /// The enclosing functions, outermost first.
     item: Vec<String>,
     found: Vec<Hit>,
@@ -320,10 +333,12 @@ impl Scanner<'_> {
                     syn::parse_str::<syn::LitStr>(&literal.to_string()).is_ok_and(|text| {
                         builds_after_scheme(&text.value())
                             || (self.imports_scheme && text.value().contains("{SCHEME}"))
+                            || self.expands_a_scheme_constant(&text.value())
                     })
                 }
                 proc_macro2::TokenTree::Ident(ident) => {
-                    *ident == "SCHEME" && ((owner && path) || (!path && self.imports_scheme))
+                    (*ident == "SCHEME" && ((owner && path) || (!path && self.imports_scheme)))
+                        || (!path && self.scheme_constants.contains(&ident.to_string()))
                 }
                 proc_macro2::TokenTree::Punct(_) => false,
             };
@@ -344,6 +359,36 @@ impl Scanner<'_> {
             }
         }
         false
+    }
+
+    /// Whether `text`, a format string, expands one of the file's constants that hold the scheme
+    /// inline, `{NAME}` or `{NAME:…}`.
+    fn expands_a_scheme_constant(&self, text: &str) -> bool {
+        text.split('{').skip(1).any(|argument| {
+            let name: String = argument
+                .chars()
+                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .collect();
+            self.scheme_constants.contains(&name)
+        })
+    }
+
+    /// Whether a name is bound, in an enclosing function, to a typed identifier.
+    fn is_typed(&self, name: &str) -> bool {
+        self.typed.iter().any(|names| names.contains(name))
+    }
+
+    /// Binds the names `inputs` type as a Permguard ID, a prefix or a key.
+    fn bind_inputs<'i>(&mut self, inputs: impl Iterator<Item = &'i syn::FnArg>) {
+        let mut names = BTreeSet::new();
+        for input in inputs {
+            if let syn::FnArg::Typed(typed) = input
+                && let Some(name) = typed_identifier(typed)
+            {
+                names.insert(name);
+            }
+        }
+        self.typed.push(names);
     }
 
     /// Whether an expression is the scheme: a literal holding it, or the crate's `SCHEME`.
@@ -416,10 +461,13 @@ fn is_slash(expr: &syn::Expr) -> bool {
 #[derive(Default)]
 struct Names {
     identifier: bool,
+    /// Every name it is written with.
+    idents: Vec<String>,
 }
 
 impl<'ast> Visit<'ast> for Names {
     fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
+        self.idents.push(ident.to_string());
         let name = ident.to_string().to_ascii_lowercase();
         if name.contains("identifier") || name == "permguard_id" {
             self.identifier = true;
@@ -430,6 +478,91 @@ impl<'ast> Visit<'ast> for Names {
         if text.value().contains(SCHEME) {
             self.identifier = true;
         }
+    }
+}
+
+/// The types whose values are Permguard IDs: an identifier, a prefix, and an identity's key.
+const IDENTIFIER_TYPES: &[&str] = &["PermguardId", "PermguardIdPrefix", "Subject"];
+
+/// The name a typed binding binds, when its type names a Permguard ID, a prefix or a key, behind
+/// any reference, `Option` or path.
+fn typed_identifier(typed: &syn::PatType) -> Option<String> {
+    let syn::Pat::Ident(name) = &*typed.pat else {
+        return None;
+    };
+    let mut types = TypeNames::default();
+    types.visit_type(&typed.ty);
+    types.found.then(|| name.ident.to_string())
+}
+
+/// Whether a type names one of [`IDENTIFIER_TYPES`].
+#[derive(Default)]
+struct TypeNames {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for TypeNames {
+    fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+        if IDENTIFIER_TYPES.iter().any(|name| segment.ident == name) {
+            self.found = true;
+        }
+        syn::visit::visit_path_segment(self, segment);
+    }
+}
+
+/// The names of the `const` and `static` items of a file whose text holds the scheme.
+#[derive(Default)]
+struct SchemeConstants {
+    names: BTreeSet<String>,
+}
+
+impl SchemeConstants {
+    /// Whether an item's value is an identifier's text, or the start of one: a literal that
+    /// starts with the scheme, never a message showing the grammar, `permguard://<org>/…`.
+    fn holds_the_scheme(expr: &syn::Expr) -> bool {
+        matches!(
+            expr,
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. })
+                if text.value().starts_with(SCHEME) && !text.value().contains(['<', ' '])
+        )
+    }
+}
+
+impl<'ast> Visit<'ast> for SchemeConstants {
+    /// Test code is not scanned, and its constants are not the file's.
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let test = match item {
+            syn::Item::Const(item) => is_test_code(&item.attrs),
+            syn::Item::Static(item) => is_test_code(&item.attrs),
+            syn::Item::Mod(item) => is_test_code(&item.attrs),
+            syn::Item::Fn(item) => is_test_code(&item.attrs),
+            syn::Item::Impl(item) => is_test_code(&item.attrs),
+            _ => false,
+        };
+        if !test {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        if Self::holds_the_scheme(&item.expr) {
+            self.names.insert(item.ident.to_string());
+        }
+        syn::visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        if Self::holds_the_scheme(&item.expr) {
+            self.names.insert(item.ident.to_string());
+        }
+        syn::visit::visit_item_static(self, item);
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        if Self::holds_the_scheme(&item.expr) {
+            self.names.insert(item.ident.to_string());
+        }
+        syn::visit::visit_impl_item_const(self, item);
     }
 }
 
@@ -458,14 +591,18 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         self.item.push(item.sig.ident.to_string());
+        self.bind_inputs(item.sig.inputs.iter());
         syn::visit::visit_item_fn(self, item);
+        self.typed.pop();
         self.item.pop();
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
         if !is_test_code(&item.attrs) {
             self.item.push(item.sig.ident.to_string());
+            self.bind_inputs(item.sig.inputs.iter());
             syn::visit::visit_impl_item_fn(self, item);
+            self.typed.pop();
             self.item.pop();
         }
     }
@@ -473,9 +610,22 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
         if !is_test_code(&item.attrs) {
             self.item.push(item.sig.ident.to_string());
+            self.bind_inputs(item.sig.inputs.iter());
             syn::visit::visit_trait_item_fn(self, item);
+            self.typed.pop();
             self.item.pop();
         }
+    }
+
+    /// `let name: PermguardId = …`: the name is a typed identifier from here on in its function.
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let syn::Pat::Type(typed) = &local.pat
+            && let Some(name) = typed_identifier(typed)
+            && let Some(names) = self.typed.last_mut()
+        {
+            names.insert(name);
+        }
+        syn::visit::visit_local(self, local);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -530,7 +680,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         if SPLITS.contains(&method.as_str()) && call.args.iter().any(is_slash) {
             let mut names = Names::default();
             names.visit_expr(&call.receiver);
-            if names.identifier {
+            if names.identifier || names.idents.iter().any(|name| self.is_typed(name)) {
                 self.report(
                     line,
                     "split",

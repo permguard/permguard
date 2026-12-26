@@ -107,6 +107,45 @@ fn the_check_refuses_the_three_forms_and_nothing_else() {
     );
 }
 
+/// WP-11 (fresh eyes 5): a constant that holds the scheme is the scheme. A `format!` that expands
+/// one, inline or as an argument, writes an identifier by hand; a split on `/` of a value typed as
+/// a Permguard ID, a prefix or a key is a split of an identifier whatever its name. A constant
+/// holding a whole identifier is no hit by itself, and neither is a split of another type.
+#[test]
+fn a_constant_holding_the_scheme_and_a_typed_identifier_are_seen() {
+    let source = r#"
+        const PARTITION: &str = "permguard://cluster.local/global/local-region/platform";
+        static BASE: &str = "permguard://cluster.local/global/";
+        const OTHER: &str = "https://example.com";
+
+        fn production(key: &Subject, sub: PermguardId, path: &str, name: &Name) {
+            let inline = format!("{PARTITION}/control-plane/default");
+            let argument = format!("{}/data-plane/{}", BASE, name);
+            let fine = format!("{OTHER}/path");
+            let parts = key.to_string().split('/').count();
+            let typed: PermguardIdPrefix = prefix();
+            let cut = typed.as_str().rsplit_once('/');
+            let subject = sub.as_str().split('/');
+            let file = path.split('/');
+            let named = name.as_str().split('/');
+        }
+    "#;
+    let hits: Vec<(usize, &'static str)> = scan("x.rs", source)
+        .into_iter()
+        .map(|hit| (hit.line, hit.form))
+        .collect();
+    assert_eq!(
+        hits,
+        vec![
+            (7, "write"),
+            (8, "write"),
+            (10, "split"),
+            (12, "split"),
+            (13, "split"),
+        ]
+    );
+}
+
 /// A file the parser cannot read is a hit, never a file skipped.
 #[test]
 fn a_file_that_does_not_parse_is_reported() {
