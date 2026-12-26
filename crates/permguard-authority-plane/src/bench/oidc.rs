@@ -1532,3 +1532,85 @@ fn sec_069_a_tls_anchor_refused_leaves_the_source_unchanged() {
         "another expired anchor",
     );
 }
+
+/// `req3-oidc-private-issuers.md` Change: changing or taking out an `oidc` source's `tls.anchor`
+/// is a change of the Identity Sources, its revision raised, and the JWKS read under the old
+/// trust is not kept: the one fetch after the commit, and the fetcher's loop, read it again under
+/// the new one. An update that keeps the anchor keeps the JWKS.
+#[test]
+fn a_changed_tls_anchor_reads_the_jwks_again_under_the_new_trust() {
+    use crate::authority::FirstJwks;
+    use crate::fetcher::Endpoint;
+    use crate::identity_sources::OIDC;
+
+    let bench = bench("oidc-tls-anchor-change");
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let private = Ca::new("corp private CA", None);
+    let rotated = Ca::new("corp private CA 2", None);
+    let settings = |anchor: Option<&Ca>| {
+        let mut source = source(Tenant::Platform, CORP_IDP, rules(), None);
+        if let Some(ca) = anchor {
+            source.settings.insert(
+                "tls".to_owned(),
+                serde_json::json!({ "anchor": { "pem": ca.pem() } }),
+            );
+        }
+        source.settings
+    };
+    let mut held = corp_idp(&[&key], 60);
+    held.settings = settings(Some(&private));
+    bench.trust(&held);
+    let update = |anchor: Option<&Ca>| {
+        bench
+            .authority
+            .update_identity_source(
+                &operator(),
+                "platform",
+                CORP_IDP,
+                write(source_body(
+                    CORP_IDP,
+                    OIDC,
+                    serde_json::Value::Object(settings(anchor)),
+                )),
+            )
+            .expect("updated")
+    };
+    let revision = || bench.authority.identity_sources().revision().expect("read");
+
+    let before = revision();
+    let kept = update(Some(&private));
+    assert_eq!(revision(), before, "the same anchor is no change");
+    assert!(matches!(
+        bench.authority.first_jwks("platform", &kept),
+        FirstJwks::Answered(Some(_))
+    ));
+    assert!(held_source(&bench).material.is_some(), "its JWKS kept");
+
+    for (anchor, roots) in [
+        (Some(&rotated), Some(vec![rotated.der()])),
+        (None, None),
+        (Some(&private), Some(vec![private.der()])),
+    ] {
+        let before = revision();
+        let changed = update(anchor);
+        assert!(revision() > before, "a change, its revision raised");
+        assert_eq!(
+            held_source(&bench).material,
+            None,
+            "no JWKS of the old trust"
+        );
+        let FirstJwks::Read(due) = bench.authority.first_jwks("platform", &changed) else {
+            panic!("read again after the commit");
+        };
+        match (&due.endpoint, roots) {
+            (Endpoint::Anchored { roots: read }, Some(roots)) => assert_eq!(*read, roots),
+            (Endpoint::Web, None) => {}
+            (endpoint, roots) => panic!("{endpoint:?}, not under {roots:?}"),
+        }
+        assert_eq!(
+            bench.authority.fetch_due().expect("due").len(),
+            1,
+            "the fetcher's loop reads it too"
+        );
+    }
+}

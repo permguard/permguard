@@ -343,6 +343,85 @@ fn an_update_keeps_the_material_read_from_the_same_addresses_only() {
     );
 }
 
+/// SEC-069, `req3-oidc-private-issuers.md` Scope and Change: an `oidc` source that names a
+/// `tls.anchor` reads its discovery document, and the JWKS it names, or the JWKS at its own URL,
+/// under those CA certificates alone; one that names none, under the platform's roots. Its JWKS
+/// is kept by an update only under the same trust: an anchor given, changed or taken out holds
+/// nothing until the fetcher reads it again under the new one.
+#[test]
+fn sec_069_an_oidc_source_reads_under_its_anchor_and_reads_again_when_it_changes() {
+    let private = Ca::new("corp private CA", None);
+    let other = Ca::new("another private CA", None);
+    let oidc = |tls: Option<&Ca>, jwks_url: Option<&str>, material: Held| {
+        let mut settings = serde_json::json!({
+            "issuer": "https://idp.corp.internal/realms/acme",
+            "audience": "https://ap.acme.com:8443/authority/v1/token",
+            "algorithms": ["ES256"],
+            "map": [],
+        });
+        if let Some(ca) = tls {
+            settings["tls"] = serde_json::json!({ "anchor": { "pem": ca.pem() } });
+        }
+        if let Some(url) = jwks_url {
+            settings["jwks"] = serde_json::json!({ "url": url });
+        }
+        source("corp-idp", OIDC, settings, material)
+    };
+    let roots = |due: &Due| match &due.endpoint {
+        Endpoint::Anchored { roots } => Some(roots.clone()),
+        Endpoint::Web => None,
+        Endpoint::Spiffe { .. } => panic!("an oidc source is never trusted by an SVID"),
+    };
+    let discovered = one(&oidc(Some(&private), None, Held::default()));
+    assert_eq!(discovered.kind, Material::Discovery);
+    assert_eq!(roots(&discovered), Some(vec![private.der()]));
+    let named = one(&oidc(
+        Some(&private),
+        Some("https://idp.corp.internal/keys"),
+        Held::default(),
+    ));
+    assert_eq!(named.kind, Material::Jwks);
+    assert_eq!(roots(&named), Some(vec![private.der()]));
+    assert_eq!(
+        roots(&one(&oidc(None, None, Held::default()))),
+        None,
+        "the platform's roots"
+    );
+
+    let read = Held {
+        jwks_at: Some(1_000),
+        keys: vec![serde_json::json!({ "kty": "EC", "kid": "k-1" })],
+        ..Held::default()
+    };
+    let held = oidc(Some(&private), None, read);
+    assert_eq!(
+        carried(oidc(Some(&private), None, Held::default()), Some(&held)).material,
+        held.material,
+        "the same anchor"
+    );
+    for (changed, why) in [
+        (oidc(Some(&other), None, Held::default()), "another anchor"),
+        (oidc(None, None, Held::default()), "the anchor taken out"),
+    ] {
+        assert_eq!(carried(changed, Some(&held)).material, None, "{why}");
+    }
+    let unanchored = oidc(None, None, held_material(&held));
+    assert_eq!(
+        carried(
+            oidc(Some(&private), None, Held::default()),
+            Some(&unanchored)
+        )
+        .material,
+        None,
+        "an anchor given"
+    );
+}
+
+/// The material `source` holds.
+fn held_material(source: &IdentitySource) -> Held {
+    Held::of(source).expect("its material")
+}
+
 /// SEC-034, the Refresh's concurrency: four fetches at a time a tenant and 32 at a time an
 /// Authority Plane; a fetch that ends gives its room back.
 #[test]

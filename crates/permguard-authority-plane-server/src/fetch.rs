@@ -15,6 +15,7 @@
 //! | Freshness   | the answer's `Cache-Control` `max-age`, which paces a JWKS's refresh             |
 //! | `https_web` | the platform's roots                                                             |
 //! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the source holds      |
+//! | `oidc` with `tls.anchor` | the server's certificate for its host, verified as for the platform's roots but under the anchor's CA certificates alone, each within its validity |
 
 use std::sync::Arc;
 
@@ -157,6 +158,12 @@ impl HttpFetch {
             Endpoint::Web => builder
                 .with_root_certificates(Arc::clone(&self.web))
                 .with_no_client_auth(),
+            Endpoint::Anchored { roots } => builder
+                .with_root_certificates(Arc::new(anchored(
+                    roots,
+                    permguard_core::time::unix_now(),
+                )?))
+                .with_no_client_auth(),
             Endpoint::Spiffe { id, roots } => builder
                 .dangerous()
                 .with_custom_certificate_verifier(permguard_tls::TrustedServer::new(Arc::new(
@@ -169,6 +176,25 @@ impl HttpFetch {
         };
         Ok(Arc::new(config))
     }
+}
+
+/// The roots of an `oidc` source's `tls.anchor` (`req3-oidc-private-issuers.md` Replaces,
+/// Verification, Expiry later): its CA certificates alone, never the platform's, each within its
+/// validity at `now`, since WebPKI reads a root as a name and a key and never checks its dates.
+fn anchored(roots: &[Vec<u8>], now: u64) -> Result<rustls::RootCertStore, Refused> {
+    let refused =
+        |why: &dyn std::fmt::Display| Refused::Failed(format!("the source's `tls.anchor`: {why}"));
+    if roots.is_empty() {
+        return Err(refused(&"it holds no CA certificate"));
+    }
+    let mut store = rustls::RootCertStore::empty();
+    for der in roots {
+        x509::check_valid_at(der, now).map_err(|why| refused(&why))?;
+        store
+            .add(rustls::pki_types::CertificateDer::from(der.clone()))
+            .map_err(|error| refused(&error))?;
+    }
+    Ok(store)
 }
 
 async fn send<S>(

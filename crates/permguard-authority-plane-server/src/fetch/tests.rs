@@ -24,11 +24,26 @@ enum Answer {
     Cached(Vec<u8>, u64),
     Status(u16),
     Redirect,
+    /// Each path's body, 404 for any other: an issuer's discovery document and its JWKS.
+    Paths(Vec<(String, Vec<u8>)>),
 }
 
 /// An HTTPS endpoint on 127.0.0.1 showing `certificate`, its key `key`, answering `answer`: its
 /// address, and how many connections reached it.
 async fn serve(
+    certificate: Vec<u8>,
+    key: &rcgen::KeyPair,
+    answer: Answer,
+) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bound");
+    serve_on(listener, certificate, key, answer)
+}
+
+/// [`serve`] on `listener`, bound already, so what it answers may name its own address.
+fn serve_on(
+    listener: tokio::net::TcpListener,
     certificate: Vec<u8>,
     key: &rcgen::KeyPair,
     answer: Answer,
@@ -43,9 +58,6 @@ async fn serve(
         )
         .expect("a server");
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bound");
     let address = listener.local_addr().expect("an address");
     let connections = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&connections);
@@ -68,8 +80,17 @@ async fn serve(
                         Ok(read) => request.extend_from_slice(&buffer[..read]),
                     }
                 }
+                let path = String::from_utf8_lossy(&request)
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
                 let (status, headers, body) = match answer {
                     Answer::Ok(body) => ("200 OK", String::new(), body),
+                    Answer::Paths(paths) => match paths.into_iter().find(|(at, _)| *at == path) {
+                        Some((_, body)) => ("200 OK", String::new(), body),
+                        None => ("404 Not Found", String::new(), Vec::new()),
+                    },
                     Answer::Cached(body, seconds) => (
                         "200 OK",
                         format!("cache-control: public, max-age={seconds}\r\n"),
@@ -105,7 +126,12 @@ async fn serve(
 
 /// A server certificate of `ca` for 127.0.0.1, as a public endpoint shows one.
 fn web_certificate(ca: &Ca) -> (Vec<u8>, rcgen::KeyPair) {
-    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("params");
+    server_certificate(ca, "127.0.0.1")
+}
+
+/// A server certificate of `ca` for `name`, a host name or an IP address.
+fn server_certificate(ca: &Ca, name: &str) -> (Vec<u8>, rcgen::KeyPair) {
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("params");
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
@@ -562,4 +588,242 @@ async fn sec_034_a_fetch_ends_within_ten_seconds() {
         seen.head.lock().expect("held").starts_with("GET /bundle "),
         "the request reached the endpoint, which never answered"
     );
+}
+
+/// One Ed25519 signing key of an issuer, as its JWKS publishes it.
+fn issuer_jwk(kid: &str) -> serde_json::Value {
+    use base64::Engine as _;
+    use ring::signature::KeyPair as _;
+
+    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        .expect("a key");
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("a key");
+    serde_json::json!({
+        "kty": "OKP", "crv": "Ed25519", "use": "sig", "kid": kid,
+        "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+    })
+}
+
+/// An issuer on 127.0.0.1 showing a certificate of `ca`, serving its discovery document and the
+/// JWKS of `jwk` it names: its URL, and how many connections reached it.
+async fn issuer(ca: &Ca, jwk: &serde_json::Value) -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bound");
+    let issuer = format!("https://{}", listener.local_addr().expect("an address"));
+    let discovery = serde_json::json!({ "issuer": issuer, "jwks_uri": format!("{issuer}/keys") });
+    let (certificate, key) = web_certificate(ca);
+    let (_, connections) = serve_on(
+        listener,
+        certificate,
+        &key,
+        Answer::Paths(vec![
+            (
+                permguard_authority_plane::identity_sources::oidc::DISCOVERY.to_owned(),
+                discovery.to_string().into_bytes(),
+            ),
+            (
+                "/keys".to_owned(),
+                serde_json::json!({ "keys": [jwk] })
+                    .to_string()
+                    .into_bytes(),
+            ),
+        ]),
+    );
+    (issuer, connections)
+}
+
+/// An `oidc` source of `issuer`, naming `anchor` as its `tls.anchor` when given.
+fn oidc_source(
+    name: &str,
+    issuer: &str,
+    anchor: Option<&Ca>,
+) -> permguard_authority_plane::identity_sources::IdentitySource {
+    use permguard_authority_plane::identity_sources::{IdentitySource, OIDC, SourceState};
+
+    let mut settings = serde_json::json!({
+        "issuer": issuer,
+        "audience": "https://ap.acme.com:8443/authority/v1/token",
+        "algorithms": ["EdDSA"],
+        "map": [],
+    });
+    if let Some(ca) = anchor {
+        settings["tls"] = serde_json::json!({ "anchor": { "pem": ca.pem() } });
+    }
+    let serde_json::Value::Object(settings) = settings else {
+        unreachable!("an object")
+    };
+    IdentitySource {
+        tenant: permguard_core::identifier::Tenant::Platform,
+        name: name.to_owned(),
+        r#type: Some(permguard_core::identifier::TenantType::Administration),
+        kind: OIDC.to_owned(),
+        state: SourceState::Active,
+        settings,
+        material: None,
+    }
+}
+
+/// What reading `source`'s JWKS through `fetcher` gives: its keys and the JWKS URL its issuer's
+/// discovery document named, or why it read nothing.
+async fn jwks_of(
+    source: &permguard_authority_plane::identity_sources::IdentitySource,
+    fetcher: &HttpFetch,
+) -> Result<(Vec<serde_json::Value>, Option<String>), Refused> {
+    use permguard_authority_plane::fetcher::{Due, Read};
+
+    let mut due = Due::of(source).expect("its fetches");
+    assert_eq!(due.len(), 1, "one issuer");
+    match due.remove(0).read(fetcher).await? {
+        Read::Jwks {
+            keys, discovered, ..
+        } => Ok((keys, discovered)),
+        other => panic!("a JWKS: {other:?}"),
+    }
+}
+
+/// SEC-069, `req3-oidc-private-issuers.md` Scope, Replaces, Trust isolated by source: an issuer
+/// served under a private CA is read, its discovery document and the JWKS it names, by the source
+/// that names that CA as its `tls.anchor`; a second source of the same issuer without it is
+/// refused, under the platform's roots, and so is a source naming another CA. The anchor replaces
+/// the platform's roots: under it, an issuer a CA of the platform's roots serves is refused.
+#[tokio::test]
+async fn sec_069_an_issuer_under_a_private_ca_is_read_by_the_source_naming_it_alone() {
+    let public = Ca::new("public CA", None);
+    let private = Ca::new("corp private CA", None);
+    let fetcher = HttpFetch::new(loopback(), web_roots(&public));
+    let jwk = issuer_jwk("k-corp");
+    let (corp, _) = issuer(&private, &jwk).await;
+
+    let (keys, discovered) = jwks_of(&oidc_source("corp-idp", &corp, Some(&private)), &fetcher)
+        .await
+        .expect("the source naming its CA");
+    assert_eq!(keys, vec![jwk.clone()]);
+    assert_eq!(
+        discovered,
+        Some(format!("{corp}/keys")),
+        "the JWKS the discovery document names, read under the same anchor"
+    );
+    for (source, why) in [
+        (
+            oidc_source("copied-idp", &corp, None),
+            "the platform's roots",
+        ),
+        (
+            oidc_source("other-idp", &corp, Some(&Ca::new("another CA", None))),
+            "another CA",
+        ),
+    ] {
+        let refused = jwks_of(&source, &fetcher).await.expect_err(why);
+        assert!(
+            matches!(&refused, Refused::Failed(text) if text.contains("the TLS handshake")),
+            "{why}: {refused}"
+        );
+    }
+
+    // The anchor replaces the platform's roots: an issuer they trust is refused under it.
+    let (public_issuer, _) = issuer(&public, &jwk).await;
+    jwks_of(&oidc_source("web-idp", &public_issuer, None), &fetcher)
+        .await
+        .expect("under the platform's roots");
+    let refused = jwks_of(
+        &oidc_source("web-idp", &public_issuer, Some(&private)),
+        &fetcher,
+    )
+    .await
+    .expect_err("under the anchor alone");
+    assert!(
+        refused.to_string().contains("the TLS handshake"),
+        "{refused}"
+    );
+}
+
+/// `req3-oidc-private-issuers.md` Verification and Expiry later: under the anchor the server's
+/// certificate is verified in full, its name against the URL's host among the rest, so a
+/// certificate of the anchor for another name is refused; an anchor past its validity refuses
+/// every fetch, though WebPKI never reads a root's dates.
+#[tokio::test]
+async fn sec_069_under_its_anchor_a_server_is_verified_in_full() {
+    let private = Ca::new("corp private CA", None);
+    let fetcher = HttpFetch::new(loopback(), rustls::RootCertStore::empty());
+    let anchored = |ca: &Ca| Endpoint::Anchored {
+        roots: vec![ca.der()],
+    };
+    let (certificate, key) = server_certificate(&private, "127.0.0.1");
+    let (named, _) = serve(certificate, &key, Answer::Ok(b"{}".to_vec())).await;
+    let url = |address: SocketAddr| format!("https://{address}/keys");
+    fetcher
+        .fetch(&url(named), "application/json", &anchored(&private))
+        .await
+        .expect("its certificate, for its host, under the anchor");
+
+    let (certificate, key) = server_certificate(&private, "idp.corp.internal");
+    let (misnamed, _) = serve(certificate, &key, Answer::Ok(b"{}".to_vec())).await;
+    let refused = fetcher
+        .fetch(&url(misnamed), "application/json", &anchored(&private))
+        .await
+        .expect_err("a certificate for another name");
+    assert!(
+        refused.to_string().contains("the TLS handshake"),
+        "{refused}"
+    );
+
+    let expired = Ca::expired("corp old CA");
+    let (certificate, key) = server_certificate(&expired, "127.0.0.1");
+    let (under_expired, _) = serve(certificate, &key, Answer::Ok(b"{}".to_vec())).await;
+    let refused = fetcher
+        .fetch(&url(under_expired), "application/json", &anchored(&expired))
+        .await
+        .expect_err("an anchor past its validity");
+    assert!(
+        refused.to_string().contains("outside its validity"),
+        "{refused}"
+    );
+    let refused = fetcher
+        .fetch(
+            &url(named),
+            "application/json",
+            &Endpoint::Anchored { roots: Vec::new() },
+        )
+        .await
+        .expect_err("no CA certificate");
+    assert!(refused.to_string().contains("tls.anchor"), "{refused}");
+}
+
+/// SEC-034 with SEC-069, `req3-oidc-private-issuers.md` Egress: an anchor opens no address; a
+/// private issuer the egress rules do not list is refused before anything is sent, whatever CA
+/// its source names, and `https` stays mandatory outside `development`.
+#[tokio::test]
+async fn sec_069_an_anchor_opens_no_address() {
+    let private = Ca::new("corp private CA", None);
+    let jwk = issuer_jwk("k-corp");
+    let (corp, connections) = issuer(&private, &jwk).await;
+    let source = oidc_source("corp-idp", &corp, Some(&private));
+    let closed = HttpFetch::new(Egress::default(), rustls::RootCertStore::empty());
+    let refused = jwks_of(&source, &closed)
+        .await
+        .expect_err("loopback, not allowed");
+    assert!(matches!(refused, Refused::Egress(_)), "{refused}");
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "nothing reached the issuer"
+    );
+    let plain = HttpFetch::new(loopback(), rustls::RootCertStore::empty())
+        .fetch(
+            &corp.replace("https://", "http://"),
+            "application/json",
+            &Endpoint::Anchored {
+                roots: vec![private.der()],
+            },
+        )
+        .await
+        .expect_err("http outside development");
+    assert!(matches!(plain, Refused::Egress(_)), "{plain}");
+    jwks_of(
+        &source,
+        &HttpFetch::new(loopback(), rustls::RootCertStore::empty()),
+    )
+    .await
+    .expect("allowed, under its anchor");
 }
