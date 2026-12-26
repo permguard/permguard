@@ -133,10 +133,13 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
         _ => "    log: { enabled: \"false\" }\n".to_owned(),
     };
     // A shared Plane's section: its listener over TLS with its credential, `tls/<file>.pem`,
-    // reached by the name that credential carries.
-    let served = |section: &str, file: &str, name: &str, port: u16| {
+    // reached by the name that credential carries. An instance states its name, `default`, the
+    // one the platform record names (D-019): left out, the Host would generate one the record
+    // does not know.
+    let served = |section: &str, file: &str, name: &str, port: u16, instance: bool| {
+        let named = if instance { "  name: default\n" } else { "" };
         format!(
-            "{section}:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://{name}:{port}\", tls: {{ cert: tls/{file}.pem, key: tls/{file}.key }} }}\n"
+            "{section}:\n{named}  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://{name}:{port}\", tls: {{ cert: tls/{file}.pem, key: tls/{file}.key }} }}\n"
         )
     };
     format!(
@@ -173,11 +176,13 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
             "{audit_plane}",
             "{inventory_plane}",
             "controlPlane:\n",
+            "  name: default\n",
             "  public:\n",
             "    http: {{ enabled: true, addr: 127.0.0.1:{control}, public_url: \"https://localhost:{control}\", tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }} }}\n",
             "    grpc: {{ enabled: true, addr: 127.0.0.1:{control}, tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }} }}\n",
             "  decisions: {{ enabled: \"{store}\" }}\n",
             "dataPlane:\n",
+            "  name: default\n",
             "  public:\n",
             "    http: {{ enabled: true, addr: 127.0.0.1:{data} }}\n",
             "    grpc: {{ enabled: true, addr: 127.0.0.1:{data} }}\n",
@@ -206,19 +211,22 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
             "authorityPlane",
             "authority-plane",
             "localhost",
-            ports.authority
+            ports.authority,
+            false
         ),
         audit_plane = served(
             "auditPlane",
             "audit-plane",
             "audit-plane.localhost",
-            ports.audit
+            ports.audit,
+            true
         ),
         inventory_plane = served(
             "inventoryPlane",
             "inventory-plane",
             "inventory-plane.localhost",
-            ports.inventory
+            ports.inventory,
+            true
         ),
         store = store,
         log = log,
