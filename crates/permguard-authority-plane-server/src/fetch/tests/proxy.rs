@@ -28,6 +28,8 @@ enum Behaviour {
     Intercept(Arc<rustls::ServerConfig>),
     /// Answers this status line.
     Status(&'static str),
+    /// Answers its status line to a `CONNECT` of its target, as [`Behaviour::Tunnel`] otherwise.
+    Answering(Vec<(String, &'static str)>),
     /// Answers 200 with headers past any bound, then holds the connection.
     Oversized,
     /// Takes `CONNECT` and never answers.
@@ -122,6 +124,13 @@ async fn answer(
     names: &[(String, SocketAddr)],
 ) {
     const BAD_GATEWAY: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n";
+    let behaviour = match behaviour {
+        Behaviour::Answering(answers) => answers
+            .iter()
+            .find(|(answered, _)| answered == target)
+            .map_or(Behaviour::Tunnel, |(_, line)| Behaviour::Status(line)),
+        other => other,
+    };
     match behaviour {
         Behaviour::Tunnel => {
             let upstream = target.parse::<SocketAddr>().ok().or_else(|| {
@@ -173,6 +182,7 @@ async fn answer(
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
+        Behaviour::Answering(_) => unreachable!("resolved above"),
         Behaviour::Silent => tokio::time::sleep(std::time::Duration::from_secs(60)).await,
         Behaviour::Trickle => {
             for byte in b"HTTP/1.1 200 Connection established\r\nx-filler: "
@@ -757,6 +767,147 @@ async fn sec_070_a_proxy_answering_other_than_2xx_fails_the_fetch_with_its_statu
         assert_eq!(proxied.connections(), 1);
     }
     assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+/// SEC-070, Tunnel: a 502, 503 or 504, the proxy unable to reach the checked address `CONNECT`
+/// named, moves to the next checked address, in the resolver's order, as a refused connection
+/// moves to the next without a proxy: a name resolving to an IPv6 address first, behind a proxy
+/// without IPv6, is still fetched. Any other answer fails at the first address, and so does a
+/// failure inside an opened tunnel: the destination is never sent one request twice.
+#[tokio::test]
+async fn sec_070_a_proxy_unable_to_reach_one_checked_address_moves_to_the_next() {
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = server_certificate(&ca, "idp.test");
+    let (idp, reached) = serve(certificate, &key, Answer::Ok(b"{}".to_vec())).await;
+    let url = format!("https://idp.test:{}/bundle", idp.port());
+    // An address nothing listens on: the proxy cannot join it and answers 502 itself.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+        listener.local_addr().expect("an address")
+    };
+    let (proxy, proxied) = forward_proxy(Behaviour::Tunnel, Vec::new(), None).await;
+    let (resolve, _) = resolver(vec![("idp.test", vec![closed, idp])]);
+    let fetched = through(loopback(), &ca, proxy, &[], resolve)
+        .fetch(&url, "application/json", &Endpoint::Web)
+        .await
+        .expect("the next checked address");
+    assert_eq!(fetched.body, b"{}");
+    let heads = proxied.heads();
+    assert_eq!(heads.len(), 2, "{heads:?}");
+    assert!(
+        heads[0].starts_with(&format!("CONNECT {closed} ")),
+        "{heads:?}"
+    );
+    assert!(
+        heads[1].starts_with(&format!("CONNECT {idp} ")),
+        "{heads:?}"
+    );
+    assert_eq!(reached.load(Ordering::SeqCst), 1);
+
+    // The three answers that say the proxy could not reach it, and an IPv6 address first.
+    let unreached: SocketAddr = format!("[::1]:{}", idp.port()).parse().expect("an address");
+    for status in [
+        "502 Bad Gateway",
+        "503 Service Unavailable",
+        "504 Gateway Timeout",
+    ] {
+        let answers = vec![(unreached.to_string(), status)];
+        let (proxy, proxied) = forward_proxy(Behaviour::Answering(answers), Vec::new(), None).await;
+        let (resolve, _) = resolver(vec![("idp.test", vec![unreached, idp])]);
+        through(loopback(), &ca, proxy, &[], resolve)
+            .fetch(&url, "application/json", &Endpoint::Web)
+            .await
+            .unwrap_or_else(|refused| panic!("{status}: {refused}"));
+        assert_eq!(proxied.connections(), 2, "{status}");
+    }
+    assert_eq!(reached.load(Ordering::SeqCst), 4);
+
+    // Any other answer is the proxy's refusal: the next address is never tried.
+    for status in ["403 Forbidden", "407 Proxy Authentication Required"] {
+        let answers = vec![(closed.to_string(), status)];
+        let (proxy, proxied) = forward_proxy(Behaviour::Answering(answers), Vec::new(), None).await;
+        let (resolve, _) = resolver(vec![("idp.test", vec![closed, idp])]);
+        let refused = through(loopback(), &ca, proxy, &[], resolve)
+            .fetch(&url, "application/json", &Endpoint::Web)
+            .await
+            .expect_err("refused by the proxy");
+        assert!(
+            refused_text(&refused).ends_with(&format!("CONNECT {closed}: answered {status}")),
+            "{refused}"
+        );
+        assert_eq!(proxied.connections(), 1, "{status}");
+    }
+
+    // Every address unreachable: the fetch fails naming each answer.
+    let other: SocketAddr = format!("[::1]:{}", closed.port())
+        .parse()
+        .expect("an address");
+    let answers = vec![
+        (closed.to_string(), "502 Bad Gateway"),
+        (other.to_string(), "504 Gateway Timeout"),
+    ];
+    let (proxy, proxied) = forward_proxy(Behaviour::Answering(answers), Vec::new(), None).await;
+    let (resolve, _) = resolver(vec![("idp.test", vec![closed, other])]);
+    let refused = through(loopback(), &ca, proxy, &[], resolve)
+        .fetch(&url, "application/json", &Endpoint::Web)
+        .await
+        .expect_err("no address reached");
+    assert!(
+        refused_text(&refused).ends_with(&format!(
+            "the egress proxy http://{proxy}: CONNECT {closed}: answered 502 Bad Gateway; \
+             CONNECT {other}: answered 504 Gateway Timeout"
+        )),
+        "{refused}"
+    );
+    assert_eq!(proxied.connections(), 2);
+
+    // Once a tunnel is open, a failure inside it is the fetch's own: here the first address
+    // presents a certificate for another name, and the second is never asked for.
+    let (misnamed_certificate, misnamed_key) = server_certificate(&ca, "other.test");
+    let (misnamed, _) = serve(
+        misnamed_certificate,
+        &misnamed_key,
+        Answer::Ok(b"{}".to_vec()),
+    )
+    .await;
+    let (proxy, proxied) = forward_proxy(Behaviour::Tunnel, Vec::new(), None).await;
+    let (resolve, _) = resolver(vec![("idp.test", vec![misnamed, idp])]);
+    let refused = through(loopback(), &ca, proxy, &[], resolve)
+        .fetch(&url, "application/json", &Endpoint::Web)
+        .await
+        .expect_err("a certificate for another name");
+    assert!(
+        refused_text(&refused).contains("the TLS handshake"),
+        "{refused}"
+    );
+    assert_eq!(proxied.connections(), 1);
+
+    // With `resolve: proxy` the proxy has the name alone, and resolves it itself: its 502 is the
+    // fetch's failure, with no other address to try.
+    let name = format!("idp.test:{}", idp.port());
+    let answers = vec![(name.clone(), "502 Bad Gateway")];
+    let (proxy, proxied) = forward_proxy(Behaviour::Answering(answers), Vec::new(), None).await;
+    let (resolve, _) = resolver(Vec::new());
+    let refused = through(
+        loopback(),
+        &ca,
+        proxy,
+        &[(SETTING_AUTHORITY_EGRESS_PROXY_RESOLVE, "proxy")],
+        resolve,
+    )
+    .fetch(&url, "application/json", &Endpoint::Web)
+    .await
+    .expect_err("the proxy could not reach the name");
+    assert!(
+        refused_text(&refused).ends_with(&format!("CONNECT {name}: answered 502 Bad Gateway")),
+        "{refused}"
+    );
+    assert_eq!(proxied.connections(), 1);
+    assert_eq!(
+        reached.load(Ordering::SeqCst),
+        4,
+        "nothing reached the destination"
+    );
 }
 
 /// SEC-070, the proxy's answer bounded: an answer to `CONNECT` past [`MAX_PROXY_ANSWER_BYTES`]
