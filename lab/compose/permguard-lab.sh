@@ -170,6 +170,7 @@ cmd_ca() {
     } >"${pki}/bootstrap.yaml"
     chmod 0644 "${pki}/bootstrap.yaml"
     [ "${LAB_BACKEND:-files}" != postgresql-s3 ] || backend "${dir}"
+    [ "${LAB_EGRESS:-0}" != 1 ] || egress "${dir}"
     touch "${pki}/ready"
     log "the lab's authority signs the requests under ${requests}"
     while :; do
@@ -211,6 +212,93 @@ backend() { # the authority's directory
         head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"${out}/audit-pseudonym"
     )
     log "the lab's authority wrote the postgresql-s3 backend's certificates and secrets"
+}
+
+# Standard input in base64url, unpadded, as a JWK and a thumbprint write it.
+b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
+
+# A key in `key` and a server certificate in `crt` for the DNS name `host`, signed by the CA whose
+# files are in `dir`, as `sign` signs a request.
+server_certificate() { # dir, host, key, crt
+    local name="egress-$2"
+    (
+        umask 077
+        openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/O=${org}/CN=$2" \
+            -keyout "$3" -out "${requests}/${name}.csr" 2>/dev/null
+    )
+    printf 'DNS:%s' "$2" >"${requests}/${name}.san"
+    printf 'serverAuth' >"${requests}/${name}.eku"
+    sign "$1" "${name}"
+    install -m 0644 "${requests}/${name}.crt" "$4"
+    rm -f "${requests}/${name}".*
+}
+
+# The egress path (`docker-compose.lab.egress.yml`, `req4-egress-proxy-otlp-tls.md`): two issuers of
+# JWTs, `idp.outside.test` beyond the forward proxy and `idp.inside.test` on the lab's side of it,
+# both served over HTTPS under a CA of the issuers' own, not the lab's, which the Authority Plane
+# trusts only as their sources' `tls.anchor` (`req3-oidc-private-issuers.md`). Each publishes a
+# discovery document and a JWKS of one ES256 key, whose private half stays here; the outside one
+# also answers as a second issuer, `…/by-name`, for the `resolve: proxy` phase. Beside them, the
+# collector's certificate under the lab's CA, and the proxy's Basic credentials: the password the
+# Authority Plane reads from its secret store, and the hash the proxy checks it against.
+egress() { # the authority's directory
+    local out="${lab}/egress" ca="$1/idp" entry idp host xy x y
+    [ ! -f "${out}/ready" ] || return 0
+    mkdir -p "${out}" "${ca}"
+    if [ ! -s "${ca}/ca.key" ]; then
+        (
+            umask 077
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 \
+                -subj "/O=${org}/CN=${org} issuers' CA" \
+                -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+                -addext "keyUsage=critical,keyCertSign,cRLSign" \
+                -addext "subjectKeyIdentifier=hash" \
+                -keyout "${ca}/ca.key.tmp" -out "${ca}/ca.crt" 2>/dev/null
+            mv "${ca}/ca.key.tmp" "${ca}/ca.key"
+        )
+    fi
+    install -m 0644 "${ca}/ca.crt" "${out}/idp-ca.crt"
+    for entry in "idp-outside idp.outside.test" "idp-inside idp.inside.test"; do
+        idp="${entry%% *}"
+        host="${entry#* }"
+        mkdir -p "${out}/${idp}/www/.well-known"
+        server_certificate "${ca}" "${host}" "${out}/${idp}/server.key" "${out}/${idp}/server.crt"
+        (
+            umask 077
+            openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${ca}/${idp}-signing.key"
+        )
+        # The public point of a P-256 key, the last 64 bytes of its DER: x, then y.
+        xy="$(mktemp)"
+        openssl pkey -in "${ca}/${idp}-signing.key" -pubout -outform DER | tail -c 64 >"${xy}"
+        x="$(head -c 32 "${xy}" | b64url)"
+        y="$(tail -c 32 "${xy}" | b64url)"
+        rm -f "${xy}"
+        printf '%s-1' "${idp}" >"${out}/${idp}/kid"
+        jq -n --arg kid "${idp}-1" --arg x "${x}" --arg y "${y}" \
+            '{keys: [{kty: "EC", crv: "P-256", kid: $kid, use: "sig", alg: "ES256", x: $x, y: $y}]}' \
+            >"${out}/${idp}/www/jwks.json"
+        # RFC 7638: what the Authority Plane shows each key it holds by.
+        printf '{"crv":"P-256","kty":"EC","x":"%s","y":"%s"}' "${x}" "${y}" |
+            openssl dgst -sha256 -binary | b64url >"${out}/${idp}/thumbprint"
+        jq -n --arg issuer "https://${host}" --arg jwks "https://${host}/jwks.json" \
+            '{issuer: $issuer, jwks_uri: $jwks}' >"${out}/${idp}/www/.well-known/openid-configuration"
+    done
+    mkdir -p "${out}/idp-outside/www/by-name/.well-known"
+    jq -n '{issuer: "https://idp.outside.test/by-name", jwks_uri: "https://idp.outside.test/jwks.json"}' \
+        >"${out}/idp-outside/www/by-name/.well-known/openid-configuration"
+    # The issuers' documents are read by nginx's own user.
+    find "${out}" -type d -exec chmod 0755 {} +
+    find "${out}" -path '*/www/*' -type f -exec chmod 0644 {} +
+    server_certificate "$1" otel-collector "${out}/otel-collector.key" "${out}/otel-collector.crt"
+    (
+        umask 077
+        head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"${out}/proxy-password"
+    )
+    # The proxy's user reads the hash by the lab's group.
+    printf 'permguard:%s\n' "$(openssl passwd -apr1 -stdin <"${out}/proxy-password")" >"${out}/proxy.htpasswd"
+    chmod 0640 "${out}/proxy.htpasswd"
+    touch "${out}/ready"
+    log "the lab's authority wrote the issuers' CA and documents, the collector's certificate and the proxy's credentials"
 }
 
 # A key and a certificate of the lab's authority for `name` in `dir`: the key made here, mode
@@ -331,6 +419,14 @@ backend_secrets() {
     done
 }
 
+# The egress path's proxy password, installed in the Authority Plane's secret store before its
+# first start reads it: `egress-proxy-password`, which its `password_ref` names.
+egress_secret() {
+    local secrets="${volume}/operations/secrets"
+    install -d -m 0700 "${volume}/operations" "${secrets}"
+    install -m 0600 "${lab}/egress/proxy-password" "${secrets}/egress-proxy-password"
+}
+
 # `import <binary> <config>`: the stopped Host's volume moved into the `postgresql-s3` backend its
 # configuration names (iteration 03, WP-28.1), offline, between its last start on files and its
 # first on the backend, as an operator runs it.
@@ -411,6 +507,7 @@ cmd_serve() {
         # it keeps on the backend after it, and reads the backend's secrets as the import does.
         [ ! -d "${lab}/backend" ] || backend_secrets
     fi
+    [ "${LAB_EGRESS:-0}" != 1 ] || egress_secret
     # The Operations API's server certificate, by the service's DNS name: a configuration names it,
     # so it is there before the configuration is read to make the identity.
     local names="DNS:${host}"
@@ -455,7 +552,7 @@ cmd_serve() {
     fi
     # The server refuses a `PERMGUARD_` name it does not know; the lab's own are not prefixed.
     unset LAB_HOST LAB_DIR LAB_EXAMPLES LAB_TEMPLATES LAB_COORDINATOR_ENDPOINTS LAB_REQUESTS LAB_SPIFFE \
-        LAB_INFRASTRUCTURE
+        LAB_INFRASTRUCTURE LAB_EGRESS
     exec "${binary}" "${config}"
 }
 
@@ -848,6 +945,50 @@ EOF
     log "local-spire proves ${partition}/host/${id} and $(data_plane_of data-plane) by their SVIDs"
 }
 
+# One `oidc` Identity Source of type `application` of the egress path, `name`, whose issuer is
+# `issuer`: its JWKS read from the issuer's discovery document under the issuers' CA alone, its
+# `tls.anchor`; `jwks.max_age` of ten minutes, so the fetcher reads it again every five minutes,
+# its shortest wait (`MIN_JWKS_REFRESH`), and the last one read still serves five more. Its create
+# reads the JWKS once, which must have answered: the answer, kept under the lab's state, says why
+# it did not.
+oidc_source() { # name, issuer
+    local name="$1" issuer="$2" file="${state}/$1.yml" answer
+    cp "${lab}/egress/idp-ca.crt" "${state}/idp-ca.crt"
+    cat >"${file}" <<EOF
+name: ${name}
+kind: oidc
+issuer: ${issuer}
+audience: https://authority-plane:8443/authority/v1/token
+jwks: { max_age: 10m }
+algorithms: [ ES256 ]
+tls:
+  anchor: { file: ./idp-ca.crt }
+map:
+  - subject: "{name}"
+    permguard: ${pool}/workload/{name}
+EOF
+    if ! pg authority identity-sources get "${name}" --type application >/dev/null 2>&1; then
+        answer="$(pg authority identity-sources create --file "${file}" --type application)" ||
+            fail "${name} was not created"
+        printf '%s\n' "${answer}" >"${state}/${name}-created.json"
+        jq -e '.["jwks"] | .fresh and (.keys | length) == 1' >/dev/null <<<"${answer}" ||
+            fail "${name}: its JWKS was not read at its create: $(jq -c '.["jwks"]' <<<"${answer}")"
+    fi
+    log "${name}: the issuer ${issuer}, its JWKS read at its create"
+}
+
+# The egress path's two sources, once the proxy and both issuers serve: `outside-idp`, beyond the
+# proxy, and `inside-idp`, which `bypass` reaches directly.
+egress_sources() {
+    local deadline=$((SECONDS + 120))
+    until (: <"/dev/tcp/egress-proxy/3128") 2>/dev/null; do
+        [ "${SECONDS}" -lt "${deadline}" ] || fail "the egress proxy does not accept connections"
+        sleep 2
+    done
+    oidc_source outside-idp https://idp.outside.test
+    oidc_source inside-idp https://idp.inside.test
+}
+
 # `permissions`, once the Authority Plane serves, before any other Host starts: the
 # administrator's certificate, the member permissions every Host and Plane enrolls and registers
 # under, the administrator's own, and the lab's applications.
@@ -860,13 +1001,15 @@ cmd_permissions() {
 }
 
 # `catalog`, once the Control Plane serves: the zones, the ledgers and their policies, each Data
-# Plane's own identity, and, on the SPIFFE path, the Identity Source that maps its SVIDs.
+# Plane's own identity, and, on the SPIFFE path, the Identity Source that maps its SVIDs; on the
+# egress path, the two `oidc` sources whose issuers lie beyond the proxy and past it.
 cmd_catalog() {
     local profile
     profile="$(profile_of "${1:-}")"
     export LAB_COORDINATOR
     LAB_COORDINATOR="$(coordinator_of "${profile}")"
     [ "${LAB_SPIFFE:-0}" != 1 ] || once spiffe-source spiffe_source
+    [ "${LAB_EGRESS:-0}" != 1 ] || once egress-sources egress_sources
     wait_up "${LAB_COORDINATOR}"
     wait_control
     case "${profile}" in
@@ -1132,6 +1275,9 @@ cmd_assert() {
     all-in-one:freshness) assert_freshness all-in-one acme main ;;
     all-in-one:tail-wait) assert_tail_wait all-in-one ;;
     split-plane:spiffe) assert_spiffe ;;
+    split-plane:egress) assert_egress ;;
+    split-plane:egress-proxy-stopped) assert_egress_proxy_stopped ;;
+    split-plane:egress-resolve-proxy) assert_egress_resolve_proxy ;;
     split-plane:before-import | split-plane:imported) assert_import "${phase}" ;;
     split-plane:replicas) assert_replicas ;;
     split-plane:drill-*)
@@ -1498,6 +1644,67 @@ assert_spiffe() {
         >/dev/null || fail "the Authority Plane holds no local-spire"
     printf '%s\n' "${shown}" >"${state}/spiffe-credentials.json"
     log "the Host and $(dp_identifier data-plane) are their SVIDs' mapped identifiers, proved by local-spire"
+}
+
+# The egress path (`docker-compose.lab.egress.yml`): the JWKS in force of the source `name`, as the
+# Authority Plane shows it.
+egress_jwks() { # name
+    pg authority identity-sources get "$1" --type application | jq -c '.["jwks"]'
+}
+
+# The source `name` holds its issuer's key, `idp` serving it at `host`: its JWKS fresh, read from
+# the URL the issuer's discovery document names, its one key the issuer's by its `kid` and its
+# thumbprint. Prints the JWKS.
+expect_issuer_key() { # name, idp, host
+    local jwks
+    jwks="$(egress_jwks "$1")"
+    jq -e --arg url "https://$3/jwks.json" --arg kid "$(cat "${lab}/egress/$2/kid")" \
+        --arg thumbprint "$(cat "${lab}/egress/$2/thumbprint")" \
+        '.fresh and .from_discovery and .url == $url and .fetched_at != null and (.keys | length) == 1
+         and .keys[0].kid == $kid and .keys[0].thumbprint == $thumbprint' >/dev/null <<<"${jwks}" ||
+        fail "$1 does not hold the key of $3, fresh: ${jwks}"
+    printf '%s\n' "${jwks}"
+}
+
+# Each source holds its issuer's key: `outside-idp`'s read through the proxy, `inside-idp`'s past
+# it. Which way each read went is the proxy's log, which `scripts/compose-lab.sh` reads.
+assert_egress() {
+    step "egress: each oidc source holds its issuer's key"
+    expect_issuer_key outside-idp idp-outside idp.outside.test >"${state}/egress-outside-idp.json"
+    expect_issuer_key inside-idp idp-inside idp.inside.test >"${state}/egress-inside-idp.json"
+    log "outside-idp and inside-idp hold their issuers' keys, read at $(jq -r '.fetched_at' \
+        "${state}/egress-outside-idp.json") and $(jq -r '.fetched_at' "${state}/egress-inside-idp.json")"
+}
+
+# The proxy stopped at `LAB_EGRESS_STOPPED_AT`, by the Authority Plane's clock: `inside-idp`'s JWKS
+# is read again after it, on the fetcher's schedule, within its five minutes and a margin;
+# `outside-idp`'s has not been read since, and the one it holds still serves until its `max_age`.
+# That its read was tried, and failed, is the Authority Plane's log, which `scripts/compose-lab.sh`
+# reads.
+assert_egress_proxy_stopped() {
+    local stopped="${LAB_EGRESS_STOPPED_AT:?when the proxy stopped}" deadline=$((SECONDS + 420)) inside outside
+    step "egress: the proxy stopped, inside-idp read again past it, outside-idp not"
+    until inside="$(egress_jwks inside-idp)" &&
+        jq -e --argjson at "${stopped}" '.fresh and .fetched_at > $at' >/dev/null <<<"${inside}"; do
+        [ "${SECONDS}" -lt "${deadline}" ] || fail "inside-idp was not read again after the proxy stopped: ${inside}"
+        sleep 10
+    done
+    outside="$(egress_jwks outside-idp)"
+    jq -e --argjson at "${stopped}" '.fresh and .fetched_at <= $at and (.keys | length) == 1' \
+        >/dev/null <<<"${outside}" ||
+        fail "outside-idp was read with its proxy stopped, or no longer serves its last JWKS: ${outside}"
+    printf '%s\n%s\n' "${inside}" "${outside}" >"${state}/egress-proxy-stopped.json"
+    log "inside-idp read at $(jq -r '.fetched_at' <<<"${inside}"), after the proxy stopped at ${stopped};" \
+        "outside-idp last read at $(jq -r '.fetched_at' <<<"${outside}"), serving until $(jq -r '.serves_until' <<<"${outside}")"
+}
+
+# `resolve: proxy` (`LAB_EGRESS_RESOLVE=proxy`): a third source, `outside-by-name`, of the second
+# issuer the outside one answers as; its create reads its JWKS through the proxy by the issuer's
+# name, which the Authority Plane did not resolve. The `CONNECT` by name is the proxy's log.
+assert_egress_resolve_proxy() {
+    step "egress: resolve: proxy, a source read through the proxy by its issuer's name"
+    oidc_source outside-by-name https://idp.outside.test/by-name
+    expect_issuer_key outside-by-name idp-outside idp.outside.test >"${state}/egress-outside-by-name.json"
 }
 
 # The import of the Control Plane's volume (iteration 03, WP-28.1), around `BACKEND=import`:

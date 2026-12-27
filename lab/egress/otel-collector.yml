@@ -1,0 +1,26 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Compose lab's OTLP collector (`docker-compose.lab.egress.yml`, `req4-egress-proxy-otlp-tls.md`
+# Part 1): OTLP over gRPC on TLS alone, its certificate `DNS:otel-collector` from the lab's CA, which
+# the Authority Plane names as `otel.tls.ca`. Every span it receives is printed, resource first, so
+# `scripts/compose-lab.sh` reads from its output that the Authority Plane's spans arrived.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        tls:
+          cert_file: /lab/egress/otel-collector.crt
+          key_file: /lab/egress/otel-collector.key
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]

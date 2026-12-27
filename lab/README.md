@@ -79,6 +79,7 @@ The variants, each a Compose file added to `docker-compose.lab.yml`:
 | Variable                | File                                                    | What changes                                                                            |
 | ----------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `SPIFFE=1`              | `docker-compose.lab.spiffe.yml`                         | The Data Plane's Host proved by X.509-SVIDs from a SPIRE agent, mapped by `local-spire` |
+| `EGRESS=1`              | `docker-compose.lab.egress.yml`                         | The Authority Plane's fetches through a forward proxy, its spans to a collector on TLS  |
 | `BACKEND=postgresql-s3` | `docker-compose.lab.postgresql-s3.yml`, `.replicas.yml` | The Control and Authority Planes on PostgreSQL and S3, two Control Plane instances      |
 | `BACKEND=import`        | `docker-compose.lab.import.yml`                         | The Control Plane on files, then its volume imported into PostgreSQL and S3             |
 | `ROTATION=1`            | `docker-compose.lab.rotation.yml`                       | The all-in-one's keys replaced every two minutes                                        |
@@ -92,6 +93,32 @@ The Data Plane's Host reads two SVIDs from the Workload API, `unix:///run/spire/
 The Identity Source `local-spire`, of kind `spiffe` and type `administration`, holds the root and the rule `spiffe://cluster.local/global/{region}/platform/{kind}/{name}` → `permguard://cluster.local/global/{region}/platform/{kind}/{name}`.
 The Platform Plane names it among the infrastructure's sources beside `local`, through `LAB_INFRASTRUCTURE`, which `docker-compose.lab.spiffe.yml` sets: without it in the Platform Plane's record, a Host proved by an SVID refuses to start.
 The Hosts' identity admits it beside `local`, and the Data Plane has an exact identity of its own admitting it alone, its subject the SPIFFE ID.
+
+## Egress
+
+With `EGRESS=1` the split-plane profile's Authority Plane reaches what lies outside its network through a forward proxy alone (`req4-egress-proxy-otlp-tls.md`), and no certificate in it comes from SPIFFE.
+
+| Service          | Networks                           | What it is                                                                                  |
+| ---------------- | ---------------------------------- | ------------------------------------------------------------------------------------------- |
+| `egress-proxy`   | the lab's, `egress-outside`        | Squid: `CONNECT` to port 443 of `egress-outside` alone, for the Basic user `permguard`      |
+| `idp-outside`    | `egress-outside`, `10.231.79.10`   | The issuer `https://idp.outside.test`, and `…/by-name`: a discovery document and a JWKS     |
+| `idp-inside`     | `egress-inside`                    | The issuer `https://idp.inside.test`, reached directly through `bypass: .inside.test`       |
+| `otel-collector` | the lab's                          | OTLP over gRPC on TLS, its certificate from the lab's CA, every span printed                |
+
+The Authority Plane joins the lab's network and `egress-inside`, never `egress-outside`: it resolves `idp.outside.test` to `10.231.79.10` itself, through `extra_hosts`, checks it against `authorityPlane.egress.allow` and names it on `CONNECT`, and it has no route to it.
+Both issuers serve under a CA of their own that the lab's CA makes beside it, which their `oidc` sources, `outside-idp` and `inside-idp`, of type `application`, trust as `tls.anchor` alone.
+The proxy's password is in the Authority Plane's secret store, `egress-proxy-password`, and every setting is given by its `PERMGUARD_AUTHORITY_EGRESS_*` and `PERMGUARD_OTEL_*` name.
+
+`scripts/compose-lab.sh` proves, after the end to end:
+
+- each source holds its issuer's key, by its `kid` and thumbprint, read from the URL its discovery document names;
+- the Authority Plane's Host has no route to the outside issuer, and reaches the inside one;
+- the proxy's log has a tunnel for `permguard` to `10.231.79.10:443`, and none to the inside issuer;
+- the collector printed spans of the service `permguard`;
+- with the proxy stopped, `inside-idp` is read again on the fetcher's schedule, within five minutes, while `outside-idp`'s read fails, `authority.fetch_failed` in the Authority Plane's log, and the JWKS it read last still serves;
+- with the Authority Plane started again under `resolve: proxy`, it says so at `warn`, and a third source, `outside-by-name`, is read through a tunnel to `idp.outside.test:443`, a name the proxy resolved.
+
+The logs each proof reads are kept under `target/compose-lab`, `split-plane-egress.*`.
 
 ## Observability
 

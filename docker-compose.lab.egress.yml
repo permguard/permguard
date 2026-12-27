@@ -1,0 +1,136 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The egress path of the Compose lab (`req4-egress-proxy-otlp-tls.md`): the split-plane profile whose
+# Authority Plane reaches what lies outside its network through a forward proxy alone, and exports
+# its spans to a collector over TLS. No SPIFFE: every certificate here is of a private CA.
+#
+#   egress-outside  10.231.79.0/24, internal: the outside issuer `idp.outside.test` and the proxy;
+#                   no Host of the lab is on it, so the proxy is the only way there
+#   egress-inside   10.231.78.0/24, internal: the inside issuer `idp.inside.test` and the Authority
+#                   Plane, which `bypass` (`.inside.test`) sends there directly
+#
+# The Authority Plane resolves `idp.outside.test` itself (`resolve: local`, from `extra_hosts`),
+# checks the address against `authorityPlane.egress.allow` and names it on `CONNECT`; it has no
+# route to it. Both issuers are served under a private CA of their own that the lab's authority
+# makes, trusted by their `oidc` Identity Sources as `tls.anchor` alone; the proxy asks the Basic
+# credentials whose password the Authority Plane reads from its secret store. `LAB_EGRESS_RESOLVE=proxy`
+# restarts the Authority Plane with `resolve: proxy`. Every image beside the lab's is pinned by
+# digest. Added by `EGRESS=1 scripts/compose-lab.sh split-plane`, never on its own.
+
+services:
+  # The lab's authority also makes the issuers' CA, their certificates, keys and documents, the
+  # collector's certificate and the proxy's credentials (`permguard-lab ca`, `egress`).
+  lab-ca:
+    environment: { LAB_EGRESS: "1" }
+
+  egress-proxy:
+    image: ubuntu/squid:7.2-26.04_stable@sha256:d7071432c0d1966bbae3ca2663a26392acbd98d7472a3fbc6147d9da5e5e652f
+    profiles: [split-plane]
+    # Squid under the image's entrypoint script alone, which follows its access log to the
+    # container's output; the image's service manager would keep it to itself. A container started
+    # again keeps the PID file of its last run, which names PID 1, its own: removed first.
+    entrypoint: ["sh", "-c", "rm -f /run/squid.pid && exec /usr/local/bin/entrypoint.sh -f /etc/squid/squid.conf -NYC"]
+    # The lab's group reads the credentials' hash, which the lab's authority wrote.
+    group_add: ["65532"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./lab/egress/squid.conf:/etc/squid/squid.conf:ro
+      - lab:/lab:ro
+    networks: [default, egress-outside]
+    healthcheck:
+      test: ["CMD", "/usr/sbin/squid-gnutls", "-k", "check", "-f", "/etc/squid/squid.conf"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      lab-ca: { condition: service_healthy }
+
+  idp-outside:
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    profiles: [split-plane]
+    environment: { IDP: idp-outside }
+    volumes:
+      - ./lab/egress/idp.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - lab:/lab:ro
+    networks:
+      egress-outside:
+        ipv4_address: 10.231.79.10
+        # What the proxy resolves under `resolve: proxy`.
+        aliases: [idp.outside.test]
+    healthcheck: &idp-healthcheck
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      lab-ca: { condition: service_healthy }
+
+  idp-inside:
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    profiles: [split-plane]
+    environment: { IDP: idp-inside }
+    volumes:
+      - ./lab/egress/idp.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - lab:/lab:ro
+    networks:
+      egress-inside:
+        aliases: [idp.inside.test]
+    healthcheck: *idp-healthcheck
+    depends_on:
+      lab-ca: { condition: service_healthy }
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.167.0@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83
+    profiles: [split-plane]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    # The lab's user, which owns the collector's key.
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./lab/egress/otel-collector.yml:/etc/otelcol/config.yaml:ro
+      - lab:/lab:ro
+    depends_on:
+      lab-ca: { condition: service_healthy }
+
+  # The Authority Plane: its egress and its traces by their environment names, the proxy's password
+  # installed in its secret store before it starts (`permguard-lab serve`).
+  authority-plane:
+    environment:
+      LAB_HOST: authority-plane
+      LAB_EGRESS: "1"
+      # The issuers' private addresses: an issuer on the Internet would need none.
+      PERMGUARD_AUTHORITY_EGRESS_ALLOW: "10.231.78.0/24,10.231.79.0/24"
+      PERMGUARD_AUTHORITY_EGRESS_PROXY_URL: http://egress-proxy:3128
+      PERMGUARD_AUTHORITY_EGRESS_PROXY_USER: permguard
+      PERMGUARD_AUTHORITY_EGRESS_PROXY_PASSWORD_REF: egress-proxy-password
+      PERMGUARD_AUTHORITY_EGRESS_PROXY_BYPASS: .inside.test
+      PERMGUARD_AUTHORITY_EGRESS_PROXY_RESOLVE: ${LAB_EGRESS_RESOLVE:-local}
+      PERMGUARD_OTEL_ENABLED: "true"
+      PERMGUARD_OTEL_ENDPOINT: https://otel-collector:4317
+      PERMGUARD_OTEL_TLS_CA: /lab/pki/ca.crt
+    extra_hosts: ["idp.outside.test:10.231.79.10"]
+    networks: [default, egress-inside]
+    depends_on:
+      egress-proxy: { condition: service_started }
+      otel-collector: { condition: service_started }
+
+  # The administrator registers the two `oidc` sources once both issuers and the proxy serve.
+  lab-catalog:
+    environment: { LAB_EGRESS: "1" }
+    depends_on:
+      egress-proxy: { condition: service_healthy }
+      idp-outside: { condition: service_healthy }
+      idp-inside: { condition: service_healthy }
+
+networks:
+  egress-outside:
+    internal: true
+    ipam:
+      config: [{ subnet: 10.231.79.0/24 }]
+  egress-inside:
+    internal: true
+    ipam:
+      config: [{ subnet: 10.231.78.0/24 }]

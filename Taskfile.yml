@@ -20,6 +20,15 @@ tasks:
         cargo build {{if .PKG}}-p {{.PKG}}{{else}}--workspace{{end}}
         {{if .RELEASE}}--release{{end}} {{.ARGS}}
 
+  local:install:
+    desc: Build and install the permguard CLI into ~/.local/bin (override with BIN_DIR).
+    vars:
+      BIN_DIR: '{{.BIN_DIR | default "$HOME/.local/bin"}}'
+    cmds:
+      - cargo build --release -p permguard-cli --bin permguard
+      - mkdir -p "{{.BIN_DIR}}"
+      - cp target/release/permguard "{{.BIN_DIR}}/permguard"
+
   bench:release:
     desc: The release benchmark on this machine — release binaries, every interface and evidence mode, report in permguard-benchmark.json. STORAGE names the volume's storage class.
     cmds:

@@ -158,6 +158,11 @@ jobs:
         run: gunzip -c lab-image.tar.gz | docker load
       - name: every profile
         run: NO_BUILD=1 ./scripts/compose-lab.sh
+      # The egress path (`req4-egress-proxy-otlp-tls.md`): the split-plane's Authority Plane reading
+      # an outside issuer through a forward proxy alone and an inside one through `bypass`, its spans
+      # on TLS to a collector; with the proxy stopped, the next read through it fails.
+      - name: the split-plane through an egress proxy
+        run: NO_BUILD=1 EGRESS=1 ./scripts/compose-lab.sh split-plane
       - name: the logs of a failed profile
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

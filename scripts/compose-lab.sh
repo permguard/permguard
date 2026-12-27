@@ -25,7 +25,12 @@
 # across the rotations (BUG-0195). Every all-in-one run also proves the Authority Plane: a workload
 # with its certificate and its permissions, a token revoked and the tokens key set rotated. SPIFFE=1 runs
 # the split-plane profile with its Data Plane's Host proved by X.509-SVIDs from a SPIRE agent
-# (`docker-compose.lab.spiffe.yml`). BACKEND=postgresql-s3 runs the split-plane profile with its
+# (`docker-compose.lab.spiffe.yml`). EGRESS=1 runs the split-plane profile with its Authority Plane
+# reaching an outside issuer through a forward proxy alone and an inside one directly through
+# `bypass`, and exporting its spans to a collector over TLS (`docker-compose.lab.egress.yml`,
+# `req4-egress-proxy-otlp-tls.md`): it proves which way each fetch went, that the next fetch through
+# the proxy fails once it is stopped while the bypass is still read, then `resolve: proxy`.
+# BACKEND=postgresql-s3 runs the split-plane profile with its
 # Control Plane and its Authority Plane on PostgreSQL and S3 (`docker-compose.lab.postgresql-s3.yml`,
 # iteration 03, WP-28.1): two Control Plane instances serve it behind one address
 # (`docker-compose.lab.replicas.yml`, WP-28.6), and the profile is proved again with each of them
@@ -98,6 +103,13 @@ run_profile() {
             exit 64
         }
         files+=(-f docker-compose.lab.spiffe.yml)
+    fi
+    if [ "${EGRESS:-0}" = 1 ]; then
+        [ "${profile}" = split-plane ] || {
+            echo "compose-lab: EGRESS=1 runs the split-plane profile alone" >&2
+            exit 64
+        }
+        files+=(-f docker-compose.lab.egress.yml)
     fi
     dc() { COMPOSE_PROFILES="${profile}" docker compose "${files[@]}" -p "${project}" "$@"; }
     dc_served() { COMPOSE_PROFILES="${profile}" docker compose "${served[@]}" -p "${project}" "$@"; }
@@ -289,6 +301,74 @@ run_profile() {
         ship report
     }
 
+    # The egress path (`docker-compose.lab.egress.yml`, `req4-egress-proxy-otlp-tls.md`): the trust
+    # fetcher reaches the outside issuer through the proxy alone and the inside one directly, and the
+    # Authority Plane's spans reach the collector over TLS; the proxy stopped, the next read through
+    # it fails while the bypass is still read; then `resolve: proxy` hands the proxy the name. The
+    # logs each proof reads are kept under ARTIFACTS.
+    run_egress() {
+        local log="${artifacts}/${profile}-egress" code=0 stopped deadline line
+        step "${profile}: egress: each oidc source holds its issuer's key"
+        dc run --rm lab assert "${profile}" egress || failed "an oidc source does not hold its issuer's key"
+
+        step "${profile}: egress: the proxy is the Authority Plane's only way to the outside issuer"
+        dc exec -T authority-plane curl -fsS -o /dev/null --max-time 10 --cacert /lab/egress/idp-ca.crt \
+            https://idp.inside.test/.well-known/openid-configuration ||
+            failed "the Authority Plane's Host does not reach the inside issuer"
+        dc exec -T authority-plane curl -sS -o /dev/null --connect-timeout 5 --max-time 10 \
+            --cacert /lab/egress/idp-ca.crt https://idp.outside.test/.well-known/openid-configuration \
+            2>/dev/null || code=$?
+        # 7, no connection, or 28, none within the bound: anything else reached the issuer.
+        case "${code}" in
+        7 | 28) echo "the Authority Plane's Host has no route to idp.outside.test (curl ${code})" ;;
+        *) failed "the Authority Plane's Host reaches the outside issuer without the proxy (curl ${code})" ;;
+        esac
+        dc logs --no-color egress-proxy >"${log}.proxy.log" 2>&1 || true
+        grep -Eq 'TCP_TUNNEL/200 [0-9]+ CONNECT 10\.231\.79\.10:443 permguard ' "${log}.proxy.log" ||
+            failed "the proxy tunnelled no CONNECT for permguard to the outside issuer's checked address"
+        ! grep -Eq 'CONNECT (idp\.inside\.test|10\.231\.78\.)' "${log}.proxy.log" ||
+            failed "the inside issuer was reached through the proxy, past its bypass"
+        grep -E ' CONNECT ' "${log}.proxy.log" | sed 's/^[^|]*| //' || true
+
+        step "${profile}: egress: the Authority Plane's spans reach the collector over TLS"
+        deadline=$((SECONDS + 120))
+        until dc logs --no-color otel-collector >"${log}.collector.log" 2>&1 &&
+            grep -q 'service.name: Str(permguard)' "${log}.collector.log"; do
+            [ "${SECONDS}" -lt "${deadline}" ] || failed "the collector received no span of the Authority Plane"
+            sleep 5
+        done
+        echo "the collector received $(grep -c 'Span #' "${log}.collector.log") spans of service.name permguard"
+
+        step "${profile}: egress: the proxy stopped, the next read through it fails, the bypass is still read"
+        stopped="$(dc exec -T authority-plane date +%s)" || failed "the Authority Plane's clock was not read"
+        dc stop egress-proxy >/dev/null 2>&1 || failed "the proxy did not stop"
+        dc run --rm -e "LAB_EGRESS_STOPPED_AT=${stopped}" lab assert "${profile}" egress-proxy-stopped ||
+            failed "the sources did not hold with the proxy stopped"
+        deadline=$((SECONDS + 120))
+        until dc logs --no-color --since "${stopped}" authority-plane >"${log}.authority.log" 2>&1 &&
+            line="$(grep -m1 -E '"authority\.fetch_failed".*idp\.outside\.test|idp\.outside\.test.*"authority\.fetch_failed"' \
+                "${log}.authority.log")"; do
+            [ "${SECONDS}" -lt "${deadline}" ] || failed "no failed read of the outside issuer with the proxy stopped"
+            sleep 5
+        done
+        echo "${line#*| }"
+        dc up -d --no-deps --wait egress-proxy >/dev/null 2>&1 || failed "the proxy did not serve again"
+
+        step "${profile}: egress: resolve: proxy, the proxy resolves the outside issuer's name"
+        LAB_EGRESS_RESOLVE=proxy COMPOSE_PROFILES="${profile}" docker compose "${files[@]}" -p "${project}" \
+            up -d --no-deps --wait authority-plane >/dev/null 2>&1 ||
+            failed "the Authority Plane did not serve again with resolve: proxy"
+        dc logs --no-color authority-plane >"${log}.authority-resolve.log" 2>&1 || true
+        grep -q '"authority.egress_proxy_resolves"' "${log}.authority-resolve.log" ||
+            failed "the Authority Plane did not say at start that the proxy resolves its names"
+        dc run --rm lab assert "${profile}" egress-resolve-proxy ||
+            failed "the source of the outside issuer's name was not read through the proxy"
+        dc logs --no-color egress-proxy >"${log}.proxy.log" 2>&1 || true
+        grep -Eq 'TCP_TUNNEL/200 [0-9]+ CONNECT idp\.outside\.test:443 permguard ' "${log}.proxy.log" ||
+            failed "the proxy tunnelled no CONNECT by the outside issuer's name"
+        grep -E ' CONNECT idp\.outside\.test' "${log}.proxy.log" | sed 's/^[^|]*| //' || true
+    }
+
     step "${profile}: a fresh project, ${project}"
     dc down -v --remove-orphans >/dev/null 2>&1 || true
     dc up -d 2>/dev/null || failed "the profile did not start"
@@ -301,11 +381,15 @@ run_profile() {
     dc logs --no-color lab-permissions lab-catalog lab-enroll 2>/dev/null | sed -n 's/^[^|]*| //p' || true
 
     step "${profile}: the end to end"
-    dc run --rm lab assert "${profile}" e2e 2>&1 | tee "${artifacts}/${profile}${SPIFFE:+-spiffe}-${BACKEND:-files}.e2e" ||
+    dc run --rm lab assert "${profile}" e2e 2>&1 |
+        tee "${artifacts}/${profile}${SPIFFE:+-spiffe}${EGRESS:+-egress}-${BACKEND:-files}.e2e" ||
         failed "an assertion failed"
     if [ "${SPIFFE:-0}" = 1 ]; then
         step "${profile}: the Host and its Data Plane proved by their SVIDs"
         dc run --rm lab assert "${profile}" spiffe || failed "the SPIFFE path failed"
+    fi
+    if [ "${EGRESS:-0}" = 1 ]; then
+        run_egress
     fi
     if [ "${BACKEND:-files}" = postgresql-s3 ]; then
         step "${profile}: two Control Plane instances behind one address"

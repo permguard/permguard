@@ -13,6 +13,7 @@
 //! | identity      | each Host serves under its own service name, the name its certificate is issued to          |
 //! | order         | the lab's authority, then the Platform, Authority, Audit and Inventory Planes, then the Hosts |
 //! | tokens        | no enrollment token in the examples, the chart or the lab's files                           |
+//! | egress        | the egress overlay: the proxy the Authority Plane's only way out, its images by digest      |
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -456,4 +457,114 @@ fn every_host_runs_non_root_unprivileged_on_a_private_volume() {
             && dockerfile.contains("USER 65532:65532"),
         "the image owns its state directory, owner-only, and runs as its user"
     );
+}
+
+/// The networks a service of a Compose file joins, by name, written as a list or as a mapping; the
+/// lab's own, `default`, when it names none.
+fn networks_of(service: &Value) -> BTreeSet<String> {
+    match service.get("networks") {
+        None => BTreeSet::from(["default".to_owned()]),
+        Some(Value::Sequence(_)) => strings(&service["networks"]).into_iter().collect(),
+        Some(networks) => networks
+            .as_mapping()
+            .expect("networks by name")
+            .keys()
+            .map(|name| name.as_str().expect("a name").to_owned())
+            .collect(),
+    }
+}
+
+/// An IPv4 address of `a.b.c.d/len`, and its prefix length.
+fn ipv4_network(text: &str) -> (u32, u32) {
+    let (address, length) = text.split_once('/').expect("a range");
+    let address: std::net::Ipv4Addr = address.parse().expect("an IPv4 range");
+    (u32::from(address), length.parse().expect("a prefix length"))
+}
+
+fn ipv4_in(address: &str, range: &str) -> bool {
+    let address: std::net::Ipv4Addr = address.parse().expect("an IPv4 address");
+    let (base, length) = ipv4_network(range);
+    let mask = u32::MAX.checked_shl(32 - length).unwrap_or(0);
+    u32::from(address) & mask == base & mask
+}
+
+/// `req4-egress-proxy-otlp-tls.md`, WP-06: the egress overlay proves the trust fetcher's fetches go
+/// through the proxy only while the proxy is the Authority Plane's only way out. The outside issuer
+/// sits on an internal network that the proxy alone joins beside the lab's; the Authority Plane
+/// resolves its name to that address and lists it as allowed, and joins only the lab's network and
+/// the inside one. Every image the overlay adds is pinned by digest.
+#[test]
+fn the_egress_overlay_leaves_the_proxy_the_authority_planes_only_way_out() {
+    let text = std::fs::read_to_string(root().join("docker-compose.lab.egress.yml")).expect("file");
+    let overlay: Value = serde_norway::from_str(&text).expect("YAML");
+    let all = services(&overlay);
+    let subnet = |network: &str| -> String {
+        let declared = &overlay["networks"][network];
+        assert_eq!(
+            declared["internal"].as_bool(),
+            Some(true),
+            "{network}: internal"
+        );
+        let config = declared["ipam"]["config"].as_sequence().expect("its range");
+        assert_eq!(config.len(), 1, "{network}: one range");
+        config[0]["subnet"].as_str().expect("a subnet").to_owned()
+    };
+    let (outside, inside) = (subnet("egress-outside"), subnet("egress-inside"));
+
+    let on = |network: &str| -> BTreeSet<String> {
+        all.iter()
+            .filter(|(_, service)| networks_of(service).contains(network))
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    assert_eq!(
+        on("egress-outside"),
+        BTreeSet::from(["egress-proxy".to_owned(), "idp-outside".to_owned()]),
+        "only the proxy and the outside issuer are outside"
+    );
+    assert!(
+        networks_of(&all["egress-proxy"]).contains("default"),
+        "the proxy joins the lab"
+    );
+    let authority = &all["authority-plane"];
+    assert_eq!(
+        networks_of(authority),
+        BTreeSet::from(["default".to_owned(), "egress-inside".to_owned()]),
+        "the Authority Plane joins the lab and the inside, never the outside"
+    );
+
+    // Its name resolves, for the Authority Plane, to the outside issuer's fixed address, which its
+    // egress rules allow and to which it has no route.
+    let address = all["idp-outside"]["networks"]["egress-outside"]["ipv4_address"]
+        .as_str()
+        .expect("the outside issuer's fixed address");
+    assert!(ipv4_in(address, &outside), "{address} in {outside}");
+    assert_eq!(
+        strings(&authority["extra_hosts"]),
+        [format!("idp.outside.test:{address}")]
+    );
+    let environment = &authority["environment"];
+    let allow: BTreeSet<&str> = environment["PERMGUARD_AUTHORITY_EGRESS_ALLOW"]
+        .as_str()
+        .expect("the allowed ranges")
+        .split(',')
+        .collect();
+    assert_eq!(allow, BTreeSet::from([outside.as_str(), inside.as_str()]));
+    assert_eq!(
+        environment["PERMGUARD_AUTHORITY_EGRESS_PROXY_URL"].as_str(),
+        Some("http://egress-proxy:3128")
+    );
+
+    for (name, service) in &all {
+        if let Some(image) = service.get("image").and_then(Value::as_str) {
+            let digest = image.split_once("@sha256:").map(|(_, digest)| digest);
+            assert!(
+                digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{name}: `{image}` is not pinned by digest"
+            );
+        }
+        if service.get("profiles").is_some() {
+            assert_eq!(strings(&service["profiles"]), ["split-plane"], "{name}");
+        }
+    }
 }
