@@ -588,15 +588,19 @@ In another terminal, from the checkout, tell the CLI where the partition starts 
 ```sh
 v=$PWD/.volume/all-in-one-tls
 id=permguard://cluster.local/global/local-region/platform
-permguard config set auth.client.platform $id/platform-plane      # reached at https://localhost:11443
+permguard config set auth.client.platform $id/platform-plane
+permguard config set auth.client.platform_endpoint https://localhost:11443
 permguard config set auth.client.platform_anchor $v/tls/ca.pem    # the CA the Platform and Authority Planes chain to
 permguard config set tls.ca_file $v/tls/ca.pem                    # what signed every Plane's certificate
 permguard config set control-plane.identifier $id/control-plane/default
 permguard config set data-plane.identifier $id/data-plane/default
+permguard config resolve add $id/control-plane/default https://localhost:6443
+permguard config resolve add $id/data-plane/default https://localhost:7443
 ```
 
 The CLI names every Plane by its identifier, never by its address: it asks each token for that identifier, and refuses a Plane whose certificate names another before it sends anything.
-An address comes from a `permguard config resolve` entry, `--control-endpoint` or `--data-endpoint`, or by default from the identifier itself, `https://<org>:<the kind's port>`, here `https://localhost:6443`.
+An address comes from a `permguard config resolve` entry, `--control-endpoint` or `--data-endpoint`, or by default from the identifier itself, `https://<org>:<the kind's port>`.
+The development partition's org, `cluster.local`, is not a name your system resolves, so `platform_endpoint` and the two `resolve` entries say where its Planes listen.
 The Authority, Audit and Inventory Planes are the ones the Platform Plane names, proved under `auth.client.platform_anchor`.
 
 The administrator creates a zone, once it has attached the permission to its own identity:
