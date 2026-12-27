@@ -1366,6 +1366,13 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
     ));
 }
 
+/// A CA's certificate in the one armour a source holds certificates in (`armoured_again`): what
+/// a source the bench trusts directly must hold, and what an accepted one is compared with.
+/// `Ca::pem` writes the platform's line ends, CRLF on Windows, which a source never holds.
+fn held_armour(ca: &Ca) -> String {
+    ca.pem().replace("\r\n", "\n")
+}
+
 /// SEC-069, `req3-oidc-private-issuers.md` Content and Change, on a whole Authority: an `oidc`
 /// source's `tls.anchor` that is not a CA, is expired, holds 17 certificates, or carries a key
 /// `tls` does not name is refused `invalid_argument` at a create and at an update, the source
@@ -1465,7 +1472,7 @@ fn sec_069_a_tls_anchor_refused_leaves_the_source_unchanged() {
         .expect("a CA in force");
     assert_eq!(
         created.identity_source.settings["tls"]["anchor"]["pem"],
-        private.pem().as_str(),
+        held_armour(&private).as_str(),
         "re-armoured"
     );
     let accepted = held_source(&bench);
@@ -1500,7 +1507,7 @@ fn sec_069_a_tls_anchor_refused_leaves_the_source_unchanged() {
     let mut expired = accepted.clone();
     expired.settings.insert(
         "tls".to_owned(),
-        serde_json::json!({ "anchor": { "pem": old.pem() } }),
+        serde_json::json!({ "anchor": { "pem": held_armour(&old) } }),
     );
     bench.trust(&expired);
     let mut keeping = body(anchored(old.pem()));
@@ -1552,7 +1559,7 @@ fn a_changed_tls_anchor_reads_the_jwks_again_under_the_new_trust() {
         if let Some(ca) = anchor {
             source.settings.insert(
                 "tls".to_owned(),
-                serde_json::json!({ "anchor": { "pem": ca.pem() } }),
+                serde_json::json!({ "anchor": { "pem": held_armour(ca) } }),
             );
         }
         source.settings
