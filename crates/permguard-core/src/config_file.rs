@@ -49,7 +49,8 @@ use crate::config::{
     SETTING_NOTP_COMPRESSION, SETTING_NOTP_LEDGER_QUOTA_BYTES, SETTING_NOTP_MAX_BATCH_BYTES,
     SETTING_NOTP_MAX_BATCH_OBJECTS, SETTING_NOTP_MAX_PUSH_BYTES, SETTING_NOTP_MAX_PUSH_OBJECTS,
     SETTING_NOTP_TRANSFER_TTL, SETTING_OTEL_ENABLED, SETTING_OTEL_ENDPOINT,
-    SETTING_OTEL_SAMPLE_RATE, SETTING_PUBLIC_DISCLOSE_BUILD, SETTING_PUBLIC_ERROR_DETAIL,
+    SETTING_OTEL_HEADERS_REF, SETTING_OTEL_SAMPLE_RATE, SETTING_OTEL_TLS_CA, SETTING_OTEL_TLS_CERT,
+    SETTING_OTEL_TLS_KEY, SETTING_PUBLIC_DISCLOSE_BUILD, SETTING_PUBLIC_ERROR_DETAIL,
     SETTING_PUBLIC_GRPC_ADDR, SETTING_PUBLIC_GRPC_ENABLED, SETTING_PUBLIC_HTTP_ADDR,
     SETTING_PUBLIC_HTTP_ENABLED, SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_CERT,
     SETTING_PUBLIC_TLS_CLIENT_AUTH, SETTING_PUBLIC_TLS_KEY, SETTING_PUBLIC_TLS_MIN_VERSION,
@@ -741,6 +742,25 @@ struct OtelSection {
     endpoint: Option<String>,
     #[serde(default)]
     sample_rate: Option<String>,
+    /// How an `https://` collector is verified, and the certificate shown to it.
+    #[serde(default)]
+    tls: OtelTlsSection,
+    /// The reference, in the secret store, of the headers sent to the collector.
+    #[serde(default)]
+    headers_ref: Option<String>,
+}
+
+/// The `host.otel.tls` block (`req4-egress-proxy-otlp-tls.md` Part 1): the collector's CA
+/// certificates, alone, and a client certificate with its key.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OtelTlsSection {
+    #[serde(default)]
+    ca: Option<String>,
+    #[serde(default)]
+    cert: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
 }
 
 /// Listener address for the administrative surface.
@@ -1291,6 +1311,13 @@ impl ConfigFile {
             (
                 SETTING_OTEL_SAMPLE_RATE,
                 self.host.otel.sample_rate.as_ref(),
+            ),
+            (SETTING_OTEL_TLS_CA, self.host.otel.tls.ca.as_ref()),
+            (SETTING_OTEL_TLS_CERT, self.host.otel.tls.cert.as_ref()),
+            (SETTING_OTEL_TLS_KEY, self.host.otel.tls.key.as_ref()),
+            (
+                SETTING_OTEL_HEADERS_REF,
+                self.host.otel.headers_ref.as_ref(),
             ),
             (SETTING_AUDIT_SINK, self.operations.audit.sink.as_ref()),
             (
@@ -2285,6 +2312,37 @@ mod tests {
             ConfigFile::parse("storage:\n  s3:\n    secret: in-the-file\n").is_err(),
             "a secret is given by reference, never written in the file"
         );
+    }
+
+    /// `req4-egress-proxy-otlp-tls.md` Part 1, Settings: the collector's TLS and headers in the
+    /// file, beside its endpoint; anything else in the block is refused, as in every block.
+    #[test]
+    fn test_the_collectors_tls_and_headers_map_to_their_settings() {
+        let settings = settings_of(
+            "host:\n  otel:\n    enabled: \"true\"\n    endpoint: https://otel-collector.observability.svc:4317\n    tls:\n      ca: trust/collector-ca.pem\n      cert: trust/collector-client.pem\n      key: trust/collector-client.key\n    headers_ref: otel-collector-headers\n",
+        );
+        for (key, value) in [
+            ("PERMGUARD_OTEL_ENABLED", "true"),
+            (
+                "PERMGUARD_OTEL_ENDPOINT",
+                "https://otel-collector.observability.svc:4317",
+            ),
+            ("PERMGUARD_OTEL_TLS_CA", "trust/collector-ca.pem"),
+            ("PERMGUARD_OTEL_TLS_CERT", "trust/collector-client.pem"),
+            ("PERMGUARD_OTEL_TLS_KEY", "trust/collector-client.key"),
+            ("PERMGUARD_OTEL_HEADERS_REF", "otel-collector-headers"),
+        ] {
+            assert!(
+                settings.contains(&(key.to_owned(), value.to_owned())),
+                "{key} = {value} in {settings:?}"
+            );
+        }
+        for refused in [
+            "host:\n  otel:\n    headers: authorization=Bearer x\n",
+            "host:\n  otel:\n    tls:\n      skip_verify: \"true\"\n",
+        ] {
+            assert!(ConfigFile::parse(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

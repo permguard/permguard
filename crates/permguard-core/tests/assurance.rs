@@ -582,3 +582,70 @@ fn test_the_decision_ceiling_defaults_to_nothing_in_clear_under_regulated() {
         .expect("well formed");
     assert_eq!(config.decision_ceiling(), Some(declared));
 }
+
+/// `req4-egress-proxy-otlp-tls.md` Part 1, Profiles (O5), SEC-071: `regulated` refuses an
+/// `http://` collector off loopback at the start, the exporter's own and Bootstrap's, and
+/// `production` and `development` accept it; a loopback `http://` collector, an `https://` one and
+/// an exporter that is off are accepted under `regulated`.
+#[test]
+fn test_an_http_collector_off_loopback_is_refused_under_regulated_alone() {
+    let off_loopback = |endpoint: &'static str| {
+        [
+            (SETTING_OTEL_ENABLED, "true"),
+            (SETTING_OTEL_ENDPOINT, endpoint),
+        ]
+    };
+    let lab = off_loopback("http://otel-collector.observability.svc:4317");
+    for profile in ["development", "production"] {
+        let mut settings = vec![(SETTING_ASSURANCE_PROFILE, profile)];
+        settings.extend_from_slice(&lab);
+        let accepted = config(&settings);
+        accepted.validate().expect(profile);
+        accepted.validate_otel().expect(profile);
+    }
+
+    for endpoint in [
+        "http://otel-collector.observability.svc:4317",
+        "http://10.20.0.7:4317",
+        // User information names no host: the host is the one after it (BUG-0358).
+        "http://127.0.0.1:1@10.20.0.7:4317",
+    ] {
+        let refused = regulated(&off_loopback(endpoint));
+        let at_bootstrap = refusal(&refused);
+        let at_the_exporter = format!(
+            "{:#}",
+            refused.validate_otel().expect_err("the exporter's start")
+        );
+        for why in [at_bootstrap, at_the_exporter] {
+            assert!(why.contains("otel.tls_beyond_loopback"), "{why}");
+            assert!(why.contains("regulated"), "{why}");
+            assert!(why.contains(SETTING_OTEL_ENDPOINT), "{why}");
+            assert!(why.contains("write the endpoint as `https://`"), "{why}");
+            assert!(!why.contains("127.0.0.1:1@"), "no user information: {why}");
+        }
+    }
+
+    for endpoint in [
+        "http://127.0.0.1:4317",
+        "http://127.8.9.10:4317",
+        "http://localhost:4317",
+        "http://LOCALHOST",
+        "http://[::1]:4317",
+        "https://otel-collector.observability.svc:4317",
+    ] {
+        let accepted = regulated(&off_loopback(endpoint));
+        accepted.validate().expect(endpoint);
+        accepted.validate_otel().expect(endpoint);
+    }
+    regulated(&[(
+        SETTING_OTEL_ENDPOINT,
+        "http://otel-collector.observability.svc:4317",
+    )])
+    .validate()
+    .expect("an exporter that is off sends nothing");
+
+    // Enforced at Bootstrap, so a production deployment may add it.
+    let mut added = vec![(SETTING_ASSURANCE_ADDED_CONTROLS, "otel.tls_beyond_loopback")];
+    added.extend_from_slice(&lab);
+    assert!(refusal(&config(&added)).contains("otel.tls_beyond_loopback"));
+}

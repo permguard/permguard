@@ -101,11 +101,14 @@ pub enum Control {
     AuthzPublicReadOnly,
     /// No public grant: every request names the principal it is decided for.
     AuthzPublicNone,
+    /// Spans leave in the clear, over `http://`, for a collector on loopback alone; anywhere else
+    /// the OTLP exporter speaks TLS (`req4-egress-proxy-otlp-tls.md` Part 1, Profiles).
+    OtelTlsBeyondLoopback,
 }
 
 impl Control {
     /// Every control, in the order of the profile table.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::EvidenceRequired,
         Self::SchemaPartition,
         Self::SchemaWarningsAsErrors,
@@ -126,6 +129,7 @@ impl Control {
         Self::DecisionsIncludeNamed,
         Self::AuthzPublicReadOnly,
         Self::AuthzPublicNone,
+        Self::OtelTlsBeyondLoopback,
     ];
 
     /// The stable name discovery publishes.
@@ -151,6 +155,7 @@ impl Control {
             Self::DecisionsIncludeNamed => names::DECISIONS_INCLUDE_NAMED,
             Self::AuthzPublicReadOnly => names::AUTHZ_PUBLIC_READ_ONLY,
             Self::AuthzPublicNone => names::AUTHZ_PUBLIC_NONE,
+            Self::OtelTlsBeyondLoopback => names::OTEL_TLS_BEYOND_LOOPBACK,
         }
     }
 
@@ -165,7 +170,8 @@ impl Control {
             | Self::OperationsDualControl
             | Self::Tls13Only
             | Self::DecisionsIncludeNamed
-            | Self::AuthzPublicNone => AssuranceProfile::Regulated,
+            | Self::AuthzPublicNone
+            | Self::OtelTlsBeyondLoopback => AssuranceProfile::Regulated,
             _ => AssuranceProfile::Production,
         }
     }
@@ -185,6 +191,7 @@ impl Control {
                 | Self::DecisionsIncludeNamed
                 | Self::AuthzPublicReadOnly
                 | Self::AuthzPublicNone
+                | Self::OtelTlsBeyondLoopback
         )
     }
 
@@ -224,6 +231,10 @@ impl Control {
             }
             Self::AuthzPublicReadOnly | Self::AuthzPublicNone => {
                 "Bootstrap (`Composition::config_from`) over `host.authz.public`"
+            }
+            Self::OtelTlsBeyondLoopback => {
+                "the OTLP exporter's start and Bootstrap (`Config::validate_otel`, \
+                 `Config::validate`) over `otel.endpoint`"
             }
         }
     }
@@ -268,7 +279,8 @@ impl Control {
             | Self::OperationsDualControl
             | Self::Tls13Only
             | Self::AuthzPublicReadOnly
-            | Self::AuthzPublicNone => Standing::Applies,
+            | Self::AuthzPublicNone
+            | Self::OtelTlsBeyondLoopback => Standing::Applies,
         }
     }
 }

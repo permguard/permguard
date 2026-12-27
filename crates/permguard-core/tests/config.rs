@@ -2777,3 +2777,121 @@ fn test_the_file_audit_sink_is_refused_naming_what_replaces_it() {
         permguard_core::AuditDestination::Tracing
     );
 }
+
+/// `req4-egress-proxy-otlp-tls.md` Part 1, Settings: the collector's TLS and headers read from the
+/// environment beside its endpoint, a path resolved against the working directory, the headers a
+/// reference, never a value.
+#[test]
+fn test_the_collectors_tls_and_headers_are_read_beside_its_endpoint() {
+    let config = config(
+        &[],
+        &[
+            (SETTING_OTEL_ENABLED, "true"),
+            (
+                SETTING_OTEL_ENDPOINT,
+                "https://otel-collector.observability.svc:4317",
+            ),
+            (SETTING_OTEL_TLS_CA, "trust/collector-ca.pem"),
+            (SETTING_OTEL_TLS_CERT, "trust/collector-client.pem"),
+            (SETTING_OTEL_TLS_KEY, "trust/collector-client.key"),
+            (SETTING_OTEL_HEADERS_REF, "otel-collector-headers"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        config.otel_tls_ca(),
+        Some(config.resolve("trust/collector-ca.pem"))
+    );
+    assert_eq!(
+        config.otel_tls_cert(),
+        Some(config.resolve("trust/collector-client.pem"))
+    );
+    assert_eq!(
+        config.otel_tls_key(),
+        Some(config.resolve("trust/collector-client.key"))
+    );
+    assert_eq!(
+        config
+            .otel_headers_ref()
+            .map(permguard_core::SecretRef::name),
+        Some("otel-collector-headers")
+    );
+    config.validate_otel().expect("an https:// collector");
+
+    let unset = self::config(&[], &[], &[]);
+    assert_eq!(unset.otel_tls_ca(), None);
+    assert_eq!(unset.otel_tls_cert(), None);
+    assert_eq!(unset.otel_tls_key(), None);
+    assert!(unset.otel_headers_ref().is_none());
+    for key in [
+        SETTING_OTEL_TLS_CA,
+        SETTING_OTEL_TLS_CERT,
+        SETTING_OTEL_TLS_KEY,
+        SETTING_OTEL_HEADERS_REF,
+    ] {
+        assert_eq!(setting_class(key), SettingClass::Startup, "{key}");
+    }
+}
+
+/// `req4-egress-proxy-otlp-tls.md` Part 1, Refusals: each setting the exporter cannot use is
+/// refused at the start, the exporter's and Bootstrap's, with its own message; an exporter that
+/// is off reads none of them.
+#[test]
+fn test_each_collector_setting_the_exporter_cannot_use_is_refused_with_its_message() {
+    const HTTPS: (&str, &str) = (SETTING_OTEL_ENDPOINT, "https://collector.example:4317");
+    for (settings, message) in [
+        (
+            vec![(SETTING_OTEL_ENDPOINT, "grpc://collector.example:4317")],
+            "has the scheme `grpc`: the exporter speaks `https://`, or `http://`",
+        ),
+        (
+            vec![(SETTING_OTEL_ENDPOINT, "collector.example:4317")],
+            "names no scheme",
+        ),
+        (vec![(SETTING_OTEL_ENDPOINT, "https://")], "names no host"),
+        (
+            vec![
+                (SETTING_OTEL_ENDPOINT, "http://127.0.0.1:4317"),
+                (SETTING_OTEL_TLS_CA, "trust/collector-ca.pem"),
+            ],
+            "`otel.tls` (PERMGUARD_OTEL_TLS_CA) is set and the collector `otel.endpoint` \
+             (PERMGUARD_OTEL_ENDPOINT) is `http://`",
+        ),
+        (
+            vec![
+                (SETTING_OTEL_ENDPOINT, "http://127.0.0.1:4317"),
+                (SETTING_OTEL_TLS_CERT, "trust/client.pem"),
+                (SETTING_OTEL_TLS_KEY, "trust/client.key"),
+            ],
+            "`otel.tls` (PERMGUARD_OTEL_TLS_CERT, PERMGUARD_OTEL_TLS_KEY) is set",
+        ),
+        (
+            vec![HTTPS, (SETTING_OTEL_TLS_CERT, "trust/client.pem")],
+            "`otel.tls.cert` (PERMGUARD_OTEL_TLS_CERT) names a client certificate and \
+             `otel.tls.key` (PERMGUARD_OTEL_TLS_KEY) no key: give both, or neither",
+        ),
+        (
+            vec![HTTPS, (SETTING_OTEL_TLS_KEY, "trust/client.key")],
+            "`otel.tls.key` (PERMGUARD_OTEL_TLS_KEY) names a client key and `otel.tls.cert` \
+             (PERMGUARD_OTEL_TLS_CERT) no certificate: give both, or neither",
+        ),
+    ] {
+        let mut file = vec![
+            (SETTING_PUBLIC_HTTP_ADDR, "0.0.0.0:5556"),
+            (SETTING_ASSURANCE_PROFILE, "development"),
+            (SETTING_OTEL_ENABLED, "true"),
+        ];
+        file.extend_from_slice(&settings);
+        let refused = config(&file, &[], &[]);
+        let at_the_exporter = format!("{:#}", refused.validate_otel().expect_err(message));
+        let at_bootstrap = format!("{:#}", refused.validate().expect_err(message));
+        for why in [at_the_exporter, at_bootstrap] {
+            assert!(why.contains(message), "{why}");
+        }
+
+        file[2] = (SETTING_OTEL_ENABLED, "false");
+        let off = config(&file, &[], &[]);
+        off.validate_otel().expect("an exporter that is off");
+        off.validate().expect("an exporter that is off");
+    }
+}

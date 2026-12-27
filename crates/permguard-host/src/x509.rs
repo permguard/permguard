@@ -154,6 +154,20 @@ pub fn check_anchor(der: &[u8]) -> Result<(), String> {
     check_no_uri_subtree(der)
 }
 
+/// Checks that `der` is a CA certificate: an X.509 certificate its basic constraints name a CA, as
+/// a CA file of the configuration holds (`req4-egress-proxy-otlp-tls.md` Part 1, Trust).
+pub fn check_ca(der: &[u8]) -> Result<(), String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("a certificate does not read: {error}"))?;
+    if !is_ca(&certificate) {
+        return Err(format!(
+            "`{}` is not a CA certificate",
+            certificate.subject()
+        ));
+    }
+    Ok(())
+}
+
 /// Checks that the certificate `der` is within its validity at `now`, seconds since the epoch:
 /// neither before its `notBefore` nor past its `notAfter`.
 pub fn check_valid_at(der: &[u8], now: u64) -> Result<(), String> {
@@ -1562,6 +1576,19 @@ mod tests {
         }
         check_valid_at(&Ca::new("acme CA", None).der(), now()).expect("in force");
         assert!(check_valid_at(b"not a certificate", now()).is_err());
+    }
+
+    /// A CA file holds CA certificates: a workload's certificate, or bytes that are not a
+    /// certificate, is refused, named by its subject when it reads.
+    #[test]
+    fn a_ca_certificate_is_one_its_basic_constraints_name_a_ca() {
+        let ca = Ca::new("collector CA", None);
+        check_ca(&ca.der()).expect("a CA");
+        let (workload, _) = ca.issue_server_dns(&["collector.example"]);
+        let refused = check_ca(&workload).expect_err("a workload's certificate");
+        assert!(refused.contains("is not a CA certificate"), "{refused}");
+        assert!(refused.contains("CN=workload"), "{refused}");
+        assert!(check_ca(b"not a certificate").is_err());
     }
 
     /// An anchor that constrains URI names is refused where it is configured, naming why and the

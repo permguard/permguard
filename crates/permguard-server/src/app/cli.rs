@@ -118,9 +118,18 @@ impl App {
         }
         let config = self.config_for(action)?;
 
+        // The collector's headers are a secret reference, resolved here, once, from the store the
+        // configuration names (`req4-egress-proxy-otlp-tls.md` Part 1, Headers); a build that
+        // composed its own store resolves them from it.
+        let store = if config.otel_enabled() && config.otel_headers_ref().is_some() {
+            self.composition.secrets_for(&config)?
+        } else {
+            None
+        };
         // Held for the whole run: dropping it flushes and shuts down the
         // OTLP pipeline, when one was turned on.
-        let _telemetry = logging::install(&config)?;
+        let _telemetry =
+            logging::install(&config, store.as_deref().or(self.composition.secrets()))?;
         logging::count_drops_into(self.metrics().clone());
 
         let mut out = io::stdout();

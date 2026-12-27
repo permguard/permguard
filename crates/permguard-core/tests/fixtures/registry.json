@@ -26,6 +26,7 @@
     "assurance.IDENTITY_WITNESS": "identity.witness",
     "assurance.INTERFACES_EXPLICIT": "interfaces.explicit",
     "assurance.OPERATIONS_DUAL_CONTROL": "operations.dual_control",
+    "assurance.OTEL_TLS_BEYOND_LOOPBACK": "otel.tls_beyond_loopback",
     "assurance.PROVIDER_SUPERVISED": "provider.supervised",
     "assurance.RELAX_CUSTODY_PLAINTEXT": "custody.plaintext",
     "assurance.RELAX_DECISIONS_INCLUDE_ALL": "decisions.include_all",

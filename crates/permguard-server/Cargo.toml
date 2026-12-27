@@ -144,6 +144,9 @@ permguard-data-plane = { workspace = true, features = ["cedar", "rego", "sync", 
 permguard-languages = { workspace = true, features = ["cedar", "rego", "evaluate"] }
 permguard-mirror.workspace = true
 serde_norway.workspace = true
+# The OTLP collector the exporter's tests serve, over TLS and in the clear (SEC-071).
+opentelemetry-proto = { workspace = true, features = ["gen-tonic", "trace"] }
+async-stream.workspace = true
 
 [[bench]]
 name = "server_host"
