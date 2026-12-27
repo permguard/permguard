@@ -12,13 +12,14 @@
 //! | ----------- | -------------------------------------------------------------------------------- |
 //! | Scheme      | `https` only, but in `development`                                               |
 //! | Destination | refused when an address it resolves to is not a public unicast address: loopback, private (RFC 1918, `fc00::/7`), shared (`100.64.0.0/10`), link-local (`169.254.0.0/16`, the cloud metadata address, `fe80::/10`), unspecified, multicast, reserved or of the special-purpose registries, an IPv6 address that carries an IPv4 one judged by it; unless `authorityPlane.egress.allow` lists it ([`Egress`], [`refused_range`]) |
-//! | DNS         | resolved once, every address checked, and the connection made to the address checked |
+//! | DNS         | resolved once, every address checked, and the connection made to the address checked; through an egress proxy with `resolve: proxy`, a name is the proxy's to resolve |
+//! | Proxy       | `authorityPlane.egress.proxy`, optional: `CONNECT` through it, the egress rules checked before, the destination's TLS verified inside the tunnel as without it; `bypass` reaches a destination directly, still under the rules (`req4-egress-proxy-otlp-tls.md` Part 2, the server package's `fetch`) |
 //! | Redirects   | refused                                                                          |
 //! | Limits      | [`FETCH_TIMEOUT`] a fetch, [`MAX_ANSWER_BYTES`] an answer, 100 certificates or keys a bundle or a JWKS |
 //! | Refresh     | on the bundle's hint, before the CRL's `nextUpdate`, on the JWKS's `Cache-Control` `max-age` held between [`MIN_JWKS_REFRESH`] and [`MAX_JWKS_REFRESH`], with backoff and jitter; one fetch at a time a source, [`PER_TENANT`] a tenant, [`PER_PLANE`] an Authority Plane ([`run`]) |
 //! | A `kid` not yet held | one fetch of the source's JWKS, at most once a minute a source (`Authority::want_jwks`) |
 //! | A create or an update | one fetch of an `oidc` source's JWKS after the commit when it holds none, within [`FETCH_TIMEOUT`], answered with what it read or why it read nothing, never failing the change ([`answer_jwks`]) |
-//! | Credentials | none sent: no client certificate, no token, no cookie                           |
+//! | Credentials | none sent to a destination: no client certificate, no token, no cookie; the proxy's `Proxy-Authorization` on `CONNECT` alone |
 //! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
 //! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age` |
 //! | One CA, one source | a bundle whose roots another source holds, or of whose chain another tenant's holds a CA, is a failing fetch: the bundle held serves, and the source keeps why (`Authority::keep_fetched`) |

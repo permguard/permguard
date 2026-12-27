@@ -12,21 +12,33 @@
 //! | Addresses   | tried in the resolver's order, each within [`CONNECT_TIMEOUT`], the next only when the connection to the one before fails; once one is joined, a TLS or HTTP failure is the fetch's own (`req3-oidc-private-issuers.md` Every address the issuer resolves to) |
 //! | Redirects   | refused, as every status but 200                                                 |
 //! | Limits      | [`FETCH_TIMEOUT`] the whole fetch, [`MAX_ANSWER_BYTES`] the answer               |
-//! | Credentials | none: no client certificate, no header but `Host` and `Accept`                  |
+//! | Credentials | none to a destination: no client certificate, no header but `Host` and `Accept`; to the proxy alone, on `CONNECT`, `Proxy-Authorization: Basic` |
+//! | Proxy       | `authorityPlane.egress.proxy`: `CONNECT` to it, then the destination's TLS inside the tunnel under the trust it has without one; any answer but 2xx fails the fetch with the proxy's status ([`PROXY_ANSWER_TIMEOUT`], [`MAX_PROXY_ANSWER_BYTES`]) |
+//! | Its address | the operator's configuration, not a destination: never judged by the egress rules, its addresses tried in turn within [`CONNECT_TIMEOUT`] each |
+//! | Resolve     | `local`: the destination resolved and every address checked before `CONNECT`, which names the first checked address, so the proxy resolves nothing again; `proxy`: a destination named by a name is `CONNECT`ed by that name, unresolved; one named by an address is still checked |
+//! | Bypass      | a name equal to the host, a `.suffix` it ends with, or one range holding every address it resolves to: reached directly, as without a proxy, under the egress rules |
 //! | Freshness   | the answer's `Cache-Control` `max-age`, which paces a JWKS's refresh             |
 //! | `https_web` | the platform's roots                                                             |
 //! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the source holds      |
 //! | `oidc` with `tls.anchor` | the server's certificate for its host, verified as for the platform's roots but under the anchor's CA certificates alone, each within its validity |
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::{Context as _, anyhow, bail};
 use permguard_authority_plane::fetcher::{
     Egress, Endpoint, FETCH_TIMEOUT, Fetch, Fetched, MAX_ANSWER_BYTES, Refused, Target, max_age_of,
 };
+use permguard_core::PlaneContext;
+use permguard_core::planes::settings::{
+    EgressProxy, EgressProxyPassword, Resolve, SETTING_AUTHORITY_EGRESS_PROXY_CA,
+    SETTING_AUTHORITY_EGRESS_PROXY_PASSWORD_REF, authority_egress_proxy,
+};
 use permguard_host::spiffe::SpiffeId;
 use permguard_host::x509;
+use zeroize::Zeroizing;
 
 /// How long one address is given to accept the connection before the next is tried
 /// (`req3-oidc-private-issuers.md` Every address the issuer resolves to, Bound): 3 seconds, so an
@@ -35,10 +47,25 @@ use permguard_host::x509;
 /// server that is up accepts a connection in milliseconds, even across regions.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The fetcher: the egress rules and the platform's roots an `https_web` endpoint is trusted by.
+/// How long the egress proxy is given to answer `CONNECT`, its status line and headers, once its
+/// connection is open: 5 seconds, so a proxy that holds the request, or trickles its answer, fails
+/// the fetch well within [`FETCH_TIMEOUT`]. A proxy answers once it has joined the destination,
+/// which takes a server that is up milliseconds.
+pub const PROXY_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest answer to `CONNECT` read, its status line and headers together: 8 KiB, the least a
+/// reader of HTTP/1.1 takes, and far beyond the few lines a proxy answers with.
+pub const MAX_PROXY_ANSWER_BYTES: usize = 8 * 1024;
+
+/// How a host's addresses are found: [`permguard_core::resolve::addresses`], but in a test.
+type Resolver = Arc<dyn Fn(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + Sync>;
+
+/// The fetcher: the egress rules, the platform's roots an `https_web` endpoint is trusted by, and
+/// the forward proxy it reaches destinations through, when one is configured.
 pub struct HttpFetch {
     egress: Egress,
     web: Arc<rustls::RootCertStore>,
+    proxy: Option<Proxy>,
+    resolver: Resolver,
 }
 
 impl std::fmt::Debug for HttpFetch {
@@ -46,7 +73,32 @@ impl std::fmt::Debug for HttpFetch {
         formatter
             .debug_struct("HttpFetch")
             .field("egress", &self.egress)
+            .field("proxy", &self.proxy)
             .finish_non_exhaustive()
+    }
+}
+
+/// The forward proxy of `authorityPlane.egress.proxy`, read for the fetcher at the start.
+struct Proxy {
+    settings: EgressProxy,
+    /// The TLS an `https://` proxy is spoken to with, under its `ca` or the platform's roots;
+    /// `None` for an `http://` one.
+    tls: Option<Arc<rustls::ClientConfig>>,
+    /// `Basic` and the base64 of `user:password`, held zeroized: the `Proxy-Authorization` of
+    /// `CONNECT` and of nothing else.
+    authorization: Option<Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for Proxy {
+    /// Names the proxy and what is set, never the credentials.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Proxy")
+            .field("url", &self.settings.url)
+            .field("resolve", &self.settings.resolve)
+            .field("bypass", &self.settings.bypass)
+            .field("authorization", &self.authorization.is_some())
+            .finish()
     }
 }
 
@@ -56,6 +108,8 @@ impl HttpFetch {
         Self {
             egress,
             web: Arc::new(web),
+            proxy: None,
+            resolver: Arc::new(permguard_core::resolve::addresses),
         }
     }
 
@@ -68,9 +122,91 @@ impl HttpFetch {
         Self::new(egress, roots)
     }
 
+    /// The fetcher the Authority Plane of `context` runs: under `egress`, trusting an `https_web`
+    /// endpoint by the platform's roots, through `authorityPlane.egress.proxy` when the
+    /// configuration names one, its password the one the composition resolved from
+    /// `password_ref`. Refused at the start when the proxy's CA does not read or its password was
+    /// not resolved.
+    pub fn configured(egress: Egress, context: &PlaneContext<'_>) -> anyhow::Result<Self> {
+        let fetch = Self::with_platform_roots(egress);
+        match authority_egress_proxy(context.config())? {
+            Some(settings) => fetch.through(
+                settings,
+                context.extension::<EgressProxyPassword>().as_deref(),
+            ),
+            None => Ok(fetch),
+        }
+    }
+
+    /// This fetcher through the proxy `settings` names, `password` its Basic credentials'
+    /// password: its CA read and its credentials encoded once, here. With `resolve: proxy`, the
+    /// delegation is said at `warn`, naming the proxy.
+    fn through(
+        mut self,
+        settings: EgressProxy,
+        password: Option<&EgressProxyPassword>,
+    ) -> anyhow::Result<Self> {
+        let tls = if settings.secure {
+            let roots = match &settings.ca {
+                Some(path) => Arc::new(proxy_roots(path).with_context(|| {
+                    format!(
+                        "reading the egress proxy's CA certificates \
+                         `authorityPlane.egress.proxy.ca` ({SETTING_AUTHORITY_EGRESS_PROXY_CA}), {}",
+                        path.display()
+                    )
+                })?),
+                None => Arc::clone(&self.web),
+            };
+            Some(Arc::new(
+                rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
+                    .with_safe_default_protocol_versions()
+                    .context("the egress proxy's TLS configuration")?
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            ))
+        } else {
+            None
+        };
+        let authorization = match (&settings.user, password) {
+            (None, _) => None,
+            (Some(user), Some(password)) => Some(basic(user, password.expose())),
+            (Some(_), None) => bail!(
+                "the egress proxy's password `authorityPlane.egress.proxy.password_ref` \
+                 ({SETTING_AUTHORITY_EGRESS_PROXY_PASSWORD_REF}) is resolved by the composition, \
+                 and this one resolved none"
+            ),
+        };
+        if settings.resolve == Resolve::Proxy {
+            tracing::warn!(
+                event.name = "authority.egress_proxy_resolves",
+                component = permguard_authority_plane::COMPONENT,
+                proxy = %settings.url,
+                "the trust fetcher's destinations named by a name are resolved by the egress \
+                 proxy {}, not by this Host (`resolve: proxy`): the egress rules judge none of \
+                 their addresses, and the proxy's own allow list is the control",
+                settings.url
+            );
+        }
+        self.proxy = Some(Proxy {
+            settings,
+            tls,
+            authorization,
+        });
+        Ok(self)
+    }
+
+    /// This fetcher, resolving hosts with `resolver`: what a test answers for a name no resolver
+    /// knows, or counts.
+    #[cfg(test)]
+    fn with_resolver(mut self, resolver: Resolver) -> Self {
+        self.resolver = resolver;
+        self
+    }
+
     /// The answer `url` gives, `accept` its media type, its endpoint trusted as `endpoint` says:
-    /// within [`FETCH_TIMEOUT`] and [`MAX_ANSWER_BYTES`], every address the name resolves to
-    /// admitted by the egress rules, no redirect followed, no credential sent.
+    /// within [`FETCH_TIMEOUT`] and [`MAX_ANSWER_BYTES`], the proxy's time included, every address
+    /// the name resolves to admitted by the egress rules, no redirect followed, no credential sent
+    /// but the proxy's own, on `CONNECT`.
     async fn fetch(
         &self,
         url: &str,
@@ -88,6 +224,8 @@ impl HttpFetch {
             })?
     }
 
+    /// Directly, without a proxy, or with one: directly when `bypass` names the destination,
+    /// through the proxy otherwise (`req4-egress-proxy-otlp-tls.md` Part 2).
     async fn exchange(
         &self,
         url: &str,
@@ -95,18 +233,66 @@ impl HttpFetch {
         target: &Target,
         endpoint: &Endpoint,
     ) -> Result<Fetched, Refused> {
-        let failed = |what: &str, error: &dyn std::fmt::Display| {
-            Refused::Failed(format!("{url}: {what}: {error}"))
+        let Some(proxy) = &self.proxy else {
+            // Resolved once; every address is checked, then tried in turn.
+            let addresses = self.resolve(url, &target.host, target.port).await?;
+            return self
+                .exchange_at(url, accept, target, endpoint, &addresses)
+                .await;
         };
-        // Resolved once; every address is checked, then tried in turn.
-        let (host, port) = (target.host.clone(), target.port);
-        let addresses =
-            tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&host, port))
-                .await
-                .map_err(|error| failed("resolving its host", &error))?
-                .map_err(|error| failed("resolving its host", &error))?;
-        self.exchange_at(url, accept, target, endpoint, &addresses)
+        let named = target.host.parse::<IpAddr>().is_err();
+        if named && proxy.settings.bypasses_name(&target.host) {
+            let addresses = self.resolve(url, &target.host, target.port).await?;
+            return self
+                .exchange_at(url, accept, target, endpoint, &addresses)
+                .await;
+        }
+        if named && proxy.settings.resolve == Resolve::Proxy {
+            // The proxy resolves the name, and its allow list judges it: the Host never does.
+            let authority = format!("{}:{}", target.host, target.port);
+            return self
+                .tunnelled(url, accept, target, endpoint, proxy, &authority)
+                .await;
+        }
+        // Resolved once, every address checked before anything is sent; `CONNECT` names the
+        // first checked address, so what the proxy reaches is what the rules judged, never what
+        // its own resolver answers for the name later.
+        let addresses = self.resolve(url, &target.host, target.port).await?;
+        let first = self.checked(url, &addresses)?;
+        let all: Vec<IpAddr> = addresses.iter().map(SocketAddr::ip).collect();
+        if proxy.settings.bypasses_addresses(&all) {
+            return self
+                .exchange_at(url, accept, target, endpoint, &addresses)
+                .await;
+        }
+        self.tunnelled(url, accept, target, endpoint, proxy, &first.to_string())
             .await
+    }
+
+    /// The addresses `host` resolves to at `port`, once, on a blocking thread.
+    async fn resolve(&self, url: &str, host: &str, port: u16) -> Result<Vec<SocketAddr>, Refused> {
+        let failed = |error: &dyn std::fmt::Display| {
+            Refused::Failed(format!("{url}: resolving its host: {error}"))
+        };
+        let (resolver, host) = (Arc::clone(&self.resolver), host.to_owned());
+        tokio::task::spawn_blocking(move || resolver(&host, port))
+            .await
+            .map_err(|error| failed(&error))?
+            .map_err(|error| failed(&error))
+    }
+
+    /// The first of `addresses`, once every one is admitted by the egress rules: one refused
+    /// refuses the whole fetch, and so does none at all.
+    fn checked(&self, url: &str, addresses: &[SocketAddr]) -> Result<SocketAddr, Refused> {
+        let Some(first) = addresses.first() else {
+            return Err(Refused::Failed(format!(
+                "{url}: its host resolves to nothing"
+            )));
+        };
+        for address in addresses {
+            self.egress.admits(address.ip())?;
+        }
+        Ok(*first)
     }
 
     /// [`Self::exchange`] once `target`'s host has resolved to `addresses`, in the resolver's
@@ -123,20 +309,88 @@ impl HttpFetch {
         endpoint: &Endpoint,
         addresses: &[SocketAddr],
     ) -> Result<Fetched, Refused> {
+        self.checked(url, addresses)?;
+        let tcp = connect(addresses)
+            .await
+            .map_err(|error| Refused::Failed(format!("{url}: connecting: {error}")))?;
+        self.speak(url, accept, target, endpoint, tcp).await
+    }
+
+    /// [`Self::exchange`] through the proxy: its connection opened, its TLS spoken when it is an
+    /// `https://` one, `CONNECT authority` sent with its credentials, and once it answers 2xx, the
+    /// destination spoken to inside the tunnel as it is without a proxy. The proxy's addresses are
+    /// the operator's configuration, not a destination: the egress rules never judge them.
+    async fn tunnelled(
+        &self,
+        url: &str,
+        accept: &str,
+        target: &Target,
+        endpoint: &Endpoint,
+        proxy: &Proxy,
+        authority: &str,
+    ) -> Result<Fetched, Refused> {
+        let failed = |what: &str, error: &dyn std::fmt::Display| {
+            Refused::Failed(format!(
+                "{url}: the egress proxy {}: {what}: {error}",
+                proxy.settings.url
+            ))
+        };
+        let (resolver, host, port) = (
+            Arc::clone(&self.resolver),
+            proxy.settings.host.clone(),
+            proxy.settings.port,
+        );
+        let addresses = tokio::task::spawn_blocking(move || resolver(&host, port))
+            .await
+            .map_err(|error| failed("resolving its host", &error))?
+            .map_err(|error| failed("resolving its host", &error))?;
+        if addresses.is_empty() {
+            return Err(failed("resolving its host", &"it resolves to nothing"));
+        }
+        let tcp = connect(&addresses)
+            .await
+            .map_err(|error| failed("connecting", &error))?;
+        let authorization = proxy.authorization.as_ref().map(|value| value.as_str());
+        let tunnel = match &proxy.tls {
+            Some(tls) => {
+                let name = rustls::pki_types::ServerName::try_from(proxy.settings.host.clone())
+                    .map_err(|error| failed("its host name", &error))?;
+                let stream = tokio_rustls::TlsConnector::from(Arc::clone(tls))
+                    .connect(name, tcp)
+                    .await
+                    .map_err(|error| failed("the TLS handshake", &error))?;
+                open_tunnel(stream, authority, authorization).await
+            }
+            None => open_tunnel(tcp, authority, authorization).await,
+        }
+        .map_err(|error| failed(&format!("CONNECT {authority}"), &error))?;
+        self.speak(
+            url,
+            accept,
+            target,
+            endpoint,
+            hyper_util::rt::TokioIo::new(tunnel),
+        )
+        .await
+    }
+
+    /// The `GET` of `target` over `stream`, joined to its destination already, directly or
+    /// through the proxy's tunnel: its TLS under `endpoint`'s trust, its answer read within the
+    /// limits.
+    async fn speak<S>(
+        &self,
+        url: &str,
+        accept: &str,
+        target: &Target,
+        endpoint: &Endpoint,
+        stream: S,
+    ) -> Result<Fetched, Refused>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             Refused::Failed(format!("{url}: {what}: {error}"))
         };
-        if addresses.is_empty() {
-            return Err(Refused::Failed(format!(
-                "{url}: its host resolves to nothing"
-            )));
-        }
-        for address in addresses {
-            self.egress.admits(address.ip())?;
-        }
-        let tcp = connect(addresses)
-            .await
-            .map_err(|error| failed("connecting", &error))?;
         let request = http::Request::get(&target.path)
             .header(http::header::HOST, &target.authority)
             .header(http::header::ACCEPT, accept)
@@ -146,12 +400,12 @@ impl HttpFetch {
             let name = rustls::pki_types::ServerName::try_from(target.host.clone())
                 .map_err(|error| failed("its host name", &error))?;
             let stream = tokio_rustls::TlsConnector::from(self.tls(endpoint)?)
-                .connect(name, tcp)
+                .connect(name, stream)
                 .await
                 .map_err(|error| failed("the TLS handshake", &error))?;
             send(hyper_util::rt::TokioIo::new(stream), request).await
         } else {
-            send(hyper_util::rt::TokioIo::new(tcp), request).await
+            send(hyper_util::rt::TokioIo::new(stream), request).await
         }
         .map_err(|error| failed("the exchange", &error))?;
         let status = response.status();
@@ -247,6 +501,96 @@ fn anchored(roots: &[Vec<u8>], now: u64) -> Result<rustls::RootCertStore, Refuse
             .map_err(|error| refused(&error))?;
     }
     Ok(store)
+}
+
+/// The CA certificates of an `https://` proxy, in the PEM file at `path`: every one a CA, and the
+/// proxy's only roots.
+fn proxy_roots(path: &Path) -> anyhow::Result<rustls::RootCertStore> {
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in permguard_tls::load_certificates(path)? {
+        x509::check_ca(certificate.as_ref()).map_err(|why| anyhow!(why))?;
+        roots
+            .add(certificate)
+            .map_err(|error| anyhow!("a CA certificate is not a trust anchor: {error}"))?;
+    }
+    Ok(roots)
+}
+
+/// `Basic` and the base64 of `user:password`, as `Proxy-Authorization` carries them (RFC 7617),
+/// every copy zeroized.
+fn basic(user: &str, password: &str) -> Zeroizing<String> {
+    use base64::Engine as _;
+    let credentials = Zeroizing::new(format!("{user}:{password}"));
+    let encoded =
+        Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(credentials.as_bytes()));
+    let mut value = Zeroizing::new(String::with_capacity(6 + encoded.len()));
+    value.push_str("Basic ");
+    value.push_str(&encoded);
+    value
+}
+
+/// A task aborted when this is dropped: the proxy's connection never outlives the fetch that
+/// opened it, a fetch that gave up included.
+struct Aborting(tokio::task::JoinHandle<()>);
+
+impl Drop for Aborting {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// `CONNECT authority` over `stream`, the proxy's connection, `authorization` its
+/// `Proxy-Authorization`: the tunnel once the proxy answers 2xx; its status otherwise. The answer,
+/// status line and headers, is read within [`PROXY_ANSWER_TIMEOUT`] and [`MAX_PROXY_ANSWER_BYTES`].
+async fn open_tunnel<S>(
+    stream: S,
+    authority: &str,
+    authorization: Option<&str>,
+) -> Result<hyper::upgrade::Upgraded, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let exchange = async {
+        let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
+            .max_header_size(MAX_PROXY_ANSWER_BYTES)
+            .handshake::<_, http_body_util::Empty<bytes::Bytes>>(hyper_util::rt::TokioIo::new(
+                stream,
+            ))
+            .await
+            .map_err(|error| error.to_string())?;
+        let _connection = Aborting(tokio::spawn(async move {
+            let _ = connection.with_upgrades().await;
+        }));
+        let mut request = http::Request::connect(authority).header(http::header::HOST, authority);
+        if let Some(authorization) = authorization {
+            let mut value = http::HeaderValue::from_str(authorization)
+                .map_err(|_| "the proxy's credentials are no header value".to_owned())?;
+            value.set_sensitive(true);
+            request = request.header(http::header::PROXY_AUTHORIZATION, value);
+        }
+        let request = request
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .map_err(|error| error.to_string())?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|error| error.to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("answered {status}"));
+        }
+        hyper::upgrade::on(response)
+            .await
+            .map_err(|error| error.to_string())
+    };
+    tokio::time::timeout(PROXY_ANSWER_TIMEOUT, exchange)
+        .await
+        .map_err(|_| {
+            format!(
+                "no complete answer within {}s",
+                PROXY_ANSWER_TIMEOUT.as_secs()
+            )
+        })?
 }
 
 async fn send<S>(

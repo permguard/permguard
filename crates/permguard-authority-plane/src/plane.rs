@@ -930,8 +930,10 @@ fn asks_without_requiring(config: &permguard_core::Config) -> anyhow::Result<()>
 }
 
 /// How the server package gives the trust fetcher its network, under the egress rules of a
-/// configuration: the domain opens no connection.
-pub type FetchOf = fn(crate::fetcher::Egress) -> anyhow::Result<Arc<dyn crate::fetcher::Fetch>>;
+/// configuration and the Plane's view of the Host, where the forward proxy it may reach through is
+/// read (`req4-egress-proxy-otlp-tls.md` Part 2): the domain opens no connection.
+pub type FetchOf =
+    fn(crate::fetcher::Egress, &PlaneContext<'_>) -> anyhow::Result<Arc<dyn crate::fetcher::Fetch>>;
 
 /// The Authority Plane's background work: the pass that keeps its lists signed, and the trust
 /// fetcher, reading through the network `fetch` gives.
@@ -967,7 +969,7 @@ impl PlaneTask for FetcherService {
             let Some(authority) = self.composition.authority(context) else {
                 return Ok(());
             };
-            let fetcher = (self.fetch)(crate::fetcher::Egress::of(context.config())?)?;
+            let fetcher = (self.fetch)(crate::fetcher::Egress::of(context.config())?, context)?;
             let _ = self.composition.fetcher.set(Arc::clone(&fetcher));
             let task = tokio::spawn(crate::fetcher::run(authority, fetcher));
             *self

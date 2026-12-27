@@ -1014,3 +1014,5 @@ async fn every_address_a_failure_once_joined_is_the_fetchs_own() {
     }
     assert_eq!(after.load(Ordering::SeqCst), 0, "no other address tried");
 }
+
+mod proxy;
