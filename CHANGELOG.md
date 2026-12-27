@@ -17,7 +17,20 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **The OTLP trace exporter speaks TLS to an `https://` collector, verified under `host.otel.tls.ca` alone when given, else under the platform's roots; nothing turns verification off (SEC-071).**
+  Before, an `https://` endpoint was accepted and every span dropped, the exporter having no TLS at all.
+  `host.otel.tls.ca` holds one to 16 CA certificates in PEM, each a CA; the collector's certificate is verified against the endpoint's host name.
+  `host.otel.tls.cert` and `host.otel.tls.key` present a client certificate to a collector that asks for one: given together, read as the Host's own TLS key is read, the key refused at start when it is not the certificate's.
+  `host.otel.headers_ref` names the collector's headers, `key=value` pairs separated by commas as `OTEL_EXPORTER_OTLP_HEADERS` writes them, resolved from the Host's secret store once at start and never logged; it is refused beside `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, since which one wins would be a guess.
+  Their environment names are `PERMGUARD_OTEL_TLS_CA`, `PERMGUARD_OTEL_TLS_CERT`, `PERMGUARD_OTEL_TLS_KEY` and `PERMGUARD_OTEL_HEADERS_REF`.
+  A collector that is down or refuses still costs dropped spans, counted, and never a slower or failing request.
+
+### Changed
+
+- **Under the `regulated` profile a Host refuses to start when it exports traces to a plain `http://` collector whose host is not a loopback address or `localhost`: the control `otel.tls_beyond_loopback`.**
+  `production` and `development` accept such a collector as before, for a deployment that runs one without TLS; `otel.tls` beside an `http://` endpoint is refused in every profile, since it would be ignored.
 
 ## [0.4.2] - 2026-12-27
 
