@@ -3035,13 +3035,11 @@ impl Config {
             Some(("http", rest)) if !rest.is_empty() => (true, rest),
             _ => bail!("{SETTING_STORAGE_S3_ENDPOINT} is `https://host:port`, not `{endpoint}`"),
         };
-        if in_the_clear {
-            if !(self.development_mode && is_loopback(url_host(rest))) {
-                bail!(
-                    "{SETTING_STORAGE_S3_ENDPOINT} is `http://`: a bucket is reached in the clear \
-                     only in development and only on a loopback address"
-                );
-            }
+        if in_the_clear && !(self.development_mode && is_loopback(url_host(rest))) {
+            bail!(
+                "{SETTING_STORAGE_S3_ENDPOINT} is `http://`: a bucket is reached in the clear \
+                 only in development and only on a loopback address"
+            );
         }
         match connection.s3_encryption.as_str() {
             "managed" => {}
