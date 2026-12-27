@@ -1124,6 +1124,59 @@
             }
           },
           "description": "Identity Sources of `platform`, of type `administration`, the bundle carries beside the infrastructure's, in the form `identity-sources apply` reads."
+        },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Where the Authority Plane's trust fetcher may go, rendered as `authorityPlane.egress` of the configuration of the Host that runs it (`req4-egress-proxy-otlp-tls.md` Part 2).",
+          "properties": {
+            "allow": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The ranges beyond the public network the trust fetcher may reach, `10.20.0.0/16` or one address."
+            },
+            "proxy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The forward proxy every fetch of trust material goes through, by HTTP `CONNECT`; none while `url` is empty.",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "`http://host:port`, or `https://host:port` for a proxy spoken to over TLS; no user, no path."
+                },
+                "ca": {
+                  "type": "string",
+                  "description": "The CA file, as mounted, an `https://` proxy is verified under; the platform's roots when empty."
+                },
+                "user": {
+                  "type": "string",
+                  "description": "The user of the proxy's Basic credentials, given with `passwordRef`."
+                },
+                "passwordRef": {
+                  "type": "string",
+                  "description": "The secret reference, resolved by the Host's secret store, of the password of the proxy's Basic credentials."
+                },
+                "bypass": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The destinations reached directly, still under `allow`: a name, a `.suffix`, or a range."
+                },
+                "resolve": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "local",
+                    "proxy"
+                  ],
+                  "description": "Who resolves a destination's name: `local`, the Host, the default, or `proxy`."
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1416,6 +1469,53 @@
               }
             }
           }
+        }
+      }
+    },
+    "tracing": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Traces over OTLP/gRPC from every Host of the release, rendered as `host.otel` (`req4-egress-proxy-otlp-tls.md` Part 1).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether spans leave over OTLP; off, nothing is rendered."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "The collector, `https://host:port`, or `http://host:port` for one in the clear; the server's default, `http://127.0.0.1:4317`, when empty."
+        },
+        "sampleRate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "The share of traces kept, 0.0 to 1.0; the server's default, 1.0, when null."
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "For an `https://` collector: files as mounted through each unit's `extraVolumes`.",
+          "properties": {
+            "ca": {
+              "type": "string",
+              "description": "The CA certificates, one to 16 in PEM, the collector is verified under, alone; the platform's roots when empty."
+            },
+            "cert": {
+              "type": "string",
+              "description": "A client certificate chain in PEM, given with `key`, for a collector that asks one."
+            },
+            "key": {
+              "type": "string",
+              "description": "The private key of `cert`, in PEM."
+            }
+          }
+        },
+        "headersRef": {
+          "type": "string",
+          "description": "The secret reference, resolved by the Host's secret store, of the headers sent to the collector: `key=value` pairs separated by commas."
         }
       }
     }

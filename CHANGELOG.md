@@ -37,6 +37,7 @@ is cut.
   `bypass` lists the destinations reached directly, still under the egress rules: a name, a `.suffix`, or a range that holds every address the name resolves to; a range is refused at start with `resolve: proxy`.
   `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are never read: only these settings, or `PERMGUARD_AUTHORITY_EGRESS_PROXY_URL`, `_CA`, `_USER`, `_PASSWORD_REF`, `_BYPASS` and `_RESOLVE`, choose a proxy.
   Nothing else of Permguard goes through it.
+- **The Helm chart's `tracing` value renders every Host's `host.otel`, and `authorityPlane.egress` the Authority Plane's `allow` list and forward `proxy`; the chart refuses at install what each Host refuses of them at start.**
 
 ### Changed
 

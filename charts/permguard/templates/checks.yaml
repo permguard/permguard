@@ -907,6 +907,151 @@ it records from `production`.
 {{- end }}
 
 {{- /*
+Traces over OTLP (`req4-egress-proxy-otlp-tls.md` Part 1): what a Host refuses at start
+(`Config::validate_otel` and the exporter's collector settings), refused here for each Host as its
+configuration renders them, a unit's `extraConfig` over `tracing`, and its `extraEnv` over both, as
+the server reads them. Nothing is read while the export is off. The server alone reads the files:
+the CA certificates, and whether the key is the certificate's.
+*/ -}}
+{{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
+{{- $label := $unit.label }}
+{{- $env := dict }}
+{{- range $e := ($unit.extraEnv | default list) }}
+{{- $_ := set $env (toString $e.name) (trim (toString ($e.value | default ""))) }}
+{{- end }}
+{{- $otel := dig "host" "otel" dict (mergeOverwrite (include "permguard.tracingConfig" $ | fromYaml) (deepCopy ($unit.extraConfig | default dict))) }}
+{{- $setting := dict }}
+{{- range $key, $variable := dict "enabled" "PERMGUARD_OTEL_ENABLED" "endpoint" "PERMGUARD_OTEL_ENDPOINT" "headers_ref" "PERMGUARD_OTEL_HEADERS_REF" }}
+{{- $_ := set $setting $key (get $env $variable | default (trim (toString (get $otel $key | default "")))) }}
+{{- end }}
+{{- range $key, $variable := dict "ca" "PERMGUARD_OTEL_TLS_CA" "cert" "PERMGUARD_OTEL_TLS_CERT" "key" "PERMGUARD_OTEL_TLS_KEY" }}
+{{- $_ := set $setting $key (get $env $variable | default (trim (toString (dig "tls" $key "" $otel)))) }}
+{{- end }}
+{{- if has (lower $setting.enabled) (list "true" "yes" "on" "1") }}
+{{- $endpoint := $setting.endpoint | default "http://127.0.0.1:4317" }}
+{{- if not (contains "://" $endpoint) }}
+{{- fail (printf "%s: the collector host.otel.endpoint (tracing.endpoint) names no scheme: write `https://host:port`, or `http://host:port` for a collector in the clear." $label) }}
+{{- end }}
+{{- $scheme := first (splitList "://" $endpoint) }}
+{{- if not (has $scheme (list "http" "https")) }}
+{{- fail (printf "%s: the collector host.otel.endpoint (tracing.endpoint) has the scheme `%s`: the exporter speaks `https://`, or `http://` to a collector in the clear." $label $scheme) }}
+{{- end }}
+{{- $authority := first (regexSplit "[/?#]" (trimPrefix (printf "%s://" $scheme) $endpoint) -1) }}
+{{- $host := last (splitList "@" $authority) }}
+{{- if not $host }}
+{{- fail (printf "%s: the collector host.otel.endpoint (tracing.endpoint) is `%s://` and names no host: write `%s://host:port`." $label $scheme $scheme) }}
+{{- end }}
+{{- $clear := eq $scheme "http" }}
+{{- if and $clear (or $setting.ca $setting.cert $setting.key) }}
+{{- fail (printf "%s: host.otel.tls (tracing.tls) is set and the collector host.otel.endpoint (tracing.endpoint) is `http://`, reached in the clear: write the endpoint as `https://`, or remove the TLS settings." $label) }}
+{{- end }}
+{{- if and $setting.cert (not $setting.key) }}
+{{- fail (printf "%s: host.otel.tls.cert (tracing.tls.cert) names a client certificate and host.otel.tls.key (tracing.tls.key) no key: give both, or neither." $label) }}
+{{- end }}
+{{- if and $setting.key (not $setting.cert) }}
+{{- fail (printf "%s: host.otel.tls.key (tracing.tls.key) names a client key and host.otel.tls.cert (tracing.tls.cert) no certificate: give both, or neither." $label) }}
+{{- end }}
+{{- /*
+`otel.tls_beyond_loopback`, in force from `regulated` or when added: in the clear to a loopback
+collector alone. An IPv6 host is left to the server, which reads it as an address.
+*/ -}}
+{{- $beyond := or (eq (toString $unit.assurance.profile) "regulated") (has "otel.tls_beyond_loopback" ($unit.assurance.addedControls | default list)) }}
+{{- $name := regexReplaceAll ":[0-9]+$" $host "" }}
+{{- $loopback := or (eq (lower $name) "localhost") (regexMatch "^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$" $name) (contains ":" $name) (contains "[" $name) }}
+{{- if and $clear $beyond (not $loopback) }}
+{{- fail (printf "%s: the collector host.otel.endpoint (tracing.endpoint) is `http://` on `%s`, which is not loopback, and the `%s` profile sends spans in the clear to a collector on loopback alone (`otel.tls_beyond_loopback` is in force): write the endpoint as `https://`." $label $host $unit.assurance.profile) }}
+{{- end }}
+{{- if $setting.headers_ref }}
+{{- range $variable := list "OTEL_EXPORTER_OTLP_HEADERS" "OTEL_EXPORTER_OTLP_TRACES_HEADERS" }}
+{{- if hasKey $env $variable }}
+{{- fail (printf "%s: host.otel.headers_ref (tracing.headersRef) names the collector's headers and extraEnv sets %s too: which one would win is a guess, so unset %s or remove the reference." $label $variable $variable) }}
+{{- end }}
+{{- end }}
+{{- $secrets := get $env "PERMGUARD_SECRETS_PROVIDER" | default (trim (toString (dig "operations" "secrets" "provider" "" ($unit.extraConfig | default dict)))) }}
+{{- if has $secrets (list "" "none") }}
+{{- fail (printf "%s: host.otel.headers_ref (tracing.headersRef) is resolved from the Host's secret store, and none is configured: set %s.extraConfig.operations.secrets (provider `directory`, its directory a Secret mounted through extraVolumes)." $label $label) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /*
+The Authority Plane's egress proxy (`req4-egress-proxy-otlp-tls.md` Part 2): what its Host refuses
+at start (`egress_proxy.rs`, which checks `authorityPlane.egress.proxy` whole), refused here on the
+Host that runs it, the control plane's or the all-in-one's, as its configuration renders it,
+`extraConfig.authorityPlane.egress` over `authorityPlane.egress`. A setting blank is a setting not
+stated, as the server reads it. The server alone checks the URL's host and port, the form of each
+`bypass` entry and the ranges of `allow`.
+*/ -}}
+{{- if .Values.authorityPlane.enabled }}
+{{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
+{{- if has (toString $unit.kind) (list "controlPlane" "allInOne") }}
+{{- $label := $unit.label }}
+{{- $rendered := mergeOverwrite (include "permguard.authorityEgress" $ | fromYaml) (deepCopy (dig "authorityPlane" dict ($unit.extraConfig | default dict))) }}
+{{- $proxy := dig "egress" "proxy" dict $rendered }}
+{{- $stated := dict }}
+{{- range $key := list "url" "ca" "user" "password_ref" "resolve" }}
+{{- $value := trim (toString (get $proxy $key | default "")) }}
+{{- if $value }}{{- $_ := set $stated $key $value }}{{- end }}
+{{- end }}
+{{- $bypass := list }}
+{{- range $entry := (get $proxy "bypass" | default list) }}
+{{- range $part := regexSplit "[,\\s]+" (toString $entry) -1 }}
+{{- if $part }}{{- $bypass = append $bypass $part }}{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $stated.url }}
+{{- range $key := list "ca" "user" "password_ref" "resolve" }}
+{{- if hasKey $stated $key }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.%s belongs to a proxy, and no proxy is named: set authorityPlane.egress.proxy.url, or remove it." $label (ternary "passwordRef" $key (eq $key "password_ref"))) }}
+{{- end }}
+{{- end }}
+{{- if $bypass }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.bypass belongs to a proxy, and no proxy is named: set authorityPlane.egress.proxy.url, or remove it." $label) }}
+{{- end }}
+{{- else }}
+{{- if contains "@" $stated.url }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.url names a user: the proxy's credentials are user and passwordRef, never part of its URL." $label) }}
+{{- end }}
+{{- if not (regexMatch "^https?://" $stated.url) }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.url is %q: a proxy is named `http://host:port` or `https://host:port`." $label $stated.url) }}
+{{- end }}
+{{- if and $stated.ca (hasPrefix "http://" $stated.url) }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.ca names the CA of an `https://` proxy, and %q is spoken to in the clear: name an `https://` proxy, or remove ca." $label $stated.url) }}
+{{- end }}
+{{- if ne (hasKey $stated "user") (hasKey $stated "password_ref") }}
+{{- fail (printf "%s: the proxy's Basic credentials are authorityPlane.egress.proxy.user and authorityPlane.egress.proxy.passwordRef, both or neither." $label) }}
+{{- end }}
+{{- if and $stated.user (regexMatch "[[:cntrl:]:]" $stated.user) }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.user holds a `:` or a control character, which Basic credentials cannot carry." $label) }}
+{{- end }}
+{{- $resolve := $stated.resolve | default "local" }}
+{{- if not (has $resolve (list "local" "proxy")) }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.resolve is %q: a destination's name is resolved by `local`, the Host, or by `proxy`." $label $resolve) }}
+{{- end }}
+{{- if eq $resolve "proxy" }}
+{{- range $entry := $bypass }}
+{{- if and (not (hasPrefix "." $entry)) (or (contains "/" $entry) (contains ":" $entry) (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" $entry)) }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.bypass names the range `%s`, and with `resolve: proxy` the Host resolves no name to match it against: bypass takes names and `.suffix`es only." $label $entry) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $stated.password_ref }}
+{{- $env := dict }}
+{{- range $e := ($unit.extraEnv | default list) }}
+{{- $_ := set $env (toString $e.name) (trim (toString ($e.value | default ""))) }}
+{{- end }}
+{{- $secrets := get $env "PERMGUARD_SECRETS_PROVIDER" | default (trim (toString (dig "operations" "secrets" "provider" "" ($unit.extraConfig | default dict)))) }}
+{{- if has $secrets (list "" "none") }}
+{{- fail (printf "%s: authorityPlane.egress.proxy.passwordRef is resolved from the Host's secret store, and none is configured: set %s.extraConfig.operations.secrets (provider `directory`, its directory a Secret mounted through extraVolumes)." $label $label) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /*
 Image verification at deploy (TD-4).
 
 On, the digest verified is the digest that runs: every enabled component names its image by

@@ -288,6 +288,48 @@ configuration: `hostControls.storage` is the `storage` section, `hostControls.ba
 {{- end }}
 
 {{/*
+What every Host of the release exports of its traces (`req4-egress-proxy-otlp-tls.md` Part 1), as
+configuration: `tracing` as `host.otel`, under the configuration's own names, the values stated
+only. Nothing while `tracing.enabled` is off, so the server's default, no export, holds. A unit's
+`extraConfig` is merged over it.
+*/}}
+{{- define "permguard.tracingConfig" -}}
+{{- $tracing := .Values.tracing | default dict }}
+{{- if $tracing.enabled }}
+{{- $otel := dict "enabled" "true" }}
+{{- with $tracing.endpoint }}{{- $_ := set $otel "endpoint" (toString .) }}{{- end }}
+{{- if not (kindIs "invalid" $tracing.sampleRate) }}{{- $_ := set $otel "sample_rate" (toString $tracing.sampleRate) }}{{- end }}
+{{- $tls := dict }}
+{{- range $key := list "ca" "cert" "key" }}
+{{- with get ($tracing.tls | default dict) $key }}{{- $_ := set $tls $key (toString .) }}{{- end }}
+{{- end }}
+{{- with $tls }}{{- $_ := set $otel "tls" . }}{{- end }}
+{{- with $tracing.headersRef }}{{- $_ := set $otel "headers_ref" (toString .) }}{{- end }}
+{{- toYaml (dict "host" (dict "otel" $otel)) }}
+{{- end }}
+{{- end }}
+
+{{/*
+Where the Authority Plane's trust fetcher may go (`req4-egress-proxy-otlp-tls.md` Part 2), as the
+`egress` member of its `authorityPlane` section: `authorityPlane.egress.allow`, and the forward
+proxy of `authorityPlane.egress.proxy` under the configuration's own names, the values stated only.
+Answers `{"egress": …}` as YAML, empty when nothing is stated.
+*/}}
+{{- define "permguard.authorityEgress" -}}
+{{- $values := .Values.authorityPlane.egress | default dict }}
+{{- $egress := dict }}
+{{- with $values.allow }}{{- $_ := set $egress "allow" (deepCopy .) }}{{- end }}
+{{- $stated := $values.proxy | default dict }}
+{{- $proxy := dict }}
+{{- range $key, $name := dict "url" "url" "ca" "ca" "user" "user" "passwordRef" "password_ref" "resolve" "resolve" }}
+{{- with get $stated $key }}{{- $_ := set $proxy $name (toString .) }}{{- end }}
+{{- end }}
+{{- with $stated.bypass }}{{- $_ := set $proxy "bypass" (deepCopy .) }}{{- end }}
+{{- with $proxy }}{{- $_ := set $egress "proxy" . }}{{- end }}
+{{- with $egress }}{{- toYaml (dict "egress" .) }}{{- end }}
+{{- end }}
+
+{{/*
 Whether a unit's Host makes its identity offline, before its first start: every profile but
 `development` (TS-10). Takes `(dict "assurance" $unit.assurance)`; answers "true" or nothing.
 */}}
