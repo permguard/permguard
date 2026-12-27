@@ -149,7 +149,9 @@ fn platform_roots() -> rustls::RootCertStore {
 
 /// The client certificate chain at `certificate` and its key at `key`, read as the Host's own TLS
 /// certificate and key are (`permguard_transport::load_certificates`, `load_key`), the key refused
-/// when it is not the certificate's; handed to the TLS client as the files hold them.
+/// when it is not the certificate's. The TLS client is handed the very certificates and key checked,
+/// written back as PEM: the files are read once, so a file changed between the check and the use
+/// cannot slip in a key that was never checked.
 fn client_identity(certificate: &Path, key: &Path) -> Result<Identity> {
     let what = || {
         format!(
@@ -161,6 +163,16 @@ fn client_identity(certificate: &Path, key: &Path) -> Result<Identity> {
     };
     let chain = permguard_transport::load_certificates(certificate).with_context(what)?;
     let private = permguard_transport::load_key(key).with_context(what)?;
+    let mut certificates = String::new();
+    for certificate in &chain {
+        certificates.push_str(&pem("CERTIFICATE", certificate.as_ref()));
+    }
+    let label = match &private {
+        rustls::pki_types::PrivateKeyDer::Pkcs1(_) => "RSA PRIVATE KEY",
+        rustls::pki_types::PrivateKeyDer::Sec1(_) => "EC PRIVATE KEY",
+        _ => "PRIVATE KEY",
+    };
+    let private_pem = Zeroizing::new(pem(label, private.secret_der()));
     rustls::sign::CertifiedKey::from_der(chain, private, &permguard_transport::provider())
         .map_err(|error| match error {
             rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch) => {
@@ -169,13 +181,21 @@ fn client_identity(certificate: &Path, key: &Path) -> Result<Identity> {
             other => anyhow!("the key does not read: {other}"),
         })
         .with_context(what)?;
-    let read = |path: &Path| {
-        std::fs::read(path)
-            .map(Zeroizing::new)
-            .with_context(|| format!("reading {}", path.display()))
-    };
-    let (certificate, key) = (read(certificate)?, read(key)?);
-    Ok(Identity::from_pem(certificate.as_slice(), key.as_slice()))
+    Ok(Identity::from_pem(certificates, private_pem.as_bytes()))
+}
+
+/// `der` written as one PEM block labelled `label`, its base64 in lines of 64 characters.
+fn pem(label: &str, der: &[u8]) -> String {
+    use base64::Engine as _;
+    let encoded = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(der));
+    let mut block = format!("-----BEGIN {label}-----\n");
+    for line in encoded.as_bytes().chunks(64) {
+        // The engine writes ASCII alone, so each chunk is whole characters.
+        block.push_str(std::str::from_utf8(line).unwrap_or_default());
+        block.push('\n');
+    }
+    block.push_str(&format!("-----END {label}-----\n"));
+    block
 }
 
 /// The headers `reference` holds, resolved from `secrets` as a storage password is: text, trimmed,
