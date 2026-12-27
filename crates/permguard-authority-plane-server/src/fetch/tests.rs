@@ -1015,4 +1015,7 @@ async fn every_address_a_failure_once_joined_is_the_fetchs_own() {
     assert_eq!(after.load(Ordering::SeqCst), 0, "no other address tried");
 }
 
+// SEC-070, the fetcher through an egress proxy. Marked a test module in its own right, as the
+// repository's checks read test code by its `#[cfg(test)]`.
+#[cfg(test)]
 mod proxy;
