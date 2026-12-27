@@ -910,6 +910,66 @@ async fn sec_070_a_proxy_unable_to_reach_one_checked_address_moves_to_the_next()
     );
 }
 
+/// SEC-070, Resolve: a fetcher built with `resolve: proxy` says at `warn`, once, that the proxy
+/// it names resolves the destinations and its allow list is the control; one with `resolve: local`
+/// says nothing.
+#[test]
+fn sec_070_resolve_proxy_is_said_at_warn_when_the_fetcher_is_built() {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("held").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let said = |resolve: &str| {
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish();
+        let url = "http://proxy.corp.example:3128";
+        tracing::subscriber::with_default(subscriber, || {
+            HttpFetch::new(loopback(), rustls::RootCertStore::empty())
+                .through(
+                    settings(&[
+                        (SETTING_AUTHORITY_EGRESS_PROXY_URL, url),
+                        (SETTING_AUTHORITY_EGRESS_PROXY_RESOLVE, resolve),
+                    ]),
+                    None,
+                )
+                .expect("the fetcher through its proxy");
+        });
+        String::from_utf8(lines.0.lock().expect("held").clone()).expect("UTF-8")
+    };
+    let delegated = said("proxy");
+    assert_eq!(delegated.lines().count(), 1, "{delegated}");
+    assert!(delegated.contains(" WARN "), "{delegated}");
+    assert!(
+        delegated.contains("event.name=\"authority.egress_proxy_resolves\""),
+        "{delegated}"
+    );
+    assert!(
+        delegated.contains("resolved by the egress proxy http://proxy.corp.example:3128"),
+        "{delegated}"
+    );
+    assert!(
+        delegated.contains("the proxy's own allow list is the control"),
+        "{delegated}"
+    );
+    let local = said("local");
+    assert!(
+        local.is_empty(),
+        "nothing said with `resolve: local`: {local}"
+    );
+}
+
 /// SEC-070, the proxy's answer bounded: an answer to `CONNECT` past [`MAX_PROXY_ANSWER_BYTES`]
 /// fails at once, and one that never completes, held or trickled, fails at
 /// [`PROXY_ANSWER_TIMEOUT`], well within [`FETCH_TIMEOUT`].

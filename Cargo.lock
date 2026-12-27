@@ -2622,6 +2622,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "zeroize",
 ]
 

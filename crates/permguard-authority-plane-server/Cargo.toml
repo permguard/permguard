@@ -91,3 +91,5 @@ rcgen.workspace = true
 # The DPoP proofs a client signs at the token endpoint.
 ring.workspace = true
 tower.workspace = true
+# The startup warning a delegated resolution says, read as an operator's log shows it.
+tracing-subscriber.workspace = true
