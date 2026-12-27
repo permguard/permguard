@@ -2114,6 +2114,12 @@ impl Composition {
         // key-encryption key of the `file` custody included (WP-3.2).
         let resolved = self.secrets_for(config)?;
         let secrets = resolved.as_deref().or(self.secrets.as_deref());
+        // The password of the Authority Plane's egress proxy (`req4-egress-proxy-otlp-tls.md`
+        // Part 2, Credentials): resolved here, once, from the store the storage's passwords come
+        // from, and handed to the Plane below as what it reads, never the store; a reference that
+        // does not resolve refuses the start.
+        let egress_proxy_password =
+            permguard_core::planes::settings::authority_egress_proxy_password(config, secrets)?;
         // The shared backend opened, once the secrets its connections need resolve: every store
         // of the Host below comes from it, and the time service from the mark it keeps.
         let (volume, time, standing, host_quota, shared) = match on_files {
@@ -3152,6 +3158,9 @@ impl Composition {
             // The operations the Planes declared of their own, which the Authority Plane in this
             // process lets a scope name (HX-6).
             .with_extension(Arc::new(self.plane_operations(config)));
+        if let Some(password) = egress_proxy_password {
+            context = context.with_extension(Arc::new(password));
+        }
         // On a shared backend, what the Planes compose their own stores over: the one
         // database and the one bucket of the process.
         if let Some(shared) = &shared {

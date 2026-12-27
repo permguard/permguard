@@ -437,6 +437,23 @@ authorityPlane:
   # private, link-local or unspecified address is fetched.
   # egress:
   #   allow: [10.20.0.0/16]
+  #   # Optional: every fetch of trust material through the operator's forward proxy, by HTTP
+  #   # CONNECT, the destination's TLS verified end to end inside the tunnel; HTTPS_PROXY and
+  #   # NO_PROXY are never read.
+  #   proxy:
+  #     url: http://proxy.corp.internal:3128
+  #     # The proxy's own CA, for an https:// proxy; the platform's roots without.
+  #     ca: /etc/permguard/trust/proxy-ca.pem
+  #     # Basic credentials for the proxy alone, sent on CONNECT only; the password a secret
+  #     # reference, as PostgreSQL's `password_ref`.
+  #     user: permguard
+  #     password_ref: egress-proxy-password
+  #     # Reached directly, still under `allow`: a name, a `.suffix`, or a range every address
+  #     # of the name lies in.
+  #     bypass: [.svc.cluster.local, 10.20.0.0/16]
+  #     # Who resolves a destination's name: `local`, the Host, the default; or `proxy`, for a
+  #     # Host that cannot resolve external names, the proxy's allow list then the control.
+  #     resolve: local
   public:
     http:
       enabled: true

@@ -27,6 +27,14 @@ use super::PlaneAddresses;
 
 pub use crate::config::SETTING_RUNTIME_PLANES;
 
+mod egress_proxy;
+pub use egress_proxy::{
+    Bypass, EgressProxy, EgressProxyPassword, Resolve, SETTING_AUTHORITY_EGRESS_PROXY_BYPASS,
+    SETTING_AUTHORITY_EGRESS_PROXY_CA, SETTING_AUTHORITY_EGRESS_PROXY_PASSWORD_REF,
+    SETTING_AUTHORITY_EGRESS_PROXY_RESOLVE, SETTING_AUTHORITY_EGRESS_PROXY_URL,
+    SETTING_AUTHORITY_EGRESS_PROXY_USER, authority_egress_proxy, authority_egress_proxy_password,
+};
+
 /// The selected planes that do not gate readiness: every selected plane is required unless named
 /// here (P2, required versus optional).
 pub const SETTING_RUNTIME_OPTIONAL_PLANES: &str = "PERMGUARD_RUNTIME_OPTIONAL_PLANES";
@@ -473,6 +481,7 @@ impl PlaneSettingKeys {
         // alone.
         if self.id == "authority" {
             settings.extend([SETTING_AUTHORITY_EGRESS_ALLOW, SETTING_AUTHORITY_OPERATIONS]);
+            settings.extend(egress_proxy::SETTINGS.map(|(key, _)| key));
         }
         // The recovery principals it admits are the Audit Plane's alone.
         if self.id == "audit" {
@@ -799,6 +808,16 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
             let joined = allow.join("\n");
             egress_networks(&joined).context("authorityPlane.egress.allow")?;
             settings.push((SETTING_AUTHORITY_EGRESS_ALLOW.to_owned(), joined));
+        }
+        if let Some(proxy) = &egress.proxy {
+            let stated = proxy.settings();
+            egress_proxy::stated(|key| {
+                stated
+                    .iter()
+                    .find(|(stated, _)| stated == key)
+                    .map(|(_, value)| value.as_str())
+            })?;
+            settings.extend(stated);
         }
     }
 
@@ -1131,13 +1150,14 @@ pub fn followed_control(config: &Config) -> Result<Option<FollowedControl>> {
 }
 
 /// Refuses, at start, a plane's target settings that cannot be read or that its profile forbids:
-/// its own credential, the Authority Plane's egress rules, the Audit Plane's recovery
+/// its own credential, the Authority Plane's egress rules and proxy, the Audit Plane's recovery
 /// principals, a Data Plane under `regulated` without `mirrors.expire_after`, and the Control
 /// Plane a Data Plane follows.
 pub fn check_plane_settings(config: &Config, keys: PlaneSettingKeys) -> Result<()> {
     plane_credential(config, keys)?;
     if keys.id == PlaneSettingKeys::AUTHORITY.id {
         authority_egress_allow(config)?;
+        authority_egress_proxy(config)?;
     }
     if keys.id == PlaneSettingKeys::AUDIT.id {
         audit_recovery(config)?;
@@ -1385,12 +1405,57 @@ struct RecoverySection {
     fingerprint: String,
 }
 
-/// `authorityPlane.egress`: the private destinations the trust fetcher may reach.
+/// `authorityPlane.egress`: the private destinations the trust fetcher may reach, and the
+/// forward proxy it reaches the others through.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EgressSection {
     #[serde(default)]
     allow: Option<Vec<String>>,
+    #[serde(default)]
+    proxy: Option<ProxySection>,
+}
+
+/// `authorityPlane.egress.proxy` as the file writes it (`req4-egress-proxy-otlp-tls.md` Part 2),
+/// checked whole by [`egress_proxy`] before it becomes settings.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxySection {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    ca: Option<String>,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    password_ref: Option<String>,
+    #[serde(default)]
+    bypass: Option<Vec<String>>,
+    #[serde(default)]
+    resolve: Option<String>,
+}
+
+impl ProxySection {
+    /// The settings the block states, `bypass` one entry a line.
+    fn settings(&self) -> Vec<(String, String)> {
+        [
+            (SETTING_AUTHORITY_EGRESS_PROXY_URL, self.url.clone()),
+            (SETTING_AUTHORITY_EGRESS_PROXY_CA, self.ca.clone()),
+            (SETTING_AUTHORITY_EGRESS_PROXY_USER, self.user.clone()),
+            (
+                SETTING_AUTHORITY_EGRESS_PROXY_PASSWORD_REF,
+                self.password_ref.clone(),
+            ),
+            (
+                SETTING_AUTHORITY_EGRESS_PROXY_BYPASS,
+                self.bypass.as_ref().map(|bypass| bypass.join("\n")),
+            ),
+            (SETTING_AUTHORITY_EGRESS_PROXY_RESOLVE, self.resolve.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value)))
+        .collect()
+    }
 }
 
 /// A plane's signing-ring block: whether the ring is composed, and where it lives. The lifecycle
