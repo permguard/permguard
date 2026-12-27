@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.4.2] - 2026-12-27
+
 ### Added
 
 - **An Identity Source of kind `oidc` may name the CA certificates its issuer is served under, `tls.anchor.pem`: its discovery document and its JWKS are then verified under them alone, never under the platform's roots, and no other source's fetches trust them (SEC-069).**
