@@ -138,8 +138,10 @@ fn check_fetched_url(url: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks an anchor: 1 to [`MAX_ANCHORS`] CA certificates, none constraining URI names.
-fn check_anchor(anchor: &Anchor) -> Result<(), String> {
+/// Checks an anchor: 1 to [`MAX_ANCHORS`] CA certificates, none constraining URI names. The one
+/// check of an `x509` source's anchor, a `spiffe` source's fixed root and an `oidc` source's
+/// `tls.anchor`.
+pub(super) fn check_anchor(anchor: &Anchor) -> Result<(), String> {
     let anchors = anchor.der()?;
     if anchors.is_empty() || anchors.len() > MAX_ANCHORS {
         return Err(format!(

@@ -17,7 +17,25 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **An Identity Source of kind `oidc` may name the CA certificates its issuer is served under, `tls.anchor.pem`: its discovery document and its JWKS are then verified under them alone, never under the platform's roots, and no other source's fetches trust them (SEC-069).**
+  The shape is the `x509` kind's `anchor`, one to 16 CA certificates in PEM, each a CA within its validity when the anchor is given or changed; anything else is refused `invalid_argument`, the source left as it was.
+  `permguard authority identity-sources create` and `update` read `tls: { anchor: { file } }` and send the file's content, and `get` prints `tls.anchor:`, the SHA-256 of each certificate.
+  The server's certificate is verified in full under the anchor, its name against the URL's host included; an anchor that expires once accepted fails the source's fetches, so its last good JWKS serves until `jwks.max_age` (SEC-065), and changing or removing the anchor reads the JWKS again under the new trust.
+  An anchor opens no address: an issuer at a private address still needs `authorityPlane.egress.allow`, and no setting turns certificate verification off.
+  A private CA added to the platform's roots for one issuer, through `SSL_CERT_FILE` or the image's store, can move to that source's `tls.anchor`, so that no other source trusts it.
+
+### Fixed
+
+- **The Authority Plane's trust fetcher tries every address an issuer's or a bundle endpoint's name resolves to, in the resolver's order, not only the first.**
+  Each address is given 3 seconds to accept the connection, within the fetch's 10, so an IPv6 address first on a network without IPv6 egress, or a first address that is down, no longer stops the fetch.
+  Every address is still checked against `authorityPlane.egress.allow` before any is tried, and one the rules refuse still refuses the whole fetch.
+  Once an address accepts the connection, a TLS or HTTP failure is the fetch's own and no other address is tried; when none connects, the failure names each address tried.
+- **A Host proved by an X.509-SVID waits for it at start, 30 seconds at most, instead of stopping when the SPIRE agent has not synced its entry yet.**
+  The Workload API's stream is read on until a message gives the SVID the space names, or one SVID when it names none, and a refusal (`no identity issued`) or a failed connection is asked again after a short pause.
+  Past 30 seconds the Host refuses to start as before, naming the SPIFFE ID and the Workload API's last answer; the CLI and the Rust client library wait the same way for their first SVID.
+  A renewal, once half the SVID's validity has passed, never waits.
 
 ## [0.4.1] - 2026-12-26
 

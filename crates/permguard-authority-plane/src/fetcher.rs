@@ -23,9 +23,13 @@
 //! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age` |
 //! | One CA, one source | a bundle whose roots another source holds, or of whose chain another tenant's holds a CA, is a failing fetch: the bundle held serves, and the source keeps why (`Authority::keep_fetched`) |
 //!
+//! | Trust       | the platform's roots; a `spiffe` source's bundle, for `https_spiffe`; an `oidc` source's `tls.anchor` alone, when it names one ([`Endpoint`]) |
+//!
 //! A bundle endpoint is trusted by its profile: `https_web`, a public TLS certificate under the
 //! platform's roots; `https_spiffe`, an SVID of its own trust domain, `endpoint_spiffe_id`, under
-//! the bundle the source holds.
+//! the bundle the source holds. An `oidc` source's issuer, its discovery document and its JWKS, is
+//! trusted under the platform's roots, or under the CA certificates its `tls.anchor` names and no
+//! other, which trust no other source's fetch (`req3-oidc-private-issuers.md`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -262,10 +266,14 @@ pub struct Target {
 /// How the endpoint a fetch reaches is trusted.
 #[derive(Debug, Clone)]
 pub enum Endpoint {
-    /// By a public TLS certificate, under the platform's roots: `https_web`, and every CRL.
+    /// By a public TLS certificate, under the platform's roots: `https_web`, every CRL, and an
+    /// `oidc` source that names no `tls.anchor`.
     Web,
     /// By an SVID of its trust domain, `id`, under the bundle `roots`: `https_spiffe`.
     Spiffe { id: SpiffeId, roots: Vec<Vec<u8>> },
+    /// By a TLS certificate for its host, verified as [`Self::Web`] is, but under the CA
+    /// certificates `roots` alone, DER, never the platform's: an `oidc` source's `tls.anchor`.
+    Anchored { roots: Vec<Vec<u8>> },
 }
 
 /// What one `GET` answered: its body, and the `max-age` of its `Cache-Control`, when it gave one.
@@ -317,7 +325,8 @@ pub fn carried(mut source: IdentitySource, held: Option<&IdentitySource>) -> Ide
 
 /// Where the fetcher reads `source`'s material from, as its settings state it: a `spiffe` source's
 /// bundle endpoint and how it is trusted, an `x509` source's CRLs, an `oidc` source's issuer, JWKS
-/// URL and the algorithms its keys count for; never how long the material serves. A kind the
+/// URL, the algorithms its keys count for and the anchor its issuer is trusted under, so a JWKS
+/// read under another trust is read again; never how long the material serves. A kind the
 /// fetcher reads nothing of has no address.
 fn addresses(source: &IdentitySource) -> Option<serde_json::Value> {
     let setting = |name: &str| source.settings.get(name).cloned();
@@ -340,6 +349,7 @@ fn addresses(source: &IdentitySource) -> Option<serde_json::Value> {
                 .and_then(|jwks| jwks.get("url"))
                 .cloned(),
             setting("algorithms"),
+            setting("tls"),
         ])),
         _ => None,
     }
@@ -396,7 +406,8 @@ pub enum Read {
 
 impl Due {
     /// The fetches `source` asks, each of its material read from an address: a `spiffe` source's
-    /// bundle endpoint, each CRL of an `x509` one given by its `url`.
+    /// bundle endpoint, each CRL of an `x509` one given by its `url`, an `oidc` one's JWKS, under
+    /// its `tls.anchor` when it names one.
     pub fn of(source: &IdentitySource) -> Result<Vec<Self>, String> {
         match source.kind.as_str() {
             SPIFFE => {
@@ -440,11 +451,18 @@ impl Due {
                     Some(url) => (url.to_owned(), Material::Jwks),
                     None => (oidc::discovery_url(&held.issuer), Material::Discovery),
                 };
+                // The discovery document and the JWKS it names, both under this one trust.
+                let endpoint = match held.anchor() {
+                    Some(anchor) => Endpoint::Anchored {
+                        roots: anchor.der()?,
+                    },
+                    None => Endpoint::Web,
+                };
                 Ok(vec![Self {
                     source: source.clone(),
                     url,
                     kind,
-                    endpoint: Endpoint::Web,
+                    endpoint,
                 }])
             }
             _ => Ok(Vec::new()),

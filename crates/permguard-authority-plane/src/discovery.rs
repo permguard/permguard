@@ -214,7 +214,8 @@ mod tests {
                 "issuer",
                 "jwks",
                 "map",
-                "max_lifetime"
+                "max_lifetime",
+                "tls"
             ]
         );
         assert_eq!(
@@ -226,6 +227,23 @@ mod tests {
             serde_json::json!(crate::identity_sources::oidc::ALGORITHMS)
         );
         assert_eq!(schema(OIDC)["properties"]["algorithms"]["maxItems"], 9);
+        // `req3-oidc-private-issuers.md`: `tls.anchor` is the `x509` kind's `anchor`, its shape
+        // and its description, and nothing else is under `tls`.
+        let tls = &schema(OIDC)["properties"]["tls"];
+        assert_eq!(
+            tls["properties"]["anchor"],
+            schema(X509)["properties"]["anchor"]
+        );
+        assert_eq!(tls["required"], serde_json::json!(["anchor"]));
+        assert_eq!(tls["additionalProperties"], false);
+        assert_eq!(
+            tls["properties"]
+                .as_object()
+                .expect("properties")
+                .keys()
+                .collect::<Vec<_>>(),
+            ["anchor"]
+        );
         assert_eq!(
             schema(OIDC)["properties"]["map"]["items"]["required"],
             serde_json::json!(["subject", "permguard"])

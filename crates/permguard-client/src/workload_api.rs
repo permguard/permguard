@@ -10,8 +10,9 @@
 //! | ask      | `SpiffeWorkloadAPI/FetchX509SVID`, with the `workload.spiffe.io: true` metadata every request carries (SPIFFE Workload API, section 5.1) |
 //! | answer   | the first message of the stream: every SVID the workload is entitled to        |
 //! | choose   | the one whose SPIFFE ID `id` names; without `id`, the only one, and when the socket gives several, refused: `id` is required then |
+//! | at start | the first SVID waited for, [`FIRST_SVID_WAIT`] at most: the stream read on until a message gives it, and a refusal (`no identity issued`) or a failed connection asked again after a short pause, since an agent gives a new entry only once it has synced it; past the bound, refused, naming the SPIFFE ID and the last answer |
 //! | read     | the SVID's certificates, DER one after the other, and its key, PKCS#8 DER: the chain and the key a credential holds |
-//! | again    | an SVID is held until half its validity has passed, as SPIRE rotates it, then read anew: a new SVID is a new credential, so a new token and a new connection |
+//! | again    | an SVID is held until half its validity has passed, as SPIRE rotates it, then read anew, from the first message, never waited for: a new SVID is a new credential, so a new token and a new connection |
 //!
 //! Only the X.509-SVID is read: a JWT-SVID is a bearer, refused for workloads. Nothing here
 //! prints or logs a key.
@@ -23,6 +24,22 @@ use zeroize::Zeroizing;
 
 /// How long the socket may take to answer.
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the first SVID is waited for (`req1-iam-community.md` One SVID per space, At start;
+/// `req3-oidc-private-issuers.md` An SVID the agent has not synced yet). A SPIRE agent gives a
+/// registration entry only once it has synced it, every 5 seconds by default, so a workload
+/// registered as it starts, as Permguard Admin's lab registers a Host and as SPIRE registers a
+/// Pod, may ask before its SVID is there: 30 seconds is several syncs, and still a refusal an
+/// operator sees soon when the SVID never comes. A renewal never waits: the SVID it replaces is
+/// still valid.
+pub const FIRST_SVID_WAIT: Duration = Duration::from_secs(30);
+
+/// The first pause before the Workload API is asked again at start, doubled each time up to
+/// [`AGAIN_AT_MOST`].
+const AGAIN_FIRST: Duration = Duration::from_millis(100);
+
+/// The longest pause between two asks at start.
+const AGAIN_AT_MOST: Duration = Duration::from_secs(2);
 
 /// The metadata every Workload API request carries, so a request smuggled through a proxy is
 /// refused by the agent (SPIFFE Workload API, section 5.1).
@@ -107,8 +124,17 @@ impl WorkloadApi {
     }
 
     /// The SVID's chain and key, as PEM: the one held until half its validity has passed, else
-    /// read from the socket now.
+    /// read from the socket now; the first one waited for, [`FIRST_SVID_WAIT`] at most.
     pub fn fetch(&self) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
+        self.fetch_within(FIRST_SVID_WAIT)
+    }
+
+    /// [`Self::fetch`], the first SVID waited for `first_wait` at most: [`FIRST_SVID_WAIT`], but
+    /// in a test.
+    pub fn fetch_within(
+        &self,
+        first_wait: Duration,
+    ) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
         let now = permguard_core::time::unix_now();
         let mut held = self
             .held
@@ -119,102 +145,194 @@ impl WorkloadApi {
         {
             return Ok((kept.chain_pem.clone(), kept.key_pem.clone()));
         }
-        let svids = self.ask()?;
-        let svid = self.choose(svids)?;
+        // Only the first SVID is waited for: a renewal reads the first message, as ever.
+        let wait = held.is_none().then_some(first_wait);
+        let svid = self.ask(wait)?;
         let read = read_svid(&svid)?;
         let answer = (read.chain_pem.clone(), read.key_pem.clone());
         *held = Some(read);
         Ok(answer)
     }
 
-    /// The one SVID this client takes of `svids`.
-    fn choose(&self, svids: Vec<X509Svid>) -> Result<X509Svid, String> {
+    /// The one SVID this client takes of `svids`: when it is not there, a failure the next
+    /// message may mend, the Workload API giving it once its agent has synced it; when several
+    /// are and no `id` names one, a failure no message mends.
+    fn choose(&self, svids: Vec<X509Svid>) -> Result<X509Svid, Failure> {
         let given = svids.len();
         match &self.id {
             Some(id) => svids
                 .into_iter()
                 .find(|svid| svid.spiffe_id == *id)
-                .ok_or_else(|| format!("the Workload API at {} gives no SVID {id}", self.socket)),
+                .ok_or_else(|| Failure {
+                    why: format!("the Workload API at {} gives no SVID {id}", self.socket),
+                    again: true,
+                }),
             None => {
                 let mut svids = svids.into_iter();
                 match (svids.next(), svids.next()) {
                     (Some(svid), None) => Ok(svid),
-                    (None, _) => Err(format!("the Workload API at {} gives no SVID", self.socket)),
-                    (Some(_), Some(_)) => Err(format!(
-                        "the Workload API at {} gives {given} SVIDs: name the one to take \
-                         (credential.spiffe.id)",
-                        self.socket
-                    )),
+                    (None, _) => Err(Failure {
+                        why: format!("the Workload API at {} gives no SVID", self.socket),
+                        again: true,
+                    }),
+                    (Some(_), Some(_)) => Err(Failure {
+                        why: format!(
+                            "the Workload API at {} gives {given} SVIDs: name the one to take \
+                             (credential.spiffe.id)",
+                            self.socket
+                        ),
+                        again: false,
+                    }),
                 }
             }
         }
     }
 
-    /// Every SVID the socket gives now: the first message of `FetchX509SVID`. Asked on a thread of
-    /// its own, with a runtime of its own, so a caller that runs on an asynchronous runtime, as a
-    /// Host's registration pass does, blocks only its own task's thread and never nests one
-    /// runtime in another.
-    fn ask(&self) -> Result<Vec<X509Svid>, String> {
+    /// The SVID this client takes, asked of the socket now: from the first message of
+    /// `FetchX509SVID`, or, with `wait`, from the first message that gives it within `wait`.
+    /// Asked on a thread of its own, with a runtime of its own, so a caller that runs on an
+    /// asynchronous runtime, as a Host's registration pass does, blocks only its own task's
+    /// thread and never nests one runtime in another.
+    fn ask(&self, wait: Option<Duration>) -> Result<X509Svid, String> {
         std::thread::scope(|scope| {
-            scope.spawn(|| self.ask_here()).join().unwrap_or_else(|_| {
-                Err(format!(
-                    "the Workload API at {}: its reader stopped",
-                    self.socket
-                ))
-            })
+            scope
+                .spawn(|| self.ask_here(wait))
+                .join()
+                .unwrap_or_else(|_| {
+                    Err(format!(
+                        "the Workload API at {}: its reader stopped",
+                        self.socket
+                    ))
+                })
         })
     }
 
     /// [`Self::ask`] on the calling thread, which runs no asynchronous runtime.
-    fn ask_here(&self) -> Result<Vec<X509Svid>, String> {
-        let failed = |what: &str, error: &dyn std::fmt::Display| {
-            format!("the Workload API at {}: {what}: {error}", self.socket)
-        };
+    fn ask_here(&self, wait: Option<Duration>) -> Result<X509Svid, String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|error| failed("starting its runtime", &error))?;
-        let socket = self.socket.clone();
-        runtime
-            .block_on(async move {
-                let exchange = async {
-                    let channel = connect(&socket).await?;
-                    let mut grpc = tonic::client::Grpc::new(channel);
-                    grpc.ready()
-                        .await
-                        .map_err(|error| format!("the connection: {error}"))?;
-                    let mut request = tonic::Request::new(X509SvidRequest {});
-                    request.metadata_mut().insert(
-                        SECURITY_HEADER,
-                        tonic::metadata::MetadataValue::from_static("true"),
-                    );
-                    let codec =
-                        tonic_prost::ProstCodec::<X509SvidRequest, X509SvidResponse>::default();
-                    let mut stream = grpc
-                        .server_streaming(
-                            request,
-                            // The X.509-SVID call of the Workload API, a client call, never a route.
-                            http::uri::PathAndQuery::from_static(
-                                "/SpiffeWorkloadAPI/FetchX509SVID",
-                            ),
-                            codec,
-                        )
-                        .await
-                        .map_err(|status| format!("FetchX509SVID: {}", status.message()))?
-                        .into_inner();
-                    stream
-                        .message()
-                        .await
-                        .map_err(|status| format!("FetchX509SVID: {}", status.message()))?
-                        .map(|answer| answer.svids)
-                        .ok_or_else(|| "FetchX509SVID answered nothing".to_owned())
-                };
-                tokio::time::timeout(TIMEOUT, exchange)
-                    .await
-                    .map_err(|_| format!("no answer within {}s", TIMEOUT.as_secs()))?
-            })
-            .map_err(|error| format!("the Workload API at {}: {error}", self.socket))
+            .map_err(|error| {
+                format!(
+                    "the Workload API at {}: starting its runtime: {error}",
+                    self.socket
+                )
+            })?;
+        runtime.block_on(async {
+            match wait {
+                None => self.read(None).await.map_err(|failure| failure.why),
+                Some(bound) => self.wait_for(bound).await,
+            }
+        })
     }
+
+    /// The first SVID, waited for `bound` at most (`req1-iam-community.md` One SVID per space,
+    /// At start): asked again, after a pause that doubles from [`AGAIN_FIRST`] to
+    /// [`AGAIN_AT_MOST`], while the answer is one a later ask may mend; past `bound`, refused,
+    /// naming the SPIFFE ID and the last answer.
+    async fn wait_for(&self, bound: Duration) -> Result<X509Svid, String> {
+        let until = tokio::time::Instant::now() + bound;
+        let mut pause = AGAIN_FIRST;
+        loop {
+            let failure = match self.read(Some(until)).await {
+                Ok(svid) => return Ok(svid),
+                Err(failure) if !failure.again => return Err(failure.why),
+                Err(failure) => failure,
+            };
+            if tokio::time::Instant::now() + pause >= until {
+                return Err(format!(
+                    "{self} was not given within {}s; its last answer: {}",
+                    bound.as_secs(),
+                    failure.why
+                ));
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(AGAIN_AT_MOST);
+        }
+    }
+
+    /// One `FetchX509SVID`: the SVID this client takes of its first message, within [`TIMEOUT`];
+    /// or, given `until`, of the first message that gives it, the stream read on until then.
+    async fn read(&self, until: Option<tokio::time::Instant>) -> Result<X509Svid, Failure> {
+        let failed = |why: String, again: bool| Failure {
+            why: format!("the Workload API at {}: {why}", self.socket),
+            again,
+        };
+        // A refusal the agent mends once it has synced the entry (`no identity issued`), or an
+        // agent not answering yet, is asked again at start; any other is final.
+        let status = |status: tonic::Status| {
+            failed(
+                format!("FetchX509SVID: {}", status.message()),
+                matches!(
+                    status.code(),
+                    tonic::Code::PermissionDenied | tonic::Code::Unavailable
+                ),
+            )
+        };
+        // The last message's answer, when one did not give the SVID: what a wait cut short names.
+        let mut missing = None;
+        let exchange = async {
+            let channel = connect(&self.socket)
+                .await
+                .map_err(|why| failed(why, true))?;
+            let mut grpc = tonic::client::Grpc::new(channel);
+            grpc.ready()
+                .await
+                .map_err(|error| failed(format!("the connection: {error}"), true))?;
+            let mut request = tonic::Request::new(X509SvidRequest {});
+            request.metadata_mut().insert(
+                SECURITY_HEADER,
+                tonic::metadata::MetadataValue::from_static("true"),
+            );
+            let codec = tonic_prost::ProstCodec::<X509SvidRequest, X509SvidResponse>::default();
+            let mut stream = grpc
+                .server_streaming(
+                    request,
+                    // The X.509-SVID call of the Workload API, a client call, never a route.
+                    http::uri::PathAndQuery::from_static("/SpiffeWorkloadAPI/FetchX509SVID"),
+                    codec,
+                )
+                .await
+                .map_err(status)?
+                .into_inner();
+            loop {
+                // A stream that ends after a message without the SVID is answered by that
+                // message: it says which SVID was not there.
+                let Some(answer) = stream.message().await.map_err(status)? else {
+                    return Err(missing.take().unwrap_or_else(|| {
+                        failed("FetchX509SVID answered nothing".to_owned(), true)
+                    }));
+                };
+                match self.choose(answer.svids) {
+                    // At start the stream is read on: the agent sends a new message once it has
+                    // synced an entry.
+                    Err(failure) if until.is_some() && failure.again => missing = Some(failure),
+                    chosen => return chosen,
+                }
+            }
+        };
+        match until {
+            None => tokio::time::timeout(TIMEOUT, exchange)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(failed(
+                        format!("no answer within {}s", TIMEOUT.as_secs()),
+                        true,
+                    ))
+                }),
+            Some(until) => match tokio::time::timeout_at(until, exchange).await {
+                Ok(read) => read,
+                Err(_) => Err(missing
+                    .unwrap_or_else(|| failed("no SVID before the wait ended".to_owned(), true))),
+            },
+        }
+    }
+}
+
+/// Why the Workload API gave no SVID to take, and whether asking again may mend it.
+struct Failure {
+    why: String,
+    again: bool,
 }
 
 /// A channel to the socket: a Unix domain socket, or TCP to an IP address.
