@@ -263,6 +263,16 @@ host:
   #   enabled: "true"
   #   endpoint: "http://127.0.0.1:4317"   # the OTLP/gRPC collector (e.g. Tempo, otel-collector)
   #   sample_rate: "1.0"                  # fraction of traces kept, 0.0..=1.0
+  #   # An `https://` collector is verified under `tls.ca` alone, 1 to 16 CA certificates, or the
+  #   # platform's roots without it; `cert` and `key`, together, for a collector that asks for a
+  #   # client certificate. `regulated` refuses an `http://` collector that is not on loopback.
+  #   tls:
+  #     ca: "trust/collector-ca.pem"
+  #     cert: "trust/collector-client.pem"
+  #     key: "trust/collector-client.key"
+  #   # The headers sent to the collector, `key=value` pairs separated by commas as
+  #   # OTEL_EXPORTER_OTLP_HEADERS writes them, read from the secret store; never with that variable.
+  #   headers_ref: "otel-collector-headers"
 
 # The Host's Operations API (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS,
 # where operators administer the key rings, the memberships and the lifecycle. Every route decides
