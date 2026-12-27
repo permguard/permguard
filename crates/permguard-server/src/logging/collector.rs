@@ -438,4 +438,37 @@ mod tests {
             assert!(collector.headers.is_empty());
         }
     }
+
+    #[test]
+    fn the_checked_certificate_and_key_are_written_back_as_the_pem_they_were_read_from() {
+        use rustls::pki_types::pem::PemObject as _;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        // 200 bytes: more than one 64-character line, and a last line that is not full.
+        let der: Vec<u8> = (0..200u8).collect();
+        let written = pem("CERTIFICATE", &der);
+        assert!(written.lines().all(|line| line.len() <= 64));
+        let back: Vec<_> = CertificateDer::pem_slice_iter(written.as_bytes())
+            .collect::<Result<_, _>>()
+            .expect("the PEM written reads back");
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].as_ref(), der.as_slice());
+
+        for (label, expected) in [
+            ("PRIVATE KEY", "pkcs8"),
+            ("RSA PRIVATE KEY", "pkcs1"),
+            ("EC PRIVATE KEY", "sec1"),
+        ] {
+            let key = PrivateKeyDer::from_pem_slice(pem(label, &der).as_bytes())
+                .expect("the key written reads back");
+            let kind = match &key {
+                PrivateKeyDer::Pkcs8(_) => "pkcs8",
+                PrivateKeyDer::Pkcs1(_) => "pkcs1",
+                PrivateKeyDer::Sec1(_) => "sec1",
+                _ => "other",
+            };
+            assert_eq!(kind, expected, "{label}");
+            assert_eq!(key.secret_der(), der.as_slice());
+        }
+    }
 }
