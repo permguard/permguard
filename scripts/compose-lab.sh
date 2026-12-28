@@ -351,6 +351,8 @@ run_profile() {
             [ "${SECONDS}" -lt "${deadline}" ] || failed "no failed read of the outside issuer with the proxy stopped"
             sleep 5
         done
+        # SEC-072: the operator reads the proxy in the warning, which the tenant's reason never names.
+        grep -qF 'egress-proxy:3128' <<<"${line}" || failed "the warning does not name the proxy: ${line}"
         echo "${line#*| }"
         dc up -d --no-deps --wait egress-proxy >/dev/null 2>&1 || failed "the proxy did not serve again"
 

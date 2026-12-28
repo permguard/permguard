@@ -1703,8 +1703,13 @@ assert_egress_proxy_stopped() {
         [ "${SECONDS}" -lt "${deadline}" ] || fail "outside-idp keeps no failed read since the proxy stopped: ${failed}"
         sleep 10
     done
-    jq -e '.[0].reason | contains("the egress proxy")' >/dev/null <<<"${failed}" ||
-        fail "outside-idp's failed read does not say the proxy failed it: ${failed}"
+    # SEC-072: the tenant reads that the platform's egress failed, never the proxy's name, its
+    # port or an address of the lab's networks; the Authority Plane's log says those.
+    jq -e '.[0].reason | endswith(": not read: the platform'"'"'s egress failed")' >/dev/null <<<"${failed}" ||
+        fail "outside-idp's failed read does not say the platform's egress failed it: ${failed}"
+    jq -e '.[0].reason | (contains("egress-proxy") or contains("3128")
+        or contains("10.231.78.") or contains("10.231.79.")) | not' >/dev/null <<<"${failed}" ||
+        fail "outside-idp's failed read names the proxy or an address it resolved: ${failed}"
     ! grep -qF -- "$(cat "${lab}/egress/proxy-password")" <<<"${failed}" ||
         fail "outside-idp's failed read names the proxy's password"
     [ "$(egress_failed inside-idp)" = "[]" ] ||

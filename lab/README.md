@@ -115,7 +115,7 @@ The proxy's password is in the Authority Plane's secret store, `egress-proxy-pas
 - the Authority Plane's Host has no route to the outside issuer, and reaches the inside one;
 - the proxy's log has a tunnel for `permguard` to `10.231.79.10:443`, and none to the inside issuer;
 - the collector printed spans of the service `permguard`;
-- with the proxy stopped, `inside-idp` is read again on the fetcher's schedule, within five minutes, keeping no failed fetch, while `outside-idp`'s read fails, kept on it as `fetch_failed` since the proxy stopped, naming the proxy and never its password, and said as `authority.fetch_failed` in the Authority Plane's log, and the JWKS it read last still serves;
+- with the proxy stopped, `inside-idp` is read again on the fetcher's schedule, within five minutes, keeping no failed fetch, while `outside-idp`'s read fails, kept on it as `fetch_failed` since the proxy stopped, its reason saying the platform's egress failed and naming neither the proxy, its port, an address of the lab's networks nor its password, and said as `authority.fetch_failed` in the Authority Plane's log, which names the proxy, and the JWKS it read last still serves;
 - with the Authority Plane started again under `resolve: proxy`, it says so at `warn`, and a third source, `outside-by-name`, is read through a tunnel to `idp.outside.test:443`, a name the proxy resolved.
 
 The logs each proof reads are kept under `target/compose-lab`, `split-plane-egress.*`.
