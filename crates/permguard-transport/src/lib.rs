@@ -51,6 +51,7 @@ mod material;
 mod measure;
 mod reload;
 mod request;
+mod serve;
 mod shed;
 mod surface;
 
