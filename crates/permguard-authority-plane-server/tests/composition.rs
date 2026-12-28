@@ -1058,7 +1058,10 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
 /// composition then takes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_identity_directory_holds_the_pool_and_never_the_workers() {
-    const SLOW: std::time::Duration = std::time::Duration::from_millis(1500);
+    // Longer than the other planes' 1.5 s: each request here is a whole token request over TLS,
+    // which on a loaded runner may take longer than the 375 ms a quarter of 1.5 s gives the second
+    // one to reach the pool while the first still holds it.
+    const SLOW: std::time::Duration = std::time::Duration::from_millis(5000);
     let pool = permguard_host::blocking::store(
         permguard_host::blocking::Store::AuthorityPlane,
         &permguard_core::Config::from_layers(
