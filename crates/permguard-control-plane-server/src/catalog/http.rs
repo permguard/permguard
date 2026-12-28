@@ -272,7 +272,11 @@ async fn create_zone(
         Ok(tenant) => tenant,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = zones::create(&facade, &actor, &body.name, tenant, &idempotency).await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            zones::create(&facade, &actor, &body.name, tenant, &idempotency).await
+        })
+        .await;
 
     answer(&facade, StatusCode::CREATED, outcome)
 }
@@ -289,15 +293,19 @@ async fn list_zones(
     answer(
         &facade,
         StatusCode::OK,
-        zones::list(
-            &facade,
-            &actor,
-            listing.tenant,
-            super::Page {
-                page_size: listing.page_size,
-                page_token: listing.page_token.as_deref(),
-            },
-        ),
+        facade
+            .pooled(move |facade| async move {
+                zones::list(
+                    &facade,
+                    &actor,
+                    listing.tenant,
+                    super::Page {
+                        page_size: listing.page_size,
+                        page_token: listing.page_token.as_deref(),
+                    },
+                )
+            })
+            .await,
     )
 }
 
@@ -314,7 +322,11 @@ async fn get_zone(
     answer(
         &facade,
         StatusCode::OK,
-        zones::get(&facade, &actor, ZoneRef::new(tenant, &zone)),
+        facade
+            .pooled(move |facade| async move {
+                zones::get(&facade, &actor, ZoneRef::new(tenant, &zone))
+            })
+            .await,
     )
 }
 
@@ -332,15 +344,19 @@ async fn rename_zone(
         Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = zones::rename(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        &body.name,
-        revision,
-        &idempotency,
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            zones::rename(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                &body.name,
+                revision,
+                &idempotency,
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -356,14 +372,18 @@ async fn delete_zone(
         Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = zones::delete(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        revision,
-        &idempotency,
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            zones::delete(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                revision,
+                &idempotency,
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -380,14 +400,18 @@ async fn create_ledger(
         Ok(tenant) => tenant,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::create(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        &body.name,
-        &idempotency,
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            ledgers::create(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                &body.name,
+                &idempotency,
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::CREATED, outcome)
 }
@@ -403,7 +427,11 @@ async fn list_ledgers(
         StatusCode::OK,
         match window_of(query.as_deref()) {
             Ok((tenant, window)) => {
-                ledgers::list(&facade, &actor, ZoneRef::new(tenant, &zone), window)
+                facade
+                    .pooled(move |facade| async move {
+                        ledgers::list(&facade, &actor, ZoneRef::new(tenant, &zone), window)
+                    })
+                    .await
             }
             Err(error) => Err(error.into()),
         },
@@ -421,7 +449,11 @@ async fn get_ledger(
         StatusCode::OK,
         match tenant_only(query.as_deref()) {
             Ok(tenant) => {
-                ledgers::get_served(&facade, &actor, ZoneRef::new(tenant, &zone), &ledger)
+                facade
+                    .pooled(move |facade| async move {
+                        ledgers::get_served(&facade, &actor, ZoneRef::new(tenant, &zone), &ledger)
+                    })
+                    .await
             }
             Err(error) => Err(error.into()),
         },
@@ -442,16 +474,20 @@ async fn rename_ledger(
         Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::rename(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        &ledger,
-        &body.name,
-        revision,
-        &idempotency,
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            ledgers::rename(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                &ledger,
+                &body.name,
+                revision,
+                &idempotency,
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -476,9 +512,13 @@ async fn export_ledger(
     if let Err(refusal) = closed::<ExportBody>(request, &facade, "an export").await {
         return *refusal;
     }
-    let outcome = exports::ledger(&facade, &actor, ZoneRef::new(tenant, &zone), &ledger)
-        .await
-        .map(|exported| exported.view());
+    let outcome = facade
+        .pooled(move |facade| async move {
+            exports::ledger(&facade, &actor, ZoneRef::new(tenant, &zone), &ledger)
+                .await
+                .map(|exported| exported.view())
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -497,9 +537,13 @@ async fn export_zone(
     if let Err(refusal) = closed::<ExportBody>(request, &facade, "an export").await {
         return *refusal;
     }
-    let outcome = exports::zone(&facade, &actor, ZoneRef::new(tenant, &zone))
-        .await
-        .map(|exported| exported.view());
+    let outcome = facade
+        .pooled(move |facade| async move {
+            exports::zone(&facade, &actor, ZoneRef::new(tenant, &zone))
+                .await
+                .map(|exported| exported.view())
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -578,21 +622,25 @@ async fn import(
         Ok(decoded) => decoded,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = imports::import(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        imports::Request {
-            mode,
-            name: body.name.as_deref(),
-            idempotency: &idempotency,
-            archive: &archive,
-            bundle_manifest: &manifest,
-            bundle_items: &items,
-            pin: &body.pin,
-        },
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            imports::import(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                imports::Request {
+                    mode,
+                    name: body.name.as_deref(),
+                    idempotency: &idempotency,
+                    archive: &archive,
+                    bundle_manifest: &manifest,
+                    bundle_items: &items,
+                    pin: &body.pin,
+                },
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -611,15 +659,19 @@ async fn archive_ledger(
         Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::archive(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        &ledger,
-        revision,
-        &idempotency,
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            ledgers::archive(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                &ledger,
+                revision,
+                &idempotency,
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -638,15 +690,19 @@ async fn restore_ledger(
         Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::restore(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        &ledger,
-        revision,
-        &idempotency,
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            ledgers::restore(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                &ledger,
+                revision,
+                &idempotency,
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -662,15 +718,19 @@ async fn delete_ledger(
         Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::delete(
-        &facade,
-        &actor,
-        ZoneRef::new(tenant, &zone),
-        &ledger,
-        revision,
-        &idempotency,
-    )
-    .await;
+    let outcome = facade
+        .pooled(move |facade| async move {
+            ledgers::delete(
+                &facade,
+                &actor,
+                ZoneRef::new(tenant, &zone),
+                &ledger,
+                revision,
+                &idempotency,
+            )
+            .await
+        })
+        .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -718,6 +778,9 @@ mod tests {
 
         bounded_routes(
             CatalogFacade {
+                pool: permguard_host::blocking::for_tests(
+                    permguard_host::blocking::Store::ControlPlane,
+                ),
                 fences: permguard_control_plane::fences::Fences::open_for_tests(),
                 host: None,
                 authorization: std::sync::Arc::new(
@@ -1019,6 +1082,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         let routes = routes(CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: std::sync::Arc::new(
@@ -1124,6 +1190,9 @@ mod tests {
             Arc::clone(trail) as Arc<dyn permguard_host::operations::mutation::Projection>,
         );
         routes(CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -1167,6 +1236,9 @@ mod tests {
             crate::catalog::CATALOG_DOMAIN,
         );
         let routes = routes(CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -1617,6 +1689,9 @@ mod tests {
 
         let fixture = crate::testing::exports::fixture("http", 1 << 20);
         let facade = |exports: Option<Arc<super::super::exports::Exports>>| CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -1693,6 +1768,9 @@ mod tests {
             None,
         ));
         let facade = |operation: &'static str, selector: String| CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::public_only(&[
@@ -1758,6 +1836,9 @@ mod tests {
     async fn an_import_body_is_checked_before_anything_is_read() {
         let fixture = crate::testing::exports::fixture("http-import", 1 << 20);
         let facade = |exports: Option<Arc<super::super::exports::Exports>>| CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -1800,6 +1881,9 @@ mod tests {
     async fn over_rest_an_import_names_its_idempotency_key_in_both_modes() {
         let fixture = crate::testing::exports::fixture("http-import-request-id", 1 << 20);
         let served = routes(CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -1857,6 +1941,9 @@ mod tests {
     async fn without_the_transaction_every_change_is_unavailable() {
         let root = scratch("untransacted");
         let routes = routes(CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -2750,6 +2837,9 @@ mod tests {
             std::env::temp_dir().join(format!("permguard-catalog-serving-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let routes = routes(CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: Some(Arc::new(provider)),
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),

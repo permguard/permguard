@@ -105,6 +105,9 @@ pub struct NotpFacade {
     /// contact (`req1-iam-community.md` Workspace remotes): `None` when it has none, and then it
     /// proves nothing.
     pub credential: Option<permguard_host::first_contact::SigningCredential>,
+    /// The Control Plane's store pool, every operation a transport asks runs in
+    /// ([`NotpFacade::pooled`]).
+    pub pool: permguard_host::blocking::Blocking,
 }
 
 /// A head statement's `signed_at` is the signing ring's time: the Host's time guard for the ring
@@ -134,6 +137,7 @@ impl NotpFacade {
         audit_refusals: bool,
         metrics: Metrics,
         authorization: Arc<permguard_host::composition::Authorization>,
+        pool: permguard_host::blocking::Blocking,
     ) -> Self {
         Self {
             catalog,
@@ -154,7 +158,26 @@ impl NotpFacade {
             authorization,
             presentation: None,
             credential: None,
+            pool,
         }
+    }
+
+    /// Runs `operation` over this facade to its end on a thread of the Control Plane's store
+    /// pool (`req5-startup-and-lab-robustness.md`, P1): each object a ledger's store reads, from a
+    /// disk, PostgreSQL or S3, blocks that thread and never an async worker, and its statements end
+    /// with the request. A full pool refuses it at once, `overloaded` (503), as the surface's own
+    /// budget does, rather than queue it behind work it cannot bound.
+    pub async fn pooled<T, F, Fut>(&self, operation: F) -> Result<T, crate::refusal::Refusal>
+    where
+        F: FnOnce(NotpFacade) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, crate::refusal::Refusal>>,
+        T: Send + 'static,
+    {
+        let facade = self.clone();
+        self.pool
+            .run_to_end(&[], move || operation(facade))
+            .await
+            .unwrap_or_else(|refused| Err(refused.refusal(crate::COMPONENT).into()))
     }
 
     /// Whether `actor` may read the ledger `zone`/`ledger` names: `catalog.read` on the exact
@@ -1075,6 +1098,7 @@ mod tests {
             false,
             permguard_core::metrics::Metrics::none(),
             Arc::new(permguard_host::composition::Authorization::permissive()),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         );
         wall.jump(7);
         assert_eq!(facade.now(), START + 7, "signed_at is the Host's time");

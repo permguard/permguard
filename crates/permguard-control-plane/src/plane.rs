@@ -651,6 +651,7 @@ fn build_event_facade(
         host.on_ingest(arrivals.wake());
     }
     let facade = crate::events::facade::EventFacade {
+        pool: crate::handles::store_pool(context),
         catalog: context.catalog().map(std::sync::Arc::clone),
         fences: Some(fences),
         host,
@@ -713,6 +714,7 @@ fn build_decision_facade(
         host.on_ingest(arrivals.wake());
     }
     let facade = crate::decisions::facade::DecisionFacade {
+        pool: crate::handles::store_pool(context),
         ceiling: config.decision_ceiling(),
         cursor_key,
         disclosure: config.error_detail(),
@@ -899,6 +901,7 @@ fn notp_facade(
             config.audit_refusals(),
             context.metrics().clone(),
             crate::handles::authorization(context),
+            crate::handles::store_pool(context),
         )
         .with_presentation(crate::handles::ring_presentation(context))
         .with_credential(credential),
@@ -914,6 +917,7 @@ pub fn catalog_facade(
     let catalog = context.catalog()?;
     let stores = composition.stores.under(context)?;
     Some(CatalogFacade {
+        pool: crate::handles::store_pool(context),
         catalog: std::sync::Arc::clone(catalog),
         recorder: crate::handles::audit(context),
         disclosure: context.config().error_detail(),

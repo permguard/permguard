@@ -278,8 +278,7 @@ async fn get_fence(
 ) -> Response {
     let outcome = match tenant(&named) {
         Ok(tenant) => facade
-            .fences
-            .status(&actor, tenant)
+            .pooled(move |facade| async move { facade.fences.status(&actor, tenant).await })
             .await
             .map(|status| GetFenceAnswer {
                 fence: view(&status.record, status.deletion()),
@@ -300,10 +299,13 @@ async fn set_fence(
         let tenant = tenant(&named)?;
         let body: SetFenceBody = closed(request, "a fence change").await?;
         let state = state(&body.state)?;
-        let changed =
-            facade
-                .fences
-                .set(&actor, tenant, state, body.expected_revision, &idempotency)?;
+        let changed = facade
+            .pooled(move |facade| async move {
+                facade
+                    .fences
+                    .set(&actor, tenant, state, body.expected_revision, &idempotency)
+            })
+            .await?;
         Ok(answered(&witnessed(&facade, changed).await))
     }
     .await;
@@ -321,15 +323,19 @@ async fn exclude(
         let tenant = tenant(&named)?;
         let body: ExclusionBody = closed(request, "an exclusion").await?;
         let barrier = barrier(&body.barrier)?;
-        let changed = facade.fences.exclude(
-            &actor,
-            tenant,
-            &body.data_plane,
-            body.host_id.as_deref(),
-            barrier,
-            body.plan.as_deref(),
-            &idempotency,
-        )?;
+        let changed = facade
+            .pooled(move |facade| async move {
+                facade.fences.exclude(
+                    &actor,
+                    tenant,
+                    &body.data_plane,
+                    body.host_id.as_deref(),
+                    barrier,
+                    body.plan.as_deref(),
+                    &idempotency,
+                )
+            })
+            .await?;
         Ok(answered(&witnessed(&facade, changed).await))
     }
     .await;
@@ -347,8 +353,13 @@ async fn approve(
         let tenant = tenant(&named)?;
         let plan = plan
             .strip_suffix(":approve")
-            .ok_or_else(|| invalid("POST `{plan}:approve`"))?;
-        let changed = facade.fences.approve(&actor, tenant, plan, &idempotency)?;
+            .ok_or_else(|| invalid("POST `{plan}:approve`"))?
+            .to_owned();
+        let changed = facade
+            .pooled(move |facade| async move {
+                facade.fences.approve(&actor, tenant, &plan, &idempotency)
+            })
+            .await?;
         Ok(answered(&witnessed(&facade, changed).await))
     }
     .await;
@@ -571,10 +582,13 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
             &request.get_ref().idempotency_key,
         );
         let request = request.into_inner();
-        let changed = tenant(&request.tenant)
+        let (tenant, state) = tenant(&request.tenant)
             .and_then(|tenant| Ok((tenant, state(&request.state)?)))
-            .and_then(|(tenant, state)| {
-                self.0.fences.set(
+            .map_err(|refusal| refused(&self.0, refusal))?;
+        let changed = self
+            .0
+            .pooled(move |facade| async move {
+                facade.fences.set(
                     &actor,
                     tenant,
                     state,
@@ -582,6 +596,7 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
                     &idempotency,
                 )
             })
+            .await
             .map_err(|refusal| refused(&self.0, refusal))?;
         let changed = witnessed(&self.0, changed).await;
         Ok(tonic::Response::new(wire_answer(&changed)))
@@ -593,12 +608,12 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
     ) -> Result<tonic::Response<v1::GetFenceResponse>, Status> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let status = async {
-            let tenant = tenant(&request.tenant)?;
-            self.0.fences.status(&actor, tenant).await
-        }
-        .await
-        .map_err(|refusal| refused(&self.0, refusal))?;
+        let tenant = tenant(&request.tenant).map_err(|refusal| refused(&self.0, refusal))?;
+        let status = self
+            .0
+            .pooled(move |facade| async move { facade.fences.status(&actor, tenant).await })
+            .await
+            .map_err(|refusal| refused(&self.0, refusal))?;
         Ok(tonic::Response::new(v1::GetFenceResponse {
             fence: Some(wire_fence(&status.record, status.deletion())),
         }))
@@ -614,20 +629,24 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
             &request.get_ref().idempotency_key,
         );
         let request = request.into_inner();
-        let excluded = (|| {
-            let tenant = tenant(&request.tenant)?;
-            let barrier = barrier(&request.barrier)?;
-            self.0.fences.exclude(
-                &actor,
-                tenant,
-                &request.data_plane,
-                request.host_id.as_deref(),
-                barrier,
-                request.plan.as_deref(),
-                &idempotency,
-            )
-        })();
-        let changed = excluded.map_err(|refusal| refused(&self.0, refusal))?;
+        let (tenant, barrier) = tenant(&request.tenant)
+            .and_then(|tenant| Ok((tenant, barrier(&request.barrier)?)))
+            .map_err(|refusal| refused(&self.0, refusal))?;
+        let changed = self
+            .0
+            .pooled(move |facade| async move {
+                facade.fences.exclude(
+                    &actor,
+                    tenant,
+                    &request.data_plane,
+                    request.host_id.as_deref(),
+                    barrier,
+                    request.plan.as_deref(),
+                    &idempotency,
+                )
+            })
+            .await
+            .map_err(|refusal| refused(&self.0, refusal))?;
         let changed = witnessed(&self.0, changed).await;
         Ok(tonic::Response::new(wire_answer(&changed)))
     }
@@ -642,12 +661,15 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
             &request.get_ref().idempotency_key,
         );
         let request = request.into_inner();
-        let changed = tenant(&request.tenant)
-            .and_then(|tenant| {
-                self.0
+        let tenant = tenant(&request.tenant).map_err(|refusal| refused(&self.0, refusal))?;
+        let changed = self
+            .0
+            .pooled(move |facade| async move {
+                facade
                     .fences
                     .approve(&actor, tenant, &request.plan_id, &idempotency)
             })
+            .await
             .map_err(|refusal| refused(&self.0, refusal))?;
         let changed = witnessed(&self.0, changed).await;
         Ok(tonic::Response::new(wire_answer(&changed)))
@@ -686,6 +708,9 @@ mod tests {
         let engine = permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
             .expect("a transaction");
         CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::testing(
                 root.join("fences"),
                 Arc::clone(&authorization),

@@ -64,6 +64,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     )
     .expect("nothing is left open");
     let facade = CatalogFacade {
+        pool: permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         fences: open_fences(),
         catalog: Arc::clone(&catalog),
         recorder: None,

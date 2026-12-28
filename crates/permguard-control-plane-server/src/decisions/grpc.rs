@@ -79,27 +79,30 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
         let tenant = permguard_core::identifier::named_tenant(Some(&asked.tenant))
             .map_err(|error| api_status(&error, self.0.disclosure))?;
         let (facade, disclosure) = (self.0.clone(), self.0.disclosure);
-        let view = tokio::task::spawn_blocking(move || {
-            facade.signers_of(
-                tenant,
-                &asked.pdp,
-                &asked.instance,
-                asked.from_seq,
-                asked.until_seq,
-            )
-        })
-        .await
-        .map_err(|error| {
-            api_status(
-                &ApiError::new(
-                    ErrorClass::Unavailable,
-                    codes::stream::STORE_UNAVAILABLE,
-                    error.to_string(),
-                ),
-                disclosure,
-            )
-        })?
-        .map_err(|error| api_status(&error, disclosure))?;
+        let view = facade
+            .pool
+            .clone()
+            .run(&[], move || {
+                facade.signers_of(
+                    tenant,
+                    &asked.pdp,
+                    &asked.instance,
+                    asked.from_seq,
+                    asked.until_seq,
+                )
+            })
+            .await
+            .map_err(|error| {
+                api_status(
+                    &ApiError::new(
+                        ErrorClass::Unavailable,
+                        codes::stream::STORE_UNAVAILABLE,
+                        crate::wire::shed(error),
+                    ),
+                    disclosure,
+                )
+            })?
+            .map_err(|error| api_status(&error, disclosure))?;
 
         let spans = view
             .spans
@@ -193,11 +196,14 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
                         window.clone(),
                     );
                     Box::pin(async move {
-                        tokio::task::spawn_blocking(move || facade.read_as(&actor, scope, &window))
+                        facade
+                            .pool
+                            .clone()
+                            .run(&[], move || facade.read_as(&actor, scope, &window))
                             .await
                             .unwrap_or_else(|error| {
                                 Err(crate::evidence::Gated::Refused(
-                                    read::ReadError::Unavailable(error.to_string()),
+                                    read::ReadError::Unavailable(crate::wire::shed(error)),
                                 ))
                             })
                     })

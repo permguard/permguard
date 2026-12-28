@@ -86,6 +86,17 @@ pub fn with_refusal_metadata(mut status: Status, class: &str, code: &str) -> Sta
 
 pub(crate) use permguard_control_plane::refusal::Refusal;
 
+/// What a read the Control Plane's store pool did not run says (`req5-startup-and-lab-robustness.md`,
+/// P8): the words of [`permguard_host::blocking::Refused::refusal`], `overloaded`'s when the pool
+/// was full, which logs the shed as the surface logs its own. The read answers them as a store
+/// that could not answer, `unavailable` (503).
+pub(crate) fn shed(refused: permguard_host::blocking::Refused) -> String {
+    refused
+        .refusal(permguard_control_plane::COMPONENT)
+        .message()
+        .to_owned()
+}
+
 /// Turns a denial into the HTTP answer: `401` with the `Mutual-TLS` challenge for nobody, `403`
 /// for somebody without a grant, the closed `{code, message}` body either way, identical for an
 /// existing and a non-existing resource.

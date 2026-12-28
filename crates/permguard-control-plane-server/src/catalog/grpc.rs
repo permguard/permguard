@@ -6,6 +6,7 @@
 //! Each method converts the request's fields, calls the same domain function HTTP calls, and shapes
 //! the answer through [`crate::wire`]. The only knowledge of its own is the protobuf field layout.
 
+use permguard_core::identifier::Tenant;
 use permguard_core::{ApiError, ErrorClass, codes};
 use tonic::{Request, Response, Status};
 
@@ -34,15 +35,9 @@ fn wire_changed(changed: zones::ZoneChanged) -> v1::ZoneResponse {
     }
 }
 
-/// The zone a request names, under the tenant it names: `application` when empty (Tenants).
-fn zone_ref<'a>(
-    facade: &CatalogFacade,
-    tenant: &str,
-    zone: &'a str,
-) -> Result<ZoneRef<'a>, Status> {
-    super::tenant_of(Some(tenant))
-        .map(|tenant| ZoneRef::new(tenant, zone))
-        .map_err(|error| facade.refuse(error))
+/// The tenant a request names: `application` when empty (Tenants).
+fn tenant_named(facade: &CatalogFacade, tenant: &str) -> Result<Tenant, Status> {
+    super::tenant_of(Some(tenant)).map_err(|error| facade.refuse(error))
 }
 
 /// A change's expected revision over gRPC, where 0 is none: required (WP-7.3a).
@@ -136,9 +131,12 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
             &request.get_ref().idempotency_key,
         );
         let request = request.into_inner();
-        let tenant =
-            super::tenant_of(Some(&request.tenant)).map_err(|error| self.0.refuse(error))?;
-        let changed = zones::create(&self.0, &actor, &request.name, tenant, &idempotency)
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let changed = self
+            .0
+            .pooled(move |facade| async move {
+                zones::create(&facade, &actor, &request.name, tenant, &idempotency).await
+            })
             .await
             .map_err(|error| self.0.refuse(error))?;
 
@@ -155,16 +153,21 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
             "" => None,
             named => Some(super::tenant_of(Some(named)).map_err(|error| self.0.refuse(error))?),
         };
-        let page = zones::list(
-            &self.0,
-            &actor,
-            tenant,
-            super::Page {
-                page_size: (asked.page_size > 0).then_some(asked.page_size),
-                page_token: Some(asked.page_token.as_str()),
-            },
-        )
-        .map_err(|error| self.0.refuse(error))?;
+        let page = self
+            .0
+            .pooled(move |facade| async move {
+                zones::list(
+                    &facade,
+                    &actor,
+                    tenant,
+                    super::Page {
+                        page_size: (asked.page_size > 0).then_some(asked.page_size),
+                        page_token: Some(asked.page_token.as_str()),
+                    },
+                )
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::ListZonesResponse {
             zones: page.zones.into_iter().map(wire_zone).collect(),
@@ -175,12 +178,14 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     async fn get_zone(&self, request: Request<v1::GetZoneRequest>) -> Answer<v1::GetZoneResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let zone = zones::get(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-        )
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let zone = self
+            .0
+            .pooled(move |facade| async move {
+                zones::get(&facade, &actor, ZoneRef::new(tenant, &request.zone))
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::GetZoneResponse {
             zone: Some(wire_zone(zone)),
@@ -198,16 +203,22 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let changed = zones::rename(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.name,
-            revision,
-            &idempotency,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let changed = self
+            .0
+            .pooled(move |facade| async move {
+                zones::rename(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.name,
+                    revision,
+                    &idempotency,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(wire_changed(changed)))
     }
@@ -223,15 +234,21 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let changed = zones::delete(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            revision,
-            &idempotency,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let changed = self
+            .0
+            .pooled(move |facade| async move {
+                zones::delete(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    revision,
+                    &idempotency,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(wire_changed(changed)))
     }
@@ -246,15 +263,21 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
             &request.get_ref().idempotency_key,
         );
         let request = request.into_inner();
-        let ledger = ledgers::create(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.name,
-            &idempotency,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let ledger = self
+            .0
+            .pooled(move |facade| async move {
+                ledgers::create(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.name,
+                    &idempotency,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::LedgerResponse {
             ledger: Some(wire_ledger(ledger)),
@@ -267,13 +290,19 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::ListLedgersResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let ledgers = ledgers::list(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &asked.tenant, &asked.zone)?,
-            super::ListWindow::of(asked.page, asked.size),
-        )
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &asked.tenant)?;
+        let ledgers = self
+            .0
+            .pooled(move |facade| async move {
+                ledgers::list(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &asked.zone),
+                    super::ListWindow::of(asked.page, asked.size),
+                )
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::ListLedgersResponse {
             ledgers: ledgers.into_iter().map(wire_ledger).collect(),
@@ -286,13 +315,19 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::LedgerResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let served = ledgers::get_served(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.ledger,
-        )
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let served = self
+            .0
+            .pooled(move |facade| async move {
+                ledgers::get_served(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.ledger,
+                )
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
         let mut ledger = wire_ledger(served.ledger);
         ledger.serving_members = served
             .serving_members
@@ -316,17 +351,23 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let ledger = ledgers::rename(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.ledger,
-            &request.name,
-            revision,
-            &idempotency,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let ledger = self
+            .0
+            .pooled(move |facade| async move {
+                ledgers::rename(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.ledger,
+                    &request.name,
+                    revision,
+                    &idempotency,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::LedgerResponse {
             ledger: Some(wire_ledger(ledger)),
@@ -344,16 +385,22 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let ledger = ledgers::delete(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.ledger,
-            revision,
-            &idempotency,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let ledger = self
+            .0
+            .pooled(move |facade| async move {
+                ledgers::delete(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.ledger,
+                    revision,
+                    &idempotency,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::LedgerResponse {
             ledger: Some(wire_ledger(ledger)),
@@ -366,14 +413,20 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::ExportResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let exported = exports::ledger(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.ledger,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let exported = self
+            .0
+            .pooled(move |facade| async move {
+                exports::ledger(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.ledger,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
         Ok(Response::new(wire_export(exported)))
     }
 
@@ -394,22 +447,28 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
                 .into(),
             )
         })?;
-        let imported = imports::import(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            imports::Request {
-                mode,
-                name: (!request.name.is_empty()).then_some(request.name.as_str()),
-                idempotency: &idempotency,
-                archive: &request.archive,
-                bundle_manifest: &request.bundle_manifest,
-                bundle_items: &request.bundle_items,
-                pin: &request.pin,
-            },
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let imported = self
+            .0
+            .pooled(move |facade| async move {
+                imports::import(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    imports::Request {
+                        mode,
+                        name: (!request.name.is_empty()).then_some(request.name.as_str()),
+                        idempotency: &idempotency,
+                        archive: &request.archive,
+                        bundle_manifest: &request.bundle_manifest,
+                        bundle_items: &request.bundle_items,
+                        pin: &request.pin,
+                    },
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
         Ok(Response::new(v1::ImportResponse {
             mode: imported.mode.to_owned(),
             manifest_digest: imported.manifest_digest,
@@ -445,13 +504,14 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::ExportResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let exported = exports::zone(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let exported = self
+            .0
+            .pooled(move |facade| async move {
+                exports::zone(&facade, &actor, ZoneRef::new(tenant, &request.zone)).await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
         Ok(Response::new(wire_export(exported)))
     }
 
@@ -466,16 +526,22 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let ledger = ledgers::archive(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.ledger,
-            revision,
-            &idempotency,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let ledger = self
+            .0
+            .pooled(move |facade| async move {
+                ledgers::archive(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.ledger,
+                    revision,
+                    &idempotency,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::LedgerResponse {
             ledger: Some(wire_ledger(ledger)),
@@ -493,16 +559,22 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let ledger = ledgers::restore(
-            &self.0,
-            &actor,
-            zone_ref(&self.0, &request.tenant, &request.zone)?,
-            &request.ledger,
-            revision,
-            &idempotency,
-        )
-        .await
-        .map_err(|error| self.0.refuse(error))?;
+        let tenant = tenant_named(&self.0, &request.tenant)?;
+        let ledger = self
+            .0
+            .pooled(move |facade| async move {
+                ledgers::restore(
+                    &facade,
+                    &actor,
+                    ZoneRef::new(tenant, &request.zone),
+                    &request.ledger,
+                    revision,
+                    &idempotency,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::LedgerResponse {
             ledger: Some(wire_ledger(ledger)),
@@ -590,6 +662,9 @@ mod tests {
     async fn over_grpc_a_change_bounds_its_idempotency_key_and_names_a_revision() {
         let root = scratch("revision");
         let facade = CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::permissive()),
@@ -687,6 +762,9 @@ mod tests {
     async fn over_grpc_an_import_names_its_idempotency_key_in_both_modes() {
         let fixture = crate::testing::exports::fixture("grpc-import-request-id", 1 << 20);
         let facade = CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::permissive()),
@@ -737,6 +815,9 @@ mod tests {
     async fn a_change_is_authorized_before_its_request_is_looked_at() {
         let root = scratch("closed");
         let facade = CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::closed()),
@@ -800,6 +881,9 @@ mod tests {
     async fn the_same_idempotency_key_from_two_principals_is_two_changes() {
         let root = scratch("principals");
         let facade = CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::permissive()),
@@ -872,6 +956,9 @@ mod tests {
             ),
         );
         let facade = CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             catalog,

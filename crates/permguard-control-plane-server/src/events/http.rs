@@ -152,25 +152,28 @@ async fn signers(
 
     let answered = {
         let facade = facade.clone();
-        tokio::task::spawn_blocking(move || {
-            facade.signers_of(
-                &actor,
-                asked.tenant,
-                &zone,
-                &ledger,
-                from_seq,
-                until_seq,
-                &wanted,
-            )
-        })
-        .await
-        .unwrap_or_else(|error| {
-            Err(crate::evidence::Gated::Refused(ApiError::new(
-                ErrorClass::Unavailable,
-                permguard_core::codes::stream::STORE_UNAVAILABLE,
-                error.to_string(),
-            )))
-        })
+        facade
+            .pool
+            .clone()
+            .run(&[], move || {
+                facade.signers_of(
+                    &actor,
+                    asked.tenant,
+                    &zone,
+                    &ledger,
+                    from_seq,
+                    until_seq,
+                    &wanted,
+                )
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err(crate::evidence::Gated::Refused(ApiError::new(
+                    ErrorClass::Unavailable,
+                    permguard_core::codes::stream::STORE_UNAVAILABLE,
+                    crate::wire::shed(error),
+                )))
+            })
     };
     match answered {
         Ok(document) => (StatusCode::OK, Json(document)).into_response(),
@@ -381,11 +384,14 @@ async fn record(
 
     let found = {
         let (facade, scope) = (facade.clone(), scope.clone());
-        tokio::task::spawn_blocking(move || {
-            read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
-        })
-        .await
-        .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())))
+        facade
+            .pool
+            .clone()
+            .run(&[], move || {
+                read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
+            })
+            .await
+            .unwrap_or_else(|error| Err(read::ReadError::Unavailable(crate::wire::shed(error))))
     };
 
     match found {
@@ -440,18 +446,21 @@ async fn serve(
                     window.clone(),
                 );
                 Box::pin(async move {
-                    tokio::task::spawn_blocking(move || {
-                        let scope = facade.gate(&actor, scope)?;
-                        facade
-                            .read(&scope, &filters, &window, kind)
-                            .map_err(crate::evidence::Gated::Refused)
-                    })
-                    .await
-                    .unwrap_or_else(|error| {
-                        Err(crate::evidence::Gated::Refused(
-                            read::ReadError::Unavailable(error.to_string()),
-                        ))
-                    })
+                    facade
+                        .pool
+                        .clone()
+                        .run(&[], move || {
+                            let scope = facade.gate(&actor, scope)?;
+                            facade
+                                .read(&scope, &filters, &window, kind)
+                                .map_err(crate::evidence::Gated::Refused)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            Err(crate::evidence::Gated::Refused(
+                                read::ReadError::Unavailable(crate::wire::shed(error)),
+                            ))
+                        })
                 })
             },
             crate::query::answers,
@@ -913,6 +922,9 @@ mod openapi {
         use permguard_stream::cursor::CursorError;
 
         let facade = EventFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             members: None,
             host: None,
@@ -981,6 +993,9 @@ mod gate {
     /// A plane that received nothing, read under a grant of `evidence.read` on `selector` alone.
     fn facade(selector: &str) -> EventFacade {
         EventFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             members: None,
             host: None,
@@ -1224,6 +1239,9 @@ mod gate {
 
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         let held = EventFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             catalog: Some(Arc::new(crate::testing::Untouchable)),
             metrics: permguard_core::Metrics::new(
@@ -1304,6 +1322,9 @@ mod gate {
             .expect("another");
         let catalog: Arc<dyn permguard_core::catalog::Catalog> = Arc::new(catalog);
         let on = |selector: &str| EventFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             catalog: Some(Arc::clone(&catalog)),
             ..facade(selector)

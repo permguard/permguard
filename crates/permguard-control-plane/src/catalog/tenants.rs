@@ -106,6 +106,7 @@ fn facade_at(root: &std::path::Path) -> CatalogFacade {
     let engine = permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
         .expect("a transaction");
     CatalogFacade {
+        pool: permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         fences: crate::fences::Fences::testing(
             root.join("fences"),
             Arc::clone(&authorization),
@@ -542,6 +543,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
     let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
     let authorization = Arc::new(Authorization::closed());
     let facade = CatalogFacade {
+        pool: permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         fences: crate::fences::Fences::testing(
             root.join("fences"),
             Arc::clone(&authorization),
@@ -858,6 +860,9 @@ async fn under_regulated_a_zone_change_is_witnessed_once_the_audit_plane_acknowl
         let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
         let authorization = Arc::new(Authorization::closed());
         let facade = CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: crate::fences::Fences::testing(
                 root.join("fences"),
                 Arc::clone(&authorization),

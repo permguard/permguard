@@ -255,6 +255,9 @@ pub struct CatalogFacade {
     /// What tells whether the Audit Plane witnessed a change of this space (`witnessed` under
     /// `regulated`); `None` when the Host composes no shipper, and then nothing is witnessed.
     pub witness: Option<permguard_host::audit::witness::SpaceWitness>,
+    /// The Control Plane's store pool, every catalog call a transport makes runs in
+    /// ([`crate::handles::store_pool`]).
+    pub pool: permguard_host::blocking::Blocking,
 }
 
 /// The domain of the catalog's mutations (WP-7.3a): what recovery asks of zones and ledgers.
@@ -687,6 +690,24 @@ fn target_resource(
 }
 
 impl CatalogFacade {
+    /// Runs `call` over this facade to its end on a thread of the Control Plane's store pool
+    /// (`req5-startup-and-lab-robustness.md`, P1): every store call of a catalog call, on a disk,
+    /// PostgreSQL or S3, blocks that thread and never an async worker, and its statements end with
+    /// the request. A full pool refuses it at once, `overloaded` (503), as the surface's own budget
+    /// does, rather than queue it behind work it cannot bound.
+    pub async fn pooled<T, F, Fut>(&self, call: F) -> Result<T, crate::refusal::Refusal>
+    where
+        F: FnOnce(CatalogFacade) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, crate::refusal::Refusal>>,
+        T: Send + 'static,
+    {
+        let facade = self.clone();
+        self.pool
+            .run_to_end(&[], move || call(facade))
+            .await
+            .unwrap_or_else(|refused| Err(refused.refusal(crate::COMPONENT).into()))
+    }
+
     /// `ledger` as `GetLedger` and `ListLedgers` answer it: without the operation that wrote it,
     /// and `import_incomplete` when its re-home has not filled it (BUG-0390), from one read of its
     /// roots. A store that cannot answer fails the read, never reads as a filled ledger.

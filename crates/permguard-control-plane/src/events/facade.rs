@@ -53,6 +53,9 @@ pub struct EventFacade {
     pub authorization: Arc<permguard_host::composition::Authorization>,
     /// What a tail waiting for its next event waits on (iteration 04, WP-33.1).
     pub arrivals: Arc<crate::arrivals::Arrivals>,
+    /// The Control Plane's store pool, every read a transport makes runs in
+    /// ([`crate::handles::store_pool`]).
+    pub pool: permguard_host::blocking::Blocking,
 }
 
 impl EventFacade {

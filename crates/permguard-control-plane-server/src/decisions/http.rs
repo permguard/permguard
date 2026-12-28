@@ -170,17 +170,20 @@ async fn signers(
 
     let answered = {
         let facade = facade.clone();
-        tokio::task::spawn_blocking(move || {
-            facade.signers_of(tenant, &pdp_id, &instance, from_seq, until_seq)
-        })
-        .await
-        .unwrap_or_else(|error| {
-            Err(ApiError::new(
-                ErrorClass::Unavailable,
-                permguard_core::codes::stream::STORE_UNAVAILABLE,
-                error.to_string(),
-            ))
-        })
+        facade
+            .pool
+            .clone()
+            .run(&[], move || {
+                facade.signers_of(tenant, &pdp_id, &instance, from_seq, until_seq)
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err(ApiError::new(
+                    ErrorClass::Unavailable,
+                    permguard_core::codes::stream::STORE_UNAVAILABLE,
+                    crate::wire::shed(error),
+                ))
+            })
     };
     match answered {
         Ok(view) => (StatusCode::OK, Json(view)).into_response(),
@@ -237,11 +240,14 @@ async fn serve(
                     window.clone(),
                 );
                 Box::pin(async move {
-                    tokio::task::spawn_blocking(move || reader.read_as(&actor, scope, &window))
+                    reader
+                        .pool
+                        .clone()
+                        .run(&[], move || reader.read_as(&actor, scope, &window))
                         .await
                         .unwrap_or_else(|error| {
                             Err(crate::evidence::Gated::Refused(
-                                read::ReadError::Unavailable(error.to_string()),
+                                read::ReadError::Unavailable(crate::wire::shed(error)),
                             ))
                         })
                 })
@@ -1021,6 +1027,9 @@ mod strict {
 
     fn signing() -> DecisionFacade {
         DecisionFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             members: None,
             host: Some(permguard_host::composition::StreamConsumer::over(Arc::new(
                 Signing,
@@ -1180,6 +1189,9 @@ mod strict {
     #[tokio::test]
     async fn the_decision_document_is_served_beside_the_routes() {
         let router = routes(DecisionFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             base_url: "http://plane:6443".to_owned(),
             ..facade()
         });
@@ -1287,6 +1299,9 @@ mod strict {
 
     fn facade() -> DecisionFacade {
         DecisionFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             members: None,
             ceiling: None,
@@ -1344,6 +1359,9 @@ mod strict {
     #[tokio::test]
     async fn a_tenant_read_takes_evidence_read_on_its_ledger_and_nothing_else() {
         let held = DecisionFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             authorization: granted(
                 "plane/control/tenant/platform/profile/native/zone/acme/ledger/main",
             ),
@@ -1399,6 +1417,9 @@ mod strict {
         let on = |selector: &str| {
             as_actor(
                 DecisionFacade {
+                    pool: permguard_host::blocking::for_tests(
+                        permguard_host::blocking::Store::ControlPlane,
+                    ),
                     fences: None,
                     authorization: granted(selector),
                     catalog: Some(Arc::clone(&catalog)),
@@ -1473,6 +1494,9 @@ mod strict {
         let unheld = "/decisions/v1/streams/plane-a/i-1/records";
         let ledger = as_actor(
             DecisionFacade {
+                pool: permguard_host::blocking::for_tests(
+                    permguard_host::blocking::Store::ControlPlane,
+                ),
                 authorization: granted(
                     "plane/control/tenant/platform/profile/native/zone/acme/ledger/main",
                 ),
@@ -1484,6 +1508,9 @@ mod strict {
         assert_eq!(get(&ledger, unheld).await.0, StatusCode::FORBIDDEN);
         let other = as_actor(
             DecisionFacade {
+                pool: permguard_host::blocking::for_tests(
+                    permguard_host::blocking::Store::ControlPlane,
+                ),
                 authorization: granted(
                     "plane/control/tenant/platform/profile/native/zone/acme/ledger/audit",
                 ),
@@ -1494,6 +1521,9 @@ mod strict {
         assert_eq!(get(&other, &host_run).await.0, StatusCode::FORBIDDEN);
         let plane = as_actor(
             DecisionFacade {
+                pool: permguard_host::blocking::for_tests(
+                    permguard_host::blocking::Store::ControlPlane,
+                ),
                 authorization: granted("plane/control/*"),
                 ..signing()
             },
@@ -1513,6 +1543,9 @@ mod strict {
 
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         let held = DecisionFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             authorization: granted("plane/data/*"),
             catalog: Some(Arc::new(crate::testing::Untouchable)),
@@ -1549,6 +1582,9 @@ mod strict {
     #[tokio::test]
     async fn the_signers_and_the_documents_stay_open() {
         let router = routes(DecisionFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             authorization: Arc::new(permguard_host::composition::Authorization::closed()),
             ..signing()
         });
@@ -1575,6 +1611,9 @@ mod strict {
         use crate::v1::decision_log_server::DecisionLog;
 
         let held = DecisionFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             authorization: granted(
                 "plane/control/tenant/platform/profile/native/zone/acme/ledger/main",
             ),

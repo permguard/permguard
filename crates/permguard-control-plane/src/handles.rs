@@ -11,6 +11,7 @@
 //! | reads the public set of `data.attest` | `PublicKeys`                | verifying a local producer       |
 //! | audit schema [`ControlPlaneAudit`] | `AuditHandle<ControlPlaneAudit>` | catalog, NOTP, GC                |
 //! | task contracts (WP-4.4)           | none                            | approval's task capability       |
+//! | none                              | the Control Plane's store pool  | catalog, NOTP, evidence reads    |
 //!
 //! The plane never sees a key manager, the audit recorder or the secret store: only these.
 
@@ -24,6 +25,18 @@ use permguard_host::composition::{
 };
 
 use crate::PLANE;
+
+/// The Control Plane's store pool (`req5-startup-and-lab-robustness.md`, P1 and P8): its catalog
+/// calls, its policy transfers and its decision and event reads run there, never on an async
+/// worker, and a full pool sheds the request `overloaded` (503). One per process, whichever
+/// facade or transport asks ([`permguard_host::blocking::store`]).
+pub fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking {
+    permguard_host::blocking::store(
+        permguard_host::blocking::Store::ControlPlane,
+        context.config(),
+        context.metrics(),
+    )
+}
 
 /// Every action this plane records to the audit trail.
 pub struct ControlPlaneAudit;

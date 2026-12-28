@@ -33,6 +33,7 @@ async fn the_members_a_page_names_are_the_same_over_rest_and_grpc() {
 
     let fixture = Fixture::new("members");
     let facade = permguard_control_plane::events::facade::EventFacade {
+        pool: permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         members: Some(Arc::new(NamesOne)),
         ..facade(&fixture)
     };

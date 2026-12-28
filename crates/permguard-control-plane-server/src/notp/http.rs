@@ -127,7 +127,7 @@ async fn get_ref(
     Path((zone, ledger, name)): Path<(String, String, String)>,
 ) -> Response {
     let outcome = facade
-        .get_ref(&actor, &zone, &ledger, &name)
+        .pooled(move |facade| async move { facade.get_ref(&actor, &zone, &ledger, &name).await })
         .await
         .and_then(|answered| {
             // The advertised ref rides the same framing as everything else.
@@ -194,7 +194,11 @@ async fn negotiate_push(
 ) -> Response {
     let outcome = match NegotiatePushRequest::decode(&body) {
         Ok(request) => facade
-            .negotiate_push(&actor, &zone, &ledger, &request)
+            .pooled(move |facade| async move {
+                facade
+                    .negotiate_push(&actor, &zone, &ledger, &request)
+                    .await
+            })
             .await
             .and_then(|response| response.encode().map_err(|error| unencodable(error).into())),
         Err(error) => Err(bad_body(error).into()),
@@ -210,7 +214,9 @@ async fn upload(
 ) -> Response {
     let outcome = match UploadObjectsRequest::decode(&body) {
         Ok(request) => facade
-            .upload(&actor, &zone, &ledger, &request)
+            .pooled(
+                move |facade| async move { facade.upload(&actor, &zone, &ledger, &request).await },
+            )
             .await
             .and_then(|response| response.encode().map_err(|error| unencodable(error).into())),
         Err(error) => Err(bad_body(error).into()),
@@ -226,7 +232,9 @@ async fn commit_push(
 ) -> Response {
     let outcome = match CommitPushRequest::decode(&body) {
         Ok(request) => facade
-            .commit_push(&actor, &zone, &ledger, &request)
+            .pooled(move |facade| async move {
+                facade.commit_push(&actor, &zone, &ledger, &request).await
+            })
             .await
             .and_then(|response| response.encode().map_err(|error| unencodable(error).into())),
         Err(error) => Err(bad_body(error).into()),
@@ -242,7 +250,11 @@ async fn negotiate_pull(
 ) -> Response {
     let outcome = match NegotiatePullRequest::decode(&body) {
         Ok(request) => facade
-            .negotiate_pull(&actor, &zone, &ledger, &request)
+            .pooled(move |facade| async move {
+                facade
+                    .negotiate_pull(&actor, &zone, &ledger, &request)
+                    .await
+            })
             .await
             .and_then(|response| response.encode().map_err(|error| unencodable(error).into())),
         Err(error) => Err(bad_body(error).into()),
@@ -258,7 +270,9 @@ async fn fetch(
 ) -> Response {
     let outcome = match FetchObjectsRequest::decode(&body) {
         Ok(request) => facade
-            .fetch(&actor, &zone, &ledger, &request)
+            .pooled(
+                move |facade| async move { facade.fetch(&actor, &zone, &ledger, &request).await },
+            )
             .await
             .and_then(|response| response.encode().map_err(|error| unencodable(error).into())),
         Err(error) => Err(bad_body(error).into()),
@@ -373,6 +387,7 @@ mod tests {
             false,
             permguard_core::metrics::Metrics::none(),
             std::sync::Arc::new(permguard_host::composition::Authorization::permissive()),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         );
 
         (facade, zone.name, ledger.name)
@@ -2363,5 +2378,105 @@ mod tests {
         )
         .await;
         assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+    }
+
+    /// The ledgers of a store that answers each read after `delay`, as an S3 bucket past its bound
+    /// does: the thread that asks waits, which must never be an async worker.
+    struct SlowLedgers {
+        inner: Arc<dyn permguard_control_plane::store::Ledgers>,
+        delay: Duration,
+    }
+
+    impl permguard_control_plane::store::Ledgers for SlowLedgers {
+        fn ledger(
+            &self,
+            tenant: permguard_core::identifier::Tenant,
+            zone: &str,
+            ledger: &str,
+        ) -> Arc<dyn permguard_control_plane::store::LedgerStore> {
+            std::thread::sleep(self.delay);
+            self.inner.ledger(tenant, zone, ledger)
+        }
+
+        fn remove_zone(
+            &self,
+            tenant: permguard_core::identifier::Tenant,
+            zone: &str,
+        ) -> Result<bool, permguard_control_plane::store::StoreError> {
+            self.inner.remove_zone(tenant, zone)
+        }
+    }
+
+    /// req5 P1: behind a store that answers after its bound, more policy reads at once than the
+    /// runtime has workers hold threads of the Control Plane's store pool and never a worker, so
+    /// another surface of the same process answers within its usual time; a read past the pool's
+    /// bound is refused at once, `overloaded` (503), and never queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_store_holds_the_pool_and_never_the_workers() {
+        const SLOW: Duration = Duration::from_millis(1500);
+        const BOUND: usize = 3;
+        let (mut facade, zone, ledger) = testing_facade_with(None, None);
+        facade.ledgers = Arc::new(SlowLedgers {
+            inner: Arc::clone(&facade.ledgers),
+            delay: SLOW,
+        });
+        facade.pool = permguard_host::blocking::Blocking::store(
+            permguard_host::blocking::Store::ControlPlane,
+            BOUND,
+            permguard_core::metrics::Metrics::none(),
+        );
+        let pool = facade.pool.clone();
+        let routes = routes(facade);
+        let path = format!("/notp/v1/zones/{zone}/ledgers/{ledger}/refs/main");
+
+        // More slow reads than the runtime's two workers, each from a task of its own.
+        let reads: Vec<_> = (0..BOUND)
+            .map(|_| {
+                let (routes, path) = (routes.clone(), path.clone());
+                tokio::spawn(async move {
+                    let started = std::time::Instant::now();
+                    (get_of(&routes, &path).await, started.elapsed())
+                })
+            })
+            .collect();
+        let held = tokio::time::timeout(Duration::from_secs(5), async {
+            while pool.in_flight() < BOUND {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(held.is_ok(), "the slow reads hold the pool's {BOUND} slots");
+
+        // Another surface of the process, as the Data Plane's decision path of an all-in-one, is
+        // answered by the same runtime meanwhile, within its usual time.
+        let other = Router::new().route("/decide", axum::routing::get(|| async { "permit" }));
+        let started = std::time::Instant::now();
+        let (status, _) =
+            tokio::time::timeout(Duration::from_millis(500), get_of(&other, "/decide"))
+                .await
+                .expect("another surface answers while the store is slow");
+        assert_eq!(status, 200);
+        assert!(started.elapsed() < Duration::from_millis(500));
+
+        // A read past the pool's bound is shed at once, never queued behind the slow ones.
+        let started = std::time::Instant::now();
+        let (status, body) = get_of(&routes, &path).await;
+        assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+        let refused: serde_json::Value = serde_json::from_slice(&body).expect("a JSON refusal");
+        assert_eq!(refused["code"], permguard_core::codes::common::UNAVAILABLE);
+        assert_eq!(refused["message"], permguard_core::limits::OVERLOADED);
+        assert!(
+            started.elapsed() < SLOW / 2,
+            "the shed is answered at once: {:?}",
+            started.elapsed()
+        );
+
+        for read in reads {
+            let ((status, body), took) = read.await.expect("the read's task");
+            assert_ne!(status, 503, "a read within the bound is served");
+            assert!(status < 500, "{status}: {}", String::from_utf8_lossy(&body));
+            assert!(took >= SLOW, "it waited on the slow store: {took:?}");
+        }
+        assert_eq!(pool.in_flight(), 0, "every slot is given back");
     }
 }

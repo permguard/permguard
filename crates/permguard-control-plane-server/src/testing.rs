@@ -687,6 +687,9 @@ pub mod events {
     /// The facade a test serves its reads and signers from, over the fixture's consumer and index.
     pub fn facade(fixture: &Fixture) -> permguard_control_plane::events::facade::EventFacade {
         permguard_control_plane::events::facade::EventFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             members: None,
             index: Some(Arc::clone(&fixture.index)),
