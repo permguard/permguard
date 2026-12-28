@@ -692,6 +692,28 @@ pub trait ServerHost: Send + Sync {
         context: &'a ServerContext<'a>,
         shutdown: BoxFuture<'a, ()>,
     ) -> BoxFuture<'a, Result<()>>;
+
+    /// [`ServerHost::run`], with `closing`: what a graceful stop says to other processes once it
+    /// is asked, such as ending this boot's sessions at a shared Plane. `shutdown` is the stop
+    /// signal alone, so a host that overrides this marks itself not ready as soon as it resolves,
+    /// before `closing` waits on anyone, and bounds `closing` within its shutdown budget.
+    ///
+    /// The default awaits `closing` after `shutdown` and only then stops: the behaviour of a host
+    /// that knows nothing of the split.
+    fn run_closing<'a>(
+        &'a self,
+        context: &'a ServerContext<'a>,
+        shutdown: BoxFuture<'a, ()>,
+        closing: BoxFuture<'a, ()>,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.run(
+            context,
+            Box::pin(async move {
+                shutdown.await;
+                closing.await;
+            }),
+        )
+    }
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@
 //! | transport        | https, the server proving the identifier expected under `platform.anchor` (`req1-iam-community.md` Who the server is), whatever name it is reached by: the Platform Plane `platform.identifier`, the Authority Plane the identifier the record names; no redirect; 5 s to connect, 15 s in all |
 //! | identity         | the first Host identity the key sets are bound to trusted and recorded in the Host's trail, `attested` over a connection proved under `platform.anchor`; any other refused until an operator confirms it |
 //! | size             | a key set over 256 KiB, a list over 1 MiB, a platform document over 64 KiB, refused       |
-//! | failure          | counted, retried from 5 s, doubling up to `revocation.refresh`; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
+//! | failure          | counted, retried from 5 s, doubling up to `revocation.refresh`, each wait given or taken a fifth; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
 //! | reported         | every 15 s: `degraded: token-status` on the Host while a held list has expired, `degraded: revocation.stale` while one is older than `revocation.max_staleness`, the platform record's standing (`platform.unreachable`, `platform_changed`), and the metrics below |
 
 use std::sync::Arc;
@@ -37,8 +37,9 @@ pub const FIRST_RETRY: Duration = Duration::from_secs(5);
 /// The first retry of the platform document while no record is held: the Platform Plane may be
 /// this very process, its listener about to bind.
 pub const FIRST_PLATFORM_RETRY: Duration = Duration::from_secs(1);
-/// How long a connection may take.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the name's resolution may take, and then each address it resolves to to accept a
+/// connection, before the next is tried (req5 P6).
+pub const CONNECT_TIMEOUT: Duration = permguard_host::net::ADDRESS_BOUND;
 /// How long a whole fetch may take, connection included.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often the lists' standing is reported.
@@ -224,6 +225,28 @@ pub async fn fetch_platform(
     document::decode(&bytes).map_err(|why| format!("{at}: {why}"))
 }
 
+/// The pause after the Platform Plane's document could not be read, and the retry after it:
+/// `retry` while no platform record is held, at least [`FIRST_RETRY`] while one serves, doubled up
+/// to `platform_refresh`. Given or taken a fifth, so Hosts that failed together do not retry
+/// together (req5 P7).
+fn platform_retry(retry: Duration, held: bool, platform_refresh: Duration) -> (Duration, Duration) {
+    let pause = if held { retry.max(FIRST_RETRY) } else { retry };
+    (
+        permguard_host::jitter::jittered_duration(pause),
+        (retry * 2).min(platform_refresh),
+    )
+}
+
+/// The pause after a round that could not fetch the Authority Plane's keys or lists, and the retry
+/// after it, doubled up to `refresh`. Given or taken a fifth, so Hosts that failed together do not
+/// retry together (req5 P7); the cadence after a fetch stays `revocation.refresh` exactly.
+fn refresh_retry(retry: Duration, refresh: Duration) -> (Duration, Duration) {
+    (
+        permguard_host::jitter::jittered_duration(retry),
+        (retry * 2).min(refresh),
+    )
+}
+
 /// The Platform Plane's document, read at once, then every `platform.refresh`, and again when an
 /// Audit or Inventory Plane refused this Host; retried quickly while none is held.
 async fn read_platform(source: Source, observing: Observing) {
@@ -255,12 +278,12 @@ async fn read_platform(source: Source, observing: Observing) {
                 );
                 source.platform.unreachable(reason);
                 observing.metrics.count(&PLATFORM_FAILURES, &[]);
-                let pause = if source.platform.current().is_none() {
-                    retry
-                } else {
-                    retry.max(FIRST_RETRY)
-                };
-                retry = (retry * 2).min(source.platform_refresh);
+                let (pause, next_retry) = platform_retry(
+                    retry,
+                    source.platform.current().is_some(),
+                    source.platform_refresh,
+                );
+                retry = next_retry;
                 pause
             }
         };
@@ -408,8 +431,8 @@ async fn run(
                     "the Authority Plane's keys or lists could not be fetched: what is held serves"
                 );
                 metrics.count(&REFRESH_FAILURES, &[]);
-                let pause = retry;
-                retry = (retry * 2).min(source.refresh);
+                let (pause, next_retry) = refresh_retry(retry, source.refresh);
+                retry = next_retry;
                 pause
             }
         };
@@ -717,18 +740,21 @@ async fn get(url: &str, tls: &tokio_rustls::TlsConnector, max: usize) -> Result<
         .trim_end_matches(']')
         .to_owned();
     let exchange = async {
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let addresses = crate::resolve::addresses(&host, port).await?;
-            tokio::net::TcpStream::connect(addresses.as_slice()).await
-        })
-        .await
-        .map_err(|_| {
-            format!(
-                "connecting to {url}: no answer within {}s",
-                CONNECT_TIMEOUT.as_secs()
-            )
-        })?
-        .map_err(|error| format!("connecting to {url}: {error}"))?;
+        // The name within its own bound; then each address it resolves to within
+        // `CONNECT_TIMEOUT`, the next tried when one does not connect (req5 P6).
+        let addresses =
+            tokio::time::timeout(CONNECT_TIMEOUT, crate::resolve::addresses(&host, port))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "resolving {url}: no answer within {}s",
+                        CONNECT_TIMEOUT.as_secs()
+                    )
+                })?
+                .map_err(|error| format!("resolving {url}: {error}"))?;
+        let tcp = permguard_host::net::connect_within(&addresses, CONNECT_TIMEOUT)
+            .await
+            .map_err(|error| format!("connecting to {url}: {error}"))?;
         let name = rustls::pki_types::ServerName::try_from(host.clone())
             .map_err(|error| format!("the host name of {url}: {error}"))?;
         let stream = tls
@@ -780,6 +806,62 @@ where
         .send_request(request)
         .await
         .map_err(|error| format!("the request: {error}"))
+}
+
+#[cfg(test)]
+mod spread {
+    use super::*;
+
+    /// The pauses `pause` gives over many draws: each within a fifth of `base`, and spread across
+    /// it rather than one value.
+    fn assert_spread(base: Duration, mut pause: impl FnMut() -> Duration) {
+        let drawn: Vec<Duration> = (0..1_000).map(|_| pause()).collect();
+        let (low, high) = (base * 4 / 5, base * 6 / 5);
+        assert!(
+            drawn.iter().all(|wait| (low..=high).contains(wait)),
+            "within a fifth of {base:?}"
+        );
+        let min = drawn.iter().min().copied().unwrap_or_default();
+        let max = drawn.iter().max().copied().unwrap_or_default();
+        assert!(
+            min < base * 21 / 25 && max > base * 29 / 25,
+            "spread {min:?}..{max:?} around {base:?}"
+        );
+    }
+
+    /// req5 P7: the refresh's `run` pauses a jittered `retry` after a failed round and doubles the
+    /// retry up to `revocation.refresh`.
+    #[test]
+    fn the_refresh_retries_are_spread_and_doubled_up_to_the_cadence() {
+        let refresh = Duration::from_secs(60);
+        assert_spread(FIRST_RETRY, || refresh_retry(FIRST_RETRY, refresh).0);
+        assert_spread(Duration::from_secs(40), || {
+            refresh_retry(Duration::from_secs(40), refresh).0
+        });
+        assert_eq!(refresh_retry(FIRST_RETRY, refresh).1, FIRST_RETRY * 2);
+        assert_eq!(refresh_retry(Duration::from_secs(40), refresh).1, refresh);
+    }
+
+    /// req5 P7: `read_platform` pauses a jittered `retry` while no record is held, at least
+    /// `FIRST_RETRY` while one serves, and doubles the retry up to `platform.refresh`.
+    #[test]
+    fn the_platform_retries_are_spread_and_doubled_up_to_the_cadence() {
+        let platform_refresh = Duration::from_secs(30);
+        assert_spread(FIRST_PLATFORM_RETRY, || {
+            platform_retry(FIRST_PLATFORM_RETRY, false, platform_refresh).0
+        });
+        assert_spread(FIRST_RETRY, || {
+            platform_retry(FIRST_PLATFORM_RETRY, true, platform_refresh).0
+        });
+        assert_eq!(
+            platform_retry(FIRST_PLATFORM_RETRY, false, platform_refresh).1,
+            FIRST_PLATFORM_RETRY * 2
+        );
+        assert_eq!(
+            platform_retry(Duration::from_secs(20), true, platform_refresh).1,
+            platform_refresh
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1050,6 +1132,49 @@ mod tests {
                 .authenticate(&presented(&token, &audiences))
                 .is_err(),
             "the revoked token is refused once the new list is held"
+        );
+    }
+
+    /// req5 P6: an Authority Plane whose name resolves first to an address that drops packets is
+    /// reached at its next one, the first costing its own [`CONNECT_TIMEOUT`] and no more, so
+    /// the key set is still fetched.
+    #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "no loopback address drops a connection on Windows: it refuses one after its SYN \
+                  retries, about 2 s, under the 5 s bound this proves (net::testing::Blackhole)"
+    )]
+    async fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
+        let authority = Arc::new(TestAuthority::new());
+        let fixture = Fixture::serving(Arc::clone(&authority)).await;
+        let blackhole = permguard_host::net::testing::Blackhole::new().expect("a blackhole");
+        let name = "p6-authority.test";
+        permguard_core::resolve::testing::pin(
+            name,
+            vec![
+                blackhole.address(),
+                std::net::SocketAddr::from(([127, 0, 0, 1], fixture.port)),
+            ],
+        );
+        fixture.platform.offer(record(
+            AUTHORITY_PLANE,
+            &format!("https://{name}:{}", fixture.port),
+        ));
+        let source = fixture.source(Duration::from_secs(30));
+        let reach = Reach::of(&source).expect("the Authority Plane");
+        assert_eq!(reach.url, format!("https://{name}:{}", fixture.port));
+
+        let trust =
+            Arc::new(AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane()));
+        let asked = std::time::Instant::now();
+        fetch_keys(&trust, &reach, permguard_core::time::unix_now())
+            .await
+            .expect("the next address answers");
+        let took = asked.elapsed();
+        assert!(trust.anchor().is_some(), "the key set is held");
+        assert!(
+            took >= CONNECT_TIMEOUT && took < CONNECT_TIMEOUT + Duration::from_secs(2),
+            "the first address cost its own bound, {CONNECT_TIMEOUT:?}, and no more: {took:?}"
         );
     }
 

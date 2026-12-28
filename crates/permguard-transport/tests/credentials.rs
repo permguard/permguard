@@ -547,3 +547,194 @@ async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_give
     let _ = surface.stop(std::time::Duration::from_secs(5)).await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An SVID of `spiffe_id` with the DNS names `names`, self-signed, valid from a minute ago for
+/// `seconds` from now: its chain and its key, PEM.
+fn svid_valid_for(spiffe_id: &str, names: &[&str], seconds: u64) -> (Vec<u8>, Vec<u8>) {
+    let now = permguard_core::time::unix_now();
+    let mut params = rcgen::CertificateParams::new(
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>(),
+    )
+    .expect("params");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(spiffe_id).expect("a URI"),
+    ));
+    params.not_before = rcgen::date_time_ymd(1970, 1, 1) + std::time::Duration::from_secs(now - 60);
+    params.not_after =
+        rcgen::date_time_ymd(1970, 1, 1) + std::time::Duration::from_secs(now + seconds);
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let certificate = params.self_signed(&key).expect("signed");
+    (
+        certificate.pem().into_bytes(),
+        key.serialize_pem().into_bytes(),
+    )
+}
+
+/// A space served by the SVID `read` gives.
+fn served_svid(
+    identifier: &str,
+    spiffe_id: &str,
+    read: permguard_transport::SvidRead,
+) -> ServedCredential {
+    ServedCredential {
+        identifier: PermguardId::parse(identifier).expect("an identifier"),
+        source: Served::Svid {
+            spiffe_id: spiffe_id.to_owned(),
+            read,
+        },
+    }
+}
+
+/// Authority Plane and SPIFFE, Renewal (`req5-startup-and-lab-robustness.md` F7, No space waits on
+/// another): a handshake reads the SVID of the space whose name it asks alone; the SVID of a space
+/// listed before it is not read, so a read that hangs there holds no other space's handshake.
+#[test]
+fn a_handshake_reads_the_svid_of_the_space_it_asks_alone() {
+    let billing_id = "spiffe://acme.com/ns/billing/sa/control-plane";
+    let payments_id = "spiffe://acme.com/ns/payments/sa/control-plane";
+    let billing = svid_valid_for(billing_id, &["cp.billing.acme.internal"], 3600);
+    let payments = svid_valid_for(payments_id, &["cp.payments.acme.internal"], 3600);
+    // Billing's read counts its calls and, once armed, hangs for three seconds.
+    let hangs = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let billing_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let read: permguard_transport::SvidRead = {
+        let (hangs, reads) = (Arc::clone(&hangs), Arc::clone(&billing_reads));
+        Arc::new(move || {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if hangs.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            Ok(billing.clone())
+        })
+    };
+    let credentials = Credentials::new(vec![
+        served_svid(BILLING, billing_id, read),
+        served_svid(
+            PAYMENTS,
+            payments_id,
+            Arc::new(move || Ok(payments.clone())),
+        ),
+    ])
+    .expect("two spaces");
+    let read_at_start = billing_reads.load(std::sync::atomic::Ordering::SeqCst);
+    hangs.store(true, std::sync::atomic::Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        let (shown, _) = credentials
+            .pick("cp.payments.acme.internal")
+            .expect("payments' SVID");
+        assert_eq!(shown.to_string(), PAYMENTS);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "payments' handshakes waited {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        billing_reads.load(std::sync::atomic::Ordering::SeqCst),
+        read_at_start,
+        "billing's SVID not read for payments' handshake"
+    );
+    // A name no space holds reads every SVID held, which never waits on a Workload API: here the
+    // read answers at once again.
+    hangs.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(credentials.pick("unknown.acme.internal").is_none());
+    assert_eq!(
+        billing_reads.load(std::sync::atomic::Ordering::SeqCst),
+        read_at_start + 1,
+        "a name no space holds reads each SVID once"
+    );
+}
+
+/// Authority Plane and SPIFFE, Renewal (`req5-startup-and-lab-robustness.md` F7): an SVID rotated
+/// with a DNS name it did not hold is shown to the first caller asking that name, with no handshake
+/// asking one of its old names first; a name no SVID holds is still refused.
+#[test]
+fn a_dns_name_an_svid_gains_at_rotation_is_served_at_once() {
+    let spiffe_id = "spiffe://acme.com/ns/billing/sa/control-plane";
+    let (old, new) = ("cp.billing.acme.internal", "cp-2.billing.acme.internal");
+    let given = Arc::new(std::sync::Mutex::new(svid_valid_for(
+        spiffe_id,
+        &[old],
+        3600,
+    )));
+    let read: permguard_transport::SvidRead = {
+        let given = Arc::clone(&given);
+        Arc::new(move || Ok(given.lock().unwrap().clone()))
+    };
+    let credentials = Credentials::new(vec![
+        served(
+            PAYMENTS,
+            credential(
+                &scratch("renamed"),
+                "payments",
+                PAYMENTS,
+                &["cp.payments.acme.internal"],
+            ),
+        ),
+        served_svid(BILLING, spiffe_id, read),
+    ])
+    .expect("two spaces");
+    assert!(credentials.pick(new).is_none(), "not a name it holds yet");
+    *given.lock().unwrap() = svid_valid_for(spiffe_id, &[new], 3600);
+    let (shown, certified) = credentials.pick(new).expect("the new name, at once");
+    assert_eq!(shown.to_string(), BILLING);
+    let (_, leaf) = X509Certificate::from_der(certified.cert[0].as_ref()).expect("a certificate");
+    assert!(
+        leaf.subject_alternative_name()
+            .expect("its SANs")
+            .expect("present")
+            .value
+            .general_names
+            .iter()
+            .any(|name| matches!(name, GeneralName::DNSName(dns) if *dns == new)),
+        "the rotated SVID"
+    );
+    assert!(
+        credentials.pick(old).is_none(),
+        "the name it no longer holds"
+    );
+    assert!(credentials.pick("cp.payments.acme.internal").is_some());
+}
+
+/// Authority Plane and SPIFFE, Renewal (`req5-startup-and-lab-robustness.md` F7, Never past its
+/// end): an SVID past its `not_after` is shown to no caller, even when its Workload API still gives
+/// it; a read refused is shown to none either; the next valid SVID is shown again. An SVID already
+/// past its end does not start the listener.
+#[test]
+fn an_svid_past_its_end_is_shown_to_no_one() {
+    let spiffe_id = "spiffe://acme.com/ns/billing/sa/control-plane";
+    let name = "cp.billing.acme.internal";
+    let given = Arc::new(std::sync::Mutex::new(Ok::<_, String>(svid_valid_for(
+        spiffe_id,
+        &[name],
+        2,
+    ))));
+    let read: permguard_transport::SvidRead = {
+        let given = Arc::clone(&given);
+        Arc::new(move || given.lock().unwrap().clone())
+    };
+    let credentials =
+        Credentials::new(vec![served_svid(BILLING, spiffe_id, read.clone())]).expect("one space");
+    assert!(credentials.pick(name).is_some(), "valid");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(
+        credentials.pick(name).is_none(),
+        "past its end, though the read still gives it"
+    );
+    *given.lock().unwrap() = Ok(svid_valid_for(spiffe_id, &[name], 3600));
+    assert!(credentials.pick(name).is_some(), "a new SVID is shown");
+    *given.lock().unwrap() = Err("the SVID ended".to_owned());
+    assert!(
+        credentials.pick(name).is_none(),
+        "a refused read shows nothing"
+    );
+
+    *given.lock().unwrap() = Ok(svid_valid_for(spiffe_id, &[name], 0));
+    let refused =
+        Credentials::new(vec![served_svid(BILLING, spiffe_id, read)]).expect_err("past its end");
+    assert!(format!("{refused:#}").contains("ended at"), "{refused:#}");
+}

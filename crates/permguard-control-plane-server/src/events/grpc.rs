@@ -41,7 +41,7 @@ impl EventLog for crate::served::Served<EventFacade> {
         // Same gate and resolution as the HTTP list, so the two transports narrow to the same
         // records (WP-6.3c).
         // A tail that waits is authorized again at every reading below.
-        match self.0.gate(&actor, scope.clone()) {
+        match self.0.gated(&actor, scope.clone()).await {
             Ok(_) => {}
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied(kind);
@@ -81,18 +81,21 @@ impl EventLog for crate::served::Served<EventFacade> {
                         window.clone(),
                     );
                     Box::pin(async move {
-                        tokio::task::spawn_blocking(move || {
-                            let scope = facade.gate(&actor, scope)?;
-                            facade
-                                .read(&scope, &filters, &window, kind)
-                                .map_err(crate::evidence::Gated::Refused)
-                        })
-                        .await
-                        .unwrap_or_else(|error| {
-                            Err(crate::evidence::Gated::Refused(
-                                read::ReadError::Unavailable(error.to_string()),
-                            ))
-                        })
+                        facade
+                            .pool
+                            .clone()
+                            .run(&[], move || {
+                                let scope = facade.gate(&actor, scope)?;
+                                facade
+                                    .read(&scope, &filters, &window, kind)
+                                    .map_err(crate::evidence::Gated::Refused)
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(crate::evidence::Gated::Refused(
+                                    read::ReadError::Unavailable(crate::wire::shed(error)),
+                                ))
+                            })
                     })
                 },
                 crate::query::answers,
@@ -152,14 +155,18 @@ impl EventLog for crate::served::Served<EventFacade> {
         // Resolved the same way the HTTP surface resolves it, so a reader gets one answer whichever
         // transport asked: a name and an identity address the same ledger, and a scope nobody holds
         // is a refusal rather than an empty answer.
-        let scope = match self.0.gate(
-            &actor,
-            Scope::Tenant {
-                tenant,
-                zone: asked.zone,
-                ledger: asked.ledger,
-            },
-        ) {
+        let scope = match self
+            .0
+            .gated(
+                &actor,
+                Scope::Tenant {
+                    tenant,
+                    zone: asked.zone,
+                    ledger: asked.ledger,
+                },
+            )
+            .await
+        {
             Ok(scope) => scope,
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied("record");
@@ -172,11 +179,14 @@ impl EventLog for crate::served::Served<EventFacade> {
 
         let facade = self.0.clone();
         let event_id = asked.event_id;
-        let found = tokio::task::spawn_blocking(move || {
-            read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
-        })
-        .await
-        .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())));
+        let found = facade
+            .pool
+            .clone()
+            .run(&[], move || {
+                read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
+            })
+            .await
+            .unwrap_or_else(|error| Err(read::ReadError::Unavailable(crate::wire::shed(error))));
 
         match found {
             Ok(Some(record)) => Ok(Response::new(GetRecordResponse {
@@ -238,37 +248,40 @@ impl EventLog for crate::served::Served<EventFacade> {
         let (facade, zone, ledger, disclosure) =
             (self.0.clone(), asked.zone, asked.ledger, self.0.disclosure);
         let denied = self.0.clone();
-        let document = tokio::task::spawn_blocking(move || {
-            facade.signers_of(
-                &actor,
-                tenant,
-                &zone,
-                &ledger,
-                asked.from_seq,
-                asked.until_seq,
-                &wanted,
-            )
-        })
-        .await
-        .map_err(|error| {
-            status_of(
-                &ApiError::new(
-                    ErrorClass::Unavailable,
-                    permguard_core::codes::stream::EVENT_STORE_UNAVAILABLE,
-                    "the event store could not be read",
+        let document = facade
+            .pool
+            .clone()
+            .run(&[], move || {
+                facade.signers_of(
+                    &actor,
+                    tenant,
+                    &zone,
+                    &ledger,
+                    asked.from_seq,
+                    asked.until_seq,
+                    &wanted,
                 )
-                .with_internal(error.to_string()),
-                disclosure,
-            )
-        })?
-        .map_err(|refused| match refused {
-            // Asked by a name the caller may not read: the reads' own refusal (BUG-0149).
-            crate::evidence::Gated::Denied(denial) => {
-                denied.denied("signers");
-                crate::wire::grpc_denial(&denial)
-            }
-            crate::evidence::Gated::Refused(error) => status_of(&error, disclosure),
-        })?;
+            })
+            .await
+            .map_err(|error| {
+                status_of(
+                    &ApiError::new(
+                        ErrorClass::Unavailable,
+                        permguard_core::codes::stream::EVENT_STORE_UNAVAILABLE,
+                        "the event store could not be read",
+                    )
+                    .with_internal(crate::wire::shed(error)),
+                    disclosure,
+                )
+            })?
+            .map_err(|refused| match refused {
+                // Asked by a name the caller may not read: the reads' own refusal (BUG-0149).
+                crate::evidence::Gated::Denied(denial) => {
+                    denied.denied("signers");
+                    crate::wire::grpc_denial(&denial)
+                }
+                crate::evidence::Gated::Refused(error) => status_of(&error, disclosure),
+            })?;
 
         let truncated = document.truncated;
         let next = document.next.map(|held| crate::v1::StreamCursor {

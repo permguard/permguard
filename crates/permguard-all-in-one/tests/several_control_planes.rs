@@ -650,63 +650,6 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
     assert!(profiled.is_empty(), "{profiled:?}");
 }
 
-/// The `storage` section of a Host on the test's PostgreSQL schema and its bucket's prefix, and the
-/// secrets it names, written to the volume's secret directory, owner-only: the database's password,
-/// the bucket's secret, and the key-encryption key that seals the Host's keys in the database.
-#[cfg(unix)]
-fn shared_storage(
-    dir: &Path,
-    database: &permguard_postgres::Config,
-    bucket: &permguard_s3::Config,
-) -> String {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let secrets = dir.join("operations/secrets");
-    std::fs::create_dir_all(&secrets).expect("the secret directory");
-    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).expect("owner-only");
-    let mut kek = [0u8; 32];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut kek).expect("random");
-    for (name, value) in [
-        (
-            "postgres-password",
-            database.password.clone().unwrap_or_default().into_bytes(),
-        ),
-        ("s3-secret", bucket.secret.as_bytes().to_vec()),
-        ("kek", kek.to_vec()),
-    ] {
-        let path = secrets.join(name);
-        std::fs::write(&path, value).expect("a secret");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .expect("owner-only");
-    }
-    let (scheme, ca) = match std::env::var("PERMGUARD_TEST_S3_CA") {
-        Ok(ca) => ("https", format!("    ca: {ca}\n")),
-        Err(_) => ("http", String::new()),
-    };
-    format!(
-        "storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {host}\n    port: {port}\n    \
-         database: {name}\n    user: {user}\n    password_ref: postgres-password\n    \
-         schema: {schema}\n    tls: disabled\n  s3:\n    endpoint: {scheme}://{s3host}:{s3port}\n    \
-         region: {region}\n    bucket: {bucket_name}\n    prefix: {prefix}\n    \
-         access_key: {access}\n    secret_ref: s3-secret\n    encryption: none\n{ca}\
-         operations:\n  secrets: {{ provider: directory }}\n  keys: {{ custody: file, kek_ref: kek }}\n",
-        host = database.host,
-        port = database.port,
-        name = database.database,
-        user = database.user,
-        schema = database
-            .schema
-            .as_deref()
-            .expect("a schema of the test's own"),
-        s3host = bucket.host,
-        s3port = bucket.port,
-        region = bucket.region,
-        bucket_name = bucket.bucket,
-        prefix = bucket.prefix,
-        access = bucket.access_key,
-    )
-}
-
 /// SEC-018 on `postgresql-s3` (`req1-iam-community.md` Instances: every Plane's state in the
 /// database, one `plane_id` per Plane; Host Space Capabilities, Today and target: several Planes of
 /// one kind, told apart by their plane id): the same two Control Planes, their Host's state in a
@@ -742,7 +685,7 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgres
         prefix: format!("several-{}-{}/", std::process::id(), schema.schema),
         ..bucket
     };
-    let storage = shared_storage(&dir, &database, &bucket);
+    let storage = support::hosts::shared_storage(&dir, &database, &bucket);
     let Served { invoices, salaries } = two_control_planes(&dir, &storage);
 
     // The shared state: two spaces of one kind in the registry, each with its own catalog and its

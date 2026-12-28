@@ -470,6 +470,7 @@ fn a_position_behind_retention_is_answered_and_a_lookup_finds_a_host_record() {
 /// The facade a test serves its reads and signers from, over the fixture's consumer and index.
 fn facade(fixture: &Fixture) -> crate::events::facade::EventFacade {
     crate::events::facade::EventFacade {
+        pool: permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         members: None,
         index: Some(Arc::clone(&fixture.index)),
         host: Some(fixture.consumer.clone()),

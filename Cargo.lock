@@ -2496,6 +2496,7 @@ dependencies = [
  "permguard-inventory-plane",
  "permguard-inventory-plane-server",
  "permguard-languages",
+ "permguard-notp",
  "permguard-platform-plane-server",
  "permguard-postgres",
  "permguard-s3",
@@ -2538,6 +2539,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "http-body-util",
  "permguard-audit-plane",
  "permguard-client",
  "permguard-contracts",
@@ -2550,6 +2552,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tonic",
+ "tower",
  "tracing",
 ]
 
@@ -3075,6 +3078,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "x509-parser",
  "zeroize",
 ]
@@ -3128,6 +3132,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "http-body-util",
  "permguard-contracts",
  "permguard-core",
  "permguard-host",
@@ -3139,6 +3144,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tonic",
+ "tower",
  "tracing",
 ]
 

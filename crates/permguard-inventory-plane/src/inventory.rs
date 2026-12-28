@@ -123,6 +123,12 @@ impl From<AccessDenial> for Refusal {
     }
 }
 
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        Self::Api(error)
+    }
+}
+
 /// The Inventory Plane's refusal as the Host's Peer API answers it.
 impl From<Refusal> for permguard_host::api::Refusal {
     fn from(refusal: Refusal) -> Self {

@@ -106,6 +106,7 @@ A JWT is presented at the Authority Plane as a client assertion, with a DPoP pro
 A given token comes with the key it is bound to: a DPoP token with the private key of its `cnf.jkt`, or a certificate-bound one with its certificate and key.
 
 Files are read again when they change, and an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
+While what is read holds no certificate and its key, a file halfway through a replacement, a key that is not its certificate's, or an SVID the Workload API does not give, the certificate held keeps serving until it expires, and never after.
 
 ## Key files are checked
 

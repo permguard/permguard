@@ -57,6 +57,77 @@ is cut.
   The warning `authority.fetch_failed` carries all of it for the operator, the proxy, its answers and the addresses tried, as `error`, beside the tenant's `reason`, and a create's or an update's fetch of a JWKS that fails now says it too.
 - **Under the `regulated` profile a Host refuses to start when it exports traces to a plain `http://` collector whose host is not a loopback address or `localhost`: the control `otel.tls_beyond_loopback`.**
   `production` and `development` accept such a collector as before, for a deployment that runs one without TLS; `otel.tls` beside an `http://` endpoint is refused in every profile, since it would be ignored.
+- **A request's PostgreSQL statements end at `limits.request_timeout`, 30 seconds, past which no caller waits for the answer: a statement still running then, behind another session's row lock for one, is cancelled and its unit of work rolled back.**
+  Before, a statement waited with no bound, keeping its thread and its connection long after the request was answered, and enough of them emptied the pool.
+  The bound is set as the unit's `statement_timeout` when it begins, once its scope is taken: a scope is still waited for its `scope_wait` and refused with its own message, as before.
+  A cancelled statement, SQLSTATE `57014`, is answered `unavailable` (503), never run again, and the message names `limits.request_timeout`.
+  Background work, migrations, `permguard database` and a scope held across units take no bound.
+- **The Control Plane, its catalog and policy transfers included, the Authority, Audit and Inventory Planes, the Operations API and the Peer API run their store calls in a pool of their own each, `PERMGUARD_MAX_BLOCKING` (64) at once, and a full pool refuses at once, `overloaded` (503), rather than queue behind work it cannot bound.**
+  Before, they ran in the process's shared blocking threads, or on an async worker, as the Control Plane's catalog and policy transfers and the Audit Plane's gRPC reads did: a slow disk, S3, PostgreSQL or Vault held threads every other surface of the process needed.
+  A slow S3 behind a push or a fetch no longer stalls a Data Plane decision of the same all-in-one.
+  The Authority Plane's token endpoint answers a full pool `temporarily_unavailable` (503).
+  The Control Plane's decision and event reads answer it as their store's `unavailable` (503).
+  On a coordinator, a peer session's frames are handled in the Peer API's pool: a frame that finds it full is answered `unavailable`, which a member retries as it does any transient refusal, and the channel ends.
+  A flood of refusals is logged once at `warn` when it starts, `surface.shed`, and once at `info` when a second has passed without one, `surface.shed_ended`, with the pool's name and how many were refused; each refusal is counted in `permguard_store_pool_refused_total`.
+- **A server's runtime lends as many blocking threads as every pool it can hold at once, plus a reserve of 64, never fewer than 512: the Data Plane's evaluation slots, its two pools and the six store pools, `PERMGUARD_MAX_BLOCKING` each (D-004).**
+  Before, it lent 512 whatever the configuration: at the defaults the pools alone could ask for more than that, so a pool with permits free could still wait, unseen, for a thread another pool held, and a larger `PERMGUARD_MAX_BLOCKING` only made that wait longer.
+  At the defaults a server now lends the Host's cores plus 576 threads; a pool that is never made, as on a process that does not serve its surface, takes none of them.
+  Every binary builds its runtime from its configuration, after reading it, so `PERMGUARD_MAX_BLOCKING` sizes the runtime it runs on.
+- **Shedding is logged once when it starts and once when it ends, with its count, instead of once for every request refused: `surface.shed` at `warn` with the bound reached, then `surface.shed_ended` at `info` with `shed` and `lasted_ms` once a second has passed without a refusal.**
+  This holds for a surface's request budget, `bound="requests"`, its bytes in flight, `bound="request_bytes"`, and each store pool, by `pool`.
+  Before, a flood of refusals wrote one line each, enough to fill a disk or a log pipeline; every refusal is still counted in the surface's metrics by its 503.
+- **An HTTP/2 connection with no stream open for 5 minutes is closed with GOAWAY, so a client that answers the pings and never opens a stream no longer holds its connection, and its share of `limits.connections_per_peer`, for ever.**
+  A client so closed reconnects, as it does past `connection_lifetime`.
+  A stream that stays open, a watch among them, keeps its connection however long it lasts; HTTP/1 keeps its idle bound as before.
+  The bound is fixed, not a setting.
+- **`limits.connections_per_peer` counts an IPv6 peer by its /64, and an IPv4-mapped IPv6 address as the IPv4 address it maps.**
+  Before, each IPv6 address counted alone, so one host holding a /64 could open the per-peer cap from as many addresses as it liked; IPv4 addresses still count one by one.
+  An exemption is still read against the peer's own address, and `transport.peer_saturated` names the group counted as `peer.counted_as`.
+- **The answer to a Host's background calls, the revocations watch of a coordinating Plane, the registration and audit-ship pass and the deliveries to a shared Audit or Inventory Plane, is refused past 1 MiB, as malformed, where 64 MiB was read before; every other call keeps its 64 MiB.**
+  The revocations watch asks its pages 250 revocations at a time, where it asked 1000, so a page of revocations each as long as one may be still fits.
+- **The token endpoint refuses, `invalid_client`, a certificate whose serial number is longer than the 20 octets RFC 5280 allows a CA to make it, beside the sign octet DER may put before them, from an X.509 or a SPIFFE Identity Source.**
+  A key a revocation denies is listed with its certificate's serial, so this bounds how long a revocation, and a page of them, may be.
+
+### Fixed
+
+- **A Host asked to stop is not ready at once, and a shared Audit Plane that does not answer no longer holds the stop: what the stop says to it is cut at the time the drain does not use, `shutdown.timeout` less `shutdown.drain_timeout`.**
+  Before, readiness stayed true, and the `shutdown.timeout` clock did not start, until this boot's `audit.ship` sessions had been ended at the Audit Plane, which waited with no bound; an orchestrator then killed the process past its grace, with nothing drained.
+  The cut is logged at `warn`, `server.closing_cut`, and the drain goes on within its own budget; the sessions end at their tokens' expiry, as after a crash.
+  The release that seals the trail and frees the store always keeps at least the one second `shutdown.timeout` must leave past `shutdown.drain_timeout`: after a close that used its whole time, the drain gives up to that second of its own, so a slow close and a drain that uses all its time do not make the stop incomplete.
+  A delivery to a shared Audit or Inventory Plane runs as blocking work, off the async workers, and the process exits within its budget without waiting for a call the stop gave up on.
+- **A synchronous call's timeout bounds the whole exchange, the answer included: a peer that sends one byte every few seconds fails the call at its deadline, as a timeout, instead of keeping it open for hours.**
+  Each address it resolves to still gets the whole timeout to connect.
+- **Vault Transit custody sends four requests at once and holds at most 16 more waiting, refusing the next at once, `the KMS client is busy`; a caller waits for its answer 20 seconds at most, and a request whose caller has gone, or whose wait has passed, is dropped before it is sent.**
+  Before, one request was sent at a time from a queue without bound, and a caller waited with no deadline, so behind a slow Vault the backlog never drained.
+- **The Authority refresh, the S3 client and Vault Transit custody give each address a name resolves to 5 seconds to connect, and try the next, instead of spending their whole bound on a first address that drops packets.**
+  Before, the Authority refresh spent its 5 seconds there and its status lists expired, tokens then refused.
+- **The Authority refresh's retries, of the key set and lists and of the platform document, and a member space's join retries are spread by 20% either way, as the trust fetcher's are, so Hosts that restarted together no longer retry together.**
+  A wait after success keeps its exact cadence.
+- **The Authority Plane's records of issued and refused tokens and its other reads and writes, the Operations API's calls, the Control Plane's event reads and a member's first contact run in their store pool, never on an async worker.**
+  Before, each of these still called its store on the worker that served the request, after the pool or beside it, so a slow store held a worker every other request of the process needed.
+  A token request that finds the pool full is refused `temporarily_unavailable` (503), as before, and its refusal is recorded in the pool if a slot is free by then; otherwise it is logged `authority.token_unrecorded` at `warn`.
+  A check of the workspace now fails when a handler, or a helper handed its facade, calls the store outside the pool.
+  The Control Plane's key set, `/control-plane/v1/keys`, is read in its store pool too: on PostgreSQL its ring reads its journal again from the database once its reading is 5 seconds old, and a full pool answers `overloaded` (503).
+- **A Host proved by an X.509-SVID, or by a certificate an external PKI names by its own names, waits at start for the published Identity Sources that map its identifier, 60 seconds at most, instead of stopping when the Authority Plane or the Platform Plane does not answer yet.**
+  The read, and the Platform Plane's document when the Host holds no platform record, is asked again while it fails, after a pause that doubles from 100 ms up to 2 s, as the first SVID is waited for.
+  Each answer is checked against the time it is read at, not the time the Host started; every space of the Host shares the one read.
+  The first failure is logged once at `warn`, `host.identity_sources_unread`; past the bound the Host refuses to start as before, naming the last answer.
+- **The Authority Plane's trust fetcher asks again from 1 second for a bundle, a CRL, a discovery document or a JWKS its source has never held, as after the source is created, instead of waiting a minute and then up to an hour.**
+  While the source holds no material for that fetch, a failure is retried after 1 s, doubling up to 30 s, with the same 20% jitter, until the material is held.
+  Once it is held, a failure waits from a minute up to an hour as before, so a source that holds its material never hammers its endpoint.
+  A fetch the egress rules refuse, or whose answer its checks refuse when it is kept, such as a bundle holding another source's CA, a bundle whose `spiffe_sequence` goes back or a CRL no anchor of its source signed, keeps the slower schedule even with nothing held: trying again soon changes neither.
+  An answer the platform could not store, its state unavailable or not committing, is a failure, asked again from 1 s.
+  A failure of the platform's egress proxy is not one of those: it is asked again from 1 s too.
+- **A Host proved by an X.509-SVID keeps serving the SVID it holds while the SPIRE agent does not renew it, until the SVID's `not_after`, and no TLS handshake, first-contact proof or outbound connection waits on the agent any more.**
+  Before, each of the three asked the agent itself once the SVID was past half its validity, the handshake under a lock held across the ask for up to 10 s, and a proof or a connection failed when the ask failed although the SVID held was still valid.
+  A Host now reads each space's SVID once, per Workload API socket and SPIFFE ID, and keeps the Workload API's `FetchX509SVID` stream open in the background, taking each SVID the agent pushes on it; when the stream fails it is opened again after 1 s, doubling up to 30 s, and the first failure while an SVID is held is logged once at `warn`, `client.svid_renewal_failed`, with when the SVID held ends.
+  A handshake reads only the SVID of the space whose name the caller asks, so one space's agent never holds another's handshake; a name no space holds reads each space's SVID held, without waiting on any agent, so a DNS name an SVID gains at a rotation is served at once.
+  An agent that keeps the stream open but pushes no new SVID is asked anew once the SVID held is past two thirds of its validity, SPIRE rotating at half: the stream is dropped and opened again on the same 1 s to 30 s schedule, logged in the same once-per-episode warning.
+  Past its `not_after`, with no new SVID, the space shows no credential on the Peer API, logged once as `transport.credential_unshown`, and its proofs and outbound connections fail, as before for an expired certificate; before, the handshake still showed the expired SVID.
+  The first SVID is still waited for 30 s at start, and the stream ends with the last of its readers, as when a Host stops.
+- **A Host's outbound credential caught mid-rotation, a certificate or key file missing or cut short, or a certificate written before its key, keeps the pair it holds while that pair is valid, instead of failing the connection.**
+  This holds for a key file and for a key the Host's custody holds, and is what the Peer API's own listener already did: the new pair is taken at the first connection once the certificate and its key agree again.
+  The first failure is logged once at `warn`, `client.credential_not_reloaded`, with when the pair held ends, and the recovery at `info`, `client.credential_reloaded`; a pair held past its `not_after` is never used, and the read fails as before.
 
 ## [0.4.2] - 2026-12-27
 

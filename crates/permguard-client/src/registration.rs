@@ -282,8 +282,8 @@ impl PeerCoordinator {
             server_trust: Some(self.trust.clone()),
             ..TlsOptions::default()
         };
-        let client =
-            Client::new(TIMEOUT, tls, true).map_err(|error| unavailable(error.to_string()))?;
+        let client = Client::background(TIMEOUT, tls, true)
+            .map_err(|error| unavailable(error.to_string()))?;
         crate::rest::call(&client, &self.endpoint, "POST", path, body).map_err(refused)
     }
 }

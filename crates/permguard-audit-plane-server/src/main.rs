@@ -16,8 +16,8 @@ const BINARY_NAME: &str = "permguard-audit-plane";
 const PRODUCT_NAME: &str = "Permguard Audit Plane";
 const PRODUCT_ABOUT: &str = "Permguard audit plane";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+// The runtime is built once the configuration is read, sized for every pool it asks for.
+fn main() -> ExitCode {
     let identity = ProductIdentity::new(
         BINARY_NAME,
         PRODUCT_NAME,
@@ -33,6 +33,5 @@ async fn main() -> ExitCode {
             permguard_audit_plane_server::module(),
             addresses_for_plane("audit").expect("audit plane addresses are known"),
         )
-        .run()
-        .await
+        .run_on_own_runtime()
 }

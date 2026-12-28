@@ -88,7 +88,15 @@ impl Service for OperationsApiService {
                     COMPONENT,
                     configured,
                     crate::plane::admission::admitted(
-                        super::routes(api, context.config().error_detail()),
+                        super::routes(
+                            api,
+                            context.config().error_detail(),
+                            permguard_host::blocking::store(
+                                permguard_host::blocking::Store::OperationsApi,
+                                context.config(),
+                                context.metrics(),
+                            ),
+                        ),
                         "host",
                         admission,
                     ),

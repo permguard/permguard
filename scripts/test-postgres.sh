@@ -84,13 +84,14 @@ docker exec "${NAME}" cat /var/lib/postgresql/tls/ca.crt > "${CA_FILE}"
 
 # Every test of the backend's own crate, and every test of a store kept on it in another crate,
 # which says so in its name; with an S3 server, every test of the object store's crate too, and
-# without one none that needs it, each named `…_and_s3`. Arguments replace the selection.
+# without one none that needs it, each naming `_and_s3` as a word of its name, at its end or before
+# what follows (`…_and_s3_under_the_hosts_lease`). Arguments replace the selection.
 if [ "$#" -gt 0 ]; then
     FILTER=("$@")
 elif [ -n "${PERMGUARD_TEST_S3:-}" ]; then
     FILTER=(-E 'package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | package(permguard-s3) | test(/postgresql/)')
 else
-    FILTER=(-E '(package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | test(/postgresql/)) & !package(permguard-s3) & !test(/_and_s3$/)')
+    FILTER=(-E '(package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | test(/postgresql/)) & !package(permguard-s3) & !test(/_and_s3(_|$)/)')
 fi
 
 cd "${ROOT}"

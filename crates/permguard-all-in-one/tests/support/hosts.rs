@@ -100,12 +100,17 @@ impl Drop for Running {
     }
 }
 
-/// Starts the runtime on `dir`, configured already, and waits until it serves; `env` sets
-/// variables of the process.
+/// Starts the runtime on `dir`, configured already, and waits until it serves.
 pub fn start(dir: &Path) -> Running {
+    start_with(dir, &[])
+}
+
+/// [`start`], `env` setting variables of the process.
+pub fn start_with(dir: &Path, env: &[(&str, &str)]) -> Running {
     let mut child = binary()
         .arg(dir.join("config.yml"))
         .env("PERMGUARD_WORKING_DIR", dir)
+        .envs(env.iter().copied())
         .stdout(std::process::Stdio::piped())
         .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
         .spawn()
@@ -671,4 +676,64 @@ pub fn host_of(dir: &Path) -> (String, String) {
         .expect("the Host's credential");
     let host_id = host.name().expect("a Host's name").as_str().to_owned();
     (host.to_string(), host_id)
+}
+
+/// The `storage` section of a Host on the test's PostgreSQL schema and its bucket's prefix, and the
+/// secrets it names, written to the volume's secret directory, owner-only: the database's password,
+/// the bucket's secret, and the key-encryption key that seals the Host's keys in the database.
+#[cfg(unix)]
+pub fn shared_storage(
+    dir: &Path,
+    database: &permguard_postgres::Config,
+    bucket: &permguard_s3::Config,
+) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let secrets = dir.join("operations/secrets");
+    std::fs::create_dir_all(&secrets).expect("the secret directory");
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).expect("owner-only");
+    let mut kek = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut kek).expect("random");
+    // The directory store drops a newline a file ends with, as an editor adds one: a key ending
+    // in `\n` or `\r` would be read a byte short and refused, one run in about a hundred.
+    kek[31] |= 0x80;
+    for (name, value) in [
+        (
+            "postgres-password",
+            database.password.clone().unwrap_or_default().into_bytes(),
+        ),
+        ("s3-secret", bucket.secret.as_bytes().to_vec()),
+        ("kek", kek.to_vec()),
+    ] {
+        let path = secrets.join(name);
+        std::fs::write(&path, value).expect("a secret");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only");
+    }
+    let (scheme, ca) = match std::env::var("PERMGUARD_TEST_S3_CA") {
+        Ok(ca) => ("https", format!("    ca: {ca}\n")),
+        Err(_) => ("http", String::new()),
+    };
+    format!(
+        "storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {host}\n    port: {port}\n    \
+         database: {name}\n    user: {user}\n    password_ref: postgres-password\n    \
+         schema: {schema}\n    tls: disabled\n  s3:\n    endpoint: {scheme}://{s3host}:{s3port}\n    \
+         region: {region}\n    bucket: {bucket_name}\n    prefix: {prefix}\n    \
+         access_key: {access}\n    secret_ref: s3-secret\n    encryption: none\n{ca}\
+         operations:\n  secrets: {{ provider: directory }}\n  keys: {{ custody: file, kek_ref: kek }}\n",
+        host = database.host,
+        port = database.port,
+        name = database.database,
+        user = database.user,
+        schema = database
+            .schema
+            .as_deref()
+            .expect("a schema of the test's own"),
+        s3host = bucket.host,
+        s3port = bucket.port,
+        region = bucket.region,
+        bucket_name = bucket.bucket,
+        prefix = bucket.prefix,
+        access = bucket.access_key,
+    )
 }

@@ -58,6 +58,34 @@ pub enum Kept {
     Refused(String),
 }
 
+/// Why what a fetch read was not kept, by who refused it: its own checks, which the same answer
+/// fails again, or the platform, which may store it the next time. Its `Display` is the sentence
+/// any wire may carry, the same either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotKept {
+    /// The answer's checks refused it: a bundle that goes back or changed at the sequence held, a
+    /// CRL its source's anchors did not sign, issued before the one held or past its bound,
+    /// material past what a Host reads.
+    Refused(String),
+    /// The platform did not store it: its state did not answer, did not read, or did not commit.
+    Failed(String),
+}
+
+impl NotKept {
+    /// The sentence any wire may carry.
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Refused(reason) | Self::Failed(reason) => reason,
+        }
+    }
+}
+
+impl std::fmt::Display for NotKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
 /// What a refusal of storing a fetch says on any wire: its sentence, never its internal detail,
 /// which the log alone carries, naming the source `key`.
 fn unkept(key: &str, refusal: &super::Refusal) -> String {
@@ -284,7 +312,7 @@ impl Authority {
                     _ => unread("the JWKS is kept and could not be read back".to_owned()),
                 }
             }
-            Err(why) => unread(why),
+            Err(not_kept) => unread(not_kept.to_string()),
         }
     }
 
@@ -312,17 +340,21 @@ impl Authority {
     /// or a CA of whose chain another tenant's holds, is refused, and why is recorded on the
     /// source the same way, once for each reason, the bundle held serving; the next bundle kept,
     /// or the one held read again, clears it. A failed fetch of `url` the source keeps is cleared
-    /// the same way, by what is read from `url` kept or read again unchanged (SEC-072).
+    /// the same way, by what is read from `url` kept or read again unchanged (SEC-072). What is
+    /// not kept says whether the answer's checks refused it or the platform did not store it.
     pub fn keep_fetched(
         &self,
         fetched_from: &IdentitySource,
         url: &str,
         read: Read,
-    ) -> Result<Kept, String> {
+    ) -> Result<Kept, NotKept> {
         let now = self.now();
         let reference = fetched_from.reference();
         let key = reference.key();
         let principal = self.own.to_string();
+        // Whether the answer's own checks refused it, set where they do, so a refusal of the
+        // change tells them from the platform's failures, which share their codes.
+        let refused = std::cell::Cell::new(false);
         let (kept, _) = self
             .transact(
                 &principal,
@@ -334,6 +366,11 @@ impl Authority {
                 &key,
                 || Ok(()),
                 |applying| {
+                    refused.set(false);
+                    let checked = |why: String| {
+                        refused.set(true);
+                        Failure::Refused(ChangeError::Conflict(why))
+                    };
                     let held = self.identity_sources.all().map_err(backend_failure)?;
                     let unchanged = |value: Kept| {
                         Ok(Applied {
@@ -356,9 +393,7 @@ impl Authority {
                     }
                     let held_material = Material::of(&before)
                         .map_err(|why| Failure::Refused(ChangeError::Invalid(why)))?;
-                    let material = match merged(&before, url, &read, now)
-                        .map_err(|why| Failure::Refused(ChangeError::Conflict(why)))?
-                    {
+                    let material = match merged(&before, url, &read, now).map_err(checked)? {
                         Some(material) => material,
                         // The material held, read again: whatever was refused before is no longer
                         // served, and the address answers again.
@@ -459,7 +494,7 @@ impl Authority {
                         Failure::Refused(ChangeError::Unavailable(error.to_string()))
                     })?;
                     self.fits_published((&held, &identities), (&all, &identities))
-                        .map_err(|why| Failure::Refused(ChangeError::Conflict(why)))?;
+                        .map_err(checked)?;
                     let denied = self.crl_denials(&all, now)?;
                     self.record_sources(
                         applying,
@@ -492,7 +527,14 @@ impl Authority {
                 },
                 |_| Ok(Kept::Stored { revoked: 0 }),
             )
-            .map_err(|refusal| unkept(&key, &refusal))?;
+            .map_err(|refusal| {
+                let reason = unkept(&key, &refusal);
+                if refused.get() {
+                    NotKept::Refused(reason)
+                } else {
+                    NotKept::Failed(reason)
+                }
+            })?;
         if let Kept::Stored { revoked } = &kept {
             tracing::info!(
                 event.name = "authority.material_fetched",

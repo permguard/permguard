@@ -361,18 +361,44 @@ pub type PlaneKeys = std::sync::Arc<dyn permguard_core::keys::PublicSet>;
 /// that is the truth about what it publishes; and a ring that cannot be read is a `503`, never
 /// `{"keys":[]}`, which reads as a legitimate state of a young ring and would send a verifier
 /// away satisfied while an operator should be looking at the volume.
-pub fn plane_keys_route(plane: PlaneId, keys: Option<PlaneKeys>) -> axum::Router {
+///
+/// A ring on a store other instances share reads its journal again from that store once its
+/// reading is older than `FRESH_FOR` (`permguard_host::keys::ring`), whatever its custody: the set
+/// is then read in `pool`, the Plane's store pool, never on an async worker, and a full pool
+/// answers `overloaded` (503) as every other store call of the Plane does (req5 P8). Without a
+/// pool the set is read where the request runs: only for a ring that answers from memory, one on
+/// files.
+pub fn plane_keys_route(
+    plane: PlaneId,
+    keys: Option<PlaneKeys>,
+    pool: Option<permguard_host::blocking::Blocking>,
+) -> axum::Router {
     use axum::http::{StatusCode, header};
     use axum::response::IntoResponse as _;
     use permguard_core::keys::{JwkSet, KEY_SET_MAX_AGE};
 
     let answer = move || {
-        let keys = keys.clone();
+        let (keys, pool) = (keys.clone(), pool.clone());
         async move {
             let Some(keys) = keys else {
                 return axum::Json(JwkSet::new(Vec::new())).into_response();
             };
-            match keys.public_keys() {
+            let read = match pool {
+                Some(pool) => match pool.run(&[], move || keys.public_keys()).await {
+                    Ok(read) => read,
+                    Err(refused) => {
+                        let error = refused.refusal(plane.public_name());
+                        return (
+                            StatusCode::from_u16(error.http_status())
+                                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                            axum::Json(error.on_the_wire(permguard_core::Disclosure::default())),
+                        )
+                            .into_response();
+                    }
+                },
+                None => keys.public_keys(),
+            };
+            match read {
                 Ok(published) => (
                     [(
                         header::CACHE_CONTROL,
@@ -407,12 +433,14 @@ pub fn plane_keys_route(plane: PlaneId, keys: Option<PlaneKeys>) -> axum::Router
 /// /.well-known/server-configuration`, its `document` with its lifecycle phase read when asked
 /// rather than when composed (WP-7.4a), and [`plane_keys_route`].
 ///
-/// `document` is [`plane_configuration`]'s, extended with whatever interfaces the Plane serves.
+/// `document` is [`plane_configuration`]'s, extended with whatever interfaces the Plane serves;
+/// `pool` is the one its key set is read in ([`plane_keys_route`]).
 pub fn plane_discovery_routes(
     plane: PlaneId,
     document: PlaneConfiguration,
     health: permguard_core::PlaneHealth,
     keys: Option<PlaneKeys>,
+    pool: Option<permguard_host::blocking::Blocking>,
 ) -> axum::Router {
     let configuration = move || {
         let mut document = document.clone();
@@ -424,7 +452,78 @@ pub fn plane_discovery_routes(
             "/.well-known/server-configuration",
             axum::routing::get(configuration),
         )
-        .merge(plane_keys_route(plane, keys))
+        .merge(plane_keys_route(plane, keys, pool))
+}
+
+#[cfg(test)]
+mod keys_route_tests {
+    #![allow(clippy::expect_used)]
+
+    use std::time::Duration;
+
+    use http_body_util::BodyExt as _;
+    use permguard_host::blocking::{Blocking, Store};
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    /// A ring on a shared store whose journal answers after its delay, as a slow database does
+    /// when the ring reads it again.
+    struct SlowRing(Duration);
+
+    impl permguard_core::keys::PublicSet for SlowRing {
+        fn public_keys(&self) -> permguard_core::keys::Result<Vec<permguard_core::Jwk>> {
+            std::thread::sleep(self.0);
+            Ok(Vec::new())
+        }
+    }
+
+    /// req5 P8: behind a ring whose store answers after a second and a half, key-set reads, as
+    /// many at once as the Plane's store pool holds and more than the runtime's workers, hold
+    /// threads of the pool, never a worker; one more is refused at once, `overloaded` (503).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_ring_store_holds_the_pool_and_never_the_workers() {
+        const SLOW: Duration = Duration::from_millis(1500);
+        let pool = Blocking::store(
+            Store::ControlPlane,
+            3,
+            permguard_core::metrics::Metrics::none(),
+        );
+        let router = plane_keys_route(
+            PlaneId::CONTROL,
+            Some(std::sync::Arc::new(SlowRing(SLOW))),
+            Some(pool.clone()),
+        );
+        permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
+            &pool,
+            SLOW,
+            permguard_core::limits::OVERLOADED,
+            || {
+                let router = router.clone();
+                async move {
+                    let answer = router
+                        .oneshot(
+                            axum::http::Request::builder()
+                                .uri("/control-plane/v1/keys")
+                                .body(axum::body::Body::empty())
+                                .expect("a request"),
+                        )
+                        .await
+                        .expect("answered");
+                    let status = answer.status().as_u16();
+                    let body = answer
+                        .into_body()
+                        .collect()
+                        .await
+                        .expect("reads")
+                        .to_bytes()
+                        .to_vec();
+                    (status, body)
+                }
+            },
+        )
+        .await;
+    }
 }
 
 #[cfg(test)]

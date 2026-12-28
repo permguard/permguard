@@ -40,11 +40,20 @@ pub(crate) struct Budget {
     total: u32,
     /// The paths outside it: the probes and the streaming routes.
     exempt: Arc<[String]>,
+    /// The surface it bounds, as its refusals are said.
+    surface: &'static str,
+    /// Its refusals, said once when they start and once when they end (req5 P9).
+    shedding: Arc<permguard_core::shedding::Episode>,
 }
 
 impl Budget {
     /// A budget of `inflight` bytes, never less than one body of `body_bytes`.
-    pub(crate) fn new(inflight: usize, body_bytes: usize, exempt: Vec<String>) -> Arc<Self> {
+    pub(crate) fn new(
+        surface: &'static str,
+        inflight: usize,
+        body_bytes: usize,
+        exempt: Vec<String>,
+    ) -> Arc<Self> {
         let total = inflight
             .max(body_bytes)
             .clamp(1, Semaphore::MAX_PERMITS.min(u32::MAX as usize));
@@ -53,6 +62,8 @@ impl Budget {
             semaphore: Arc::new(Semaphore::new(total as usize)),
             total,
             exempt: exempt.into(),
+            surface,
+            shedding: permguard_core::shedding::Episode::new(),
         })
     }
 
@@ -103,12 +114,12 @@ pub(crate) async fn charge(
                         .get(http::header::CONTENT_TYPE)
                         .and_then(|value| value.to_str().ok())
                         .is_some_and(|value| value.starts_with("application/grpc"));
-                    tracing::warn!(
-                        event.name = "surface.shed",
-                        component = "transport",
-                        bytes = length,
-                        "refused a request: the surface holds as many request bytes in flight as \
-                         it is allowed to"
+                    crate::shed(
+                        &budget.shedding,
+                        budget.surface,
+                        "request_bytes",
+                        "refusing requests: the surface holds as many request bytes in flight as \
+                         it is allowed to",
                     );
                     return crate::gate::unavailable(OVERLOADED_BODIES, grpc);
                 }
@@ -237,7 +248,7 @@ mod tests {
     /// its answer; past the budget it is refused `overloaded` at once, and the probes are exempt.
     #[tokio::test]
     async fn a_declared_body_is_charged_until_its_answer_and_refused_past_the_budget() {
-        let budget = Budget::new(1_000, 600, vec!["/health".to_owned()]);
+        let budget = Budget::new("test", 1_000, 600, vec!["/health".to_owned()]);
         let release = Arc::new(tokio::sync::Notify::new());
         let mut router = surface(Arc::clone(&budget), Arc::clone(&release));
 
@@ -279,7 +290,7 @@ mod tests {
     /// budget waits for room, and everything is released with the answer.
     #[tokio::test]
     async fn an_undeclared_body_is_charged_frame_by_frame() {
-        let budget = Budget::new(100, 80, Vec::new());
+        let budget = Budget::new("test", 100, 80, Vec::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let mut router = surface(Arc::clone(&budget), Arc::clone(&release));
         let undeclared = |bytes: usize| {
@@ -333,7 +344,99 @@ mod tests {
     /// The budget is never less than one body.
     #[test]
     fn the_budget_holds_one_body_at_least() {
-        assert_eq!(Budget::new(10, 600, Vec::new()).total, 600);
-        assert_eq!(Budget::new(1_000, 600, Vec::new()).total, 1_000);
+        assert_eq!(Budget::new("test", 10, 600, Vec::new()).total, 600);
+        assert_eq!(Budget::new("test", 1_000, 600, Vec::new()).total, 1_000);
+    }
+
+    /// What a test's subscriber is given, as text.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned()
+        }
+    }
+
+    /// req5 P9: a flood refused for want of request bytes in flight is said once when the surface
+    /// starts refusing and once when it stops, with how many it refused, never once a request.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_flood_past_the_request_bytes_is_logged_once_at_its_start_and_once_at_its_end() {
+        let logs = Captured::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        // A second dispatcher, alive while this one is. With one alone, tracing caches whether an
+        // event is wanted by the default of the thread that reaches it first: the shedding thread
+        // of another test of this process, which has no subscriber, would leave the end unsaid.
+        let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+
+        let budget = Budget::new("bytes", 1_000, 600, Vec::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut router = surface(Arc::clone(&budget), Arc::clone(&release));
+        let first = tokio::spawn(router.call(declared("/decide", 600)));
+        while budget.available() == 1_000 {
+            tokio::task::yield_now().await;
+        }
+
+        const FLOOD: usize = 200;
+        for _ in 0..FLOOD {
+            let refused = router
+                .call(declared("/decide", 500))
+                .await
+                .expect("an answer");
+            assert_eq!(refused.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+        }
+        release.notify_one();
+        let answered = first.await.expect("joined").expect("an answer");
+        assert_eq!(answered.status(), http::StatusCode::OK);
+
+        // The end is said once the surface has refused nothing for the quiet time.
+        let deadline = std::time::Instant::now() + permguard_core::shedding::QUIET * 10;
+        while !logs.text().contains("surface.shed_ended") && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let text = logs.text();
+        let started: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("\"surface.shed\""))
+            .collect();
+        let ended: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("\"surface.shed_ended\""))
+            .collect();
+        assert_eq!(started.len(), 1, "said once at its start: {text}");
+        assert!(started[0].contains("surface=\"bytes\""), "{}", started[0]);
+        assert!(
+            started[0].contains("bound=\"request_bytes\""),
+            "{}",
+            started[0]
+        );
+        assert_eq!(ended.len(), 1, "said once at its end: {text}");
+        assert!(
+            ended[0].contains(&format!("shed={FLOOD}")),
+            "with its count: {}",
+            ended[0]
+        );
+        assert!(ended[0].contains("bound=\"request_bytes\""), "{}", ended[0]);
     }
 }

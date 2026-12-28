@@ -117,6 +117,9 @@ log:
 # (Kubernetes `terminationGracePeriodSeconds`, 30 s by default); `drain_timeout` is the part of it
 # in which intake stops and in-flight work finishes, at least one second shorter, the rest sealing
 # the trail and releasing the volume. A drain that does not complete exits 75 and is never reported clean.
+# Readiness goes false as soon as the stop is asked; ending this boot's `audit.ship` sessions at the
+# shared Audit Plane comes first, within `timeout` less `drain_timeout`, and is cut past it; the
+# drain then gives up to one second of its own so the release always keeps one.
 # `deregister_delay` is the start of the drain in which the listeners keep serving, readiness
 # already false, while an orchestrator removes the endpoint: none by default, 3 s in the chart.
 # shutdown:
@@ -711,7 +714,8 @@ dataPlane:
   #   # (`permguard-bench capacity`), not from a number measured on another machine.
   #   evaluation_concurrency: "8"  # evaluations running at once; unset, the Host's logical cores
   #   evaluation_queue: "64"       # evaluations waiting for a slot, each within its deadline
-  #   max_blocking: "64"           # loads and replay at once, and decision records at once
+  #   max_blocking: "64"           # loads and replay at once, and decision records at once;
+  #                                # also each surface's store calls at once, its store pool
 
   #   # A signed response, when a request sends `request_nonce`: a JWS under the plane's
   #   # `data.attest` ring, addressed to the authenticated caller. On by default where that ring is

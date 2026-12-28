@@ -844,6 +844,9 @@ mod tests {
         let ledgers: Arc<dyn crate::store::Ledgers> =
             Arc::new(crate::store::FileLedgers::new(root.join("zones")));
         let target = CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: crate::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),

@@ -57,6 +57,8 @@ fn discovery_routes(context: &PlaneContext<'_>) -> Router {
         data_plane_configuration(context),
         context.health(),
         crate::handles::public_keys(context),
+        // The Data Plane keeps its ring on files (X111), read from memory: no store call.
+        None,
     )
 }
 

@@ -123,6 +123,12 @@ impl From<permguard_core::AccessDenial> for Refusal {
     }
 }
 
+impl From<permguard_core::ApiError> for Refusal {
+    fn from(error: permguard_core::ApiError) -> Self {
+        Self::Api(error)
+    }
+}
+
 /// The Audit Plane's refusal as the Host's Peer API answers it.
 impl From<Refusal> for permguard_host::api::Refusal {
     fn from(refusal: Refusal) -> Self {

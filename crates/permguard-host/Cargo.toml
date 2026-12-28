@@ -18,9 +18,10 @@ publish = false
 # the check.
 crash-points = []
 # A test Authority Plane minting signed tokens and lists (`authz::testing`), for the tests of
-# every crate that authorizes a token, and a certificate authority signing credentials
-# (`x509::testing`). Tests only.
-test-support = ["dep:rcgen"]
+# every crate that authorizes a token, a certificate authority signing credentials
+# (`x509::testing`), and the proof a surface's store pool holds behind a slow store
+# (`blocking::testing`), which waits on the runtime's clock. Tests only.
+test-support = ["dep:rcgen", "tokio/time", "permguard-core/test-support"]
 
 [dependencies]
 permguard-authority-contract.workspace = true
@@ -39,8 +40,12 @@ serde.workspace = true
 serde_json.workspace = true
 # What the Host records as it starts and serves.
 tracing.workspace = true
+# The bounded pools every surface runs its blocking store calls in (`blocking`): a permit taken
+# before the work is handed to the runtime's blocking threads, and refused when none is free. A
+# connection to a name's addresses, each within a bound of its own (`net`).
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 # The OS CSPRNG, for the volume identity (`storage::volume`); the access tokens' and status lists'
-# signatures (`authz`).
+# signatures (`authz`); the retry jitter (`jitter`).
 ring.workspace = true
 sha2.workspace = true
 # The one URI SAN of the Host's and each Plane's credential, its identifier (`credential`); the
@@ -66,9 +71,11 @@ required-features = ["crash-points"]
 # Credentials of the tests (`credential`).
 rcgen.workspace = true
 # The audit handle and the Operations API mutations are async (`composition` and `api` tests).
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 # The Platform Plane's configuration the platform record's tests publish from (`platform`).
 serde_norway.workspace = true
+# What a pool's refusals say, read back as text (`blocking`).
+tracing-subscriber.workspace = true
 
 # TS-9: what token verification adds to a decision, against its budget.
 [[bench]]

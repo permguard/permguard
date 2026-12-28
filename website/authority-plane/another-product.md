@@ -20,7 +20,7 @@ Such an Authority Plane is built as Permguard's own Planes are, on the Permguard
 It is the same Authority Plane, its `/token`, its checks and its contract, composed over backends your build gives for three ports, and over the kinds of Identity Source it serves, yours beside `x509`, `spiffe` and `oidc`.
 Your product writes its backends and its configuration, and nothing in Permguard or Permguard Admin changes.
 
-The reference is a test of Permguard, `crates/permguard-authority-plane-server/tests/composition.rs`: a crate apart from the Authority Plane's that brings backends of its own and a kind of its own, composes them, serves, and is asked for tokens.
+The reference is a test of Permguard, `crates/permguard-authority-plane-server/tests/composition.rs`, its backends, its kind and its composition in `tests/support/mod.rs` beside it: a crate apart from the Authority Plane's that brings backends of its own and a kind of its own, composes them, serves, and is asked for tokens.
 Each step below is a part of it; run it with `cargo test -p permguard-authority-plane-server --test composition`.
 
 ## What it serves

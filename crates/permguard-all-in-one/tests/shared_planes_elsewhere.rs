@@ -162,12 +162,13 @@ fn configure_shared(dir: &Path, ports: Ports) {
     );
 }
 
-/// A Host running a Control Plane, its public listener and Peer API each with a `public_url`.
-fn configure_control(dir: &Path, ports: Ports) {
+/// A Host running a Control Plane, its public listener and Peer API each with a `public_url`,
+/// its configuration ending with `extra`.
+fn configure_control(dir: &Path, ports: Ports, extra: &str) {
     write(
         dir,
         &format!(
-            "{common}host:\n  addr: 127.0.0.1:{admin}\n\
+            "{common}{extra}host:\n  addr: 127.0.0.1:{admin}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n  public_url: https://cp-host.example:{peer}\n\
              runtime:\n  planes: [control]\n\
              controlPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{control}, public_url: \"https://cp.example:{control}\" }}\n",
@@ -397,7 +398,7 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
     configure_shared(&shared_dir, ports);
     let _shared = start(&shared_dir, true);
     attach_permissions(&shared_dir, ports);
-    configure_control(&control_dir, ports);
+    configure_control(&control_dir, ports, "");
     let control = start(&control_dir, true);
 
     let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
@@ -479,4 +480,131 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
     wait_for(&dirs, "a report of the restarted Host", || {
         kept_report(&shared_dir, &host_id_text).filter(|kept| kept["boot_id"] != boot)
     });
+}
+
+/// Whether the Host whose Operations API listens on `port` answers `/readyz` with 200.
+fn ready(port: u16) -> Option<bool> {
+    use std::io::Write as _;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream
+        .write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    Some(answer.starts_with("HTTP/1.1 200"))
+}
+
+/// Sends `signal` to the process `pid`.
+fn signal(signal: &str, pid: u32) {
+    let sent = Command::new("kill")
+        .args([signal, &pid.to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success(), "kill {signal} {pid}");
+}
+
+/// req5 P2: a graceful stop with an Audit Plane that never answers. The Host is ready and ships
+/// to the shared Planes; that process is then frozen, so the Audit Plane accepts a connection and
+/// never answers. Asked to stop, the Host is not ready at once, while its close still waits on
+/// the Audit Plane; the close is cut at the time the drain does not use, said in the log, and the
+/// process is gone within `shutdown.timeout` of the stop.
+#[cfg(unix)]
+#[test]
+fn a_stop_is_not_held_by_an_audit_plane_that_never_answers() {
+    let root = std::env::temp_dir().join(format!(
+        "permguard-shared-planes-frozen-{}",
+        std::process::id()
+    ));
+    let _scratch = Scratch(root.clone());
+    let (platform_dir, shared_dir, control_dir) = (
+        root.join("platform"),
+        root.join("shared"),
+        root.join("control"),
+    );
+    let ports = Ports {
+        platform: free_port(),
+        authority: free_port(),
+        audit: free_port(),
+        inventory: free_port(),
+        shared_peer: free_port(),
+        control: free_port(),
+        control_peer: free_port(),
+        control_admin: free_port(),
+    };
+    configure_platform(&platform_dir, ports);
+    let _platform = start(&platform_dir, false);
+    share_authority(&platform_dir, &shared_dir);
+    share_authority(&platform_dir, &control_dir);
+    configure_shared(&shared_dir, ports);
+    let shared = start(&shared_dir, true);
+    attach_permissions(&shared_dir, ports);
+    // A budget of 8 s, the drain 4 s of it: the close gets the 4 s left, the drain then up to 3 s
+    // so the release keeps its second, and the call the close gave up on, bounded at 10 s, must
+    // not hold the exit past the budget.
+    configure_control(
+        &control_dir,
+        ports,
+        "shutdown:\n  timeout: 8s\n  drain_timeout: 4s\n",
+    );
+    let mut control = start(&control_dir, true);
+    let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
+    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
+        .expect("a host_id");
+    let dirs = [&platform_dir as &Path, &shared_dir, &control_dir];
+    wait_for(&dirs, "the Host's trails at the Audit Plane", || {
+        audit_contact(&shared_dir, &host_id).filter(|(_, trails)| *trails)
+    });
+    wait_for(&dirs, "the Host ready", || {
+        ready(ports.control_admin).filter(|ready| *ready)
+    });
+
+    // The Audit Plane's process frozen: its listener accepts, nothing answers.
+    signal("-STOP", shared.0.id());
+    let asked = Instant::now();
+    signal("-TERM", control.0.id());
+    let not_ready = loop {
+        if ready(ports.control_admin) == Some(false) {
+            break asked.elapsed();
+        }
+        assert!(
+            control.0.try_wait().expect("waits").is_none(),
+            "the Host exited before it was seen not ready:\n{}",
+            logged(&control_dir)
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(3),
+            "the Host still ready past the stop:\n{}",
+            logged(&control_dir)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let exited = loop {
+        if control.0.try_wait().expect("waits").is_some() {
+            break asked.elapsed();
+        }
+        assert!(
+            asked.elapsed() < Duration::from_secs(12),
+            "the Host still runs past its shutdown budget:\n{}",
+            logged(&control_dir)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    println!("not ready {not_ready:?} after the stop, gone after {exited:?}");
+    // The log's last lines are copied by a thread of the test: give it a moment.
+    std::thread::sleep(Duration::from_millis(500));
+    let log = logged(&control_dir);
+    assert!(
+        log.contains("server.closing_cut"),
+        "the close to the Audit Plane was cut and said so (not ready after {not_ready:?}, gone \
+         after {exited:?}):\n{log}"
+    );
+    assert!(
+        exited >= Duration::from_secs(4) && exited < Duration::from_secs(9),
+        "gone past the close's 4 s and within `shutdown.timeout`, 8 s, and a second to exit: \
+         {exited:?}"
+    );
+    signal("-CONT", shared.0.id());
+    drop(control);
 }

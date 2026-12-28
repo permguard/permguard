@@ -107,14 +107,22 @@ fn unavailable(error: impl std::fmt::Display) -> Unproved {
     Unproved::Unavailable(error.to_string())
 }
 
-/// What a chain proved of its holder, as a token issued on it keeps it.
-fn certificate(proof: &x509::Proof) -> CertificateProof {
-    CertificateProof {
+/// What a chain proved of its holder, as a token issued on it keeps it; refused when its serial
+/// number is longer than RFC 5280 (4.1.2.2) allows a CA to make it, 20 octets and the sign octet
+/// DER may put before them: a key revoked by that certificate is listed with its serial, and a
+/// page of revocations is bounded by how long each may be (req5 P3).
+fn certificate(proof: &x509::Proof) -> Result<CertificateProof, Unproved> {
+    if proof.serial.len() > permguard_authority_contract::revocations::SERIAL_LONGEST {
+        return Err(refused(
+            "its serial number is longer than the 20 octets RFC 5280 allows",
+        ));
+    }
+    Ok(CertificateProof {
         thumbprint: proof.certificate.clone(),
         key: proof.key.clone(),
         anchor: proof.anchor.clone(),
         serial: proof.serial.clone(),
-    }
+    })
 }
 
 /// The SHA-256 of each certificate of `der`, hex: how a token records the root it chained to.
@@ -283,7 +291,7 @@ impl IdentitySourceKind for X509Kind {
         Ok(Verified {
             method: TLS_CLIENT_AUTH,
             subjects,
-            certificate: Some(certificate(&proof)),
+            certificate: Some(certificate(&proof)?),
             not_after: Some(proof.not_after),
             asserted: None,
         })
@@ -478,7 +486,7 @@ impl IdentitySourceKind for SpiffeKind {
                 form: RuleForm::Spiffe,
                 value: asked.to_string(),
             }],
-            certificate: Some(certificate(&proof)),
+            certificate: Some(certificate(&proof)?),
             not_after: Some(proof.not_after),
             asserted: None,
         })

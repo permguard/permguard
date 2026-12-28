@@ -841,17 +841,30 @@ impl Schedule {
         );
     }
 
-    /// `key` failed at `now`: tried again after a wait that doubles with each failure, up to an
-    /// hour, give or take a fifth, so sources that fail together do not retry together.
-    fn failed(&self, key: &str, now: u64) {
-        self.lock_running().remove(key);
+    /// `due` failed at `now` by `fault`: tried again after a wait that doubles with each failure,
+    /// give or take a fifth, so sources that fail together do not retry together. While its
+    /// source holds no material for it, as [`next_read`] finds it, from [`TICK`] up to
+    /// [`MIN_REFRESH`], so a source just created is read as soon as its endpoint answers; once
+    /// it holds some, or when `fault` is a refusal that trying again does not change, from a
+    /// minute up to an hour, so a held source never hammers its endpoint and a refusal does not
+    /// fill the log.
+    pub(crate) fn failed(&self, due: &Due, fault: Fault, now: u64) {
+        let key = due.key();
+        let first = fault == Fault::Failed && next_read(due, None) == 0;
+        self.lock_running().remove(&key);
         let mut held = self.lock_held();
-        let attempts = held.entry(key.to_owned()).or_default();
+        let attempts = held.entry(key).or_default();
         attempts.failures = attempts.failures.saturating_add(1);
-        let wait = MIN_REFRESH
-            .saturating_mul(1 << attempts.failures.min(16))
-            .min(MAX_BACKOFF);
-        attempts.retry_at = now.saturating_add(jittered(wait));
+        let wait = if first {
+            TICK.as_secs()
+                .saturating_mul(1 << (attempts.failures - 1).min(16))
+                .min(MIN_REFRESH)
+        } else {
+            MIN_REFRESH
+                .saturating_mul(1 << attempts.failures.min(16))
+                .min(MAX_BACKOFF)
+        };
+        attempts.retry_at = now.saturating_add(permguard_host::jitter::jittered(wait));
     }
 
     fn lock_held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Attempts>> {
@@ -861,15 +874,6 @@ impl Schedule {
     fn lock_running(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// `wait`, give or take a fifth.
-fn jittered(wait: u64) -> u64 {
-    use ring::rand::SecureRandom as _;
-    let mut byte = [0_u8; 1];
-    let _ = ring::rand::SystemRandom::new().fill(&mut byte);
-    let fifth = wait / 5;
-    wait - fifth + (fifth * 2 * u64::from(byte[0])) / 255
 }
 
 /// How many fetches run at once: [`PER_TENANT`] a tenant, [`PER_PLANE`] in all. A fetch runs only
@@ -921,15 +925,93 @@ impl Limits {
     }
 }
 
+/// What a failed fetch is, for when it is tried again ([`Schedule::failed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fault {
+    /// The egress rules refused it, or its answer was refused when kept, by the rule One CA, one
+    /// source ([`Kept::Refused`]) or by the answer's own checks ([`NotKept::Refused`]): trying
+    /// again soon changes nothing.
+    ///
+    /// [`Kept::Refused`]: crate::authority::Kept::Refused
+    /// [`NotKept::Refused`]: crate::authority::NotKept::Refused
+    Refused,
+    /// Anything else: the destination, the way to it or the platform failed, and may answer the
+    /// next time.
+    Failed,
+}
+
+impl Fault {
+    /// The fault of a fetch that read nothing: a refusal of the egress rules, else a failure. The
+    /// platform's egress proxy is the operator's, not the egress rules: what it did not carry
+    /// may carry the next time.
+    fn of(refused: &Refused) -> Self {
+        match refused.failure() {
+            Failure::Egress(_) => Self::Refused,
+            _ => Self::Failed,
+        }
+    }
+}
+
 /// Why a fetch failed, and whether its source is still to record it.
-struct Failed {
+pub(crate) struct Failed {
     /// What its tenant reads.
-    reason: String,
+    pub(crate) reason: String,
     /// What the operator reads of it, in the log alone.
     detail: String,
     /// `false` when it is recorded already, a refused bundle, or when it is not the fetch's own
     /// failure: the task storing it did not end.
     record: bool,
+    /// What it is, for when it is tried again.
+    pub(crate) fault: Fault,
+}
+
+/// Reads `due` through `fetcher` and keeps what it read on its source, in `authority`: why it
+/// failed, when it did.
+pub(crate) async fn fetched<A>(authority: &A, fetcher: &dyn Fetch, due: &Due) -> Result<(), Failed>
+where
+    A: AsRef<crate::authority::Authority> + Clone + Send + Sync + 'static,
+{
+    match due.read(fetcher).await {
+        Ok(read) => {
+            let (authority, fetched) = (authority.clone(), due.clone());
+            match tokio::task::spawn_blocking(move || {
+                authority
+                    .as_ref()
+                    .keep_fetched(&fetched.source, &fetched.url, read)
+            })
+            .await
+            {
+                Ok(Ok(crate::authority::Kept::Refused(why))) => Err(Failed {
+                    detail: why.clone(),
+                    reason: why,
+                    record: false,
+                    fault: Fault::Refused,
+                }),
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(not_kept)) => Err(Failed {
+                    fault: match not_kept {
+                        crate::authority::NotKept::Refused(_) => Fault::Refused,
+                        crate::authority::NotKept::Failed(_) => Fault::Failed,
+                    },
+                    detail: not_kept.to_string(),
+                    reason: not_kept.to_string(),
+                    record: true,
+                }),
+                Err(error) => Err(Failed {
+                    reason: format!("{}: not kept: the platform failed", due.url),
+                    detail: error.to_string(),
+                    record: false,
+                    fault: Fault::Failed,
+                }),
+            }
+        }
+        Err(refused) => Err(Failed {
+            reason: refused.to_string(),
+            detail: refused.detail().to_owned(),
+            record: true,
+            fault: Fault::of(&refused),
+        }),
+    }
 }
 
 /// The fetcher's loop: every second, the material due of every `active` source is read, one fetch
@@ -984,40 +1066,7 @@ where
             );
             tokio::spawn(async move {
                 let _permits = permits;
-                let outcome = match due.read(fetcher.as_ref()).await {
-                    Ok(read) => {
-                        let (authority, fetched) = (authority.clone(), due.clone());
-                        match tokio::task::spawn_blocking(move || {
-                            authority
-                                .as_ref()
-                                .keep_fetched(&fetched.source, &fetched.url, read)
-                        })
-                        .await
-                        {
-                            Ok(Ok(crate::authority::Kept::Refused(why))) => Err(Failed {
-                                detail: why.clone(),
-                                reason: why,
-                                record: false,
-                            }),
-                            Ok(Ok(_)) => Ok(()),
-                            Ok(Err(why)) => Err(Failed {
-                                detail: why.clone(),
-                                reason: why,
-                                record: true,
-                            }),
-                            Err(error) => Err(Failed {
-                                reason: format!("{}: not kept: the platform failed", due.url),
-                                detail: error.to_string(),
-                                record: false,
-                            }),
-                        }
-                    }
-                    Err(refused) => Err(Failed {
-                        reason: refused.to_string(),
-                        detail: refused.detail().to_owned(),
-                        record: true,
-                    }),
-                };
+                let outcome = fetched(&authority, fetcher.as_ref(), &due).await;
                 match outcome {
                     Ok(()) => schedule.read(&key, permguard_core::time::unix_now()),
                     Err(failed) => {
@@ -1027,12 +1076,12 @@ where
                         );
                         said(&key, &failed.reason, &failed.detail);
                         if failed.record {
+                            let (authority, due) = (authority.clone(), due.clone());
+                            let reason = failed.reason.clone();
                             let recorded = tokio::task::spawn_blocking(move || {
-                                authority.as_ref().keep_failed(
-                                    &due.source,
-                                    &due.url,
-                                    &failed.reason,
-                                )
+                                authority
+                                    .as_ref()
+                                    .keep_failed(&due.source, &due.url, &reason)
                             })
                             .await
                             .map_err(|error| error.to_string())
@@ -1048,7 +1097,7 @@ where
                                 );
                             }
                         }
-                        schedule.failed(&key, permguard_core::time::unix_now());
+                        schedule.failed(&due, failed.fault, permguard_core::time::unix_now());
                     }
                 }
             });

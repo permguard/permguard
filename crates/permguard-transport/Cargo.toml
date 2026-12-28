@@ -23,7 +23,10 @@ http.workspace = true
 # Ending a streaming answer when the surface drains: its own body, which names a frame.
 http-body.workspace = true
 http-body-util.workspace = true
-hyper-util.workspace = true
+# Each connection served by the surface's own loop (`serve`): hyper's connection, whose graceful
+# shutdown is GOAWAY for an idle HTTP/2 connection (req5 P5).
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["server", "server-auto", "http2", "service"] }
 permguard-core.workspace = true
 # The algorithms, the material and the channel binding every TLS endpoint shares.
 permguard-tls.workspace = true

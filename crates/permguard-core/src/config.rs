@@ -721,6 +721,11 @@ pub const SETTING_AUTHZ_QUARANTINE_COOLDOWN: &str = "PERMGUARD_AUTHZ_QUARANTINE_
 /// that decides whether a stalled disk shows up as refusals while the plane can still produce them,
 /// or as a plane that accumulates until memory decides, so it is worth being able to set. Policy
 /// evaluation runs on a pool of its own, [`SETTING_EVALUATION_CONCURRENCY`] (TS-3).
+///
+/// It sizes every store pool too (req5 P1, P8, P10): the Control Plane, its catalog and policy
+/// transfers included, the Authority, Audit and Inventory Planes, the Operations API and the Peer
+/// API, a coordinator's peer sessions included, each run their store calls in a pool of this many,
+/// and a full one refuses at once, `overloaded`, as the plane's do.
 pub const SETTING_MAX_BLOCKING: &str = "PERMGUARD_MAX_BLOCKING";
 
 /// How many policy evaluations run at once (TS-3, P5 separate pools).
@@ -1225,10 +1230,22 @@ const DEFAULT_MAX_BLOCKING: usize = 64;
 /// benchmark report.
 const DEFAULT_EVALUATION_QUEUE: usize = DEFAULT_MAX_BLOCKING;
 
-/// The most threads the runtime lends blocking work (Tokio's default). The two pools take theirs
-/// from it, so together they may not ask for more: a pool whose permits outnumber the threads
-/// would queue invisibly behind the other, which is the starvation the separation exists to end.
+/// The most threads a runtime lends blocking work when nothing sizes it (Tokio's default), and the
+/// fewest a server's own runtime lends ([`Config::runtime_blocking_threads`]). The Data Plane's two
+/// pools take theirs from it, so together they may not ask for more: a pool whose permits
+/// outnumber the threads would queue invisibly behind the other, which is the starvation the
+/// separation exists to end.
 pub const RUNTIME_BLOCKING_THREADS: usize = 512;
+
+/// How many kinds of store pool a server holds, `max_blocking` slots each (req5 P1, P8, P10): the
+/// Control Plane's, the Authority, Audit and Inventory Planes', the Operations API's and the Peer
+/// API's. `permguard_host::blocking::Store` lists them, and checks it lists this many.
+pub const STORE_POOL_KINDS: usize = 6;
+
+/// The threads a server's runtime keeps beyond its pools for the blocking work no pool bounds: a
+/// file read through Tokio, a name resolved, an audit sink's write, the mirror loop's. As many as
+/// one pool of the default size, so that work never takes a thread a full pool counts on.
+pub const RUNTIME_BLOCKING_RESERVE: usize = DEFAULT_MAX_BLOCKING;
 
 /// The Host's logical cores, read once: the evaluation pool's default size.
 pub fn host_cores() -> usize {
@@ -1419,7 +1436,7 @@ pub const MAX_MEMBERSHIP_APPRAISAL_MAX_BINDING: Duration = Duration::from_secs(3
 /// The least of the budget the drain must leave: sealing the trail, releasing the store and the
 /// volume lock are not instant, and a drain that left nothing would leave them to the orchestrator's
 /// kill.
-const MIN_SHUTDOWN_RELEASE: Duration = Duration::from_secs(1);
+pub const MIN_SHUTDOWN_RELEASE: Duration = Duration::from_secs(1);
 
 /// Where a deployment that says nothing keeps everything.
 ///
@@ -2680,11 +2697,12 @@ impl Config {
         Ok(())
     }
 
-    /// The blocking pools draw on one runtime's threads: together they may not ask for more than it
-    /// lends (TS-3). The evaluation pool's slots, and `max_blocking` twice — once for loads and
-    /// replay, once for decision records. Necessary, not sufficient: the runtime's other blocking
-    /// work (file reads, the mirror loop, audit sinks) takes threads too, so a configuration near
-    /// the ceiling can still wait on them.
+    /// The Data Plane's pools draw on one runtime's threads: together they may not ask for more
+    /// than a runtime lends when nothing sizes it (TS-3), as an application that embeds the plane
+    /// runs it. The evaluation pool's slots, and `max_blocking` twice — once for loads and replay,
+    /// once for decision records. A server sizes its own runtime from every pool it can hold, the
+    /// store pools included, and keeps a reserve for the rest
+    /// ([`Config::runtime_blocking_threads`]), so none of them waits on another there.
     fn validate_pools(&self) -> Result<()> {
         let asked = self.evaluation_concurrency() + 2 * self.max_blocking;
         if asked > RUNTIME_BLOCKING_THREADS {
@@ -4480,6 +4498,25 @@ impl Config {
     /// How many evaluations run at once — see [`SETTING_EVALUATION_CONCURRENCY`].
     pub fn evaluation_concurrency(&self) -> usize {
         self.evaluation_concurrency.unwrap_or_else(host_cores)
+    }
+
+    /// How many blocking threads every pool a server can hold asks for at once: the evaluation
+    /// pool's slots, the Data Plane's two pools and every kind of store pool, `max_blocking` each.
+    /// A pool a server does not serve is never made and takes no thread, so counting it costs
+    /// nothing; leaving it out could let a pool wait invisibly behind another (D-004).
+    pub fn pool_threads(&self) -> usize {
+        self.evaluation_concurrency()
+            .saturating_add((2 + STORE_POOL_KINDS).saturating_mul(self.max_blocking))
+    }
+
+    /// How many blocking threads a server's runtime lends: every pool it can hold
+    /// ([`Self::pool_threads`]) and [`RUNTIME_BLOCKING_RESERVE`], never fewer than
+    /// [`RUNTIME_BLOCKING_THREADS`]. Derived from the configuration, so a larger `max_blocking`
+    /// gets a larger runtime rather than pools that queue on it (D-004).
+    pub fn runtime_blocking_threads(&self) -> usize {
+        self.pool_threads()
+            .saturating_add(RUNTIME_BLOCKING_RESERVE)
+            .max(RUNTIME_BLOCKING_THREADS)
     }
 
     /// How many evaluations may wait for a slot — see [`SETTING_EVALUATION_QUEUE`].

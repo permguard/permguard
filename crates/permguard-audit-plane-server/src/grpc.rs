@@ -16,6 +16,7 @@ use permguard_audit_plane::reads::{
 use permguard_audit_plane::{AuditPlane, Refusal};
 use permguard_contracts::audit::v1 as pb;
 use permguard_core::Disclosure;
+use permguard_host::blocking::Blocking;
 
 use crate::wire;
 
@@ -85,6 +86,8 @@ impl pb::audit_plane_server::AuditPlane for Documents {
 pub(crate) struct Served {
     pub(crate) plane: Arc<AuditPlane>,
     pub(crate) disclosure: Disclosure,
+    /// The Audit Plane's store pool, its reads run in (req5 P8).
+    pub(crate) pool: Blocking,
 }
 
 fn trail(view: TrailView) -> pb::Trail {
@@ -192,6 +195,17 @@ fn text(asked: String) -> Option<String> {
 }
 
 impl Served {
+    /// Runs `call` off the async workers, in the plane's store pool: a store may wait on its
+    /// database. A full pool sheds it, `overloaded` (503).
+    async fn read<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&AuditPlane) -> Result<T, Refusal> + Send + 'static,
+    ) -> Result<T, Refusal> {
+        self.pool
+            .call(permguard_audit_plane::COMPONENT, &self.plane, call)
+            .await
+    }
+
     fn answer<T, U>(
         &self,
         answered: Result<T, Refusal>,
@@ -212,12 +226,16 @@ impl pb::audit_service_server::AuditService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let token = text(asked.page_token);
-        let answered = self.plane.trails(
-            &actor,
-            &asked.tenant,
-            size(asked.page_size),
-            token.as_deref(),
-        );
+        let answered = self
+            .read(move |plane| {
+                plane.trails(
+                    &actor,
+                    &asked.tenant,
+                    size(asked.page_size),
+                    token.as_deref(),
+                )
+            })
+            .await;
         self.answer(answered, |page| pb::ListTrailsResponse {
             trails: page.trails.into_iter().map(trail).collect(),
             next_page_token: page.next_page_token,
@@ -238,8 +256,8 @@ impl pb::audit_service_server::AuditService for Served {
             limit: size(asked.limit),
         };
         let answered = self
-            .plane
-            .trail_records(&actor, &asked.tenant, &asked.trail, &args);
+            .read(move |plane| plane.trail_records(&actor, &asked.tenant, &asked.trail, &args))
+            .await;
         self.answer(answered, page)
     }
 
@@ -249,7 +267,9 @@ impl pb::audit_service_server::AuditService for Served {
     ) -> Result<Response<pb::TrailExport>, Status> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let answered = self.plane.export(&actor, &asked.tenant, &asked.trail);
+        let answered = self
+            .read(move |plane| plane.export(&actor, &asked.tenant, &asked.trail))
+            .await;
         self.answer(answered, trail_export)
     }
 
@@ -269,7 +289,9 @@ impl pb::audit_service_server::AuditService for Served {
             cursor: text(asked.cursor),
             limit: size(asked.limit),
         };
-        let answered = self.plane.query(&actor, &asked.tenant, &args);
+        let answered = self
+            .read(move |plane| plane.query(&actor, &asked.tenant, &args))
+            .await;
         self.answer(answered, page)
     }
 
@@ -281,8 +303,8 @@ impl pb::audit_service_server::AuditService for Served {
         let asked = request.into_inner();
         let token = text(asked.page_token);
         let answered = self
-            .plane
-            .hosts(&actor, size(asked.page_size), token.as_deref());
+            .read(move |plane| plane.hosts(&actor, size(asked.page_size), token.as_deref()))
+            .await;
         self.answer(answered, |page| pb::ListHostsResponse {
             hosts: page.hosts.into_iter().map(host).collect(),
             next_page_token: page.next_page_token,
@@ -295,7 +317,9 @@ impl pb::audit_service_server::AuditService for Served {
     ) -> Result<Response<pb::AuditHost>, Status> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let answered = self.plane.host(&actor, &asked.host_id);
+        let answered = self
+            .read(move |plane| plane.host(&actor, &asked.host_id))
+            .await;
         self.answer(answered, host)
     }
 
@@ -308,20 +332,29 @@ impl pb::audit_service_server::AuditService for Served {
             .get::<Arc<permguard_core::PeerIdentity>>()
             .map(|peer| peer.fingerprint().to_owned());
         let asked = request.into_inner();
-        let plane = Arc::clone(&self.plane);
-        let read = tokio::task::spawn_blocking(move || {
-            let recovering = plane.recovering(shown.as_deref(), &asked.host_id)?;
-            let export = plane.recovery_export(&recovering)?;
-            Ok::<_, Refusal>((recovering, export))
-        })
-        .await
-        .map_err(|error| Status::internal(format!("the call did not finish: {error}")))?;
+        let read = self
+            .read(move |plane| {
+                let recovering = plane.recovering(shown.as_deref(), &asked.host_id)?;
+                let export = plane.recovery_export(&recovering)?;
+                Ok((recovering, export))
+            })
+            .await;
         let answered = match read {
-            Ok((recovering, export)) => self
-                .plane
-                .record_recovery(&recovering, &export)
-                .await
-                .map(|()| export),
+            Ok((recovering, export)) => {
+                // The record is a store write: in the plane's store pool (req5 P8).
+                self.pool
+                    .call_to_end(
+                        permguard_audit_plane::COMPONENT,
+                        &self.plane,
+                        move |plane| async move {
+                            plane
+                                .record_recovery(&recovering, &export)
+                                .await
+                                .map(|()| export)
+                        },
+                    )
+                    .await
+            }
             Err(refusal) => Err(refusal),
         };
         self.answer(answered, |export| pb::RecoveryExport {

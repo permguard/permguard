@@ -191,7 +191,7 @@ impl Registrants {
         };
         let endpoint =
             Endpoint::parse(&record.authority().url).map_err(|error| error.to_string())?;
-        let client = permguard_client::http::Client::new(AUTHORITY_TIMEOUT, tls, true)
+        let client = permguard_client::http::Client::background(AUTHORITY_TIMEOUT, tls, true)
             .map_err(|error| error.to_string())?;
         Ok(Authority {
             identifier: authority.clone(),

@@ -94,6 +94,9 @@ impl Plane {
         .expect("the changes a crash left open are resolved");
         Self {
             facade: CatalogFacade {
+                pool: permguard_host::blocking::for_tests(
+                    permguard_host::blocking::Store::ControlPlane,
+                ),
                 fences: open_fences(),
                 catalog,
                 recorder: None,

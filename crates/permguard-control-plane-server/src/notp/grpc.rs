@@ -91,11 +91,15 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
     ) -> Result<Response<GetRefResponse>, Status> {
         let actor = permguard_transport::actor_of(request.extensions());
         let message = request.into_inner();
-        match self
+        let answered = self
             .0
-            .get_ref(&actor, &message.zone, &message.ledger, &message.r#ref)
-            .await
-        {
+            .pooled(move |facade| async move {
+                facade
+                    .get_ref(&actor, &message.zone, &message.ledger, &message.r#ref)
+                    .await
+            })
+            .await;
+        match answered {
             Ok(answered) => Ok(Response::new(GetRefResponse {
                 head: answered.head.to_string(),
                 counter: answered.counter,
@@ -129,8 +133,11 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                     .collect::<Result<Vec<_>, ApiError>>()?,
                 request_id: request_id(&message.request_id)?,
             };
+            let (zone, ledger) = (message.zone.clone(), message.ledger.clone());
             self.0
-                .negotiate_push(&actor, &message.zone, &message.ledger, &domain)
+                .pooled(move |facade| async move {
+                    facade.negotiate_push(&actor, &zone, &ledger, &domain).await
+                })
                 .await
         }
         .await;
@@ -160,8 +167,11 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 objects: message.objects,
                 compression: optional_text(&message.compression),
             };
+            let (zone, ledger) = (message.zone.clone(), message.ledger.clone());
             self.0
-                .upload(&actor, &message.zone, &message.ledger, &domain)
+                .pooled(move |facade| async move {
+                    facade.upload(&actor, &zone, &ledger, &domain).await
+                })
                 .await
         }
         .await;
@@ -188,8 +198,11 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 transfer_id: transfer_id(&message.transfer_id)?,
                 request_id: request_id(&message.request_id)?,
             };
+            let (zone, ledger) = (message.zone.clone(), message.ledger.clone());
             self.0
-                .commit_push(&actor, &message.zone, &message.ledger, &domain)
+                .pooled(move |facade| async move {
+                    facade.commit_push(&actor, &zone, &ledger, &domain).await
+                })
                 .await
         }
         .await;
@@ -217,8 +230,11 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 have: digests(&message.have)?,
                 checkpoint: expected(message.checkpoint.as_ref())?,
             };
+            let (zone, ledger) = (message.zone.clone(), message.ledger.clone());
             self.0
-                .negotiate_pull(&actor, &message.zone, &message.ledger, &domain)
+                .pooled(move |facade| async move {
+                    facade.negotiate_pull(&actor, &zone, &ledger, &domain).await
+                })
                 .await
         }
         .await;
@@ -251,8 +267,11 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 accept_compression: optional_text(&message.accept_compression),
                 transfer_id: transfer_id(&message.transfer_id)?,
             };
+            let (zone, ledger) = (message.zone.clone(), message.ledger.clone());
             self.0
-                .fetch(&actor, &message.zone, &message.ledger, &domain)
+                .pooled(move |facade| async move {
+ facade.fetch(&actor, &zone, &ledger, &domain).await
+ })
                 .await
         }
         .await;
@@ -283,13 +302,21 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
         request: Request<GetRingStatementRequest>,
     ) -> Result<Response<GetRingStatementResponse>, Status> {
         let challenge = request.into_inner().challenge;
-        let answered = if challenge.is_empty() {
-            self.0
-                .ring_statement()
-                .map(|presented| (presented, String::new()))
-        } else {
-            self.0.first_contact(&challenge)
-        };
+        // The ring statement is read from the Host's key registry: in the store pool (req5 P1).
+        let held = self.0.clone();
+        let answered = self
+            .0
+            .pool
+            .run(&[], move || {
+                if challenge.is_empty() {
+                    held.ring_statement()
+                        .map(|presented| (presented, String::new()))
+                } else {
+                    held.first_contact(&challenge)
+                }
+            })
+            .await
+            .unwrap_or_else(|refused| Err(refused.refusal(permguard_control_plane::COMPONENT)));
         match answered {
             Ok((presented, proof)) => Ok(Response::new(GetRingStatementResponse {
                 presentation: presented.presentation,
@@ -354,6 +381,7 @@ mod tests {
             false,
             permguard_core::metrics::Metrics::none(),
             Arc::new(Authorization::closed()),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         )
     }
 

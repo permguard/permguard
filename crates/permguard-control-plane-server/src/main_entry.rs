@@ -10,8 +10,8 @@ const BINARY_NAME: &str = "permguard-control-plane";
 const PRODUCT_NAME: &str = "Permguard Control Plane";
 const PRODUCT_ABOUT: &str = "Permguard control plane";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+// The runtime is built once the configuration is read, sized for every pool it asks for.
+fn main() -> ExitCode {
     // The control plane validates pushed policies with the engines' own parsers: a panic among
     // them is reported by where it happened, never by its words.
     permguard_languages::guard::report_panics_without_their_words();
@@ -37,6 +37,5 @@ async fn main() -> ExitCode {
             permguard_control_plane_server::module(),
             addresses_for_plane("control").expect("control plane addresses are known"),
         )
-        .run()
-        .await
+        .run_on_own_runtime()
 }

@@ -246,17 +246,12 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_source_only() {
                 schedule.read(&due.key(), now);
             }
             Ok(Read::Crl(_) | Read::Jwks { .. }) => panic!("a bundle was asked"),
-            Err(_) => schedule.failed(&due.key(), now),
+            Err(refused) => schedule.failed(due, Fault::of(&refused), now),
         }
     }
-    assert!(
-        !schedule.due(&broken, now + 1),
-        "it waits before trying again"
-    );
-    assert!(
-        schedule.due(&broken, now + MAX_BACKOFF * 2),
-        "and tries again"
-    );
+    // It holds no bundle yet: asked again a second on (F8), never in the same second.
+    assert!(!schedule.due(&broken, now), "it waits before trying again");
+    assert!(schedule.due(&broken, now + 1), "and tries again");
     // The working one, once its bundle is held, is read again on its hint.
     let held = |hint: u64| Held {
         bundle_at: Some(now),
@@ -492,4 +487,160 @@ fn sec_034_four_fetches_a_tenant_and_thirty_two_an_authority_plane() {
     // One ends: its tenant, and the Plane, have room again.
     drop(administration.into_iter().next());
     let _again = limits.admit("administration").expect("room given back");
+}
+
+/// The waits `due` is tried again after, failing `times` in a row by `fault`, each failure at the
+/// time the one before let it be tried again.
+fn waits(due: &Due, fault: Fault, times: usize) -> Vec<u64> {
+    let schedule = Schedule::default();
+    let mut now = 1_000;
+    (0..times)
+        .map(|_| {
+            schedule.failed(due, fault, now);
+            let retry_at = schedule
+                .lock_held()
+                .get(&due.key())
+                .expect("its attempts")
+                .retry_at;
+            assert!(!schedule.due(due, retry_at - 1), "not before its wait");
+            // A source that holds its material is due at its next read as well.
+            if next_read(due, None) == 0 {
+                assert!(schedule.due(due, retry_at), "and at its end");
+            }
+            let wait = retry_at - now;
+            now = retry_at;
+            wait
+        })
+        .collect()
+}
+
+/// Whether each of `waits` is its `expected` wait, give or take the fifth `jittered` gives.
+fn jittered_from(waits: &[u64], expected: &[u64]) -> bool {
+    waits.len() == expected.len()
+        && waits.iter().zip(expected).all(|(wait, expected)| {
+            (expected - expected / 5..=expected + expected / 5).contains(wait)
+        })
+}
+
+/// The waits of a held source, or of a refusal: a minute, doubling, up to an hour.
+const HELD_WAITS: [u64; 8] = [60, 120, 240, 480, 960, 1_920, 3_600, 3_600];
+
+/// F8 (`req5-startup-and-lab-robustness.md`; `req1-iam-community.md` The bundle: an endpoint or
+/// a fixed root, Refresh and Failure): a fetch of a source that holds no material for it, as
+/// `next_read` finds it, a bundle and a CRL alike, is tried again from a second, doubling, up to
+/// thirty, with the same jitter; once the source holds the material, the same failures wait from
+/// a minute up to an hour, as before.
+#[test]
+fn f8_a_source_without_material_is_asked_again_from_a_second_up_to_thirty() {
+    let ca = Ca::new("acme SPIRE", None);
+    let spiffe = |material: Held| {
+        one(&source(
+            "acme",
+            SPIFFE,
+            serde_json::json!({
+                "trust_domain": "acme.example",
+                "bundle": { "url": "https://acme.example/bundle" },
+                "map": [],
+            }),
+            material,
+        ))
+    };
+    let crl = |material: Held| {
+        one(&source(
+            "crl",
+            X509,
+            serde_json::json!({
+                "anchor": { "pem": ca.pem() },
+                "crl": [{ "url": "https://pki.acme.com/acme.crl" }],
+            }),
+            material,
+        ))
+    };
+    let first = [1, 2, 4, 8, 16, 30, 30, 30];
+    for due in [spiffe(Held::default()), crl(Held::default())] {
+        assert_eq!(next_read(&due, None), 0, "{}: holds none", due.key());
+        let waits = waits(&due, Fault::Failed, first.len());
+        assert!(jittered_from(&waits, &first), "{}: {waits:?}", due.key());
+    }
+    // Held: a bundle read, a CRL kept.
+    let bundle = Held {
+        bundle_at: Some(900),
+        roots: vec![ca.pem()],
+        sequence: Some(3),
+        refresh_hint: Some(300),
+        ..Held::default()
+    };
+    let mut crls = Held::default();
+    crls.crls.insert(
+        "https://pki.acme.com/acme.crl".to_owned(),
+        ca.crl_pem_between(&[], 2020, 2040),
+    );
+    for due in [spiffe(bundle), crl(crls)] {
+        assert_ne!(
+            next_read(&due, None),
+            0,
+            "{}: holds its material",
+            due.key()
+        );
+        let waits = waits(&due, Fault::Failed, HELD_WAITS.len());
+        assert!(
+            jittered_from(&waits, &HELD_WAITS),
+            "{}: {waits:?}",
+            due.key()
+        );
+    }
+}
+
+/// F8: a fetch the egress rules refuse, and one whose answer is refused when kept, keep the
+/// schedule of a held source, from a minute up to an hour, though the source holds no material:
+/// trying again soon changes neither. What the platform's egress proxy did not carry, an
+/// endpoint that does not answer and an answer that does not read are failures, tried again
+/// from a second.
+#[test]
+fn f8_a_refusal_waits_as_a_held_source_does_and_a_failure_does_not() {
+    let due = one(&source(
+        "acme",
+        SPIFFE,
+        serde_json::json!({
+            "trust_domain": "acme.example",
+            "bundle": { "url": "https://acme.example/bundle" },
+            "map": [],
+        }),
+        Held::default(),
+    ));
+    let url = "https://acme.example/bundle";
+    let egress = Egress::default()
+        .admits(url, "10.20.0.7".parse().expect("an address"))
+        .expect_err("a private address");
+    assert_eq!(Fault::of(&egress), Fault::Refused);
+    for rule in [Rule::NotHttps, Rule::Port, Rule::Host, Rule::Request] {
+        assert_eq!(
+            Fault::of(&Refused::new(url, Failure::Egress(rule))),
+            Fault::Refused,
+            "{rule}"
+        );
+    }
+    for failure in [
+        Failure::Unresolved,
+        Failure::NoConnection,
+        Failure::Timeout,
+        Failure::Tls("the handshake failed".to_owned()),
+        Failure::Status {
+            status: "503 Service Unavailable".to_owned(),
+            redirect: false,
+        },
+        Failure::Answer("not a bundle".to_owned()),
+        Failure::Proxy(Proxied::Failed),
+        Failure::Proxy(Proxied::Refused),
+        Failure::Proxy(Proxied::NoAddress),
+        Failure::Platform,
+    ] {
+        assert_eq!(
+            Fault::of(&Refused::new(url, failure.clone())),
+            Fault::Failed,
+            "{failure:?}"
+        );
+    }
+    let refused = waits(&due, Fault::Refused, HELD_WAITS.len());
+    assert!(jittered_from(&refused, &HELD_WAITS), "{refused:?}");
 }

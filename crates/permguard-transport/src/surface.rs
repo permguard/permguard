@@ -12,11 +12,11 @@ use axum::Router;
 use axum::body::Body;
 use axum::error_handling::HandleErrorLayer;
 use axum::extract::DefaultBodyLimit;
-use axum_server::Handle;
 use axum_server::accept::Accept;
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use http::StatusCode;
-use hyper_util::rt::TokioTimer;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
+use hyper_util::server::conn::auto::Builder;
 use tokio::task::JoinHandle;
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower::load_shed::LoadShedLayer;
@@ -34,11 +34,12 @@ use crate::material::server_config;
 use crate::measure;
 use crate::reload;
 use crate::request;
+use crate::serve;
 
 /// A listener that is up, and the things needed to take it down again.
 pub struct Surface {
     address: SocketAddr,
-    handle: Handle<SocketAddr>,
+    control: serve::Control,
     task: JoinHandle<()>,
     /// Kept alive for as long as the surface is: the registry that SIGHUP walks holds only a weak
     /// reference, so dropping this is what takes the surface out of it.
@@ -98,6 +99,9 @@ pub struct Listener<'a> {
     credentials: Option<Arc<crate::credentials::Credentials>>,
     /// The key the Host's custody holds, when the TLS settings name one by its reference.
     held_key: Option<crate::material::HeldKey>,
+    /// How long an HTTP/2 connection may have no stream open: [`serve::IDLE`], fixed (req5 P5),
+    /// shorter in this crate's tests alone.
+    idle: Duration,
 }
 
 impl<'a> Listener<'a> {
@@ -187,6 +191,15 @@ impl<'a> Listener<'a> {
         self
     }
 
+    /// Closes an HTTP/2 connection with no stream open past `idle` in place of [`serve::IDLE`]:
+    /// for this crate's tests alone, the bound being no setting.
+    #[cfg(test)]
+    pub(crate) fn idle_http2(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+
+        self
+    }
+
     /// Serves this listener over TLS as `tls` describes, or in the clear when it is `None`.
     pub fn tls(mut self, tls: Option<&'a TlsSettings>) -> Self {
         self.tls = tls;
@@ -260,6 +273,7 @@ impl<'a> Listener<'a> {
             public_url,
             credentials,
             held_key,
+            idle,
         } = self;
 
         let parsed: SocketAddr = address
@@ -321,8 +335,8 @@ impl<'a> Listener<'a> {
         // a bearer token to authenticate it: nobody is served there as anonymous (BUG-0263).
         let anonymous_refused = client_trust.is_some();
 
-        let handle = Handle::new();
-        let serving = handle.clone();
+        let control = serve::Control::new();
+        let serving = control.clone();
         let (draining, drained) = tokio::sync::watch::channel(false);
         let accepting = secured
             .as_ref()
@@ -340,8 +354,15 @@ impl<'a> Listener<'a> {
             // every route of the router, and a per-application limit would give each route a
             // bound of its own — a surface of ten routes would hold ten times the requests it
             // was configured for.
+            // Said once when the surface starts shedding and once when it stops, with the count
+            // (req5 P9); each request shed is counted in the surface's metrics by its 503.
+            let shedding = permguard_core::shedding::Episode::new();
             let overload = ServiceBuilder::new()
-                .layer(HandleErrorLayer::new(overloaded))
+                .layer(HandleErrorLayer::new(
+                    move |grpc: crate::gate::SpeaksGrpc, error: BoxError| {
+                        overloaded(surface, std::sync::Arc::clone(&shedding), grpc, error)
+                    },
+                ))
                 .layer(LoadShedLayer::new())
                 .layer(GlobalConcurrencyLimitLayer::new(
                     limits.concurrent_requests() as usize,
@@ -414,6 +435,7 @@ impl<'a> Listener<'a> {
             // The request bytes in flight (BUG-0056), outside of which are the probes and the
             // streaming routes, as they are outside the request budget.
             let budget = crate::inflight::Budget::new(
+                surface,
                 limits.inflight_body_bytes(),
                 limits.body_bytes(),
                 streaming
@@ -484,56 +506,46 @@ impl<'a> Listener<'a> {
                     },
                 ))
                 .layer(measure::MeasureLayer::new(surface, measuring.clone()))
-                .layer(request::IdentityLayer::new())
-                .into_make_service();
+                .layer(request::IdentityLayer::new());
 
-            let served = match accepting {
-                Some(config) => match axum_server::from_tcp(listener) {
-                    Ok(mut server) => {
-                        bound_connections(&mut server, &limits);
-
-                        server
-                            .acceptor(NoDelay(
-                                LimitedAcceptor::new(
-                                    PeerAcceptor::new(
-                                        RustlsAcceptor::new(config)
-                                            .handshake_timeout(limits.handshake_timeout()),
-                                    )
-                                    .showing(credentials),
-                                    limits.clone(),
-                                )
-                                .measured(surface, measuring.clone()),
-                            ))
-                            .handle(serving)
-                            .serve(service)
-                            .await
-                    }
-                    Err(error) => Err(error),
-                },
-                None => match axum_server::from_tcp(listener) {
-                    Ok(mut server) => {
-                        bound_connections(&mut server, &limits);
-
-                        server
-                            .acceptor(NoDelay(
-                                LimitedAcceptor::new(ClearPeerAcceptor, limits.clone())
-                                    .measured(surface, measuring.clone()),
-                            ))
-                            .handle(serving)
-                            .serve(service)
-                            .await
-                    }
-                    Err(error) => Err(error),
-                },
+            // Each connection as the limits say, and an HTTP/2 one with no stream open closed
+            // with GOAWAY past `idle`, `serve::IDLE` outside this crate's tests (req5 P5); over
+            // TLS, the protocol is read from the stream the acceptor decrypted.
+            let builder = Arc::new(connection_builder(&limits));
+            let listener = match tokio::net::TcpListener::from_std(listener) {
+                Ok(listener) => listener,
+                Err(error) => {
+                    tracing::warn!(
+                        event.name = "surface.failed",
+                        address = %bound,
+                        error = %error,
+                        "the listener stopped on its own"
+                    );
+                    return;
+                }
             };
-
-            if let Err(error) = served {
-                tracing::warn!(
-                    event.name = "surface.failed",
-                    address = %bound,
-                    error = %error,
-                    "the listener stopped on its own"
-                );
+            match accepting {
+                Some(config) => {
+                    let acceptor = NoDelay(
+                        LimitedAcceptor::new(
+                            PeerAcceptor::new(
+                                RustlsAcceptor::new(config)
+                                    .handshake_timeout(limits.handshake_timeout()),
+                            )
+                            .showing(credentials),
+                            limits.clone(),
+                        )
+                        .measured(surface, measuring.clone()),
+                    );
+                    serve::serve(listener, acceptor, service, builder, serving, idle).await;
+                }
+                None => {
+                    let acceptor = NoDelay(
+                        LimitedAcceptor::new(ClearPeerAcceptor, limits.clone())
+                            .measured(surface, measuring.clone()),
+                    );
+                    serve::serve(listener, acceptor, service, builder, serving, idle).await;
+                }
             }
         });
 
@@ -564,7 +576,7 @@ impl<'a> Listener<'a> {
 
         Ok(Surface {
             address: bound,
-            handle,
+            control,
             task,
             material,
             watcher,
@@ -597,6 +609,7 @@ impl Surface {
             public_url: None,
             credentials: None,
             held_key: None,
+            idle: serve::IDLE,
         }
     }
 
@@ -612,7 +625,7 @@ impl Surface {
     /// the first step of a drain (WP-2.7). Nothing waits here; [`Surface::finish`] waits.
     pub fn stop_intake(&self) {
         self.draining.send_replace(true);
-        self.handle.graceful_shutdown(None);
+        self.control.graceful_shutdown(None);
     }
 
     /// Waits for the connections still open to finish their requests, until `deadline`; what is
@@ -629,7 +642,7 @@ impl Surface {
         drop(self.material);
 
         self.draining.send_replace(true);
-        self.handle.graceful_shutdown(None);
+        self.control.graceful_shutdown(None);
         let mut task = self.task;
         let complete = match tokio::time::timeout_at(deadline, &mut task).await {
             Ok(joined) => {
@@ -641,7 +654,7 @@ impl Surface {
             Err(_) => {
                 // The drain deadline passed with requests still open: they are cut, and the
                 // caller reports the drain incomplete.
-                self.handle.shutdown();
+                self.control.shutdown();
                 task.await.with_context(|| {
                     format!("waiting for the listener on {} to stop", self.address)
                 })?;
@@ -665,7 +678,7 @@ impl Surface {
         drop(self.material);
 
         self.draining.send_replace(true);
-        self.handle.graceful_shutdown(Some(grace));
+        self.control.graceful_shutdown(Some(grace));
         self.task
             .await
             .with_context(|| format!("waiting for the listener on {} to finish", self.address))?;
@@ -780,12 +793,9 @@ const PROBE_PATHS: &[&str] = &[
 /// installed** — it warns and serves without one. Nothing between this and hyper installs one, so
 /// without these lines the default is a line in someone else's documentation and the surface has no
 /// defence against a slow header at all. Setting it and forgetting the timer is worse: hyper panics.
-fn bound_connections<A: axum_server::Address>(
-    server: &mut axum_server::Server<A>,
-    limits: &Limits,
-) {
-    server
-        .http_builder()
+pub(crate) fn connection_builder(limits: &Limits) -> Builder<TokioExecutor> {
+    let mut builder = Builder::new(TokioExecutor::new());
+    builder
         .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_timeout())
@@ -803,8 +813,7 @@ fn bound_connections<A: axum_server::Address>(
         // refuses a head past it with a bare `431`, before any request exists.
         .max_headers(limits.header_fields() as usize);
 
-    server
-        .http_builder()
+    builder
         .http2()
         .timer(TokioTimer::new())
         // One connection may not open more streams than the whole surface will serve requests. A
@@ -821,6 +830,7 @@ fn bound_connections<A: axum_server::Address>(
         // a peer with a slow link gets hung up on between the ping and its reply.
         .keep_alive_interval(Some(permguard_core::limits::KEEP_ALIVE_INTERVAL))
         .keep_alive_timeout(limits.header_timeout());
+    builder
 }
 
 /// Turns a panic in a handler into an answer, and into a record somebody can find.
@@ -865,14 +875,21 @@ fn panicked(payload: Box<dyn std::any::Any + Send + 'static>) -> http::Response<
 /// that recovers and one that turns into a retry storm against an endpoint the client thinks is
 /// faulty. Typed, in the caller's protocol (TS-4, P5): class `unavailable` and the generic code,
 /// like every refusal, over HTTP and over gRPC alike.
+///
+/// Said once when the surface starts shedding and once when it stops, with how many it shed
+/// (req5 P9): one warning a request filled the log's queue under a flood, which then dropped every
+/// other record.
 async fn overloaded(
+    surface: &'static str,
+    shedding: Arc<permguard_core::shedding::Episode>,
     crate::gate::SpeaksGrpc(grpc): crate::gate::SpeaksGrpc,
     _error: BoxError,
 ) -> axum::response::Response {
-    tracing::warn!(
-        event.name = "surface.shed",
-        component = "transport",
-        "refused a request: the surface is already serving as many as it is allowed to"
+    crate::shed(
+        &shedding,
+        surface,
+        "requests",
+        "refusing requests: the surface is already serving as many as it is allowed to",
     );
 
     crate::gate::unavailable(permguard_core::limits::OVERLOADED, grpc)

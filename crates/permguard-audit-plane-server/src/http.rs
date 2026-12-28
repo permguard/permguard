@@ -16,6 +16,7 @@ use serde::Serialize;
 use permguard_audit_plane::reads::{QueryArgs, RecordsArgs};
 use permguard_audit_plane::{AuditPlane, Refusal};
 use permguard_core::{ApiError, Disclosure, ErrorClass, PeerIdentity, codes};
+use permguard_host::blocking::Blocking;
 use permguard_transport::ActorOf;
 
 use crate::wire;
@@ -39,6 +40,8 @@ pub const RECOVERY_PATH: &str = "/audit/v1/recovery/hosts/{host_id}";
 pub(crate) struct Served {
     pub(crate) plane: Arc<AuditPlane>,
     pub(crate) disclosure: Disclosure,
+    /// The Audit Plane's store pool, its reads run in (req5 P8).
+    pub(crate) pool: Blocking,
 }
 
 /// The routes of the Audit Plane's reads.
@@ -54,21 +57,24 @@ pub(crate) fn routes(served: Served) -> Router {
         .with_state(served)
 }
 
-/// Runs `call` off the runtime's threads: a store may wait on its database.
+/// Runs `call` off the async workers, in the plane's store pool: a store may wait on its
+/// database. A full pool sheds it, `overloaded` (503).
+async fn read<T: Send + 'static>(
+    served: &Served,
+    call: impl FnOnce(&AuditPlane) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    served
+        .pool
+        .call(permguard_audit_plane::COMPONENT, &served.plane, call)
+        .await
+}
+
+/// [`read`], answered as JSON.
 async fn answer<T: Serialize + Send + 'static>(
     served: &Served,
     call: impl FnOnce(&AuditPlane) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
-    let plane = Arc::clone(&served.plane);
-    let answered = tokio::task::spawn_blocking(move || call(&plane))
-        .await
-        .unwrap_or_else(|error| {
-            Err(Refusal::Api(ApiError::new(
-                ErrorClass::Internal,
-                codes::common::INTERNAL,
-                format!("the call did not finish: {error}"),
-            )))
-        });
+    let answered = read(served, call).await;
     match answered {
         Ok(body) => Json(body).into_response(),
         Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
@@ -247,26 +253,29 @@ async fn recovery(
     Path(host_id): Path<String>,
 ) -> Response {
     let fingerprint = shown.map(|Extension(peer)| peer.fingerprint().to_owned());
-    let plane = Arc::clone(&served.plane);
-    let read = tokio::task::spawn_blocking(move || {
+    let read = read(&served, move |plane| {
         let recovering = plane.recovering(fingerprint.as_deref(), &host_id)?;
         let export = plane.recovery_export(&recovering)?;
-        Ok::<_, Refusal>((recovering, export))
+        Ok((recovering, export))
     })
-    .await
-    .unwrap_or_else(|error| {
-        Err(Refusal::Api(ApiError::new(
-            ErrorClass::Internal,
-            codes::common::INTERNAL,
-            format!("the call did not finish: {error}"),
-        )))
-    });
+    .await;
     let answered = match read {
-        Ok((recovering, export)) => served
-            .plane
-            .record_recovery(&recovering, &export)
-            .await
-            .map(|()| export),
+        Ok((recovering, export)) => {
+            // The record is a store write: in the plane's store pool (req5 P8).
+            served
+                .pool
+                .call_to_end(
+                    permguard_audit_plane::COMPONENT,
+                    &served.plane,
+                    move |plane| async move {
+                        plane
+                            .record_recovery(&recovering, &export)
+                            .await
+                            .map(|()| export)
+                    },
+                )
+                .await
+        }
         Err(refusal) => Err(refusal),
     };
     match answered {
@@ -281,4 +290,274 @@ async fn host(
     Path(host_id): Path<String>,
 ) -> Response {
     answer(&served, move |plane| plane.host(&actor, &host_id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::time::Duration;
+
+    use http_body_util::BodyExt as _;
+    use permguard_audit_plane::store::{
+        Keep, Position, Quarantined, Query, Quota, Reach, Registered, Session, Stated, Store,
+        StoreError,
+    };
+    use permguard_audit_plane::trail::{KeptRecord, KeptSeal, Trail};
+    use permguard_audit_plane::{AuditPlane, Refusal, Settings};
+    use permguard_core::authz::{Resource, Selector};
+    use permguard_core::identifier::Tenant;
+    use permguard_host::authz::{Authorization, PublicGrant};
+    use permguard_host::blocking::{Blocking, Store as Pool};
+    use permguard_host::membership::registration::testing::registrar_on;
+    use permguard_host::platform::HeldPlatform;
+    use permguard_host::spaces::PlaneId;
+    use permguard_host::time::TimeGuard;
+    use tower::ServiceExt as _;
+
+    use super::{HOSTS_PATH, Served, routes};
+
+    /// A store whose list of the Hosts that ship here answers after its delay, none of them; it
+    /// is asked nothing else.
+    struct SlowContacts(Duration);
+
+    fn not_asked<T>() -> Result<T, StoreError> {
+        Err(StoreError::Unavailable(
+            "not asked of this store".to_owned(),
+        ))
+    }
+
+    impl Store for SlowContacts {
+        fn trail(&self, _digest: &str) -> Result<Option<Trail>, StoreError> {
+            not_asked()
+        }
+
+        fn trails(
+            &self,
+            _tenant: &Tenant,
+            _reach: Reach,
+            _after: Option<&str>,
+            _limit: usize,
+        ) -> Result<Vec<Trail>, StoreError> {
+            not_asked()
+        }
+
+        fn host_trails(&self, _host_id: &[u8; 16]) -> Result<Vec<Trail>, StoreError> {
+            not_asked()
+        }
+
+        fn record(&self, _digest: &str, _seq: u64) -> Result<Option<KeptRecord>, StoreError> {
+            not_asked()
+        }
+
+        fn records(
+            &self,
+            _digest: &str,
+            _from_seq: u64,
+            _limit: usize,
+        ) -> Result<Vec<KeptRecord>, StoreError> {
+            not_asked()
+        }
+
+        fn seals(&self, _digest: &str) -> Result<Vec<KeptSeal>, StoreError> {
+            not_asked()
+        }
+
+        fn query(
+            &self,
+            _tenant: &Tenant,
+            _reach: Reach,
+            _query: &Query,
+            _after: Option<&Position>,
+            _limit: usize,
+        ) -> Result<Vec<(Trail, KeptRecord)>, StoreError> {
+            not_asked()
+        }
+
+        fn keep(
+            &self,
+            _keep: &Keep,
+            _commit: &dyn Fn() -> Result<(), Refusal>,
+        ) -> Result<Result<(), Refusal>, StoreError> {
+            not_asked()
+        }
+
+        fn quarantine(&self, _entry: &Quarantined, _quota: Quota) -> Result<bool, StoreError> {
+            not_asked()
+        }
+
+        fn quarantine_usage(&self, _host_id: &[u8; 16]) -> Result<(u64, u64), StoreError> {
+            not_asked()
+        }
+
+        fn quarantined(&self, _host_id: &[u8; 16]) -> Result<Vec<Quarantined>, StoreError> {
+            not_asked()
+        }
+
+        fn expire_quarantine(
+            &self,
+            _before: u64,
+            _held: &dyn Fn(&[u8; 16], &str) -> bool,
+        ) -> Result<u64, StoreError> {
+            not_asked()
+        }
+
+        fn contact(&self, _host_id: &[u8; 16], _at: u64) -> Result<(), StoreError> {
+            not_asked()
+        }
+
+        fn contacts(
+            &self,
+            _after: Option<&[u8; 16]>,
+            _limit: usize,
+        ) -> Result<Vec<([u8; 16], u64)>, StoreError> {
+            std::thread::sleep(self.0);
+            Ok(Vec::new())
+        }
+
+        fn contact_of(&self, _host_id: &[u8; 16]) -> Result<Option<u64>, StoreError> {
+            not_asked()
+        }
+
+        fn registered(
+            &self,
+            _host_id: &[u8; 16],
+            _plane_id: Option<&[u8; 16]>,
+        ) -> Result<Option<Registered>, StoreError> {
+            not_asked()
+        }
+
+        fn registered_plane(&self, _plane_id: &[u8; 16]) -> Result<Option<Registered>, StoreError> {
+            not_asked()
+        }
+
+        fn register(
+            &self,
+            _registered: &Registered,
+            _commit: &dyn Fn() -> Result<(), Refusal>,
+        ) -> Result<Result<(), Refusal>, StoreError> {
+            not_asked()
+        }
+
+        fn open_session(&self, _session: &Session, _now: u64) -> Result<(), StoreError> {
+            not_asked()
+        }
+
+        fn session(
+            &self,
+            _space: &[u8; 16],
+            _boot_id: &[u8; 16],
+        ) -> Result<Option<u64>, StoreError> {
+            not_asked()
+        }
+
+        fn close_sessions(
+            &self,
+            _host_id: &[u8; 16],
+            _boot_id: &[u8; 16],
+        ) -> Result<usize, StoreError> {
+            not_asked()
+        }
+
+        fn heard(
+            &self,
+            _stated: &Stated,
+            _commit: &dyn Fn() -> Result<(), Refusal>,
+        ) -> Result<Result<(), Refusal>, StoreError> {
+            not_asked()
+        }
+
+        fn stated(&self, _host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError> {
+            not_asked()
+        }
+    }
+
+    /// req5 P8: behind a store that lists the Hosts that ship here after a second and a half,
+    /// reads of that list, as many at once as the Audit Plane's store pool holds and more than
+    /// the runtime's workers, hold threads of the pool, never a worker; one more is refused at
+    /// once, `overloaded` (503).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_store_holds_the_pool_and_never_the_workers() {
+        const SLOW: Duration = Duration::from_millis(1500);
+        let record = permguard_host::platform::testing::record("https://localhost:8443")
+            .expect("a platform record");
+        let platform = HeldPlatform::in_memory(record.platform().clone());
+        let own = record.audit().identifier.clone();
+        platform.offer(record);
+        let registrations =
+            std::env::temp_dir().join(format!("pg-audit-slow-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&registrations);
+        let plane = AuditPlane::new(
+            own,
+            None,
+            std::sync::Arc::new(SlowContacts(SLOW)),
+            std::sync::Arc::new(platform),
+            // `audit.read` public on the Audit Plane: this test is about the pool.
+            std::sync::Arc::new(Authorization::public_only(&[PublicGrant::new(
+                &[permguard_audit_plane::plane::READ],
+                Selector::under(Resource::plane(permguard_audit_plane::PLANE)),
+            )])),
+            std::sync::Arc::new(TimeGuard::system(Duration::from_secs(5))),
+            Settings {
+                ship_interval: 60,
+                host_dead_after: 900,
+                quarantine_retention: 30 * 86_400,
+                quota: Quota {
+                    host: 1 << 30,
+                    total: 20 << 30,
+                },
+                regulated: false,
+                revocation_max_staleness: 300,
+            },
+            registrar_on(&registrations, PlaneId::from_bytes([0x20; 16])),
+        );
+        let pool = Blocking::store(
+            Pool::AuditPlane,
+            3,
+            permguard_core::metrics::Metrics::none(),
+        );
+        let router = routes(Served {
+            plane: std::sync::Arc::new(plane),
+            disclosure: permguard_core::Disclosure::default(),
+            pool: pool.clone(),
+        })
+        // A caller with no credential, the public grants alone: every one, here.
+        .layer(axum::Extension(std::sync::Arc::new(
+            permguard_core::authz::Actor::Anonymous,
+        )));
+        let ask = || {
+            let router = router.clone();
+            async move {
+                let answer = router
+                    .oneshot(
+                        axum::http::Request::builder()
+                            .uri(HOSTS_PATH)
+                            .body(axum::body::Body::empty())
+                            .expect("a request"),
+                    )
+                    .await
+                    .expect("answered");
+                let status = answer.status().as_u16();
+                let body = answer
+                    .into_body()
+                    .collect()
+                    .await
+                    .expect("reads")
+                    .to_bytes()
+                    .to_vec();
+                (status, body)
+            }
+        };
+        // Answered, slowly, when the pool has room: what the slow store serves is a read.
+        let (status, body) = ask().await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
+            &pool,
+            SLOW,
+            permguard_core::limits::OVERLOADED,
+            ask,
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&registrations);
+    }
 }

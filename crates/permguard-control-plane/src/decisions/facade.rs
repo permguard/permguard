@@ -51,6 +51,9 @@ pub struct DecisionFacade {
     pub members: Option<Arc<dyn crate::members::NamesMembers>>,
     /// What a tail waiting for its next record waits on (iteration 04, WP-33.1).
     pub arrivals: Arc<crate::arrivals::Arrivals>,
+    /// The Control Plane's store pool, every read a transport makes runs in
+    /// ([`crate::handles::store_pool`]).
+    pub pool: permguard_host::blocking::Blocking,
 }
 
 /// One producer stream's signer history, with the receiver's durable frontier.

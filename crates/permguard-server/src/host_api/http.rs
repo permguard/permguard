@@ -32,6 +32,7 @@ use permguard_host::api::{
     HostApi, KeyBundleQuery, PlanKeyRevoke, Refusal, RotateIdentity, RotateRing, RunKeyRevoke,
     VerifyIdentity,
 };
+use permguard_host::blocking::Blocking;
 use permguard_transport::{ActorOf, Idempotent};
 
 use super::wire;
@@ -41,6 +42,8 @@ use super::wire;
 pub(crate) struct Served {
     api: Arc<HostApi>,
     disclosure: Disclosure,
+    /// The store pool the listener's blocking calls run in (req5 P8, P10).
+    pool: Blocking,
 }
 
 impl Served {
@@ -50,15 +53,19 @@ impl Served {
 }
 
 /// The routes of the Operations API.
-pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
-    host_routes().with_state(Served { api, disclosure })
+pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
+    host_routes().with_state(Served {
+        api,
+        disclosure,
+        pool,
+    })
 }
 
 /// The Peer API's REST routes: the Host identity's document, which a peer reads to know whom the
 /// PeerChannel at the same address proves, Key registration at a Control, Audit or Inventory Plane
 /// of this Host (`req1-iam-community.md` Memberships, step 3; Audit Plane, 2. keys), and
 /// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host.
-pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
     Router::new()
         .route("/host/v1/identity", get(identity))
         .route(
@@ -74,7 +81,11 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
             "/host/v1/inventory-report/heartbeat",
             post(send_inventory_heartbeat),
         )
-        .with_state(Served { api, disclosure })
+        .with_state(Served {
+            api,
+            disclosure,
+            pool,
+        })
 }
 
 /// The certificate the connection showed, whose key a registration names as its credential.
@@ -328,7 +339,7 @@ async fn session_over_rest(State(served): State<Served>) -> Response {
 }
 
 async fn identity(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.identity(&actor))
+    blocking(&served, move |api| api.identity(&actor)).await
 }
 
 async fn verify_identity(
@@ -336,11 +347,10 @@ async fn verify_identity(
     ActorOf(actor): ActorOf,
     Closed(verify): Closed<VerifyIdentity>,
 ) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.verify_identity(&actor, verify).await,
-    )
+    awaited(&served, move |api| async move {
+        api.verify_identity(&actor, verify).await
+    })
+    .await
 }
 
 async fn rotate_identity(
@@ -350,11 +360,10 @@ async fn rotate_identity(
     Closed(mut rotate): Closed<RotateIdentity>,
 ) -> Response {
     rotate.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.rotate_identity(&actor, rotate).await,
-    )
+    awaited(&served, move |api| async move {
+        api.rotate_identity(&actor, rotate).await
+    })
+    .await
 }
 
 async fn plan_identity_reset(
@@ -364,11 +373,10 @@ async fn plan_identity_reset(
     Closed(mut plan): Closed<PlanIdentityReset>,
 ) -> Response {
     plan.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.plan_identity_reset(&actor, plan).await,
-    )
+    awaited(&served, move |api| async move {
+        api.plan_identity_reset(&actor, plan).await
+    })
+    .await
 }
 
 async fn run_identity_reset(
@@ -378,11 +386,10 @@ async fn run_identity_reset(
     Closed(mut run): Closed<RunIdentityReset>,
 ) -> Response {
     run.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.run_identity_reset(&actor, run).await,
-    )
+    awaited(&served, move |api| async move {
+        api.run_identity_reset(&actor, run).await
+    })
+    .await
 }
 
 async fn plan_authority_trust(
@@ -392,11 +399,10 @@ async fn plan_authority_trust(
     Closed(mut plan): Closed<PlanAuthorityTrust>,
 ) -> Response {
     plan.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.plan_authority_trust(&actor, plan).await,
-    )
+    awaited(&served, move |api| async move {
+        api.plan_authority_trust(&actor, plan).await
+    })
+    .await
 }
 
 async fn run_authority_trust(
@@ -406,23 +412,22 @@ async fn run_authority_trust(
     Closed(mut run): Closed<RunAuthorityTrust>,
 ) -> Response {
     run.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.run_authority_trust(&actor, run).await,
-    )
+    awaited(&served, move |api| async move {
+        api.run_authority_trust(&actor, run).await
+    })
+    .await
 }
 
 async fn credentials(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.credentials(&actor))
+    blocking(&served, move |api| api.credentials(&actor)).await
 }
 
 async fn ring_bindings(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.ring_bindings(&actor))
+    blocking(&served, move |api| api.ring_bindings(&actor)).await
 }
 
 async fn list_rings(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.rings(&actor))
+    blocking(&served, move |api| api.rings(&actor)).await
 }
 
 async fn key_bundle(
@@ -450,11 +455,7 @@ async fn key_bundle(
         // A limit that is not a number is out of range, and refused as one.
         limit: limit.map(|text| text.parse().unwrap_or(0)),
     };
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.key_bundle(&actor, &query),
-    )
+    blocking(&served, move |api| api.key_bundle(&actor, &query)).await
 }
 
 /// The numbers of a query, by name; one that does not read leaves a message the facade refuses
@@ -481,7 +482,7 @@ fn numbers<const N: usize>(
 }
 
 async fn streams_list(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.streams_list(&actor))
+    blocking(&served, move |api| api.streams_list(&actor)).await
 }
 
 /// The query of a stream read: `resource`, and for `records` `producer`, `run`, `from` and
@@ -508,13 +509,10 @@ async fn stream_frontier(
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = stream_query(query.as_deref());
-    answer(
-        &served,
-        StatusCode::OK,
-        served
-            .api
-            .stream_frontier(&actor, &plane, &stream_type, &query),
-    )
+    blocking(&served, move |api| {
+        api.stream_frontier(&actor, &plane, &stream_type, &query)
+    })
+    .await
 }
 
 async fn stream_records(
@@ -524,13 +522,10 @@ async fn stream_records(
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = stream_query(query.as_deref());
-    answer(
-        &served,
-        StatusCode::OK,
-        served
-            .api
-            .stream_records(&actor, &plane, &stream_type, &query),
-    )
+    blocking(&served, move |api| {
+        api.stream_records(&actor, &plane, &stream_type, &query)
+    })
+    .await
 }
 
 async fn stream_signers(
@@ -540,13 +535,10 @@ async fn stream_signers(
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = stream_query(query.as_deref());
-    answer(
-        &served,
-        StatusCode::OK,
-        served
-            .api
-            .stream_signers(&actor, &plane, &stream_type, &query),
-    )
+    blocking(&served, move |api| {
+        api.stream_signers(&actor, &plane, &stream_type, &query)
+    })
+    .await
 }
 
 async fn stream_subscriptions(
@@ -556,13 +548,10 @@ async fn stream_subscriptions(
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = stream_query(query.as_deref());
-    answer(
-        &served,
-        StatusCode::OK,
-        served
-            .api
-            .stream_subscriptions(&actor, &plane, &stream_type, &query),
-    )
+    blocking(&served, move |api| {
+        api.stream_subscriptions(&actor, &plane, &stream_type, &query)
+    })
+    .await
 }
 
 async fn stream_gaps(
@@ -572,11 +561,10 @@ async fn stream_gaps(
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = stream_query(query.as_deref());
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.stream_gaps(&actor, &plane, &stream_type, &query),
-    )
+    blocking(&served, move |api| {
+        api.stream_gaps(&actor, &plane, &stream_type, &query)
+    })
+    .await
 }
 
 async fn stream_anchors(
@@ -586,13 +574,10 @@ async fn stream_anchors(
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = stream_query(query.as_deref());
-    answer(
-        &served,
-        StatusCode::OK,
-        served
-            .api
-            .stream_anchors(&actor, &plane, &stream_type, &query),
-    )
+    blocking(&served, move |api| {
+        api.stream_anchors(&actor, &plane, &stream_type, &query)
+    })
+    .await
 }
 
 async fn audit_records(
@@ -615,11 +600,10 @@ async fn audit_records(
         limit: limit.map(|limit| u32::try_from(limit).unwrap_or(0)),
         malformed,
     };
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.audit_records(&actor, &class, &query),
-    )
+    blocking(&served, move |api| {
+        api.audit_records(&actor, &class, &query)
+    })
+    .await
 }
 
 async fn audit_checkpoints(
@@ -642,11 +626,10 @@ async fn audit_checkpoints(
         resource: resource.unwrap_or_default(),
         period,
     };
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.audit_checkpoints(&actor, &class, &query),
-    )
+    blocking(&served, move |api| {
+        api.audit_checkpoints(&actor, &class, &query)
+    })
+    .await
 }
 
 async fn audit_checkpoint(
@@ -655,11 +638,10 @@ async fn audit_checkpoint(
     Path(class): Path<String>,
     Closed(request): Closed<AuditCheckpointRequest>,
 ) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.audit_checkpoint(&actor, &class, &request),
-    )
+    blocking(&served, move |api| {
+        api.audit_checkpoint(&actor, &class, &request)
+    })
+    .await
 }
 
 async fn audit_export(
@@ -680,15 +662,15 @@ async fn audit_export(
         limit: limit.map(|limit| u32::try_from(limit).unwrap_or(0)),
         malformed,
     };
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.audit_export(&actor, &class, &query),
-    )
+    blocking(&served, move |api| api.audit_export(&actor, &class, &query)).await
 }
 
 async fn get_ring(State(served): State<Served>, Path(ring): Path<String>) -> Response {
-    match served.api.ring(&ring) {
+    let read = served
+        .pool
+        .call(super::COMPONENT, &served.api, move |api| api.ring(&ring))
+        .await;
+    match read {
         Ok(view) => {
             let mut response = (StatusCode::OK, Json(&view)).into_response();
             if let Ok(value) = HeaderValue::from_str(&format!("max-age={}", view.cache_max_age)) {
@@ -705,11 +687,7 @@ async fn ring_key_states(
     ActorOf(actor): ActorOf,
     Path(ring): Path<String>,
 ) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.ring_key_states(&actor, &ring),
-    )
+    blocking(&served, move |api| api.ring_key_states(&actor, &ring)).await
 }
 
 async fn rotate_ring(
@@ -720,11 +698,10 @@ async fn rotate_ring(
     Closed(mut rotate): Closed<RotateRing>,
 ) -> Response {
     rotate.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.rotate_ring(&actor, &ring, rotate).await,
-    )
+    awaited(&served, move |api| async move {
+        api.rotate_ring(&actor, &ring, rotate).await
+    })
+    .await
 }
 
 async fn plan_key_revoke(
@@ -735,11 +712,10 @@ async fn plan_key_revoke(
     Closed(mut plan): Closed<PlanKeyRevoke>,
 ) -> Response {
     plan.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.plan_key_revoke(&actor, &ring, plan).await,
-    )
+    awaited(&served, move |api| async move {
+        api.plan_key_revoke(&actor, &ring, plan).await
+    })
+    .await
 }
 
 async fn run_key_revoke(
@@ -750,11 +726,10 @@ async fn run_key_revoke(
     Closed(mut run): Closed<RunKeyRevoke>,
 ) -> Response {
     run.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.run_key_revoke(&actor, &ring, run).await,
-    )
+    awaited(&served, move |api| async move {
+        api.run_key_revoke(&actor, &ring, run).await
+    })
+    .await
 }
 
 async fn list_grants(
@@ -785,13 +760,10 @@ async fn list_grants(
             &malformed,
         );
     }
-    answer(
-        &served,
-        StatusCode::OK,
-        served
-            .api
-            .grants(&actor, status.as_deref(), page_size, page_token.as_deref()),
-    )
+    blocking(&served, move |api| {
+        api.grants(&actor, status.as_deref(), page_size, page_token.as_deref())
+    })
+    .await
 }
 
 async fn create_grant(
@@ -801,11 +773,10 @@ async fn create_grant(
     Closed(mut create): Closed<CreateGrant>,
 ) -> Response {
     create.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.create_grant(&actor, create).await,
-    )
+    awaited(&served, move |api| async move {
+        api.create_grant(&actor, create).await
+    })
+    .await
 }
 
 async fn get_grant(
@@ -813,7 +784,7 @@ async fn get_grant(
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
-    answer(&served, StatusCode::OK, served.api.grant(&actor, &id))
+    blocking(&served, move |api| api.grant(&actor, &id)).await
 }
 
 async fn change_grant(
@@ -825,11 +796,10 @@ async fn change_grant(
     mut request: ChangeGrant,
 ) -> Response {
     request.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.change_grant(&actor, &id, change, request).await,
-    )
+    awaited(&served, move |api| async move {
+        api.change_grant(&actor, &id, change, request).await
+    })
+    .await
 }
 
 async fn suspend_grant(
@@ -887,11 +857,7 @@ async fn member_sessions(
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.member_sessions(&actor, &id),
-    )
+    blocking(&served, move |api| api.member_sessions(&actor, &id)).await
 }
 
 async fn list_plans(
@@ -914,11 +880,7 @@ async fn list_plans(
             &malformed,
         );
     }
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.plans(&actor, status.as_deref()),
-    )
+    blocking(&served, move |api| api.plans(&actor, status.as_deref())).await
 }
 
 async fn approve_plan(
@@ -929,28 +891,36 @@ async fn approve_plan(
     Closed(mut approve): Closed<permguard_host::api::plans::ApprovePlan>,
 ) -> Response {
     approve.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.approve_plan(&actor, &id, approve).await,
-    )
+    awaited(&served, move |api| async move {
+        api.approve_plan(&actor, &id, approve).await
+    })
+    .await
 }
 
-/// Runs `call` on the facade off the async workers (WP-7.8): the backup calls read the whole
-/// volume or wait on a prepare that does. A call that panicked is `internal`.
+/// Runs `call` on the facade off the async workers, in the listener's store pool (WP-7.8, req5
+/// P8): every call that reads or writes a store, the backups' reading the whole volume among them.
+/// A full pool sheds it, `overloaded` (503); a call that panicked is `internal`.
 async fn blocking<T: serde::Serialize + Send + 'static>(
     served: &Served,
     call: impl FnOnce(&HostApi) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
-    let api = Arc::clone(&served.api);
-    match tokio::task::spawn_blocking(move || call(&api)).await {
-        Ok(answered) => answer(served, StatusCode::OK, answered),
-        Err(error) => served.refuse(&Refusal::new(
-            ErrorClass::Internal,
-            codes::common::INTERNAL,
-            format!("the call did not finish: {error}"),
-        )),
-    }
+    let answered = served.pool.call(super::COMPONENT, &served.api, call).await;
+    answer(served, StatusCode::OK, answered)
+}
+
+/// [`blocking`] for a facade call that awaits between its store calls: it runs to its end on a
+/// thread of the listener's store pool, so none of its store calls runs on an async worker.
+async fn awaited<T, F, Fut>(served: &Served, call: F) -> Response
+where
+    T: serde::Serialize + Send + 'static,
+    F: FnOnce(Arc<HostApi>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, Refusal>>,
+{
+    let answered = served
+        .pool
+        .call_to_end(super::COMPONENT, &served.api, call)
+        .await;
+    answer(served, StatusCode::OK, answered)
 }
 
 /// `POST /host/v1/backup/prepare` (WP-7.8).
@@ -1031,13 +1001,10 @@ async fn list_members(
             &malformed,
         );
     }
-    answer(
-        &served,
-        StatusCode::OK,
-        served
-            .api
-            .members(&actor, status.as_deref(), page_size, page_token.as_deref()),
-    )
+    blocking(&served, move |api| {
+        api.members(&actor, status.as_deref(), page_size, page_token.as_deref())
+    })
+    .await
 }
 
 async fn get_member(
@@ -1045,7 +1012,7 @@ async fn get_member(
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
-    answer(&served, StatusCode::OK, served.api.member(&actor, &id))
+    blocking(&served, move |api| api.member(&actor, &id)).await
 }
 
 async fn approve_member(
@@ -1056,11 +1023,10 @@ async fn approve_member(
     Closed(mut approve): Closed<ApproveMember>,
 ) -> Response {
     approve.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.approve_member(&actor, &id, approve).await,
-    )
+    awaited(&served, move |api| async move {
+        api.approve_member(&actor, &id, approve).await
+    })
+    .await
 }
 
 async fn reject_member(
@@ -1071,11 +1037,10 @@ async fn reject_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.reject_member(&actor, &id, change).await,
-    )
+    awaited(&served, move |api| async move {
+        api.reject_member(&actor, &id, change).await
+    })
+    .await
 }
 
 async fn suspend_member(
@@ -1086,11 +1051,10 @@ async fn suspend_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.suspend_member(&actor, &id, change).await,
-    )
+    awaited(&served, move |api| async move {
+        api.suspend_member(&actor, &id, change).await
+    })
+    .await
 }
 
 async fn resume_member(
@@ -1101,11 +1065,10 @@ async fn resume_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.resume_member(&actor, &id, change).await,
-    )
+    awaited(&served, move |api| async move {
+        api.resume_member(&actor, &id, change).await
+    })
+    .await
 }
 
 async fn fence_member(
@@ -1116,11 +1079,10 @@ async fn fence_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.fence_member(&actor, &id, change).await,
-    )
+    awaited(&served, move |api| async move {
+        api.fence_member(&actor, &id, change).await
+    })
+    .await
 }
 
 async fn accept_import_gaps(
@@ -1130,11 +1092,10 @@ async fn accept_import_gaps(
     Closed(mut accept): Closed<permguard_host::api::imports::AcceptImportGaps>,
 ) -> Response {
     accept.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.accept_import_gaps(&actor, accept).await,
-    )
+    awaited(&served, move |api| async move {
+        api.accept_import_gaps(&actor, accept).await
+    })
+    .await
 }
 
 async fn change_member_record(
@@ -1145,11 +1106,10 @@ async fn change_member_record(
     Closed(mut change): Closed<ChangeMemberRecord>,
 ) -> Response {
     change.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.change_member_record(&actor, &id, change).await,
-    )
+    awaited(&served, move |api| async move {
+        api.change_member_record(&actor, &id, change).await
+    })
+    .await
 }
 
 async fn appraise_member(
@@ -1160,11 +1120,10 @@ async fn appraise_member(
     Closed(mut appraise): Closed<AppraiseMember>,
 ) -> Response {
     appraise.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.appraise_member(&actor, &id, appraise).await,
-    )
+    awaited(&served, move |api| async move {
+        api.appraise_member(&actor, &id, appraise).await
+    })
+    .await
 }
 
 async fn plan_member_revoke(
@@ -1175,11 +1134,10 @@ async fn plan_member_revoke(
     Closed(mut plan): Closed<PlanMemberRevoke>,
 ) -> Response {
     plan.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.plan_member_revoke(&actor, &id, plan).await,
-    )
+    awaited(&served, move |api| async move {
+        api.plan_member_revoke(&actor, &id, plan).await
+    })
+    .await
 }
 
 async fn run_member_revoke(
@@ -1190,11 +1148,10 @@ async fn run_member_revoke(
     Closed(mut run): Closed<RunMemberRevoke>,
 ) -> Response {
     run.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.run_member_revoke(&actor, &id, run).await,
-    )
+    awaited(&served, move |api| async move {
+        api.run_member_revoke(&actor, &id, run).await
+    })
+    .await
 }
 
 async fn replace_control(
@@ -1204,11 +1161,10 @@ async fn replace_control(
     Closed(mut replace): Closed<ReplaceControl>,
 ) -> Response {
     replace.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.replace_control(&actor, replace).await,
-    )
+    awaited(&served, move |api| async move {
+        api.replace_control(&actor, replace).await
+    })
+    .await
 }
 
 async fn release_control(
@@ -1218,11 +1174,10 @@ async fn release_control(
     Closed(mut release): Closed<ReleaseControl>,
 ) -> Response {
     release.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.release_control(&actor, release).await,
-    )
+    awaited(&served, move |api| async move {
+        api.release_control(&actor, release).await
+    })
+    .await
 }
 
 async fn sync_membership(
@@ -1233,11 +1188,10 @@ async fn sync_membership(
     Closed(mut sync): Closed<SyncMembership>,
 ) -> Response {
     sync.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.sync_membership(&actor, &id, sync).await,
-    )
+    awaited(&served, move |api| async move {
+        api.sync_membership(&actor, &id, sync).await
+    })
+    .await
 }
 
 async fn verify_member(
@@ -1248,19 +1202,18 @@ async fn verify_member(
     Closed(mut verify): Closed<VerifyMember>,
 ) -> Response {
     verify.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.verify_member(&actor, &id, verify).await,
-    )
+    awaited(&served, move |api| async move {
+        api.verify_member(&actor, &id, verify).await
+    })
+    .await
 }
 
 async fn status(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.status(&actor))
+    blocking(&served, move |api| api.status(&actor)).await
 }
 
 async fn effective_config(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.effective_config(&actor))
+    blocking(&served, move |api| api.effective_config(&actor)).await
 }
 
 /// The values of `names` in `query`, percent-decoded, and why the query is not one of them when

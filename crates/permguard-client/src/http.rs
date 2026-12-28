@@ -20,12 +20,17 @@
 //! worse than no timeout: an endpoint that accepts nothing and answers nothing — a dropped packet, a
 //! firewall that blackholes — would hang for as long as the operating system feels like retrying,
 //! which is measured in minutes.
+//!
+//! Each address the host resolves to gets the timeout to accept a connection; once one has, the
+//! timeout is a deadline for the whole exchange on it, the TLS handshake, the request and every
+//! read of the answer together (req5 P3). A bound per read alone let a peer that sends a byte
+//! every few seconds hold one call for hours; past the deadline the call fails as a timeout.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
@@ -243,6 +248,9 @@ pub struct Client {
     /// `-v` — so every surface riding this client narrates the same way
     /// instead of each command growing (or forgetting) its own.
     narrator: Box<dyn crate::narrate::Narrator>,
+    /// The most bytes one answer may carry: [`crate::MAX_RESPONSE_BYTES`] unless the caller
+    /// bounds it lower ([`Client::background`]).
+    max_response: u64,
 }
 
 impl Client {
@@ -277,7 +285,17 @@ impl Client {
             config,
             authorization,
             narrator: Box::new(crate::narrate::Silent),
+            max_response: crate::MAX_RESPONSE_BYTES,
         })
+    }
+
+    /// A client for one of a Host's own background exchanges, which take at most
+    /// [`crate::MAX_BACKGROUND_RESPONSE_BYTES`] in an answer (req5 P3): the revocations watch,
+    /// the registration, report and audit-ship pass, and every delivery at a shared Plane.
+    pub fn background(timeout: Duration, tls: TlsOptions, needs_tls: bool) -> Result<Self, Error> {
+        let mut client = Self::new(timeout, tls, needs_tls)?;
+        client.max_response = crate::MAX_BACKGROUND_RESPONSE_BYTES;
+        Ok(client)
     }
 
     /// Sends `value` as the `Authorization` header instead of the bearer the TLS options carry:
@@ -466,6 +484,11 @@ impl Client {
             .map_err(|source| Error::Transport { source })?;
         tcp.set_read_timeout(Some(self.timeout))
             .map_err(|source| Error::Transport { source })?;
+        // From here one deadline bounds the whole exchange on this connection (req5 P3).
+        let tcp = Deadlined {
+            tcp,
+            deadline: Instant::now() + self.timeout,
+        };
 
         let (mut stream, listener) = self.wrap(endpoint, &address, tcp, certificate.as_ref())?;
         // What a proof's `htu` names: the URL called, without query.
@@ -520,13 +543,20 @@ impl Client {
             let mut request = head.into_bytes();
             request.extend_from_slice(body.unwrap_or_default());
             send(&mut stream, &request, endpoint, &address, self.timeout)?;
-            let response = answer(&mut stream, retry, endpoint, &address, self.timeout)?;
-            if response.len() as u64 > crate::MAX_RESPONSE_BYTES {
+            let response = answer(
+                &mut stream,
+                retry,
+                endpoint,
+                &address,
+                self.timeout,
+                self.max_response,
+            )?;
+            if response.len() as u64 > self.max_response {
                 return Err(Error::Malformed {
                     endpoint: endpoint.to_string(),
                     detail: format!(
-                        "its answer exceeds {} bytes, which nothing this protocol carries does",
-                        crate::MAX_RESPONSE_BYTES
+                        "its answer exceeds {} bytes, which nothing this call carries does",
+                        self.max_response
                     ),
                 });
             }
@@ -553,7 +583,7 @@ impl Client {
         &self,
         endpoint: &Endpoint,
         address: &str,
-        mut tcp: TcpStream,
+        mut tcp: Deadlined,
         certificate: Option<&Arc<crate::credentials::Certificate>>,
     ) -> Result<(Box<dyn ReadWrite>, crate::credentials::Listener), Error> {
         if !endpoint.is_tls() {
@@ -601,6 +631,53 @@ impl Client {
                 showing.listener()
             }),
         ))
+    }
+}
+
+/// A connection whose every read and write ends by one deadline, the exchange's (req5 P3): each
+/// system call is given what is left of it, and none starts once it has passed, so a peer that
+/// sends a byte every few seconds cannot stretch one call past it. A deadline passed is a
+/// timeout, as a read that waited out its bound is.
+struct Deadlined {
+    tcp: TcpStream,
+    deadline: Instant,
+}
+
+impl Deadlined {
+    /// What is left of the deadline, or the timeout that ends the exchange.
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the exchange's deadline passed",
+            ));
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Deadlined {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        // A connection its peer has reset refuses the option itself on macOS (EINVAL): the read
+        // then says what happened to the connection, the failure to report, within the bound
+        // set before, never longer than the whole timeout.
+        let _ = self.tcp.set_read_timeout(Some(left));
+        self.tcp.read(buffer)
+    }
+}
+
+impl Write for Deadlined {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        // As for a read: the write says what happened to a connection that refuses the option.
+        let _ = self.tcp.set_write_timeout(Some(left));
+        self.tcp.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
     }
 }
 
@@ -787,18 +864,16 @@ fn answer(
     endpoint: &Endpoint,
     address: &str,
     timeout: Duration,
+    max: u64,
 ) -> Result<Vec<u8>, Error> {
     let mut response = Vec::new();
     let read = if kept {
-        read_message(stream, &mut response)
+        read_message(stream, &mut response, max)
     } else {
         // Bounded, so a server that streams forever costs a refusal and not this process's
         // memory: `Connection: close` means "read to the end", and the end is the server's to
         // place — this is the ceiling on where.
-        stream
-            .take(crate::MAX_RESPONSE_BYTES + 1)
-            .read_to_end(&mut response)
-            .map(drop)
+        stream.take(max + 1).read_to_end(&mut response).map(drop)
     };
     match read {
         Ok(()) => Ok(response),
@@ -863,7 +938,11 @@ fn is_timeout(error: &io::Error) -> bool {
 
 /// Reads one whole answer from a connection kept open: its head, then the body its
 /// `Content-Length` or its chunks delimit, or, with neither, to the end; bounded as every read is.
-fn read_message(stream: &mut Box<dyn ReadWrite>, message: &mut Vec<u8>) -> io::Result<()> {
+fn read_message(
+    stream: &mut Box<dyn ReadWrite>,
+    message: &mut Vec<u8>,
+    max: u64,
+) -> io::Result<()> {
     let mut buffer = [0u8; 8 * 1024];
     loop {
         if let Some(split) = message.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -885,7 +964,7 @@ fn read_message(stream: &mut Box<dyn ReadWrite>, message: &mut Vec<u8>) -> io::R
                 return Ok(());
             }
         }
-        if message.len() as u64 > crate::MAX_RESPONSE_BYTES {
+        if message.len() as u64 > max {
             return Ok(());
         }
         let read = stream.read(&mut buffer)?;
@@ -1113,10 +1192,10 @@ mod tests {
             [first.clone(), chunked.clone(), next].concat(),
         )));
         let mut read = Vec::new();
-        read_message(&mut stream, &mut read).expect("read");
+        read_message(&mut stream, &mut read, crate::MAX_RESPONSE_BYTES).expect("read");
         assert_eq!(read, first);
         let mut read = Vec::new();
-        read_message(&mut stream, &mut read).expect("read");
+        read_message(&mut stream, &mut read, crate::MAX_RESPONSE_BYTES).expect("read");
         assert_eq!(read, chunked);
     }
 
@@ -1254,6 +1333,7 @@ mod tests {
                 &endpoint,
                 "iam:5444",
                 Duration::from_secs(1),
+                crate::MAX_RESPONSE_BYTES,
             )
             .expect_err("refused");
             assert!(matches!(error, Error::PlaintextToTls { .. }), "{error}");
@@ -1267,6 +1347,7 @@ mod tests {
             &endpoint,
             "iam:5444",
             Duration::from_secs(1),
+            crate::MAX_RESPONSE_BYTES,
         )
         .expect_err("refused");
         assert!(matches!(error, Error::Closed { tls: false, .. }), "{error}");
@@ -1303,5 +1384,99 @@ mod tests {
         )
         .expect_err("refused");
         assert!(matches!(error, Error::PlaintextToTls { .. }), "{error}");
+    }
+
+    /// A listener on the loopback that serves each connection it accepts with `serve`, on a
+    /// thread of its own, after reading the request's head.
+    fn serving(
+        connections: usize,
+        serve: impl Fn(&mut TcpStream) + Send + 'static,
+    ) -> (Endpoint, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        let served = std::thread::spawn(move || {
+            for _ in 0..connections {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                serve(&mut stream);
+            }
+        });
+        let endpoint = Endpoint::parse(&format!("http://127.0.0.1:{port}")).expect("an endpoint");
+        (endpoint, served)
+    }
+
+    /// req5 P3: a peer that sends its answer a byte at a time, each well within the bound of one
+    /// read, still fails the call at its deadline, as a timeout.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_peer_that_trickles_its_answer_fails_the_call_at_its_deadline() {
+        let (endpoint, served) = serving(1, |stream| {
+            let trickled = Instant::now();
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                .iter()
+                .cycle()
+            {
+                if trickled.elapsed() > Duration::from_secs(8)
+                    || stream.write_all(&[*byte]).is_err()
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        let bound = Duration::from_secs(2);
+        let client = Client::new(bound, TlsOptions::default(), false).expect("a client");
+        let asked = Instant::now();
+        let failed = client.get(&endpoint, "/").err().expect("the call fails");
+        let took = asked.elapsed();
+        assert!(
+            matches!(failed, Error::Timeout { .. }),
+            "a timeout: {failed}"
+        );
+        assert_eq!(failed.reason(), permguard_core::codes::client::TIMEOUT);
+        assert!(
+            took >= bound && took < bound + Duration::from_millis(1_500),
+            "failed at its deadline, {bound:?}, not later: {took:?}"
+        );
+        served.join().expect("the peer ends");
+    }
+
+    /// req5 P3: a background exchange refuses an answer past 1 MiB; any other client still reads
+    /// one larger, up to its own 64 MiB.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn an_answer_past_one_mib_is_refused_to_a_background_call_and_read_by_others() {
+        let size = 3 * 1024 * 1024 / 2;
+        let (endpoint, served) = serving(2, move |stream| {
+            let body = vec![b'a'; size];
+            let _ = stream.write_all(
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            );
+            let _ = stream.write_all(&body);
+        });
+        let timeout = Duration::from_secs(10);
+        let refused = Client::background(timeout, TlsOptions::default(), false)
+            .expect("a client")
+            .get(&endpoint, "/")
+            .err()
+            .expect("refused past its bound");
+        assert!(
+            matches!(&refused, Error::Malformed { detail, .. } if detail.contains("exceeds 1048576 bytes")),
+            "{refused}"
+        );
+        let read = Client::new(timeout, TlsOptions::default(), false)
+            .expect("a client")
+            .get(&endpoint, "/")
+            .expect("read whole");
+        assert_eq!(read.status, 200);
+        assert_eq!(read.body.len(), size);
+        served.join().expect("the peer ends");
     }
 }

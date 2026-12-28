@@ -87,6 +87,8 @@ pub fn router(context: &PlaneContext<'_>) -> Router {
             plane_configuration(config, PLANE_ID),
             context.health(),
             keys,
+            // The Host composes the ring and holds its public set in memory: no store call.
+            None,
         ))
 }
 

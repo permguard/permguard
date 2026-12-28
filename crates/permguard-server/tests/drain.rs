@@ -504,3 +504,180 @@ async fn a_request_outlasting_the_drain_is_cut_and_the_drain_is_incomplete() {
         "the cut request was not answered: {cut:?}"
     );
 }
+
+/// What the log says, kept for the test to read.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// req5 P2: the stop signal and what the stop then says to other processes are apart. Readiness
+/// goes false as soon as the stop is asked, while a close to a peer that never answers still
+/// waits; that close is cut at the time the drain does not use, the cut said in the log, and the
+/// stop goes on to drain, the whole run within `shutdown.timeout` of the stop.
+#[tokio::test(start_paused = true)]
+async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_within_the_budget() {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let journal = Arc::new(Mutex::new(Vec::new()));
+    let services: Vec<Box<dyn Service>> = vec![Box::new(Hooks {
+        name: "plane",
+        journal: Arc::clone(&journal),
+        drained: Drained::Complete,
+    })];
+    let config = config("2s", "5s");
+    let storage = MemoryStorage::new();
+    let audit = RecordingAuditSink::new();
+    let context =
+        ServerContext::new(identity(), &config, &storage, &audit).with_services(&services);
+
+    let before_stop = Arc::new(Mutex::new(None));
+    let while_closing = Arc::new(Mutex::new(None));
+    let stopped_at = Arc::new(Mutex::new(None));
+    let shutdown = {
+        let (health, before_stop, stopped_at) = (
+            context.health().clone(),
+            Arc::clone(&before_stop),
+            Arc::clone(&stopped_at),
+        );
+        Box::pin(async move {
+            *before_stop.lock().unwrap() = Some(health.is_ready());
+            *stopped_at.lock().unwrap() = Some(tokio::time::Instant::now());
+        }) as BoxFuture<'_, ()>
+    };
+    let closing = {
+        let (health, while_closing) = (context.health().clone(), Arc::clone(&while_closing));
+        Box::pin(async move {
+            *while_closing.lock().unwrap() = Some(health.is_ready());
+            // A peer that never answers.
+            std::future::pending::<()>().await;
+        }) as BoxFuture<'_, ()>
+    };
+
+    let host = DefaultServerHost::new();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(60),
+        host.run_closing(&context, shutdown, closing),
+    )
+    .await
+    .expect("the stop is not held by a close that never ends");
+    let took = stopped_at
+        .lock()
+        .unwrap()
+        .expect("the stop was asked")
+        .elapsed();
+
+    outcome.expect("the drain itself completed");
+    assert_eq!(
+        *before_stop.lock().unwrap(),
+        Some(true),
+        "ready before the stop"
+    );
+    assert_eq!(
+        *while_closing.lock().unwrap(),
+        Some(false),
+        "readiness is false before the close waits on anyone"
+    );
+    assert!(
+        took >= Duration::from_secs(3) && took <= Duration::from_secs(5),
+        "the close cut at the time the drain does not use, 5s - 2s, and the run within \
+         `shutdown.timeout`: {took:?}"
+    );
+    let journal = journal.lock().unwrap().clone();
+    assert!(
+        journal.contains(&"plane drain".to_owned()),
+        "the stop went on to drain: {journal:?}"
+    );
+    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("server.closing_cut") && line.contains("bound_ms=3000")),
+        "the cut is said: {log}"
+    );
+}
+
+/// A drain that takes all the time it is given, finishing just inside its deadline, and keeps how
+/// long it was given.
+struct Unhurried(Arc<Mutex<Option<Duration>>>);
+
+impl Service for Unhurried {
+    fn name(&self) -> &'static str {
+        "unhurried"
+    }
+
+    fn start<'a>(&'a self, _context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
+        ready(Ok(()))
+    }
+
+    fn drain<'a>(
+        &'a self,
+        _context: &'a ServerContext<'a>,
+        deadline: std::time::Instant,
+    ) -> BoxFuture<'a, Result<Drained>> {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        *self.0.lock().unwrap() = Some(left);
+        Box::pin(async move {
+            tokio::time::sleep(left.saturating_sub(Duration::from_millis(10))).await;
+            Ok(Drained::Complete)
+        })
+    }
+
+    /// The release's own work: most of the reserve it is left.
+    fn stop<'a>(&'a self, _context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            Ok(())
+        })
+    }
+}
+
+/// req5 P2: the close, the drain and the release share `shutdown.timeout` and never exceed it. A
+/// close that never ends and a drain that uses all its time still leave the release its reserve,
+/// one second, the drain giving it from its own: the run ends clean within the budget, never
+/// incomplete for the split alone.
+#[tokio::test(start_paused = true)]
+async fn a_close_that_never_ends_and_a_full_drain_still_leave_the_release_its_time() {
+    let given = Arc::new(Mutex::new(None));
+    let services: Vec<Box<dyn Service>> = vec![Box::new(Unhurried(Arc::clone(&given)))];
+    let config = config("2s", "5s");
+    let storage = MemoryStorage::new();
+    let audit = RecordingAuditSink::new();
+    let context =
+        ServerContext::new(identity(), &config, &storage, &audit).with_services(&services);
+    let asked = tokio::time::Instant::now();
+    let outcome = DefaultServerHost::new()
+        .run_closing(
+            &context,
+            Box::pin(std::future::ready(())),
+            Box::pin(std::future::pending::<()>()),
+        )
+        .await;
+    let took = asked.elapsed();
+
+    outcome.expect("the run ends clean: the release kept its time");
+    assert!(
+        took <= Duration::from_secs(5),
+        "within `shutdown.timeout`: {took:?}"
+    );
+    // The close cut at 5s - 2s; the drain gave the release its second, and no more.
+    let given = given.lock().unwrap().expect("the drain ran");
+    assert!(
+        given >= Duration::from_millis(990) && given <= Duration::from_secs(1),
+        "the drain's 2 s less the release's second: {given:?}"
+    );
+}

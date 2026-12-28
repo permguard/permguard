@@ -17,9 +17,11 @@
 //! next connection shows the new one (Run a Plane with its credential, Certificate replaced). A
 //! space proved by an X.509-SVID shows the one its Workload API gives, whose one URI SAN is its
 //! SPIFFE ID, read again once the Workload API rotated it (Authority Plane and SPIFFE, One SVID per
-//! space).
+//! space, Renewal): a handshake reads the SVID of the space whose name it asks alone, so no space
+//! waits on another's, and an SVID past its `not_after` is shown to no one.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -53,7 +55,8 @@ impl std::fmt::Debug for ServedKey {
 }
 
 /// The X.509-SVID a space takes, as its Workload API gives it now: its chain and its key, PEM, the
-/// same until the Workload API rotates it. It blocks only when it reads the socket.
+/// same until the Workload API rotates it, and an error once it has none valid. A read made by a
+/// handshake must not wait on the Workload API.
 pub type SvidRead = Arc<dyn Fn() -> std::result::Result<(Vec<u8>, Vec<u8>), String> + Send + Sync>;
 
 /// Where one space's credential is.
@@ -119,11 +122,16 @@ struct Read {
     stamp: Stamp,
     names: Vec<String>,
     certified: Arc<CertifiedKey>,
+    /// When an SVID stops being valid (seconds since the epoch): past it, it is shown to no one. A
+    /// certificate file is served as before, without a validity check.
+    expires: Option<u64>,
 }
 
 struct Space {
     served: ServedCredential,
     read: Mutex<Read>,
+    /// Whether the log said this space's SVID is shown to no one: once, until one is shown again.
+    unshown: AtomicBool,
 }
 
 /// The credentials a listener serves, picked by server name.
@@ -153,6 +161,7 @@ impl Credentials {
             read.push(Space {
                 served,
                 read: Mutex::new(now),
+                unshown: AtomicBool::new(false),
             });
         }
         let credentials = Self { spaces: read };
@@ -188,41 +197,112 @@ impl Credentials {
     }
 
     /// The space whose credential a caller asking `server_name` is shown, and that credential as
-    /// its files hold it now: `None` when no space holds the name.
+    /// its source holds it now: `None` when no space holds the name, or when the SVID of the space
+    /// that does is past its `not_after` with no new one.
     pub fn pick(&self, server_name: &str) -> Option<(PermguardId, Arc<CertifiedKey>)> {
         let wanted = server_name.trim_end_matches('.').to_ascii_lowercase();
-        self.spaces.iter().find_map(|space| {
-            let mut read = space.read.lock().unwrap_or_else(PoisonError::into_inner);
-            // A certificate replaced on disk, or an SVID rotated, is what the next connection
-            // shows; one that does not read keeps the one held, and says so.
-            if stamp(&space.served).is_some_and(|now| now != read.stamp) {
-                match load(&space.served) {
-                    Ok(now)
-                        if now
-                            .names
-                            .iter()
-                            .all(|name| !self.held_by_another(space, name)) =>
-                    {
-                        *read = now;
-                    }
-                    Ok(_) => tracing::warn!(
-                        event.name = "transport.credential_not_reloaded",
-                        identifier = %space.served.identifier,
-                        "the new certificate names a DNS name another space serves under: the \
-                         one held is kept"
-                    ),
-                    Err(error) => tracing::warn!(
-                        event.name = "transport.credential_not_reloaded",
-                        identifier = %space.served.identifier,
-                        error = %format!("{error:#}"),
-                        "the new certificate does not read: the one held is kept"
-                    ),
+        self.spaces
+            .iter()
+            .find_map(|space| self.offered(space, &wanted, Asked::Known))
+            .or_else(|| {
+                // A name no space holds may be one an SVID gained at its last rotation: each SVID
+                // space's SVID held is read, which never waits on its Workload API, its names
+                // taken again, and the name matched again.
+                self.spaces
+                    .iter()
+                    .find_map(|space| self.offered(space, &wanted, Asked::Unknown))
+            })
+    }
+
+    /// The credential of `space` a caller asking `wanted` is shown, read again as its source holds
+    /// it now: a certificate file at every handshake, an SVID when the space holds `wanted`, or,
+    /// once no space holds it, every SVID.
+    fn offered(
+        &self,
+        space: &Space,
+        wanted: &str,
+        asked: Asked,
+    ) -> Option<(PermguardId, Arc<CertifiedKey>)> {
+        let mut read = space.read.lock().unwrap_or_else(PoisonError::into_inner);
+        match &space.served.source {
+            Served::Files {
+                certificate, chain, ..
+            } => {
+                // Read at the first pass already: no rotation adds a name to a file later.
+                if asked == Asked::Unknown {
+                    return None;
+                }
+                // A certificate replaced on disk is what the next connection shows.
+                let now =
+                    Stamp::Modified(modified(certificate), chain.as_deref().and_then(modified));
+                if now != read.stamp {
+                    self.reload(space, &mut read);
                 }
             }
-            read.names
-                .contains(&wanted)
-                .then(|| (space.served.identifier.clone(), Arc::clone(&read.certified)))
-        })
+            Served::Svid { read: svid, .. } => {
+                // A name the space holds reads its SVID alone, so a handshake never waits on
+                // another space's.
+                let holds = read.names.iter().any(|name| name == wanted);
+                if asked == Asked::Known && !holds {
+                    return None;
+                }
+                match svid() {
+                    Ok((chain, _)) => {
+                        if Stamp::Chain(chain) != read.stamp {
+                            self.reload(space, &mut read);
+                        }
+                    }
+                    Err(error) if holds => return space.unshown(&error),
+                    Err(_) => return None,
+                }
+                if !read.names.iter().any(|name| name == wanted) {
+                    return None;
+                }
+                if let Some(expires) = read
+                    .expires
+                    .filter(|expires| *expires <= permguard_core::time::unix_now())
+                {
+                    return space.unshown(&format!(
+                        "{} ended at {}",
+                        space.served.source,
+                        permguard_core::time::to_rfc3339(i64::try_from(expires).unwrap_or(0))
+                    ));
+                }
+                space.unshown.store(false, Ordering::Relaxed);
+            }
+        }
+        read.names
+            .iter()
+            .any(|name| name == wanted)
+            .then(|| (space.served.identifier.clone(), Arc::clone(&read.certified)))
+    }
+
+    /// Reads `space`'s credential again into `read`: a certificate replaced on disk, or an SVID
+    /// rotated, is what the next connection shows; one that does not read keeps the one held, and
+    /// says so.
+    fn reload(&self, space: &Space, read: &mut Read) {
+        match load(&space.served) {
+            Ok(now)
+                if now
+                    .names
+                    .iter()
+                    .all(|name| !self.held_by_another(space, name)) =>
+            {
+                *read = now;
+            }
+            Ok(_) => tracing::warn!(
+                event.name = "transport.credential_not_reloaded",
+                identifier = %space.served.identifier,
+                "the new certificate names a DNS name another space serves under: the one held \
+                 is kept"
+            ),
+            Err(error) => tracing::warn!(
+                event.name = "transport.credential_not_reloaded",
+                identifier = %space.served.identifier,
+                error = %format!("{error:#}"),
+                "the new certificate does not read: the one held is kept"
+            ),
+        }
     }
 
     /// Whether a space other than `space` serves under `name`.
@@ -250,6 +330,31 @@ impl Credentials {
     }
 }
 
+/// Which pass of [`Credentials::pick`] a space is asked in: the name one of the names held, or no
+/// space's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Known,
+    Unknown,
+}
+
+impl Space {
+    /// No credential shown for this space, its SVID read refused or past its end, said once until
+    /// one is shown again.
+    fn unshown(&self, error: &str) -> Option<(PermguardId, Arc<CertifiedKey>)> {
+        if !self.unshown.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                event.name = "transport.credential_unshown",
+                identifier = %self.served.identifier,
+                error = %error,
+                "the space has no valid SVID: no caller is shown its credential until the \
+                 Workload API gives a new one"
+            );
+        }
+        None
+    }
+}
+
 impl ResolvesServerCert for Credentials {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name()?;
@@ -262,19 +367,6 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()
-}
-
-/// What `served` stands at now: `None` when an SVID cannot be read, which keeps the one held.
-fn stamp(served: &ServedCredential) -> Option<Stamp> {
-    match &served.source {
-        Served::Files {
-            certificate, chain, ..
-        } => Some(Stamp::Modified(
-            modified(certificate),
-            chain.as_deref().and_then(modified),
-        )),
-        Served::Svid { read, .. } => read().ok().map(|(chain, _)| Stamp::Chain(chain)),
-    }
 }
 
 /// Reads `served`: its chain, its key, matched to the certificate, and its DNS names.
@@ -324,6 +416,21 @@ fn load(served: &ServedCredential) -> Result<Read> {
     let leaf = chain.first().context("the file holds no certificate")?;
     let (_, parsed) = X509Certificate::from_der(leaf.as_ref())
         .map_err(|error| anyhow::anyhow!("the certificate does not read: {error}"))?;
+    // An SVID is never shown past its end; a certificate file is served as before.
+    let expires = match &served.source {
+        Served::Svid { .. } => {
+            let expires = u64::try_from(parsed.validity().not_after.timestamp()).unwrap_or(0);
+            if expires <= permguard_core::time::unix_now() {
+                bail!(
+                    "{}: it ended at {}",
+                    served.source,
+                    permguard_core::time::to_rfc3339(i64::try_from(expires).unwrap_or(0))
+                );
+            }
+            Some(expires)
+        }
+        Served::Files { .. } => None,
+    };
     let mut names = Vec::new();
     let mut uris = Vec::new();
     if let Ok(Some(extension)) = parsed.subject_alternative_name() {
@@ -376,6 +483,7 @@ fn load(served: &ServedCredential) -> Result<Read> {
         stamp,
         names,
         certified: Arc::new(certified),
+        expires,
     })
 }
 

@@ -63,3 +63,6 @@ tracing.workspace = true
 [dev-dependencies]
 # The credentials `credential::testing` writes, for the start's checks.
 permguard-host = { workspace = true, features = ["test-support"] }
+# A router asked in process, its answer read whole, for the store pool's slow-store proof.
+tower.workspace = true
+http-body-util.workspace = true

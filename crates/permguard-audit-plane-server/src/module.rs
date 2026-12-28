@@ -56,6 +56,16 @@ pub fn module() -> Box<dyn PlaneModule> {
 
 /// Whether the Audit Plane has a listener of its own: without one it is dormant, as every Plane
 /// given no address is.
+/// The Audit Plane's store pool, one per process whichever transport asks
+/// ([`permguard_host::blocking::store`]).
+fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking {
+    permguard_host::blocking::store(
+        permguard_host::blocking::Store::AuditPlane,
+        context.config(),
+        context.metrics(),
+    )
+}
+
 fn listening(config: &permguard_core::Config) -> bool {
     plane_http_base(config, PlaneId::AUDIT).is_some()
         || config
@@ -242,6 +252,7 @@ impl PlaneModule for AuditPlaneModule {
             .merge(crate::http::routes(crate::http::Served {
                 plane,
                 disclosure: context.config().error_detail(),
+                pool: store_pool(context),
             }))
     }
 
@@ -261,6 +272,7 @@ impl PlaneModule for AuditPlaneModule {
                 crate::grpc::Served {
                     plane,
                     disclosure: context.config().error_detail(),
+                    pool: store_pool(context),
                 },
             ),
         );

@@ -56,6 +56,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the catalog volume exists");
         CatalogFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: std::sync::Arc::new(

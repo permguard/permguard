@@ -297,6 +297,135 @@ impl permguard_core::catalog::Catalog for Untouchable {
     }
 }
 
+/// A catalog behind a slow store: every lookup answers after the delay, and finds nothing, as a
+/// database past its bound would once it answers (req5 P8).
+pub struct Slow(pub std::time::Duration);
+
+impl Slow {
+    fn nothing<T>(&self, kind: &'static str) -> Result<T, permguard_core::catalog::CatalogError> {
+        std::thread::sleep(self.0);
+        Err(permguard_core::catalog::CatalogError::NotFound {
+            kind,
+            selector: "slow".to_owned(),
+        })
+    }
+}
+
+impl permguard_core::catalog::Catalog for Slow {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+
+    fn create_zone_with(
+        &self,
+        _: &str,
+        _: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        self.nothing("zone")
+    }
+
+    fn list_zones(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+    ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError> {
+        self.nothing("zone")
+    }
+
+    fn get_zone(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        self.nothing("zone")
+    }
+
+    fn rename_zone_with(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+        _: &str,
+        _: &permguard_core::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        self.nothing("zone")
+    }
+
+    fn delete_zone_with(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        self.nothing("zone")
+    }
+
+    fn create_ledger_with(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+        _: &str,
+        _: &permguard_core::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        self.nothing("ledger")
+    }
+
+    fn list_ledgers(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+    ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
+        self.nothing("ledger")
+    }
+
+    fn get_ledger(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        self.nothing("ledger")
+    }
+
+    fn rename_ledger_with(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector,
+        _: &str,
+        _: &permguard_core::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        self.nothing("ledger")
+    }
+
+    fn delete_ledger_with(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        self.nothing("ledger")
+    }
+
+    fn set_ledger_state_with(
+        &self,
+        _tenant: permguard_core::identifier::Tenant,
+        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector,
+        _: permguard_core::catalog::LedgerState,
+        _: &permguard_core::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        self.nothing("ledger")
+    }
+
+    fn tenants(
+        &self,
+    ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
+    {
+        self.nothing("tenant")
+    }
+}
+
 /// An export over a ledger with a history, as the domain's export tests build it.
 pub mod exports {
     use std::collections::BTreeMap;
@@ -687,6 +816,9 @@ pub mod events {
     /// The facade a test serves its reads and signers from, over the fixture's consumer and index.
     pub fn facade(fixture: &Fixture) -> permguard_control_plane::events::facade::EventFacade {
         permguard_control_plane::events::facade::EventFacade {
+            pool: permguard_host::blocking::for_tests(
+                permguard_host::blocking::Store::ControlPlane,
+            ),
             fences: None,
             members: None,
             index: Some(Arc::clone(&fixture.index)),

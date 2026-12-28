@@ -83,6 +83,8 @@ impl v1::inventory_plane_server::InventoryPlane for Documents {
 pub(crate) struct Served {
     pub(crate) inventory: Arc<Inventory>,
     pub(crate) disclosure: Disclosure,
+    /// The Inventory Plane's store pool, its reads run in (req5 P8).
+    pub(crate) pool: permguard_host::blocking::Blocking,
 }
 
 impl Served {
@@ -90,15 +92,10 @@ impl Served {
         &self,
         call: impl FnOnce(&Inventory) -> Result<T, Refusal> + Send + 'static,
     ) -> Result<T, Status> {
-        let inventory = Arc::clone(&self.inventory);
-        match tokio::task::spawn_blocking(move || call(&inventory)).await {
-            Ok(answered) => {
-                answered.map_err(|refusal| wire::grpc_refusal(&refusal, self.disclosure))
-            }
-            Err(error) => Err(Status::internal(format!(
-                "the call did not finish: {error}"
-            ))),
-        }
+        self.pool
+            .call(permguard_inventory_plane::COMPONENT, &self.inventory, call)
+            .await
+            .map_err(|refusal| wire::grpc_refusal(&refusal, self.disclosure))
     }
 }
 

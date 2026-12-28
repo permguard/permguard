@@ -8,21 +8,25 @@
 //! | Step     | Here                                                                            |
 //! | -------- | ------------------------------------------------------------------------------- |
 //! | ask      | `SpiffeWorkloadAPI/FetchX509SVID`, with the `workload.spiffe.io: true` metadata every request carries (SPIFFE Workload API, section 5.1) |
-//! | answer   | the first message of the stream: every SVID the workload is entitled to        |
+//! | answer   | a stream: every SVID the workload is entitled to, then again at each rotation the agent makes |
 //! | choose   | the one whose SPIFFE ID `id` names; without `id`, the only one, and when the socket gives several, refused: `id` is required then |
 //! | at start | the first SVID waited for, [`FIRST_SVID_WAIT`] at most: the stream read on until a message gives it, and a refusal (`no identity issued`) or a failed connection asked again after a short pause, since an agent gives a new entry only once it has synced it; past the bound, refused, naming the SPIFFE ID and the last answer |
-//! | read     | the SVID's certificates, DER one after the other, and its key, PKCS#8 DER: the chain and the key a credential holds |
-//! | again    | an SVID is held until half its validity has passed, as SPIRE rotates it, then read anew, from the first message, never waited for: a new SVID is a new credential, so a new token and a new connection |
+//! | renewal  | in the background, one per [`WorkloadApi`]: the stream kept open on a thread of its own, each SVID the agent pushes taken, and the stream opened again from 1 s, doubling up to 30 s, when it fails (`req5-startup-and-lab-robustness.md` F7, O3) |
+//! | guard    | a stream that gives no new SVID once the one held is past two thirds of its validity, where SPIRE has rotated it at half, is dropped and opened again, so the agent is asked anew: an agent that keeps its stream open but stops pushing never runs the SVID held to its end |
+//! | read     | the SVID held, never waited for once one is: its certificates, DER one after the other, and its key, PKCS#8 DER, the chain and the key a credential holds; until its `not_after` while a renewal fails, and past it a refusal |
+//! | shared   | [`WorkloadApi::shared`]: one per socket and SPIFFE ID in a process, so a Host's TLS handshake, its first-contact proofs and its outbound connections read the same SVID, renewed once; the last holder that drops it stops its renewal |
 //!
 //! Only the X.509-SVID is read: a JWT-SVID is a bearer, refused for workloads. Nothing here
 //! prints or logs a key.
 
-use std::sync::Mutex;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-/// How long the socket may take to answer.
+/// How long the socket may take to answer: to accept the connection, open the stream and give its
+/// first message.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long the first SVID is waited for (`req1-iam-community.md` One SVID per space, At start;
@@ -34,12 +38,20 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// still valid.
 pub const FIRST_SVID_WAIT: Duration = Duration::from_secs(30);
 
-/// The first pause before the Workload API is asked again at start, doubled each time up to
-/// [`AGAIN_AT_MOST`].
+/// The first pause before the Workload API is asked again while no SVID is held, doubled each time
+/// up to [`AGAIN_AT_MOST`].
 const AGAIN_FIRST: Duration = Duration::from_millis(100);
 
-/// The longest pause between two asks at start.
+/// The longest pause between two asks while no SVID is held.
 const AGAIN_AT_MOST: Duration = Duration::from_secs(2);
+
+/// The first pause before the stream is opened again once an SVID is held, doubled each time up to
+/// [`RENEW_AGAIN_AT_MOST`] (`req5-startup-and-lab-robustness.md` F7, its choice): the SVID held
+/// serves meanwhile.
+const RENEW_AGAIN_FIRST: Duration = Duration::from_secs(1);
+
+/// The longest pause between two openings of the stream once an SVID is held.
+const RENEW_AGAIN_AT_MOST: Duration = Duration::from_secs(30);
 
 /// The metadata every Workload API request carries, so a request smuggled through a proxy is
 /// refused by the agent (SPIFFE Workload API, section 5.1).
@@ -75,30 +87,69 @@ pub struct X509Svid {
     pub hint: String,
 }
 
-/// The Workload API at one socket, and the SVID taken from it.
+/// The Workload API at one socket, the SVID taken from it, and its renewal: a thread of its own,
+/// with a runtime of its own, that holds the `FetchX509SVID` stream open and takes each SVID the
+/// agent pushes. Dropping it stops the renewal: the thread, its runtime and its stream end.
 pub struct WorkloadApi {
+    shared: Arc<Shared>,
+    /// Dropped to stop the renewal.
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    renewal: Option<std::thread::JoinHandle<()>>,
+}
+
+/// What the caller and the renewal share: the socket, the SPIFFE ID, and what the stream gave.
+struct Shared {
     socket: String,
     id: Option<String>,
-    /// The SVID held, its chain's PEM and its key's, and when it is read anew.
-    held: Mutex<Option<Held>>,
+    /// Held only to read or replace what it holds, never across an ask.
+    state: Mutex<State>,
+    /// Told each time the stream gives an answer, so a first wait ends as soon as it can.
+    answered: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    /// The SVID held, the last the stream gave.
+    held: Option<Arc<Held>>,
+    /// The last answer that gave no SVID, or `None` once one gave it.
+    last: Option<Failure>,
+    /// Whether a renewal failure of the SVID held was logged: once until an SVID is given again.
+    failing: bool,
 }
 
 struct Held {
     chain_pem: Vec<u8>,
     key_pem: Zeroizing<Vec<u8>>,
-    renew_at: u64,
+    /// When the SVID stops being valid (seconds since the epoch): never served past it.
+    not_after: u64,
+    /// When a stream that pushed no new SVID is dropped and the agent asked anew (seconds since
+    /// the epoch): two thirds of its validity, [`renewal_point`].
+    renew_by: u64,
+}
+
+/// When an SVID valid from `not_before` to `not_after` must have been replaced: two thirds of its
+/// validity. SPIRE rotates an SVID once half of it has passed, so a stream silent past this point
+/// has missed a rotation, and a third of the validity is left to ask again.
+fn renewal_point(not_before: u64, not_after: u64) -> u64 {
+    not_before.saturating_add(not_after.saturating_sub(not_before) / 3 * 2)
 }
 
 impl std::fmt::Debug for WorkloadApi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkloadApi")
-            .field("socket", &self.socket)
-            .field("id", &self.id)
+            .field("socket", &self.shared.socket)
+            .field("id", &self.shared.id)
             .finish_non_exhaustive()
     }
 }
 
 impl std::fmt::Display for WorkloadApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.shared.fmt(f)
+    }
+}
+
+impl std::fmt::Display for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.id {
             Some(id) => write!(f, "the SVID {id} of the Workload API at {}", self.socket),
@@ -107,24 +158,61 @@ impl std::fmt::Display for WorkloadApi {
     }
 }
 
+/// The Workload APIs of this process, one per socket and SPIFFE ID, each kept by its holders
+/// alone: an entry whose holders all dropped it is gone, and its renewal stopped with it.
+type Registry = Mutex<HashMap<(String, Option<String>), Weak<WorkloadApi>>>;
+
+fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(Registry::default)
+}
+
 impl WorkloadApi {
-    /// The Workload API at `socket`, taking the SVID of `id`, or the only one it gives. Both are
-    /// checked as the configuration checks them: a socket of the two forms, a SPIFFE ID with a
-    /// path.
+    /// The Workload API at `socket`, taking the SVID of `id`, or the only one it gives, its renewal
+    /// started. Both are checked as the configuration checks them: a socket of the two forms, a
+    /// SPIFFE ID with a path.
     pub fn new(socket: &str, id: Option<&str>) -> Result<Self, String> {
         permguard_core::credential::check_workload_socket(socket)?;
         if let Some(id) = id {
             permguard_core::credential::check_spiffe_id(id)?;
         }
-        Ok(Self {
+        let shared = Arc::new(Shared {
             socket: socket.to_owned(),
             id: id.map(str::to_owned),
-            held: Mutex::new(None),
+            state: Mutex::new(State::default()),
+            answered: Condvar::new(),
+        });
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let renewing = Arc::clone(&shared);
+        let renewal = std::thread::Builder::new()
+            .name("permguard-workload-api".to_owned())
+            .spawn(move || renewing.renew(stopped))
+            .map_err(|error| format!("{shared}: starting its renewal: {error}"))?;
+        Ok(Self {
+            shared,
+            stop: Some(stop),
+            renewal: Some(renewal),
         })
     }
 
-    /// The SVID's chain and key, as PEM: the one held until half its validity has passed, else
-    /// read from the socket now; the first one waited for, [`FIRST_SVID_WAIT`] at most.
+    /// The Workload API at `socket` for `id` this process already reads, or a new one: one per
+    /// socket and SPIFFE ID, so every reader of a space's SVID reads the one renewal. It lives as
+    /// long as one of its holders keeps it.
+    pub fn shared(socket: &str, id: Option<&str>) -> Result<Arc<Self>, String> {
+        let key = (socket.to_owned(), id.map(str::to_owned));
+        let mut apis = registry().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(api) = apis.get(&key).and_then(Weak::upgrade) {
+            return Ok(api);
+        }
+        let api = Arc::new(Self::new(socket, id)?);
+        apis.retain(|_, held| held.strong_count() > 0);
+        apis.insert(key, Arc::downgrade(&api));
+        Ok(api)
+    }
+
+    /// The SVID's chain and key, as PEM: the one held, never waited for; the first one waited for,
+    /// [`FIRST_SVID_WAIT`] at most. Refused past the `not_after` of the one held while the
+    /// Workload API gives no new one.
     pub fn fetch(&self) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
         self.fetch_within(FIRST_SVID_WAIT)
     }
@@ -135,28 +223,200 @@ impl WorkloadApi {
         &self,
         first_wait: Duration,
     ) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
-        let now = permguard_core::time::unix_now();
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(kept) = held.as_ref()
-            && now < kept.renew_at
-        {
-            return Ok((kept.chain_pem.clone(), kept.key_pem.clone()));
+        let shared = &self.shared;
+        let started = Instant::now();
+        let mut state = shared.lock();
+        loop {
+            if let Some(held) = state.held.clone() {
+                let last = state.last.as_ref().map(|failure| failure.why.clone());
+                drop(state);
+                return shared.serve(&held, last);
+            }
+            // No SVID yet: an answer no later message mends is the answer now.
+            if let Some(last) = state.last.as_ref().filter(|last| !last.again) {
+                return Err(last.why.clone());
+            }
+            let waited = started.elapsed();
+            if waited >= first_wait {
+                let last = state.last.as_ref().map_or_else(
+                    || {
+                        format!(
+                            "the Workload API at {}: no SVID before the wait ended",
+                            shared.socket
+                        )
+                    },
+                    |last| last.why.clone(),
+                );
+                return Err(format!(
+                    "{shared} was not given within {}s; its last answer: {last}",
+                    first_wait.as_secs()
+                ));
+            }
+            state = shared
+                .answered
+                .wait_timeout(state, first_wait - waited)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
-        // Only the first SVID is waited for: a renewal reads the first message, as ever.
-        let wait = held.is_none().then_some(first_wait);
-        let svid = self.ask(wait)?;
-        let read = read_svid(&svid)?;
-        let answer = (read.chain_pem.clone(), read.key_pem.clone());
-        *held = Some(read);
-        Ok(answer)
+    }
+}
+
+impl Drop for WorkloadApi {
+    /// Stops the renewal and waits for its thread, which ends its stream and its runtime as soon
+    /// as it is told.
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(renewal) = self.renewal.take() {
+            let _ = renewal.join();
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The one SVID this client takes of `svids`: when it is not there, a failure the next
-    /// message may mend, the Workload API giving it once its agent has synced it; when several
-    /// are and no `id` names one, a failure no message mends.
+    /// `held`, while it is valid: past its `not_after` a refusal naming when it ended and `last`,
+    /// the renewal's last answer.
+    fn serve(
+        &self,
+        held: &Held,
+        last: Option<String>,
+    ) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
+        if held.not_after <= permguard_core::time::unix_now() {
+            let ended =
+                permguard_core::time::to_rfc3339(i64::try_from(held.not_after).unwrap_or(0));
+            return Err(match last {
+                Some(last) => format!(
+                    "{self} ended at {ended} and the Workload API gave no new one; its last \
+                     answer: {last}"
+                ),
+                None => format!("{self} ended at {ended} and the Workload API gave no new one"),
+            });
+        }
+        Ok((held.chain_pem.clone(), held.key_pem.clone()))
+    }
+
+    /// Holds `held`, the SVID the stream gave, and tells whoever waits for it: whether it is a new
+    /// one, not the SVID already held given again.
+    fn take(&self, held: Held) -> bool {
+        let (new, renewed) = {
+            let mut state = self.lock();
+            state.last = None;
+            if state
+                .held
+                .as_ref()
+                .is_some_and(|kept| kept.chain_pem == held.chain_pem)
+            {
+                (false, false)
+            } else {
+                state.held = Some(Arc::new(held));
+                (true, std::mem::take(&mut state.failing))
+            }
+        };
+        self.answered.notify_all();
+        if renewed {
+            tracing::info!(
+                event.name = "client.svid_renewed",
+                component = "client",
+                svid = %self,
+                "the Workload API gave a new SVID after its renewal failed"
+            );
+        }
+        new
+    }
+
+    /// When the stream must have given a new SVID, as an instant of the renewal's runtime: the
+    /// renewal point of the SVID held, `None` while none is.
+    fn renewal_due(&self) -> Option<tokio::time::Instant> {
+        let renew_by = self.lock().held.as_ref()?.renew_by;
+        let left = renew_by.saturating_sub(permguard_core::time::unix_now());
+        Some(tokio::time::Instant::now() + Duration::from_secs(left))
+    }
+
+    /// Keeps `failure` as the last answer, the SVID held kept, and tells whoever waits for one.
+    fn fail(&self, failure: Failure) {
+        let first = {
+            let mut state = self.lock();
+            let held = state.held.as_ref().map(|held| held.not_after);
+            let first = held.filter(|_| !state.failing);
+            if first.is_some() {
+                state.failing = true;
+            }
+            state.last = Some(failure.clone());
+            first
+        };
+        self.answered.notify_all();
+        if let Some(not_after) = first {
+            tracing::warn!(
+                event.name = "client.svid_renewal_failed",
+                component = "client",
+                svid = %self,
+                error = %failure.why,
+                not_after = %permguard_core::time::to_rfc3339(i64::try_from(not_after).unwrap_or(0)),
+                "the SVID held serves until its end while the Workload API is asked again"
+            );
+        }
+    }
+
+    /// Whether an SVID is held.
+    fn holds(&self) -> bool {
+        self.lock().held.is_some()
+    }
+
+    /// The renewal, on its own thread: a runtime of its own that follows the stream until `stopped`
+    /// says its [`WorkloadApi`] was dropped.
+    fn renew(&self, stopped: tokio::sync::oneshot::Receiver<()>) {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                return self.fail(Failure {
+                    why: format!(
+                        "the Workload API at {}: starting its runtime: {error}",
+                        self.socket
+                    ),
+                    again: false,
+                });
+            }
+        };
+        runtime.block_on(async {
+            tokio::select! {
+                _ = stopped => {}
+                () = self.follow() => {}
+            }
+        });
+    }
+
+    /// Opens the stream, takes what it gives, and opens it again when it fails: after a pause that
+    /// doubles from [`AGAIN_FIRST`] to [`AGAIN_AT_MOST`] while no SVID is held, as the first one is
+    /// waited for, and from [`RENEW_AGAIN_FIRST`] to [`RENEW_AGAIN_AT_MOST`] once one is; the
+    /// pause starts again from its first once a stream gave a new SVID.
+    async fn follow(&self) {
+        let mut pause: Option<Duration> = None;
+        loop {
+            let (failure, gave) = self.stream().await;
+            self.fail(failure);
+            let (first, most) = if self.holds() {
+                (RENEW_AGAIN_FIRST, RENEW_AGAIN_AT_MOST)
+            } else {
+                (AGAIN_FIRST, AGAIN_AT_MOST)
+            };
+            let next = match pause {
+                Some(pause) if !gave => (pause * 2).clamp(first, most),
+                _ => first,
+            };
+            pause = Some(next);
+            tokio::time::sleep(next).await;
+        }
+    }
+
+    /// The SVID this client takes of `svids`: when it is not there, a failure the next message may
+    /// mend, the Workload API giving it once its agent has synced it; when several are and no `id`
+    /// names one, a failure no message mends.
     fn choose(&self, svids: Vec<X509Svid>) -> Result<X509Svid, Failure> {
         let given = svids.len();
         match &self.id {
@@ -188,78 +448,17 @@ impl WorkloadApi {
         }
     }
 
-    /// The SVID this client takes, asked of the socket now: from the first message of
-    /// `FetchX509SVID`, or, with `wait`, from the first message that gives it within `wait`.
-    /// Asked on a thread of its own, with a runtime of its own, so a caller that runs on an
-    /// asynchronous runtime, as a Host's registration pass does, blocks only its own task's
-    /// thread and never nests one runtime in another.
-    fn ask(&self, wait: Option<Duration>) -> Result<X509Svid, String> {
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| self.ask_here(wait))
-                .join()
-                .unwrap_or_else(|_| {
-                    Err(format!(
-                        "the Workload API at {}: its reader stopped",
-                        self.socket
-                    ))
-                })
-        })
-    }
-
-    /// [`Self::ask`] on the calling thread, which runs no asynchronous runtime.
-    fn ask_here(&self, wait: Option<Duration>) -> Result<X509Svid, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| {
-                format!(
-                    "the Workload API at {}: starting its runtime: {error}",
-                    self.socket
-                )
-            })?;
-        runtime.block_on(async {
-            match wait {
-                None => self.read(None).await.map_err(|failure| failure.why),
-                Some(bound) => self.wait_for(bound).await,
-            }
-        })
-    }
-
-    /// The first SVID, waited for `bound` at most (`req1-iam-community.md` One SVID per space,
-    /// At start): asked again, after a pause that doubles from [`AGAIN_FIRST`] to
-    /// [`AGAIN_AT_MOST`], while the answer is one a later ask may mend; past `bound`, refused,
-    /// naming the SPIFFE ID and the last answer.
-    async fn wait_for(&self, bound: Duration) -> Result<X509Svid, String> {
-        let until = tokio::time::Instant::now() + bound;
-        let mut pause = AGAIN_FIRST;
-        loop {
-            let failure = match self.read(Some(until)).await {
-                Ok(svid) => return Ok(svid),
-                Err(failure) if !failure.again => return Err(failure.why),
-                Err(failure) => failure,
-            };
-            if tokio::time::Instant::now() + pause >= until {
-                return Err(format!(
-                    "{self} was not given within {}s; its last answer: {}",
-                    bound.as_secs(),
-                    failure.why
-                ));
-            }
-            tokio::time::sleep(pause).await;
-            pause = (pause * 2).min(AGAIN_AT_MOST);
-        }
-    }
-
-    /// One `FetchX509SVID`: the SVID this client takes of its first message, within [`TIMEOUT`];
-    /// or, given `until`, of the first message that gives it, the stream read on until then.
-    async fn read(&self, until: Option<tokio::time::Instant>) -> Result<X509Svid, Failure> {
+    /// One `FetchX509SVID`, followed until it fails: the connection, the stream and its first
+    /// message within [`TIMEOUT`], then every message, each SVID it gives taken and every other
+    /// answer kept as the last, until the SVID held is past its renewal point with no new one
+    /// given. Answers why it ended, and whether it gave a new SVID.
+    async fn stream(&self) -> (Failure, bool) {
         let failed = |why: String, again: bool| Failure {
             why: format!("the Workload API at {}: {why}", self.socket),
             again,
         };
         // A refusal the agent mends once it has synced the entry (`no identity issued`), or an
-        // agent not answering yet, is asked again at start; any other is final.
+        // agent not answering yet, is asked again soon; any other is final until it is asked again.
         let status = |status: tonic::Status| {
             failed(
                 format!("FetchX509SVID: {}", status.message()),
@@ -269,9 +468,7 @@ impl WorkloadApi {
                 ),
             )
         };
-        // The last message's answer, when one did not give the SVID: what a wait cut short names.
-        let mut missing = None;
-        let exchange = async {
+        let opened = async {
             let channel = connect(&self.socket)
                 .await
                 .map_err(|why| failed(why, true))?;
@@ -295,41 +492,79 @@ impl WorkloadApi {
                 .await
                 .map_err(status)?
                 .into_inner();
-            loop {
-                // A stream that ends after a message without the SVID is answered by that
-                // message: it says which SVID was not there.
-                let Some(answer) = stream.message().await.map_err(status)? else {
-                    return Err(missing.take().unwrap_or_else(|| {
-                        failed("FetchX509SVID answered nothing".to_owned(), true)
-                    }));
-                };
-                match self.choose(answer.svids) {
-                    // At start the stream is read on: the agent sends a new message once it has
-                    // synced an entry.
-                    Err(failure) if until.is_some() && failure.again => missing = Some(failure),
-                    chosen => return chosen,
-                }
+            let first = stream.message().await.map_err(status)?;
+            Ok((stream, first))
+        };
+        let (mut stream, mut message) = match tokio::time::timeout(TIMEOUT, opened).await {
+            Ok(Ok(opened)) => opened,
+            Ok(Err(failure)) => return (failure, false),
+            Err(_) => {
+                return (
+                    failed(format!("no answer within {}s", TIMEOUT.as_secs()), true),
+                    false,
+                );
             }
         };
-        match until {
-            None => tokio::time::timeout(TIMEOUT, exchange)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(failed(
-                        format!("no answer within {}s", TIMEOUT.as_secs()),
-                        true,
-                    ))
-                }),
-            Some(until) => match tokio::time::timeout_at(until, exchange).await {
-                Ok(read) => read,
-                Err(_) => Err(missing
-                    .unwrap_or_else(|| failed("no SVID before the wait ended".to_owned(), true))),
-            },
+        let mut gave = false;
+        // The last message's answer, when it did not give the SVID: a stream that ends after it is
+        // answered by it, since it says which SVID was not there.
+        let mut missing = None;
+        loop {
+            let Some(answer) = message else {
+                let ended = if gave {
+                    "FetchX509SVID ended its stream"
+                } else {
+                    "FetchX509SVID answered nothing"
+                };
+                return (
+                    missing.unwrap_or_else(|| failed(ended.to_owned(), true)),
+                    gave,
+                );
+            };
+            match self
+                .choose(answer.svids)
+                .and_then(|svid| read_svid(&svid).map_err(|why| Failure { why, again: false }))
+            {
+                Ok(held) => {
+                    gave |= self.take(held);
+                    missing = None;
+                }
+                // The agent sends a new message once it has synced an entry: the stream is read on,
+                // the SVID held, if any, kept.
+                Err(failure) => {
+                    self.fail(failure.clone());
+                    missing = Some(failure);
+                }
+            }
+            // The guard: a stream silent past the renewal point of the SVID held has missed a
+            // rotation, and is dropped so the agent is asked anew.
+            let next = match self.renewal_due() {
+                Some(due) => match tokio::time::timeout_at(due, stream.message()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        return (
+                            failed(
+                                "no new SVID given past the renewal point of the one held: the \
+                                 stream is opened again"
+                                    .to_owned(),
+                                true,
+                            ),
+                            gave,
+                        );
+                    }
+                },
+                None => stream.message().await,
+            };
+            message = match next {
+                Ok(message) => message,
+                Err(error) => return (status(error), gave),
+            };
         }
     }
 }
 
 /// Why the Workload API gave no SVID to take, and whether asking again may mend it.
+#[derive(Clone)]
 struct Failure {
     why: String,
     again: bool,
@@ -368,8 +603,8 @@ async fn connect(socket: &str) -> Result<tonic::transport::Channel, String> {
     ))
 }
 
-/// The chain and key of `svid` as PEM, and when to read the next one: once half its validity
-/// has passed.
+/// The chain and key of `svid` as PEM, when it must have been renewed, and when it stops being
+/// valid.
 fn read_svid(svid: &X509Svid) -> Result<Held, String> {
     use base64::Engine as _;
     use x509_parser::prelude::{FromDer as _, X509Certificate};
@@ -416,6 +651,7 @@ fn read_svid(svid: &X509Svid) -> Result<Held, String> {
     Ok(Held {
         chain_pem,
         key_pem: pem("PRIVATE KEY", &svid.x509_svid_key),
-        renew_at: not_before.saturating_add(not_after.saturating_sub(not_before) / 2),
+        not_after,
+        renew_by: renewal_point(not_before, not_after),
     })
 }

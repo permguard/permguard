@@ -365,6 +365,25 @@ pub async fn peer_api(
     credential: &WorkloadCredential,
     address: &str,
 ) -> Surface {
+    peer_api_in(
+        api,
+        trusted,
+        credential,
+        address,
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
+    )
+    .await
+}
+
+/// [`peer_api`], its sessions' frames handled in `pool`.
+#[allow(dead_code)]
+pub async fn peer_api_in(
+    api: Arc<HostApi>,
+    trusted: &Trusted,
+    credential: &WorkloadCredential,
+    address: &str,
+    pool: permguard_host::blocking::Blocking,
+) -> Surface {
     let credentials = Arc::new(
         permguard_transport::Credentials::new(vec![ServedCredential {
             identifier: credential.identifier.clone(),
@@ -379,7 +398,7 @@ pub async fn peer_api(
     Surface::listener(
         "peer-api",
         address,
-        permguard_server::host_api::peer_routes(api, Disclosure::Full),
+        permguard_server::host_api::peer_routes(api, Disclosure::Full, pool),
     )
     .credentials(credentials)
     .authenticator(Some(trusted.authenticator()))

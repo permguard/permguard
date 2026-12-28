@@ -1868,13 +1868,13 @@ sections:
       - crates/permguard-host/src/operations/mutation.rs
       - crates/permguard-host/src/api/replay.rs
       - crates/permguard-stream/src/engine/producer.rs
-      - crates/permguard-data-plane/src/blocking.rs
+      - crates/permguard-host/src/blocking.rs
     tests:
       - crates/permguard-stream/src/engine/tests.rs::concurrent_appenders_never_share_a_sequence
       - crates/permguard-stream/src/engine/tests.rs::a_failed_group_flush_answers_every_waiting_appender_with_an_error
       - crates/permguard-host/src/operations/mutation/tests.rs::an_operation_runs_every_step_under_one_operation_id
       - crates/permguard-host/src/api/replay/tests.rs::a_result_is_replayed_for_the_same_request_and_refused_for_another
-      - crates/permguard-data-plane/src/blocking.rs::work_beyond_the_bound_is_refused_and_not_queued
+      - crates/permguard-host/src/blocking.rs::work_beyond_the_bound_is_refused_and_not_queued
   "1-architecture/9-architecture-patterns.md#p4-durability-and-recovery":
     paths:
       - crates/permguard-host/src/storage/authority.rs
@@ -1890,13 +1890,13 @@ sections:
       - crates/permguard-cli/tests/restore.rs::a_dr_restore_keeps_the_host_under_a_new_boot_id_once_per_fence
   "1-architecture/9-architecture-patterns.md#p5-serving-under-load":
     paths:
-      - crates/permguard-data-plane/src/blocking.rs
+      - crates/permguard-host/src/blocking.rs
       - crates/permguard-data-plane/src/authz/cache.rs
       - crates/permguard-transport/src/surface.rs
       - crates/permguard-core/src/egress.rs
       - crates/permguard-conformance/src/bench/report.rs
     tests:
-      - crates/permguard-data-plane/src/blocking.rs::work_beyond_the_bound_is_refused_and_not_queued
+      - crates/permguard-host/src/blocking.rs::work_beyond_the_bound_is_refused_and_not_queued
       - crates/permguard-data-plane/src/authz/cache.rs::the_commit_is_part_of_the_key_so_a_sync_replaces_nothing
       - crates/permguard-transport/tests/limits.rs::test_a_request_past_the_bound_is_refused_typed_in_its_own_protocol
       - crates/permguard-client/src/peer.rs::a_decision_never_resolves_or_dials_a_peer
@@ -2484,12 +2484,12 @@ sections:
       - crates/permguard-core/src/egress.rs
       - crates/permguard-data-plane/src/authz/decide.rs
       - crates/permguard-data-plane/src/temporal/submit.rs
-      - crates/permguard-data-plane/src/blocking.rs
+      - crates/permguard-host/src/blocking.rs
     tests:
       - crates/permguard-client/tests/egress.rs::a_decision_reaches_no_plane_over_http_or_grpc
       - crates/permguard-core/src/egress.rs::on_the_decision_path_a_call_is_refused_and_counted
       - crates/permguard-core/src/egress.rs::the_scope_follows_the_decision_onto_a_blocking_thread_and_leaves_it
-      - crates/permguard-data-plane/src/blocking.rs::work_a_decision_hands_the_pool_stays_on_the_decision_path
+      - crates/permguard-host/src/blocking.rs::work_a_decision_hands_the_pool_stays_on_the_decision_path
   "4-data-plane/1-data-plane.md#services":
     paths:
       - crates/permguard-data-plane/src/mirrors/mod.rs
@@ -2663,13 +2663,13 @@ sections:
     paths:
       - crates/permguard-data-plane/src/authz/cache.rs
       - crates/permguard-data-plane/src/authz/decide.rs
-      - crates/permguard-data-plane/src/blocking.rs
+      - crates/permguard-host/src/blocking.rs
     tests:
       - crates/permguard-data-plane/src/authz/cache.rs::every_input_of_a_compile_is_in_its_key
       - crates/permguard-data-plane/src/authz/cache.rs::the_entry_bound_evicts_the_least_recently_used
       - crates/permguard-data-plane/src/authz/cache.rs::the_byte_bound_evicts_too
       - crates/permguard-data-plane-server/tests/authz_decision.rs::concurrent_requests_on_a_cold_ledger_compile_it_once
-      - crates/permguard-data-plane/src/blocking.rs::a_waiter_whose_deadline_passes_is_refused_and_leaves_the_queue
+      - crates/permguard-host/src/blocking.rs::a_waiter_whose_deadline_passes_is_refused_and_leaves_the_queue
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_decision_whose_budget_the_load_already_spent_refuses
     gaps:
       - "open (code): the cache key does not carry the authority"

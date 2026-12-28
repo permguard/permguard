@@ -1372,3 +1372,84 @@ mod sec_042_on_postgresql {
         crate::bench::on_postgresql("sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql", super::sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked);
     }
 }
+
+/// req5 P3: the longest each member of a revocation may be, as the contract states it for the
+/// bound of a page, is the longest this Authority Plane writes: an identifier as long as a
+/// Permguard ID may be, an Identity Source's `<tenant>/<name>` as long as a tenant and a source's
+/// name may be, a key's thumbprint as long as SHA-256 is in base64url, and `revoked_at` as long as
+/// the latest second it writes. The serial's bound is the token endpoint's
+/// (`a_certificate_whose_serial_is_longer_than_rfc_5280_allows_gets_no_token`).
+#[test]
+fn the_longest_members_of_a_revocation_are_the_longest_written() {
+    use permguard_authority_contract::revocations as contract;
+    assert_eq!(
+        contract::IDENTIFIER_LONGEST,
+        permguard_core::identifier::MAX_BYTES
+    );
+
+    let longest_tenant = Tenant::parse("9999999999999999").expect("an Account ID");
+    assert!(Tenant::parse("99999999999999999").is_none(), "no longer");
+    assert!(Tenant::Platform.to_string().len() <= longest_tenant.to_string().len());
+    let longest_name = "a".repeat(63);
+    crate::identity_sources::check::check_name(&longest_name).expect("a source's name");
+    crate::identity_sources::check::check_name(&"a".repeat(64)).expect_err("no longer");
+    let source = crate::identity_sources::SourceRef {
+        tenant: longest_tenant,
+        name: longest_name,
+    };
+    assert_eq!(source.key().len(), contract::IDENTITY_SOURCE_LONGEST);
+
+    let bench = bench("longest-members");
+    let (certificate, _) = bench.ca.issue(DP);
+    let thumbprint = x509::verify(
+        std::slice::from_ref(&certificate),
+        &[bench.ca.der()],
+        None,
+        now(),
+    )
+    .expect("proved")
+    .key
+    .expect("the key's thumbprint");
+    assert_eq!(thumbprint.len(), contract::THUMBPRINT_LONGEST);
+    assert_eq!(Prover::new().jkt().len(), contract::THUMBPRINT_LONGEST);
+
+    assert_eq!(
+        permguard_core::time::to_rfc3339(i64::MAX).len(),
+        contract::REVOKED_AT_LONGEST,
+        "the Authority Plane writes a second past i64::MAX as i64::MAX"
+    );
+}
+
+/// req5 P3: the Authority Plane answers a page of no more revocations than its reader asked for,
+/// the 250 the revocations watch reads at once among them, with where the next starts.
+#[test]
+fn a_page_of_revocations_holds_no_more_than_the_page_size_asked() {
+    let bench = bench("page-size");
+    let held: Vec<_> = (0..260)
+        .map(|index| {
+            state::Written::put(Revoked::Key {
+                thumbprint: format!("{index:043}"),
+                identity_source: "platform/acme-ca".to_owned(),
+                serial: format!("{index:x}"),
+                at: now(),
+            })
+        })
+        .collect();
+    bench
+        .authority
+        .revocations()
+        .change(None, held, "bench", now())
+        .expect("written");
+    let first = bench
+        .authority
+        .list_revocations(&revoker(), Some(250), None)
+        .expect("one page");
+    assert_eq!(first.revocations.len(), 250);
+    assert!(!first.next_page_token.is_empty());
+    let rest = bench
+        .authority
+        .list_revocations(&revoker(), Some(250), Some(&first.next_page_token))
+        .expect("the next");
+    assert_eq!(rest.revocations.len(), 10);
+    assert!(rest.next_page_token.is_empty());
+}
