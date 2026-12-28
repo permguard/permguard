@@ -26,7 +26,8 @@
 //! sitting on them takes the surface away from everybody else while the global numbers still read as
 //! healthy. So beside the semaphore there is a per-address count, read off the socket before any
 //! handshake, with the same discipline as the permit: incremented at accept, decremented by `Drop`.
-//! Addresses named in `peer_exempt` — a load balancer, a health checker — skip the per-address bound
+//! An IPv6 address is counted by its /64, which one host on an IPv6 network commonly holds whole,
+//! and an IPv4-mapped one as the IPv4 address it carries (req5 P11). Addresses named in `peer_exempt` — a load balancer, a health checker — skip the per-address bound
 //! and still count toward the pool, because exemption means "not suspicious", never "unlimited".
 //!
 //! # A connection is not forever, and a response must move
@@ -122,9 +123,11 @@ impl<A> LimitedAcceptor<A> {
             return Ok(None);
         };
 
+        // Exemption is read against the address itself; the share is the address's group's.
         if bound == 0 || self.limits.is_peer_exempt(address) {
             return Ok(None);
         }
+        let counted = counted_as(address);
 
         let mut peers = match self.peers.lock() {
             Ok(peers) => peers,
@@ -132,7 +135,7 @@ impl<A> LimitedAcceptor<A> {
             // panic into an unbounded surface; failing closed turns it into refusals somebody sees.
             Err(_) => return Err(()),
         };
-        let entry = peers.entry(address).or_default();
+        let entry = peers.entry(counted).or_default();
 
         if entry.held >= bound {
             if !entry.warned {
@@ -142,6 +145,7 @@ impl<A> LimitedAcceptor<A> {
                     event.name = "transport.peer_saturated",
                     component = COMPONENT,
                     peer.address = %address,
+                    peer.counted_as = %Group(counted),
                     limit = bound,
                     "one address is holding as many connections as it is allowed to; refusing its next ones"
                 );
@@ -154,7 +158,7 @@ impl<A> LimitedAcceptor<A> {
 
         Ok(Some(PeerReleased {
             peers: Arc::clone(&self.peers),
-            address,
+            address: counted,
         }))
     }
 
@@ -290,6 +294,35 @@ where
     }
 }
 
+/// The address a peer's connections are counted under (req5 P11): an IPv4 address as itself, an
+/// IPv4-mapped IPv6 address as the IPv4 address it carries, and any other IPv6 address as its /64,
+/// the block one host on an IPv6 network commonly holds whole. The rule the Authority Plane's token
+/// rate limiter follows (`source_key`), written again here, which does not depend on it.
+fn counted_as(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let prefix = u128::from(v6) & !((1_u128 << 64) - 1);
+                IpAddr::V6(std::net::Ipv6Addr::from(prefix))
+            }
+        },
+    }
+}
+
+/// A counted address as the log says it: an IPv6 one as its /64.
+struct Group(IpAddr);
+
+impl std::fmt::Display for Group {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            IpAddr::V4(address) => write!(formatter, "{address}"),
+            IpAddr::V6(address) => write!(formatter, "{address}/64"),
+        }
+    }
+}
+
 /// What a stream can say about who is on the other end.
 ///
 /// The acceptor is generic over its stream, and most streams — TLS wrappers, test doubles — have no
@@ -319,6 +352,7 @@ struct PeerHeld {
 #[derive(Debug)]
 struct PeerReleased {
     peers: Arc<Mutex<HashMap<IpAddr, PeerHeld>>>,
+    /// The address the connection is counted under ([`counted_as`]).
     address: IpAddr,
 }
 
@@ -683,6 +717,79 @@ mod tests {
 
         // A stream with no address at all — not TCP — is not the per-address bound's business.
         assert!(acceptor.admit_peer(None).expect("admitted").is_none());
+    }
+
+    /// req5 P11: an IPv6 peer is counted by its /64, so many addresses of one /64 share one cap
+    /// and another /64 has its own; an exempt address is admitted though its /64 is full, the
+    /// exemption read against the address itself; an IPv4-mapped address is counted as its IPv4
+    /// address.
+    #[test]
+    fn test_an_ipv6_peer_is_counted_by_its_64_and_a_mapped_one_as_its_ipv4() {
+        let acceptor = LimitedAcceptor::new(
+            (),
+            Limits::new()
+                .with_connections(100)
+                .with_connections_per_peer(3)
+                .with_peer_exempt(vec!["2001:db8:1:2::ff/128".parse().expect("a block")]),
+        );
+        let address = |text: &str| -> IpAddr { text.parse().expect("an address") };
+
+        // Three addresses of one /64 take its whole share; a fourth, and a fifth, are refused.
+        let held: Vec<_> = ["2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:aaaa::3"]
+            .iter()
+            .map(|text| {
+                acceptor
+                    .admit_peer(Some(address(text)))
+                    .expect("within the /64's share")
+            })
+            .collect();
+        for text in ["2001:db8:1:2:ffff:ffff:ffff:fffe", "2001:db8:1:2::4"] {
+            assert!(
+                acceptor.admit_peer(Some(address(text))).is_err(),
+                "{text}, of a /64 at its cap, was admitted"
+            );
+        }
+        // Another /64, one bit away, has a share of its own.
+        assert!(
+            acceptor
+                .admit_peer(Some(address("2001:db8:1:3::1")))
+                .expect("another /64 is admitted")
+                .is_some()
+        );
+        // An exempt address of the full /64 is admitted, and counted under nothing.
+        assert!(
+            acceptor
+                .admit_peer(Some(address("2001:db8:1:2::ff")))
+                .expect("an exempt address is admitted")
+                .is_none()
+        );
+        // One of the /64's connections released, the /64 is admitted once more.
+        drop(held);
+        let _again = acceptor
+            .admit_peer(Some(address("2001:db8:1:2::9")))
+            .expect("a /64 whose share was released is admitted");
+
+        // An IPv4-mapped address shares the share of the IPv4 address it carries.
+        let _v4: Vec<_> = (0..3)
+            .map(|_| {
+                acceptor
+                    .admit_peer(Some(address("203.0.113.7")))
+                    .expect("within the address's share")
+            })
+            .collect();
+        assert!(
+            acceptor
+                .admit_peer(Some(address("::ffff:203.0.113.7")))
+                .is_err(),
+            "an IPv4-mapped address was not counted as its IPv4 address"
+        );
+        // And an IPv4 address is counted by itself, as before: its neighbour is admitted.
+        assert!(
+            acceptor
+                .admit_peer(Some(address("203.0.113.8")))
+                .expect("another IPv4 address is admitted")
+                .is_some()
+        );
     }
 
     /// What the pool and the address's shares hold each time the count of held connections is
