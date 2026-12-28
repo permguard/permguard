@@ -759,7 +759,6 @@ fn sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_postgresq
 /// tenant's CA in it, and the one the egress rules refuse are refusals, waiting a minute and more
 /// as a held source does; the one whose endpoint answers 503 and the one the platform's egress
 /// proxy does not carry are failures, asked again a second on.
-#[test]
 fn f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_soon() {
     use crate::fetcher::tests::Answers;
     use crate::fetcher::{Due, Fault, Schedule, fetched};
@@ -868,4 +867,146 @@ fn f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_so
     let material = Material::of(&refused).expect("its material");
     assert!(material.roots.is_empty(), "nothing held");
     assert!(material.refused.is_some(), "why it was refused");
+}
+
+/// F8 (`req1-iam-community.md` The bundle: an endpoint or a fixed root, Refresh: "but when the
+/// egress rules or the answer's checks refuse it"), the answer's own checks, on a whole Authority:
+/// a CRL its source's anchors did not sign, on a source that holds no CRL, and a bundle whose
+/// `spiffe_sequence` goes back, are refusals, the same answer failing them again, so they wait a
+/// minute and more; a CRL the platform could not store, its revocation not committing, is a
+/// failure, asked again a second on while its source holds no CRL. Each is not kept, and says
+/// so in the same sentence as before.
+fn f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure_does_not() {
+    use crate::authority::NotKept;
+    use crate::fetcher::tests::Answers;
+    use crate::fetcher::{Due, Fault, Schedule, fetched};
+
+    const OTHER_CRL: &str = "https://pki.other.example/other.crl";
+    const BACK_BUNDLE: &str = "https://spire.back.example/bundle";
+    let bench = Arc::new(bench("f8-checks"));
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    let asked = Bench::certified(&bench.ca, DP, Some(CP));
+    // A live token under `acme-ca`, before it reads any CRL: a CRL listing its certificate
+    // revokes it, which the token store must commit.
+    bench.trust(&x509_source(Tenant::Platform, ACME_CA, &bench.ca));
+    bench.issue(&asked).expect("issued");
+    let mut crls = x509_source(Tenant::Platform, ACME_CA, &bench.ca);
+    crls.settings
+        .insert("crl".to_owned(), serde_json::json!([{ "url": ROOT_CRL }]));
+    bench.trust(&crls);
+    let other = Ca::new("other CA", None);
+    let mut unsigned = x509_source(Tenant::Platform, "other-ca", &other);
+    unsigned
+        .settings
+        .insert("crl".to_owned(), serde_json::json!([{ "url": OTHER_CRL }]));
+    bench.trust(&unsigned);
+    let spire = Ca::new("back SPIRE", None);
+    bench.trust(&endpoint("back-spire", "back.example", BACK_BUNDLE, &spire));
+
+    let mut answers = Answers::default();
+    answers.0.insert(
+        OTHER_CRL.to_owned(),
+        Ok(Ca::new("a stranger", None).crl_pem(&[]).into_bytes()),
+    );
+    answers.0.insert(
+        BACK_BUNDLE.to_owned(),
+        Ok(permguard_host::spiffe::testing::bundle_json(&[spire.der()], 5, 300).into_bytes()),
+    );
+    answers.0.insert(
+        ROOT_CRL.to_owned(),
+        Ok(bench.ca.crl_pem(&[&asked.chain[0]]).into_bytes()),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let due = |name: &str| {
+        let mut due = Due::of(&held(&bench, name)).expect("its fetches");
+        assert_eq!(due.len(), 1, "{name}: one address");
+        due.remove(0)
+    };
+    let now = 1_000;
+    let fault_of = |name: &str| {
+        let due = due(name);
+        let failed = runtime
+            .block_on(fetched(&Shared(Arc::clone(&bench)), &answers, &due))
+            .err()
+            .unwrap_or_else(|| panic!("{name}: not kept"));
+        let schedule = Schedule::default();
+        schedule.failed(&due, failed.fault, now);
+        (failed.fault, failed.reason, schedule, due)
+    };
+
+    // A CRL no anchor of its source signed, the source holding none: a refusal.
+    assert_eq!(next_read_of(&due("other-ca")), 0, "no CRL held");
+    let (fault, reason, schedule, other_due) = fault_of("other-ca");
+    assert_eq!(fault, Fault::Refused);
+    assert!(!schedule.due(&other_due, now + 47) && schedule.due(&other_due, now + 72));
+    assert!(
+        reason.contains("signed by no anchor of its source"),
+        "{reason}"
+    );
+
+    // A bundle that goes back: a refusal (its source holds a bundle, sequence 7).
+    let (fault, reason, _, _) = fault_of("back-spire");
+    assert_eq!(fault, Fault::Refused);
+    assert!(reason.contains("never goes back"), "{reason}");
+
+    // A CRL the platform could not store, the revocation it makes not committing: a failure. The
+    // fetch is planned while its source holds no CRL, as the loop plans it.
+    let root_due = due(ACME_CA);
+    assert_eq!(next_read_of(&root_due), 0, "no CRL held");
+    bench.commits.fail(true);
+    let failed = runtime
+        .block_on(fetched(&Shared(Arc::clone(&bench)), &answers, &root_due))
+        .expect_err("its revocation does not commit");
+    assert_eq!(failed.fault, Fault::Failed, "{}", failed.reason);
+    let schedule = Schedule::default();
+    schedule.failed(&root_due, failed.fault, now);
+    assert!(!schedule.due(&root_due, now) && schedule.due(&root_due, now + 1));
+    let read = Read::Crl(
+        permguard_host::x509::pem_crl(&bench.ca.crl_pem(&[&asked.chain[0]])).expect("a CRL"),
+    );
+    let not_kept = bench
+        .authority
+        .keep_fetched(&root_due.source, ROOT_CRL, read)
+        .expect_err("not stored");
+    assert!(matches!(not_kept, NotKept::Failed(_)), "{not_kept:?}");
+    bench.commits.fail(false);
+}
+
+/// When `due` is next read, as the schedule finds it from its source alone.
+fn next_read_of(due: &crate::fetcher::Due) -> u64 {
+    crate::fetcher::next_read(due, None)
+}
+
+#[test]
+fn f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_soon_on_a_volume() {
+    f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_soon();
+}
+
+#[test]
+fn f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_soon_on_postgresql() {
+    on_postgresql(
+        "f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_soon_on_postgresql",
+        f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_soon,
+    );
+}
+
+#[test]
+fn f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure_does_not_on_a_volume()
+ {
+    f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure_does_not();
+}
+
+#[test]
+fn f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure_does_not_on_postgresql()
+ {
+    on_postgresql(
+        "f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure_does_not_on_postgresql",
+        f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure_does_not,
+    );
 }

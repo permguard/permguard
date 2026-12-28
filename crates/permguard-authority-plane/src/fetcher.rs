@@ -937,10 +937,12 @@ impl Limits {
 /// What a failed fetch is, for when it is tried again ([`Schedule::failed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault {
-    /// The egress rules refused it, or its answer was refused when kept ([`Kept::Refused`]):
-    /// trying again soon changes nothing.
+    /// The egress rules refused it, or its answer was refused when kept, by the rule One CA, one
+    /// source ([`Kept::Refused`]) or by the answer's own checks ([`NotKept::Refused`]): trying
+    /// again soon changes nothing.
     ///
     /// [`Kept::Refused`]: crate::authority::Kept::Refused
+    /// [`NotKept::Refused`]: crate::authority::NotKept::Refused
     Refused,
     /// Anything else: the destination, the way to it or the platform failed, and may answer the
     /// next time.
@@ -962,7 +964,7 @@ impl Fault {
 /// Why a fetch failed, and whether its source is still to record it.
 pub(crate) struct Failed {
     /// What its tenant reads.
-    reason: String,
+    pub(crate) reason: String,
     /// What the operator reads of it, in the log alone.
     detail: String,
     /// `false` when it is recorded already, a refused bundle, or when it is not the fetch's own
@@ -995,11 +997,14 @@ where
                     fault: Fault::Refused,
                 }),
                 Ok(Ok(_)) => Ok(()),
-                Ok(Err(why)) => Err(Failed {
-                    detail: why.clone(),
-                    reason: why,
+                Ok(Err(not_kept)) => Err(Failed {
+                    fault: match not_kept {
+                        crate::authority::NotKept::Refused(_) => Fault::Refused,
+                        crate::authority::NotKept::Failed(_) => Fault::Failed,
+                    },
+                    detail: not_kept.to_string(),
+                    reason: not_kept.to_string(),
                     record: true,
-                    fault: Fault::Failed,
                 }),
                 Err(error) => Err(Failed {
                     reason: format!("{}: not kept: the platform failed", due.url),

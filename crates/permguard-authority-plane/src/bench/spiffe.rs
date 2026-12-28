@@ -10,7 +10,7 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use super::*;
-use crate::authority::Kept;
+use crate::authority::{Kept, NotKept};
 use crate::fetcher::Read;
 use crate::identity_sources::SourceRef;
 use crate::identity_sources::settings::Material;
@@ -290,10 +290,17 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
             .keep_fetched(&held(&bench, SPIRE), SPIRE_URL, read)
     };
     let revision = bench.authority.identity_sources().revision().expect("read");
+    // Refused by the answer's checks, which the same answer fails again (F8).
     let back = keep(bundle(&[&first], 41)).expect_err("a lower sequence");
-    assert!(back.contains("never goes back"), "{back}");
+    assert!(
+        matches!(&back, NotKept::Refused(why) if why.contains("never goes back")),
+        "{back:?}"
+    );
     let changed = keep(bundle(&[&next], 42)).expect_err("another bundle at the sequence held");
-    assert!(changed.contains("kept"), "{changed}");
+    assert!(
+        matches!(&changed, NotKept::Refused(why) if why.contains("kept")),
+        "{changed:?}"
+    );
     assert_eq!(
         bench.authority.identity_sources().revision().expect("read"),
         revision,
@@ -569,11 +576,10 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
     };
     let key = "platform/acme-ca";
     let keep = |read: Read| bench.authority.keep_fetched(&held(&bench, key), url, read);
-    assert!(
-        keep(crl(&Ca::new("another CA", None), &[], 2020))
-            .expect_err("another CA's CRL")
-            .contains("signed by no anchor of its source")
-    );
+    assert!(matches!(
+        keep(crl(&Ca::new("another CA", None), &[], 2020)).expect_err("another CA's CRL"),
+        NotKept::Refused(why) if why.contains("signed by no anchor of its source")
+    ));
     assert!(
         matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
         "no CRL of the CA its chain ends at"
@@ -585,16 +591,15 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
         Kept::Stored { revoked: 0 }
     );
     bench.issue(&asked).expect("issued under the CRL read");
-    assert!(
-        keep(crl(&bench.ca, &[], 2020))
-            .expect_err("an older CRL")
-            .contains("never goes back")
-    );
-    assert!(
+    assert!(matches!(
+        keep(crl(&bench.ca, &[], 2020)).expect_err("an older CRL"),
+        NotKept::Refused(why) if why.contains("never goes back")
+    ));
+    assert!(matches!(
         keep(crl(&bench.ca, &[&asked.chain[0]], 2021))
-            .expect_err("another CRL issued at the same time")
-            .contains("kept")
-    );
+            .expect_err("another CRL issued at the same time"),
+        NotKept::Refused(why) if why.contains("kept")
+    ));
     assert_eq!(keep(first).expect("the same CRL"), Kept::Unchanged);
     assert_eq!(
         keep(crl(&bench.ca, &[&asked.chain[0]], 2022)).expect("a newer CRL"),

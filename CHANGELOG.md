@@ -67,7 +67,8 @@ is cut.
 - **The Authority Plane's trust fetcher asks again from 1 second for a bundle, a CRL, a discovery document or a JWKS its source has never held, as after the source is created, instead of waiting a minute and then up to an hour.**
   While the source holds no material for that fetch, a failure is retried after 1 s, doubling up to 30 s, with the same 20% jitter, until the material is held.
   Once it is held, a failure waits from a minute up to an hour as before, so a source that holds its material never hammers its endpoint.
-  A fetch the egress rules refuse, or whose answer is refused when kept, such as a bundle holding another source's CA, keeps the slower schedule even with nothing held: trying again soon changes neither.
+  A fetch the egress rules refuse, or whose answer its checks refuse when it is kept, such as a bundle holding another source's CA, a bundle whose `spiffe_sequence` goes back or a CRL no anchor of its source signed, keeps the slower schedule even with nothing held: trying again soon changes neither.
+  An answer the platform could not store, its state unavailable or not committing, is a failure, asked again from 1 s.
   A failure of the platform's egress proxy is not one of those: it is asked again from 1 s too.
 
 ## [0.4.2] - 2026-12-27
