@@ -16,11 +16,25 @@
 //!
 //! The key providers' API is synchronous; every request runs on a thread of the provider's own,
 //! with a runtime of its own, so a signing never blocks the server's runtime on the network.
+//!
+//! # A slow Vault holds no caller for good (req5 P4)
+//!
+//! | Bound                      | Value                                                       |
+//! | -------------------------- | ----------------------------------------------------------- |
+//! | requests sent at once      | [`SENDERS`], each on a thread of its own                    |
+//! | requests waiting for one   | [`QUEUE`]; one more is refused at once, never queued        |
+//! | one request                | [`TIMEOUT`], each address the KMS resolves to 5 s of it     |
+//! | a caller's wait            | [`WAIT`], queued and sent together                          |
+//!
+//! A job whose caller stopped waiting, its [`WAIT`] passed or its thread gone, is dropped before
+//! it is sent, so a backlog behind a slow Vault drains as its callers give up rather than being
+//! sent to the Vault long after anyone reads the answer.
 
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use base64::Engine as _;
@@ -35,6 +49,13 @@ use permguard_host::keys::{Custody, KeyError, KeyProvider, PublicKey};
 
 /// How long one Transit request may take before it fails.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// How many requests are sent at once, so one slow signature does not hold the others.
+const SENDERS: usize = 4;
+/// How many requests wait for a sender; one more is refused at once.
+const QUEUE: usize = 16;
+/// How long a caller waits for its answer, queued and sent together: within a request's own
+/// 30 seconds, so the request answers before its timeout.
+const WAIT: Duration = Duration::from_secs(20);
 /// The most bytes a Transit answer may carry.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 /// The wrapping algorithm a Transit KEK writes.
@@ -46,7 +67,33 @@ struct Job {
     path: String,
     body: Option<Zeroizing<String>>,
     answer: mpsc::Sender<Result<Value, CallError>>,
+    /// When its caller stops waiting.
+    deadline: Instant,
+    /// Gone once its caller stopped waiting: the job is then dropped unsent.
+    waiting: Weak<()>,
 }
+
+impl Job {
+    /// Whether its caller still waits for it.
+    fn awaited(&self) -> bool {
+        self.waiting.strong_count() > 0 && Instant::now() < self.deadline
+    }
+}
+
+/// The bounds of a Transit client: [`SHAPE`] outside the tests.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    senders: usize,
+    queue: usize,
+    wait: Duration,
+}
+
+/// The bounds every Transit client has.
+const SHAPE: Shape = Shape {
+    senders: SENDERS,
+    queue: QUEUE,
+    wait: WAIT,
+};
 
 /// Why a Transit request failed.
 #[derive(Debug)]
@@ -68,7 +115,10 @@ impl fmt::Display for CallError {
 
 /// A Vault (or OpenBao) Transit mount.
 pub struct Transit {
-    jobs: Mutex<mpsc::Sender<Job>>,
+    jobs: mpsc::SyncSender<Job>,
+    /// The jobs queued and not yet taken by a sender.
+    queued: Arc<AtomicUsize>,
+    wait: Duration,
     mount: String,
 }
 
@@ -92,8 +142,12 @@ pub struct Endpoint {
 }
 
 impl Transit {
-    /// Starts the provider's thread for `endpoint`.
+    /// Starts the provider's threads for `endpoint`.
     pub fn start(endpoint: Endpoint) -> anyhow::Result<Arc<Self>> {
+        Self::shaped(endpoint, SHAPE)
+    }
+
+    fn shaped(endpoint: Endpoint, shape: Shape) -> anyhow::Result<Arc<Self>> {
         let uri: http::Uri = endpoint
             .address
             .parse()
@@ -110,36 +164,30 @@ impl Transit {
         let port = uri
             .port_u16()
             .unwrap_or(if tls.is_some() { 443 } else { 80 });
-        let (jobs, received) = mpsc::channel::<Job>();
-        let token = endpoint.token;
-        std::thread::Builder::new()
-            .name("permguard-transit".to_owned())
-            .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                for job in received {
-                    let answer = runtime.block_on(async {
-                        tokio::time::timeout(
-                            TIMEOUT,
-                            request(&host, port, tls.as_ref(), &token, &job),
-                        )
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(CallError::Unreachable(
-                                "the KMS did not answer in time".to_owned(),
-                            ))
-                        })
-                    });
-                    let _ = job.answer.send(answer);
-                }
-            })
-            .context("starting the KMS client")?;
+        let (jobs, received) = mpsc::sync_channel::<Job>(shape.queue);
+        let received = Arc::new(Mutex::new(received));
+        let queued = Arc::new(AtomicUsize::new(0));
+        let reached = Arc::new(Reached {
+            host,
+            port,
+            tls,
+            token: endpoint.token,
+        });
+        for sender in 0..shape.senders {
+            let (received, queued, reached) = (
+                Arc::clone(&received),
+                Arc::clone(&queued),
+                Arc::clone(&reached),
+            );
+            std::thread::Builder::new()
+                .name(format!("permguard-transit-{sender}"))
+                .spawn(move || send_jobs(&received, &queued, &reached))
+                .context("starting the KMS client")?;
+        }
         Ok(Arc::new(Self {
-            jobs: Mutex::new(jobs),
+            jobs,
+            queued,
+            wait: shape.wait,
             mount: endpoint.mount,
         }))
     }
@@ -165,24 +213,127 @@ impl Transit {
         path: &str,
         body: Option<Zeroizing<String>>,
     ) -> Result<Value, CallError> {
+        self.send_within(method, path, body, self.wait)
+    }
+
+    /// [`Transit::call`] with a wait of the test's own, so a job can be abandoned while the
+    /// request ahead of it is still sent.
+    #[cfg(test)]
+    fn call_within(
+        &self,
+        method: http::Method,
+        path: &str,
+        wait: Duration,
+    ) -> Result<Value, CallError> {
+        self.send_within(method, path, None, wait)
+    }
+
+    fn send_within(
+        &self,
+        method: http::Method,
+        path: &str,
+        body: Option<Zeroizing<String>>,
+        wait: Duration,
+    ) -> Result<Value, CallError> {
         // Never from a decision (TS-4): checked on the caller's thread, before the job reaches
         // the client's own, where the decision's scope does not follow.
         permguard_core::egress::check(permguard_core::egress::Target::Kms)
             .map_err(|refused| CallError::Unreachable(refused.to_string()))?;
         let (answer, received) = mpsc::channel();
-        self.jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(Job {
-                method,
-                path: format!("/v1/{}/{path}", self.mount),
-                body,
-                answer,
-            })
-            .map_err(|_| CallError::Unreachable("the KMS client stopped".to_owned()))?;
-        received
-            .recv()
-            .map_err(|_| CallError::Unreachable("the KMS client stopped".to_owned()))?
+        let deadline = Instant::now() + wait;
+        // Held while this caller waits: the job is dropped unsent once it is not.
+        let waiting = Arc::new(());
+        let job = Job {
+            method,
+            path: format!("/v1/{}/{path}", self.mount),
+            body,
+            answer,
+            deadline,
+            waiting: Arc::downgrade(&waiting),
+        };
+        // Counted before it is queued, so a sender that takes it at once never counts below zero.
+        self.queued.fetch_add(1, Ordering::AcqRel);
+        if let Err(refused) = self.jobs.try_send(job) {
+            self.queued.fetch_sub(1, Ordering::AcqRel);
+            return Err(CallError::Unreachable(match refused {
+                mpsc::TrySendError::Full(_) => format!(
+                    "the KMS client is busy: {QUEUE} requests wait for it already, behind the \
+                     {SENDERS} it is sending"
+                ),
+                mpsc::TrySendError::Disconnected(_) => "the KMS client stopped".to_owned(),
+            }));
+        }
+        let answered = received.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        drop(waiting);
+        match answered {
+            Ok(answer) => answer,
+            // A job dropped as its deadline passed says so as its own timeout would.
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(late()),
+            Err(mpsc::RecvTimeoutError::Disconnected) if Instant::now() >= deadline => Err(late()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(CallError::Unreachable("the KMS client stopped".to_owned()))
+            }
+        }
+    }
+
+    /// The jobs queued and not yet taken by a sender.
+    #[cfg(test)]
+    fn queued(&self) -> usize {
+        self.queued.load(Ordering::Acquire)
+    }
+}
+
+/// What a caller is told when its answer did not come within its wait.
+fn late() -> CallError {
+    CallError::Unreachable("the KMS did not answer in time".to_owned())
+}
+
+/// Where Transit is reached, shared by the senders.
+struct Reached {
+    host: String,
+    port: u16,
+    tls: Option<tokio_rustls::TlsConnector>,
+    token: Zeroizing<String>,
+}
+
+/// One sender: takes the next job, drops it when its caller no longer waits, and sends it
+/// otherwise, within [`TIMEOUT`] and what is left of its caller's wait. Ends once the client is
+/// dropped.
+fn send_jobs(received: &Mutex<mpsc::Receiver<Job>>, queued: &AtomicUsize, reached: &Reached) {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    loop {
+        let job = {
+            let received = received.lock().unwrap_or_else(PoisonError::into_inner);
+            match received.recv() {
+                Ok(job) => job,
+                Err(_) => return,
+            }
+        };
+        queued.fetch_sub(1, Ordering::AcqRel);
+        if !job.awaited() {
+            continue;
+        }
+        let bound = TIMEOUT.min(job.deadline.saturating_duration_since(Instant::now()));
+        let answer = runtime.block_on(async {
+            tokio::time::timeout(
+                bound,
+                request(
+                    &reached.host,
+                    reached.port,
+                    reached.tls.as_ref(),
+                    &reached.token,
+                    &job,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| Err(late()))
+        });
+        let _ = job.answer.send(answer);
     }
 }
 
@@ -239,7 +390,8 @@ async fn request(
             .await
             .map_err(|error| unreachable(format!("resolving the KMS: {error}")))?
             .map_err(|error| unreachable(format!("resolving the KMS: {error}")))?;
-    let tcp = tokio::net::TcpStream::connect(addresses.as_slice())
+    // Each address within its own bound, the next tried when one does not connect (req5 P6).
+    let tcp = permguard_host::net::connect(&addresses)
         .await
         .map_err(|error| unreachable(format!("reaching the KMS: {error}")))?;
     // hyper's own buffers are not wiped: the limit the owner accepted for library internals.
@@ -551,12 +703,9 @@ impl Remote for Transit {
     ) -> Result<Arc<dyn KeyProvider>, KeyError> {
         Ok(Arc::new(TransitKeys {
             transit: Arc::new(Self {
-                jobs: Mutex::new(
-                    self.jobs
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone(),
-                ),
+                jobs: self.jobs.clone(),
+                queued: Arc::clone(&self.queued),
+                wait: self.wait,
                 mount: self.mount.clone(),
             }),
             slots,
@@ -711,5 +860,216 @@ impl Wrap for TransitKek {
         }
         bytes.copy_from_slice(&plaintext);
         Ok(permguard_host::keys::custody::Dek::from_unwrapped(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    use std::io::{Read as _, Write as _};
+    use std::sync::Condvar;
+
+    /// A Transit that counts the requests it receives and answers each once released.
+    struct Stub {
+        address: std::net::SocketAddr,
+        received: Arc<AtomicUsize>,
+        released: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Stub {
+        fn start(released: bool) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+            let address = listener.local_addr().expect("its address");
+            let received = Arc::new(AtomicUsize::new(0));
+            let release = Arc::new((Mutex::new(released), Condvar::new()));
+            let (counted, held) = (Arc::clone(&received), Arc::clone(&release));
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    let (counted, held) = (Arc::clone(&counted), Arc::clone(&held));
+                    std::thread::spawn(move || {
+                        let mut head = Vec::new();
+                        let mut byte = [0_u8; 1];
+                        while !head.ends_with(b"\r\n\r\n") {
+                            if !matches!(stream.read(&mut byte), Ok(1)) {
+                                return;
+                            }
+                            head.push(byte[0]);
+                        }
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        let (lock, changed) = &*held;
+                        let mut open = lock.lock().expect("the gate");
+                        while !*open {
+                            open = changed.wait(open).expect("the gate");
+                        }
+                        drop(open);
+                        let body = br#"{"data":{"answered":true}}"#;
+                        let _ = stream.write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        );
+                        let _ = stream.write_all(body);
+                    });
+                }
+            });
+            Self {
+                address,
+                received,
+                released: release,
+            }
+        }
+
+        fn release(&self) {
+            let (lock, changed) = &*self.released;
+            *lock.lock().expect("the gate") = true;
+            changed.notify_all();
+        }
+
+        fn received(&self) -> usize {
+            self.received.load(Ordering::SeqCst)
+        }
+
+        fn endpoint(&self, host: &str) -> Endpoint {
+            Endpoint {
+                address: format!("http://{host}:{}", self.address.port()),
+                mount: "transit".to_owned(),
+                token: Zeroizing::new("s.test".to_owned()),
+                ca: None,
+            }
+        }
+    }
+
+    /// Waits, by the wall clock, until `done`, for at most ten seconds.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// req5 P4: behind a slow Vault four requests are sent at once and sixteen wait; one more is
+    /// refused at once, never queued; released, every request held is answered.
+    #[test]
+    fn a_full_queue_refuses_at_once_behind_four_requests_sent() {
+        let stub = Stub::start(false);
+        let transit = Transit::start(stub.endpoint("127.0.0.1")).expect("the client");
+        let call = |callers: &mut Vec<std::thread::JoinHandle<Result<Value, CallError>>>| {
+            let transit = Arc::clone(&transit);
+            callers.push(std::thread::spawn(move || {
+                transit.call(http::Method::GET, "keys/k", None)
+            }));
+        };
+        // The four sent first, so the sixteen behind them find the queue as the senders left it.
+        let mut callers = Vec::new();
+        for _ in 0..SENDERS {
+            call(&mut callers);
+        }
+        until("four requests sent at once", || stub.received() == SENDERS);
+        for _ in 0..QUEUE {
+            call(&mut callers);
+        }
+        until("sixteen wait", || transit.queued() == QUEUE);
+
+        let asked = Instant::now();
+        let refused = transit
+            .call(http::Method::GET, "keys/k", None)
+            .expect_err("the queue is full");
+        assert!(
+            asked.elapsed() < Duration::from_millis(500),
+            "refused at once: {:?}",
+            asked.elapsed()
+        );
+        assert!(refused.to_string().contains("busy"), "said busy: {refused}");
+        assert_eq!(stub.received(), SENDERS, "never sent");
+
+        stub.release();
+        for caller in callers {
+            let answered = caller.join().expect("joined").expect("answered");
+            assert_eq!(answered["answered"], true);
+        }
+        assert_eq!(stub.received(), SENDERS + QUEUE);
+    }
+
+    /// req5 P4: a caller waits no longer than its wait, and its job, abandoned in the queue, is
+    /// dropped and never sent.
+    #[test]
+    fn an_abandoned_job_is_never_sent_and_its_caller_waits_no_longer_than_its_wait() {
+        let stub = Stub::start(false);
+        let transit = Transit::shaped(
+            stub.endpoint("127.0.0.1"),
+            Shape {
+                senders: 1,
+                queue: 4,
+                wait: Duration::from_secs(5),
+            },
+        )
+        .expect("the client");
+        // Sent, and held by the slow Vault within its own, longer, wait.
+        let first = {
+            let transit = Arc::clone(&transit);
+            std::thread::spawn(move || transit.call(http::Method::GET, "keys/first", None))
+        };
+        until("the first request is sent", || stub.received() == 1);
+
+        // Queued behind it, its caller gives up at its wait.
+        let wait = Duration::from_millis(800);
+        let asked = Instant::now();
+        let late = transit
+            .call_within(http::Method::GET, "keys/abandoned", wait)
+            .expect_err("no answer within the wait");
+        let waited = asked.elapsed();
+        assert!(
+            waited >= wait && waited < wait + Duration::from_millis(500),
+            "waited its wait and no longer: {waited:?}"
+        );
+        assert!(late.to_string().contains("in time"), "{late}");
+        assert_eq!(transit.queued(), 1, "the abandoned job is still queued");
+
+        // The first answered, the sender takes the abandoned job next and drops it unsent.
+        stub.release();
+        let answered = first
+            .join()
+            .expect("joined")
+            .expect("the first is answered");
+        assert_eq!(answered["answered"], true);
+        until("the abandoned job is taken", || transit.queued() == 0);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(stub.received(), 1, "the abandoned job was sent");
+    }
+
+    /// req5 P6: a Vault whose first address drops packets is reached at its next one, the first
+    /// costing its own 5 seconds and no more.
+    #[test]
+    fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _entered = runtime.enter();
+        let blackhole = permguard_host::net::testing::Blackhole::new().expect("a blackhole");
+        let stub = Stub::start(true);
+        let name = "p6.transit.test";
+        permguard_core::resolve::testing::pin(name, vec![blackhole.address(), stub.address]);
+        let transit = Transit::start(stub.endpoint(name)).expect("the client");
+
+        let asked = Instant::now();
+        let answered = transit
+            .call(http::Method::GET, "keys/k", None)
+            .expect("the next address answers");
+        let took = asked.elapsed();
+        assert_eq!(answered["answered"], true);
+        let bound = permguard_host::net::ADDRESS_BOUND;
+        assert!(
+            took >= bound && took < bound + Duration::from_secs(2),
+            "the first address cost its own bound, {bound:?}, and no more: {took:?}"
+        );
     }
 }
