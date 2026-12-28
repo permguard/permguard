@@ -693,10 +693,13 @@ pub async fn token(
         dir.join(format!("{shown}.key")),
     );
     let answered = tokio::task::spawn_blocking(move || {
+        // The address the Plane listens on, its certificate checked for `localhost`: on Windows
+        // `localhost` resolves to `::1` first, which nothing listens on and which Windows refuses
+        // only after its SYN retries, about 2 s, longer than a slow store's test gives a request.
         let wire = Wire::new(
-            &format!("https://localhost:{port}"),
+            &format!("https://127.0.0.1:{port}"),
             Some(&ca),
-            None,
+            Some("localhost"),
             &certificate,
             None,
             &key,
