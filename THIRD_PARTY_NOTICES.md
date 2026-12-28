@@ -19,12 +19,12 @@ says so and its repository is the authority.
 
 ## Packages
 
-489 packages.
+490 packages.
 
 | Package | Version | Licence | Source |
 | ------- | ------- | ------- | ------ |
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2 |
-| `ahash` | 0.8.12 | MIT OR Apache-2.0 | https://github.com/tkaitchuck/ahash |
+| `ahash` | 0.8.17 | MIT OR Apache-2.0 | https://github.com/tkaitchuck/ahash |
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT | https://github.com/BurntSushi/aho-corasick |
 | `allocator-api2` | 0.2.21 | MIT OR Apache-2.0 | https://github.com/zakarumych/allocator-api2 |
 | `android_system_properties` | 0.1.6 | MIT OR Apache-2.0 | https://github.com/nical/android_system_properties |
@@ -66,7 +66,7 @@ says so and its repository is the authority.
 | `bumpalo` | 3.20.3 | MIT OR Apache-2.0 | https://github.com/fitzgen/bumpalo |
 | `bytecount` | 0.6.9 | Apache-2.0/MIT | https://github.com/llogiq/bytecount |
 | `byteorder` | 1.5.0 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder |
-| `bytes` | 1.12.1 | MIT | https://github.com/tokio-rs/bytes |
+| `bytes` | 1.12.2 | MIT | https://github.com/tokio-rs/bytes |
 | `cc` | 1.5.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `cedar-policy` | 4.11.0 | Apache-2.0 | https://github.com/cedar-policy/cedar |
 | `cedar-policy-core` | 4.11.0 | Apache-2.0 | https://github.com/cedar-policy/cedar |
@@ -130,7 +130,7 @@ says so and its repository is the authority.
 | `errno` | 0.3.14 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno |
 | `fallible-iterator` | 0.2.0 | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator |
 | `fancy-regex` | 0.19.2 | MIT | https://github.com/fancy-regex/fancy-regex |
-| `fancy-regex` | 0.20.2 | MIT | https://github.com/fancy-regex/fancy-regex |
+| `fancy-regex` | 0.21.0 | MIT | https://github.com/fancy-regex/fancy-regex |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand |
 | `find-msvc-tools` | 0.1.14 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `fixedbitset` | 0.5.7 | MIT OR Apache-2.0 | https://github.com/petgraph/fixedbitset |
@@ -197,12 +197,12 @@ says so and its repository is the authority.
 | `jiff-tzdb-platform` | 0.1.3 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | `js-sys` | 0.3.106 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `jsonschema` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-graph` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema` | 0.67.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-graph` | 0.67.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-regex` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-regex` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-regex` | 0.67.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-value` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-value` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-value` | 0.67.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `keccak` | 0.1.6 | Apache-2.0 OR MIT | https://github.com/RustCrypto/sponges/tree/master/keccak |
 | `lalrpop` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
 | `lalrpop-util` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
@@ -284,9 +284,9 @@ says so and its repository is the authority.
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic-util |
 | `postcard` | 1.1.3 | MIT OR Apache-2.0 | https://github.com/jamesmunns/postcard |
-| `postgres` | 0.19.14 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
-| `postgres-protocol` | 0.6.12 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
-| `postgres-types` | 0.2.14 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
+| `postgres` | 0.19.15 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
+| `postgres-protocol` | 0.6.13 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
+| `postgres-types` | 0.2.15 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
 | `potential_utf` | 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `powerfmt` | 0.2.0 | MIT OR Apache-2.0 | https://github.com/jhpratt/powerfmt |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 | https://github.com/cryptocorrosion/cryptocorrosion |
@@ -318,7 +318,7 @@ says so and its repository is the authority.
 | `ref-cast` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `ref-cast-impl` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `referencing` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `referencing` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `referencing` | 0.67.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `regex` | 1.13.2 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-automata` | 0.4.19 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
@@ -403,7 +403,7 @@ says so and its repository is the authority.
 | `tls_codec_derive` | 0.4.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `tokio` | 1.55.0 | MIT | https://github.com/tokio-rs/tokio |
 | `tokio-macros` | 2.7.2 | MIT | https://github.com/tokio-rs/tokio |
-| `tokio-postgres` | 0.7.18 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
+| `tokio-postgres` | 0.7.19 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
 | `tokio-postgres-rustls` | 0.14.0 | MIT | https://github.com/jbg/tokio-postgres-rustls |
 | `tokio-rustls` | 0.26.6 | MIT OR Apache-2.0 | https://github.com/rustls/tokio-rustls |
 | `tokio-stream` | 0.1.19 | MIT | https://github.com/tokio-rs/tokio |
@@ -481,6 +481,7 @@ says so and its repository is the authority.
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-result` | 0.4.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-strings` | 0.5.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-sys` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-sys` | 0.52.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
