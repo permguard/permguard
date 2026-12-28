@@ -516,15 +516,17 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch() {
             reason: partner_failed.reason.clone(),
         }]
     );
-    for (material, count) in [
-        ("bundle", 2.0),
-        ("crl", 1.0),
-        ("discovery", 1.0),
-        ("jwks", 1.0),
-    ] {
-        assert_eq!(
-            counted.of(&FETCH_FAILURES, &format!("material={material}")),
-            count,
+    // The two bundles' fetches wait a minute and more, one a held source's, one an egress
+    // refusal; the CRL, the discovery document and the JWKS, never held, are asked again from a
+    // second (F8), so the loop may count them again before it stops.
+    assert_eq!(
+        counted.of(&FETCH_FAILURES, "material=bundle"),
+        2.0,
+        "bundle"
+    );
+    for material in ["crl", "discovery", "jwks"] {
+        assert!(
+            counted.of(&FETCH_FAILURES, &format!("material={material}")) >= 1.0,
             "{material}"
         );
     }
@@ -749,4 +751,121 @@ fn sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_postgresq
         "sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_postgresql",
         sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved,
     );
+}
+
+/// F8 (`req5-startup-and-lab-robustness.md`; `req1-iam-community.md` The bundle: an endpoint or
+/// a fixed root, Refresh), what the fetcher's loop hands its schedule, on a whole Authority: of
+/// four tenant sources holding no bundle yet, the one whose bundle is refused when kept, another
+/// tenant's CA in it, and the one the egress rules refuse are refusals, waiting a minute and more
+/// as a held source does; the one whose endpoint answers 503 and the one the platform's egress
+/// proxy does not carry are failures, asked again a second on.
+#[test]
+fn f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_soon() {
+    use crate::fetcher::tests::Answers;
+    use crate::fetcher::{Due, Fault, Schedule, fetched};
+
+    let bench = Arc::new(bench("f8-fault").with_account());
+    let root = Ca::root("corp root");
+    bench.trust(&x509_source(Tenant::Platform, "corp-pki", &root));
+    let url = |name: &str| format!("https://spire.{name}.example/bundle");
+    let reference = |name: &str| SourceRef {
+        tenant: crate::test_account(),
+        name: name.to_owned(),
+    };
+    let names = ["refused", "egress", "down", "proxied"];
+    for name in names {
+        bench.trust(&IdentitySource {
+            tenant: crate::test_account(),
+            r#type: None,
+            name: name.to_owned(),
+            kind: crate::identity_sources::SPIFFE.to_owned(),
+            state: SourceState::Active,
+            settings: settings(serde_json::json!({
+                "trust_domain": format!("{name}.example"),
+                "bundle": { "url": url(name) },
+                "map": [{
+                    "spiffe": format!("spiffe://{name}.example/{{name}}"),
+                    "permguard": "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/workload/{name}",
+                }],
+            })),
+            material: None,
+        });
+    }
+    let mut answers = Answers::default();
+    answers.0.insert(
+        url("refused"),
+        Ok(permguard_host::spiffe::testing::bundle_json(&[root.der()], 1, 300).into_bytes()),
+    );
+    answers.0.insert(
+        url("egress"),
+        Err(Egress::default()
+            .admits(&url("egress"), "10.20.0.7".parse().expect("an address"))
+            .expect_err("a private address")),
+    );
+    answers.0.insert(
+        url("down"),
+        Err(Refused::new(
+            url("down"),
+            Failure::Status {
+                status: "503 Service Unavailable".to_owned(),
+                redirect: false,
+            },
+        )),
+    );
+    answers.0.insert(
+        url("proxied"),
+        Err(Refused::detailed(
+            url("proxied"),
+            Failure::Proxy(Proxied::Failed),
+            "the proxy answered nothing in time",
+        )),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let now = 1_000;
+    for (name, fault) in [
+        ("refused", Fault::Refused),
+        ("egress", Fault::Refused),
+        ("down", Fault::Failed),
+        ("proxied", Fault::Failed),
+    ] {
+        let source = bench
+            .authority
+            .identity_sources()
+            .get(&reference(name))
+            .expect("read")
+            .expect("held");
+        let mut due = Due::of(&source).expect("its fetches");
+        assert_eq!(due.len(), 1, "{name}: one address");
+        let due = due.remove(0);
+        let failed = runtime
+            .block_on(fetched(&Shared(Arc::clone(&bench)), &answers, &due))
+            .err()
+            .unwrap_or_else(|| panic!("{name}: the fetch failed"));
+        assert_eq!(failed.fault, fault, "{name}");
+        let schedule = Schedule::default();
+        schedule.failed(&due, failed.fault, now);
+        match fault {
+            Fault::Refused => assert!(
+                !schedule.due(&due, now + 47) && schedule.due(&due, now + 72),
+                "{name}: a minute, give or take a fifth"
+            ),
+            Fault::Failed => assert!(
+                !schedule.due(&due, now) && schedule.due(&due, now + 1),
+                "{name}: a second"
+            ),
+        }
+    }
+    // The refused bundle is kept on its source as why, the bundle refused never held.
+    let refused = bench
+        .authority
+        .identity_sources()
+        .get(&reference("refused"))
+        .expect("read")
+        .expect("held");
+    let material = Material::of(&refused).expect("its material");
+    assert!(material.roots.is_empty(), "nothing held");
+    assert!(material.refused.is_some(), "why it was refused");
 }

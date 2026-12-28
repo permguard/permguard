@@ -64,6 +64,11 @@ is cut.
   The read, and the Platform Plane's document when the Host holds no platform record, is asked again while it fails, after a pause that doubles from 100 ms up to 2 s, as the first SVID is waited for.
   Each answer is checked against the time it is read at, not the time the Host started; every space of the Host shares the one read.
   The first failure is logged once at `warn`, `host.identity_sources_unread`; past the bound the Host refuses to start as before, naming the last answer.
+- **The Authority Plane's trust fetcher asks again from 1 second for a bundle, a CRL, a discovery document or a JWKS its source has never held, as after the source is created, instead of waiting a minute and then up to an hour.**
+  While the source holds no material for that fetch, a failure is retried after 1 s, doubling up to 30 s, with the same 20% jitter, until the material is held.
+  Once it is held, a failure waits from a minute up to an hour as before, so a source that holds its material never hammers its endpoint.
+  A fetch the egress rules refuse, or whose answer is refused when kept, such as a bundle holding another source's CA, keeps the slower schedule even with nothing held: trying again soon changes neither.
+  A failure of the platform's egress proxy is not one of those: it is asked again from 1 s too.
 
 ## [0.4.2] - 2026-12-27
 
