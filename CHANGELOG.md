@@ -80,6 +80,7 @@ is cut.
   Before, each of these still called its store on the worker that served the request, after the pool or beside it, so a slow store held a worker every other request of the process needed.
   A token request that finds the pool full is refused `temporarily_unavailable` (503), as before, and its refusal is recorded in the pool if a slot is free by then; otherwise it is logged `authority.token_unrecorded` at `warn`.
   A check of the workspace now fails when a handler, or a helper handed its facade, calls the store outside the pool.
+  The Control Plane's key set, `/control-plane/v1/keys`, is read in its store pool too: on PostgreSQL its ring reads its journal again from the database once its reading is 5 seconds old, and a full pool answers `overloaded` (503).
 - **A Host proved by an X.509-SVID, or by a certificate an external PKI names by its own names, waits at start for the published Identity Sources that map its identifier, 60 seconds at most, instead of stopping when the Authority Plane or the Platform Plane does not answer yet.**
   The read, and the Platform Plane's document when the Host holds no platform record, is asked again while it fails, after a pause that doubles from 100 ms up to 2 s, as the first SVID is waited for.
   Each answer is checked against the time it is read at, not the time the Host started; every space of the Host shares the one read.

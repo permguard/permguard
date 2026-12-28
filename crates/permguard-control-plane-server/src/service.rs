@@ -342,6 +342,8 @@ fn discovery_routes(
         .merge(permguard_server::plane::plane_keys_route(
             permguard_server::plane::PlaneId::CONTROL,
             crate::handles::own_public_keys(context),
+            // On PostgreSQL the ring's journal is read again from the database: in the pool.
+            Some(permguard_control_plane::handles::store_pool(context)),
         ))
 }
 
