@@ -225,6 +225,28 @@ pub async fn fetch_platform(
     document::decode(&bytes).map_err(|why| format!("{at}: {why}"))
 }
 
+/// The pause after the Platform Plane's document could not be read, and the retry after it:
+/// `retry` while no platform record is held, at least [`FIRST_RETRY`] while one serves, doubled up
+/// to `platform_refresh`. Given or taken a fifth, so Hosts that failed together do not retry
+/// together (req5 P7).
+fn platform_retry(retry: Duration, held: bool, platform_refresh: Duration) -> (Duration, Duration) {
+    let pause = if held { retry.max(FIRST_RETRY) } else { retry };
+    (
+        permguard_host::jitter::jittered_duration(pause),
+        (retry * 2).min(platform_refresh),
+    )
+}
+
+/// The pause after a round that could not fetch the Authority Plane's keys or lists, and the retry
+/// after it, doubled up to `refresh`. Given or taken a fifth, so Hosts that failed together do not
+/// retry together (req5 P7); the cadence after a fetch stays `revocation.refresh` exactly.
+fn refresh_retry(retry: Duration, refresh: Duration) -> (Duration, Duration) {
+    (
+        permguard_host::jitter::jittered_duration(retry),
+        (retry * 2).min(refresh),
+    )
+}
+
 /// The Platform Plane's document, read at once, then every `platform.refresh`, and again when an
 /// Audit or Inventory Plane refused this Host; retried quickly while none is held.
 async fn read_platform(source: Source, observing: Observing) {
@@ -256,15 +278,13 @@ async fn read_platform(source: Source, observing: Observing) {
                 );
                 source.platform.unreachable(reason);
                 observing.metrics.count(&PLATFORM_FAILURES, &[]);
-                let pause = if source.platform.current().is_none() {
-                    retry
-                } else {
-                    retry.max(FIRST_RETRY)
-                };
-                retry = (retry * 2).min(source.platform_refresh);
-                // Given or taken a fifth, so Hosts that failed together do not retry together
-                // (req5 P7).
-                permguard_host::jitter::jittered_duration(pause)
+                let (pause, next_retry) = platform_retry(
+                    retry,
+                    source.platform.current().is_some(),
+                    source.platform_refresh,
+                );
+                retry = next_retry;
+                pause
             }
         };
         report_platform(&source.platform, &observing);
@@ -411,11 +431,9 @@ async fn run(
                     "the Authority Plane's keys or lists could not be fetched: what is held serves"
                 );
                 metrics.count(&REFRESH_FAILURES, &[]);
-                let pause = retry;
-                retry = (retry * 2).min(source.refresh);
-                // Given or taken a fifth, so Hosts that failed together do not retry together
-                // (req5 P7); the cadence after a fetch stays `revocation.refresh` exactly.
-                permguard_host::jitter::jittered_duration(pause)
+                let (pause, next_retry) = refresh_retry(retry, source.refresh);
+                retry = next_retry;
+                pause
             }
         };
         // A token naming a key the set lacks, or a list none of which is held, wakes the next
@@ -788,6 +806,62 @@ where
         .send_request(request)
         .await
         .map_err(|error| format!("the request: {error}"))
+}
+
+#[cfg(test)]
+mod spread {
+    use super::*;
+
+    /// The pauses `pause` gives over many draws: each within a fifth of `base`, and spread across
+    /// it rather than one value.
+    fn assert_spread(base: Duration, mut pause: impl FnMut() -> Duration) {
+        let drawn: Vec<Duration> = (0..1_000).map(|_| pause()).collect();
+        let (low, high) = (base * 4 / 5, base * 6 / 5);
+        assert!(
+            drawn.iter().all(|wait| (low..=high).contains(wait)),
+            "within a fifth of {base:?}"
+        );
+        let min = drawn.iter().min().copied().unwrap_or_default();
+        let max = drawn.iter().max().copied().unwrap_or_default();
+        assert!(
+            min < base * 21 / 25 && max > base * 29 / 25,
+            "spread {min:?}..{max:?} around {base:?}"
+        );
+    }
+
+    /// req5 P7: the refresh's `run` pauses a jittered `retry` after a failed round and doubles the
+    /// retry up to `revocation.refresh`.
+    #[test]
+    fn the_refresh_retries_are_spread_and_doubled_up_to_the_cadence() {
+        let refresh = Duration::from_secs(60);
+        assert_spread(FIRST_RETRY, || refresh_retry(FIRST_RETRY, refresh).0);
+        assert_spread(Duration::from_secs(40), || {
+            refresh_retry(Duration::from_secs(40), refresh).0
+        });
+        assert_eq!(refresh_retry(FIRST_RETRY, refresh).1, FIRST_RETRY * 2);
+        assert_eq!(refresh_retry(Duration::from_secs(40), refresh).1, refresh);
+    }
+
+    /// req5 P7: `read_platform` pauses a jittered `retry` while no record is held, at least
+    /// `FIRST_RETRY` while one serves, and doubles the retry up to `platform.refresh`.
+    #[test]
+    fn the_platform_retries_are_spread_and_doubled_up_to_the_cadence() {
+        let platform_refresh = Duration::from_secs(30);
+        assert_spread(FIRST_PLATFORM_RETRY, || {
+            platform_retry(FIRST_PLATFORM_RETRY, false, platform_refresh).0
+        });
+        assert_spread(FIRST_RETRY, || {
+            platform_retry(FIRST_PLATFORM_RETRY, true, platform_refresh).0
+        });
+        assert_eq!(
+            platform_retry(FIRST_PLATFORM_RETRY, false, platform_refresh).1,
+            FIRST_PLATFORM_RETRY * 2
+        );
+        assert_eq!(
+            platform_retry(Duration::from_secs(20), true, platform_refresh).1,
+            platform_refresh
+        );
+    }
 }
 
 #[cfg(test)]

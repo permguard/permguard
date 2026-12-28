@@ -150,8 +150,7 @@ fn report(health: &Health, joined: &Joined, space: PlaneId, outcome: Result<(), 
 async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &Joined) {
     let mut wait = FIRST_RETRY;
     loop {
-        // Joined, the round's pace exactly; otherwise each wait is given or taken a fifth, so
-        // Hosts that restarted together do not ask together (req5 P7).
+        // Joined, the round's pace exactly; otherwise each wait is spread (`after_round`).
         let mut steady = false;
         match api.join_followed(space).await {
             Ok(views) => {
@@ -236,14 +235,22 @@ async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &
                 }
             }
         }
-        tokio::time::sleep(if steady {
-            wait
-        } else {
-            permguard_host::jitter::jittered_duration(wait)
-        })
-        .await;
-        wait = (wait * 2).min(ROUND);
+        let (pause, next_wait) = after_round(wait, steady);
+        tokio::time::sleep(pause).await;
+        wait = next_wait;
     }
+}
+
+/// The sleep after a join round, and the wait after it, doubled up to [`ROUND`]: joined, `wait`
+/// exactly, the round's pace; otherwise given or taken a fifth, so Hosts that restarted together
+/// do not ask together (req5 P7).
+fn after_round(wait: Duration, steady: bool) -> (Duration, Duration) {
+    let pause = if steady {
+        wait
+    } else {
+        permguard_host::jitter::jittered_duration(wait)
+    };
+    (pause, (wait * 2).min(ROUND))
 }
 
 /// What to change when the join failed on the two Hosts' certificates (BUG-0337): each proves its
@@ -320,5 +327,34 @@ mod trust {
             .is_some_and(|hint| hint.contains("admin.tls.cert"))
         );
         assert_eq!(trust_hint("connection refused"), None);
+    }
+}
+
+#[cfg(test)]
+mod pace {
+    use super::*;
+
+    /// req5 P7: a join that is not yet taken sleeps its wait given or taken a fifth, spread across
+    /// it; a joined space sleeps the round exactly; the wait doubles up to the round.
+    #[test]
+    fn the_join_loop_spreads_its_retries_and_keeps_the_round_exact() {
+        for base in [FIRST_RETRY, ROUND] {
+            let drawn: Vec<Duration> = (0..1_000).map(|_| after_round(base, false).0).collect();
+            assert!(
+                drawn
+                    .iter()
+                    .all(|wait| (base * 4 / 5..=base * 6 / 5).contains(wait)),
+                "within a fifth of {base:?}"
+            );
+            let min = drawn.iter().min().copied().unwrap_or_default();
+            let max = drawn.iter().max().copied().unwrap_or_default();
+            assert!(
+                min < base * 21 / 25 && max > base * 29 / 25,
+                "spread {min:?}..{max:?} around {base:?}"
+            );
+        }
+        assert_eq!(after_round(ROUND, true), (ROUND, ROUND));
+        assert_eq!(after_round(FIRST_RETRY, false).1, FIRST_RETRY * 2);
+        assert_eq!(after_round(Duration::from_secs(40), false).1, ROUND);
     }
 }
