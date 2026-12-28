@@ -2419,12 +2419,11 @@ mod tests {
 
     /// req5 P1: behind a store that answers after its bound, more policy reads at once than the
     /// runtime has workers hold threads of the Control Plane's store pool and never a worker, so
-    /// another surface of the same process answers within its usual time; a read past the pool's
-    /// bound is refused at once, `overloaded` (503), and never queued.
+    /// another task of the same runtime, as a surface of the same process, runs at once; a read
+    /// past the pool's bound is refused at once, `overloaded` (503), and never queued.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_slow_store_holds_the_pool_and_never_the_workers() {
         const SLOW: Duration = Duration::from_millis(1500);
-        const BOUND: usize = 3;
         let (mut facade, zone, ledger) = testing_facade_with(None, None);
         facade.ledgers = Arc::new(SlowLedgers {
             inner: Arc::clone(&facade.ledgers),
@@ -2432,61 +2431,21 @@ mod tests {
         });
         facade.pool = permguard_host::blocking::Blocking::store(
             permguard_host::blocking::Store::ControlPlane,
-            BOUND,
+            3,
             permguard_core::metrics::Metrics::none(),
         );
         let pool = facade.pool.clone();
         let routes = routes(facade);
         let path = format!("/notp/v1/zones/{zone}/ledgers/{ledger}/refs/main");
-
-        // More slow reads than the runtime's two workers, each from a task of its own.
-        let reads: Vec<_> = (0..BOUND)
-            .map(|_| {
+        permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
+            &pool,
+            SLOW,
+            permguard_core::limits::OVERLOADED,
+            || {
                 let (routes, path) = (routes.clone(), path.clone());
-                tokio::spawn(async move {
-                    let started = std::time::Instant::now();
-                    (get_of(&routes, &path).await, started.elapsed())
-                })
-            })
-            .collect();
-        let held = tokio::time::timeout(Duration::from_secs(5), async {
-            while pool.in_flight() < BOUND {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+                async move { get_of(&routes, &path).await }
+            },
+        )
         .await;
-        assert!(held.is_ok(), "the slow reads hold the pool's {BOUND} slots");
-
-        // Another surface of the process, as the Data Plane's decision path of an all-in-one, is
-        // answered by the same runtime meanwhile, within its usual time.
-        let other = Router::new().route("/decide", axum::routing::get(|| async { "permit" }));
-        let started = std::time::Instant::now();
-        let (status, _) =
-            tokio::time::timeout(Duration::from_millis(500), get_of(&other, "/decide"))
-                .await
-                .expect("another surface answers while the store is slow");
-        assert_eq!(status, 200);
-        assert!(started.elapsed() < Duration::from_millis(500));
-
-        // A read past the pool's bound is shed at once, never queued behind the slow ones.
-        let started = std::time::Instant::now();
-        let (status, body) = get_of(&routes, &path).await;
-        assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
-        let refused: serde_json::Value = serde_json::from_slice(&body).expect("a JSON refusal");
-        assert_eq!(refused["code"], permguard_core::codes::common::UNAVAILABLE);
-        assert_eq!(refused["message"], permguard_core::limits::OVERLOADED);
-        assert!(
-            started.elapsed() < SLOW / 2,
-            "the shed is answered at once: {:?}",
-            started.elapsed()
-        );
-
-        for read in reads {
-            let ((status, body), took) = read.await.expect("the read's task");
-            assert_ne!(status, 503, "a read within the bound is served");
-            assert!(status < 500, "{status}: {}", String::from_utf8_lossy(&body));
-            assert!(took >= SLOW, "it waited on the slow store: {took:?}");
-        }
-        assert_eq!(pool.in_flight(), 0, "every slot is given back");
     }
 }

@@ -294,7 +294,8 @@ pub mod testing {
     /// holds a thread of the surface's `pool` and never an async worker, on a runtime of two
     /// workers or fewer: as many requests at once as the pool holds take every slot; a task of the
     /// runtime runs meanwhile; one more is refused at once, 503 saying `shed`, never queued; each
-    /// held one is answered, not shed, once its store call returns, and every slot comes back.
+    /// held one is answered, neither shed nor failed, once its store call returns, and every slot
+    /// comes back.
     /// Called from a `#[tokio::test]`'s body, which runs on a thread of its own, never a worker.
     /// `shed` is what the surface's refusal of a full pool says: the pool's `overloaded` message
     /// in a Permguard refusal, `temporarily_unavailable` at a token endpoint, which says no more.
@@ -356,7 +357,10 @@ pub mod testing {
         for request in held {
             let ((status, body), took) = request.await.expect("the request's task");
             let said = String::from_utf8_lossy(&body);
-            assert_ne!(status, 503, "a request within the bound is served: {said}");
+            assert!(
+                status < 500,
+                "a request within the bound is served, never shed: {status} {said}"
+            );
             assert!(
                 took >= slow,
                 "it waited on the slow store: {took:?}, {status} {said}"
