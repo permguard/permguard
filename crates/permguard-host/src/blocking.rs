@@ -262,6 +262,17 @@ pub fn store(store: Store, config: &permguard_core::Config, metrics: &Metrics) -
         .clone()
 }
 
+/// A pool for `store` of a test: the default bound, `max_blocking`'s, no statement bound and no
+/// series, apart from the process's.
+#[cfg(any(test, feature = "test-support"))]
+pub fn for_tests(store: Store) -> Blocking {
+    Blocking::store(
+        store,
+        permguard_core::config::default_max_blocking(),
+        Metrics::none(),
+    )
+}
+
 /// Why a piece of blocking work produced no answer.
 #[derive(Debug)]
 pub enum Refused {
@@ -534,6 +545,26 @@ impl Blocking {
         T: Send + 'static,
     {
         self.run_until(labels, None, work).await
+    }
+
+    /// Runs `call` over `state` in this pool, a surface's store call off the async workers. A pool
+    /// that did not run it answers in the surface's own refusal, as [`Refused::refusal`] makes it
+    /// for `component`: `overloaded` (503) at the bound, logged as the surface's shed.
+    pub async fn call<S, T, E>(
+        &self,
+        component: &'static str,
+        state: &Arc<S>,
+        call: impl FnOnce(&S) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        S: ?Sized + Send + Sync + 'static,
+        T: Send + 'static,
+        E: From<ApiError> + Send + 'static,
+    {
+        let state = Arc::clone(state);
+        self.run(&[], move || call(&state))
+            .await
+            .unwrap_or_else(|refused| Err(E::from(refused.refusal(component))))
     }
 
     /// Runs `work`, an operation whose steps block and await alike, to its end on a thread of the
@@ -950,6 +981,62 @@ mod tests {
         drop(release);
         occupied.await.expect("joins").expect("it ran");
         assert!(pool.run(&[], || ()).await.is_ok(), "the slot came back");
+    }
+
+    /// req5 P8: a surface's store call behind a slow store holds a thread of the surface's pool,
+    /// never the runtime's one worker, which keeps answering; the pool's bound holds, the call past
+    /// it answered at once in the surface's own refusal, `overloaded` (503).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_surface_call_behind_a_slow_store_holds_the_pool_and_never_the_worker() {
+        let pool = Blocking::store(Store::AuthorityPlane, 1, Metrics::none());
+        let state = Arc::new(AtomicUsize::new(0));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let slow = {
+            let (pool, state) = (pool.clone(), Arc::clone(&state));
+            tokio::spawn(async move {
+                pool.call("authority-plane", &state, move |calls: &AtomicUsize| {
+                    // The store answers when the test says so, as one past its bound does.
+                    held.recv().ok();
+                    Ok::<_, ApiError>(calls.fetch_add(1, Ordering::AcqRel) + 1)
+                })
+                .await
+            })
+        };
+        for _ in 0..200 {
+            if pool.in_flight() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(pool.in_flight(), 1, "the slow call holds the pool's slot");
+
+        let answered =
+            tokio::time::timeout(std::time::Duration::from_secs(5), tokio::spawn(async { 1 }))
+                .await;
+        assert!(
+            matches!(answered, Ok(Ok(1))),
+            "the worker answers: {answered:?}"
+        );
+
+        let started = std::time::Instant::now();
+        let shed = pool
+            .call("authority-plane", &state, |_: &AtomicUsize| {
+                Ok::<_, ApiError>(0)
+            })
+            .await
+            .expect_err("the pool is full");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "never queued"
+        );
+        assert_eq!(shed.http_status(), 503);
+        assert_eq!(shed.code(), codes::common::UNAVAILABLE);
+        assert_eq!(shed.message(), permguard_core::limits::OVERLOADED);
+        assert_eq!(state.load(Ordering::Acquire), 0, "the shed call never ran");
+
+        drop(release);
+        assert_eq!(slow.await.expect("joins").expect("it ran"), 1);
+        assert_eq!(pool.in_flight(), 0);
     }
 
     /// A request's store pool runs its work under the request's statement bound, and a thread of

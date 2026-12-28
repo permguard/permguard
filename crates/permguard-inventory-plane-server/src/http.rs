@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 
 use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
+use permguard_host::blocking::Blocking;
 use permguard_inventory_plane::{Inventory, Refusal};
 use permguard_transport::ActorOf;
 
@@ -30,6 +31,8 @@ pub const HOSTS_PATH: &str = "/inventory/v1/hosts";
 pub(crate) struct Served {
     pub(crate) inventory: Arc<Inventory>,
     pub(crate) disclosure: Disclosure,
+    /// The Inventory Plane's store pool, its reads run in (req5 P8).
+    pub(crate) pool: Blocking,
 }
 
 /// The routes of the Inventory Plane's API.
@@ -48,21 +51,20 @@ fn answer<T: Serialize>(served: &Served, result: Result<T, Refusal>) -> Response
     }
 }
 
-/// Runs a read off the async workers: the store is read from the volume or the database.
+/// Runs a read off the async workers, in the plane's store pool: the store is read from the
+/// volume or the database. A full pool sheds it, `overloaded` (503).
 async fn blocking<T: Send + 'static>(
     served: &Served,
     call: impl FnOnce(&Inventory) -> Result<T, Refusal> + Send + 'static,
 ) -> Result<T, Refusal> {
-    let inventory = Arc::clone(&served.inventory);
-    tokio::task::spawn_blocking(move || call(&inventory))
+    served
+        .pool
+        .call(
+            permguard_inventory_plane::COMPONENT,
+            &served.inventory,
+            call,
+        )
         .await
-        .unwrap_or_else(|error| {
-            Err(Refusal::Api(ApiError::new(
-                ErrorClass::Internal,
-                codes::common::INTERNAL,
-                format!("the call did not finish: {error}"),
-            )))
-        })
 }
 
 /// `?region=…`, the one member the partition's query takes: a region is a segment of an

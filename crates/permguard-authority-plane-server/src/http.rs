@@ -21,6 +21,7 @@ use permguard_authority_contract::paths::{
 use permguard_authority_contract::status::StatusListIds;
 use permguard_authority_contract::token::TokenAnswer;
 use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
+use permguard_host::blocking::Blocking;
 use permguard_transport::{ActorOf, Idempotent};
 use zeroize::{Zeroize as _, Zeroizing};
 
@@ -54,6 +55,8 @@ pub const EVERY_TENANT: &str = "-";
 pub(crate) struct Served {
     pub(crate) authority: Arc<Authority>,
     pub(crate) disclosure: Disclosure,
+    /// The Authority Plane's store pool, its changes and token issuance run in (req5 P8).
+    pub(crate) pool: Blocking,
     /// The composition, whose trust fetcher reads an `oidc` source's JWKS after its create or
     /// its update.
     pub(crate) composition: Arc<permguard_authority_plane::plane::Composition>,
@@ -190,21 +193,16 @@ fn body_or_default<T: DeserializeOwned + Default>(bytes: &Bytes) -> Result<T, Re
     body(bytes)
 }
 
-/// Runs a change off the async workers: a journal write, a secret's hash.
+/// Runs a change off the async workers, in the plane's store pool: a journal write, a secret's
+/// hash. A full pool sheds it, `overloaded` (503).
 async fn blocking<T: Send + 'static>(
     served: &Served,
     call: impl FnOnce(&Authority) -> Result<T, Refusal> + Send + 'static,
 ) -> Result<T, Refusal> {
-    let authority = Arc::clone(&served.authority);
-    tokio::task::spawn_blocking(move || call(&authority))
+    served
+        .pool
+        .call(crate::COMPONENT, &served.authority, call)
         .await
-        .unwrap_or_else(|error| {
-            Err(Refusal::Api(ApiError::new(
-                ErrorClass::Internal,
-                codes::common::INTERNAL,
-                format!("the call did not finish: {error}"),
-            )))
-        })
 }
 
 /// Decodes `%XX` and `+` of a form or query member.
@@ -434,7 +432,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
             return token_refused(&refusal);
         }
     };
-    let answered = match issue(&served.authority, parsed, source).await {
+    let answered = match issue(&served.authority, &served.pool, parsed, source).await {
         Ok(answer) => no_store((StatusCode::OK, Json(answer)).into_response()),
         Err(refusal) => token_refused(&refusal),
     };
@@ -496,20 +494,23 @@ pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Vec
     peer.map(|peer| peer.chain().to_vec()).unwrap_or_default()
 }
 
-/// Issues a token off the async workers, the request held to the per-source rate alone. Shared by
-/// both transports.
+/// Issues a token off the async workers, in the plane's store pool, the request held to the
+/// per-source rate alone; a full pool sheds it as `temporarily_unavailable` (503). Shared by both
+/// transports.
 pub(crate) async fn issue(
     authority: &Arc<Authority>,
+    pool: &Blocking,
     request: TokenRequest,
     source: String,
 ) -> Result<TokenAnswer, TokenRefusal> {
     let client_id = request.client_id.clone();
     let (issuing, from) = (Arc::clone(authority), source.clone());
-    let answered = tokio::task::spawn_blocking(move || issuing.issue_token(&request, &from))
+    let answered = pool
+        .run(&[], move || issuing.issue_token(&request, &from))
         .await
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|refused| {
             Err(TokenRefusal::Unavailable(
-                "the token request was cut short".to_owned(),
+                refused.refusal(crate::COMPONENT).message().to_owned(),
             ))
         });
     match answered {

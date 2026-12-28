@@ -88,6 +88,16 @@ pub fn module_with(backends: Backends) -> Box<dyn PlaneModule> {
     })
 }
 
+/// The Authority Plane's store pool, one per process whichever transport asks
+/// ([`permguard_host::blocking::store`]).
+fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking {
+    permguard_host::blocking::store(
+        permguard_host::blocking::Store::AuthorityPlane,
+        context.config(),
+        context.metrics(),
+    )
+}
+
 impl AuthorityPlaneModule {
     fn authority(&self, context: &PlaneContext<'_>) -> Option<(Arc<Authority>, Arc<PlaneInfo>)> {
         self.served
@@ -226,6 +236,7 @@ impl PlaneModule for AuthorityPlaneModule {
             .merge(crate::http::routes(crate::http::Served {
                 authority,
                 disclosure: context.config().error_detail(),
+                pool: store_pool(context),
                 composition: Arc::clone(&self.composition),
             }))
     }
@@ -238,6 +249,7 @@ impl PlaneModule for AuthorityPlaneModule {
             authority,
             disclosure: context.config().error_detail(),
             plane,
+            pool: store_pool(context),
             composition: Arc::clone(&self.composition),
         };
         let mut grpc = RoutesBuilder::default();

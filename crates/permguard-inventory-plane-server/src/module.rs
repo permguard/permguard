@@ -46,6 +46,16 @@ impl PlaneInfo {
 
 /// What the discovery document says after `plane` and `state`: the identifier the Plane's
 /// credential proves, the transports it serves, and, with an HTTP listener, where its reads are.
+/// The Inventory Plane's store pool, one per process whichever transport asks
+/// ([`permguard_host::blocking::store`]).
+fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking {
+    permguard_host::blocking::store(
+        permguard_host::blocking::Store::InventoryPlane,
+        context.config(),
+        context.metrics(),
+    )
+}
+
 fn document_rest(config: &permguard_core::Config, inventory: &Inventory) -> String {
     let grpc = grpc_planes(config)
         .iter()
@@ -193,6 +203,7 @@ impl PlaneModule for InventoryPlaneModule {
         crate::http::routes(crate::http::Served {
             inventory,
             disclosure: context.config().error_detail(),
+            pool: store_pool(context),
         })
         .merge(
             Router::new()
@@ -220,6 +231,7 @@ impl PlaneModule for InventoryPlaneModule {
             crate::v1::inventory_service_server::InventoryServiceServer::new(crate::grpc::Served {
                 inventory,
                 disclosure: context.config().error_detail(),
+                pool: store_pool(context),
             }),
         );
         grpc.routes().into_axum_router()

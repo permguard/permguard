@@ -16,6 +16,7 @@ use serde::Serialize;
 use permguard_audit_plane::reads::{QueryArgs, RecordsArgs};
 use permguard_audit_plane::{AuditPlane, Refusal};
 use permguard_core::{ApiError, Disclosure, ErrorClass, PeerIdentity, codes};
+use permguard_host::blocking::Blocking;
 use permguard_transport::ActorOf;
 
 use crate::wire;
@@ -39,6 +40,8 @@ pub const RECOVERY_PATH: &str = "/audit/v1/recovery/hosts/{host_id}";
 pub(crate) struct Served {
     pub(crate) plane: Arc<AuditPlane>,
     pub(crate) disclosure: Disclosure,
+    /// The Audit Plane's store pool, its reads run in (req5 P8).
+    pub(crate) pool: Blocking,
 }
 
 /// The routes of the Audit Plane's reads.
@@ -54,21 +57,24 @@ pub(crate) fn routes(served: Served) -> Router {
         .with_state(served)
 }
 
-/// Runs `call` off the runtime's threads: a store may wait on its database.
+/// Runs `call` off the async workers, in the plane's store pool: a store may wait on its
+/// database. A full pool sheds it, `overloaded` (503).
+async fn read<T: Send + 'static>(
+    served: &Served,
+    call: impl FnOnce(&AuditPlane) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    served
+        .pool
+        .call(permguard_audit_plane::COMPONENT, &served.plane, call)
+        .await
+}
+
+/// [`read`], answered as JSON.
 async fn answer<T: Serialize + Send + 'static>(
     served: &Served,
     call: impl FnOnce(&AuditPlane) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
-    let plane = Arc::clone(&served.plane);
-    let answered = tokio::task::spawn_blocking(move || call(&plane))
-        .await
-        .unwrap_or_else(|error| {
-            Err(Refusal::Api(ApiError::new(
-                ErrorClass::Internal,
-                codes::common::INTERNAL,
-                format!("the call did not finish: {error}"),
-            )))
-        });
+    let answered = read(served, call).await;
     match answered {
         Ok(body) => Json(body).into_response(),
         Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
@@ -247,20 +253,12 @@ async fn recovery(
     Path(host_id): Path<String>,
 ) -> Response {
     let fingerprint = shown.map(|Extension(peer)| peer.fingerprint().to_owned());
-    let plane = Arc::clone(&served.plane);
-    let read = tokio::task::spawn_blocking(move || {
+    let read = read(&served, move |plane| {
         let recovering = plane.recovering(fingerprint.as_deref(), &host_id)?;
         let export = plane.recovery_export(&recovering)?;
-        Ok::<_, Refusal>((recovering, export))
+        Ok((recovering, export))
     })
-    .await
-    .unwrap_or_else(|error| {
-        Err(Refusal::Api(ApiError::new(
-            ErrorClass::Internal,
-            codes::common::INTERNAL,
-            format!("the call did not finish: {error}"),
-        )))
-    });
+    .await;
     let answered = match read {
         Ok((recovering, export)) => served
             .plane

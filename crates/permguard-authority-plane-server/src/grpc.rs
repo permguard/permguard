@@ -61,6 +61,8 @@ pub(crate) struct Served {
     pub(crate) authority: Arc<Authority>,
     pub(crate) disclosure: Disclosure,
     pub(crate) plane: Arc<crate::module::PlaneInfo>,
+    /// The Authority Plane's store pool, its changes and token issuance run in (req5 P8).
+    pub(crate) pool: permguard_host::blocking::Blocking,
     /// The composition, whose trust fetcher reads an `oidc` source's JWKS after its create or
     /// its update.
     pub(crate) composition: Arc<permguard_authority_plane::plane::Composition>,
@@ -90,13 +92,10 @@ impl Served {
         &self,
         call: impl FnOnce(&Authority) -> Result<T, Refusal> + Send + 'static,
     ) -> Result<T, Status> {
-        let authority = Arc::clone(&self.authority);
-        match tokio::task::spawn_blocking(move || call(&authority)).await {
-            Ok(answered) => answered.map_err(|refusal| self.refuse(&refusal)),
-            Err(error) => Err(Status::internal(format!(
-                "the call did not finish: {error}"
-            ))),
-        }
+        self.pool
+            .call(crate::COMPONENT, &self.authority, call)
+            .await
+            .map_err(|refusal| self.refuse(&refusal))
     }
 
     /// `answer`, a create or an update of a source of `tenant`, with the JWKS of an `oidc` source
@@ -655,7 +654,7 @@ impl v1::token_service_server::TokenService for Served {
             client_assertion: zeroize::Zeroizing::new(asked.client_assertion),
             dpop,
         };
-        let answered = crate::http::issue(&self.authority, parsed, source).await;
+        let answered = crate::http::issue(&self.authority, &self.pool, parsed, source).await;
         // Every answer to a request with a proof carries the nonce the next proof signs.
         match answered {
             Ok(answer) => {
