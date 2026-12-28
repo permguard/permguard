@@ -6544,6 +6544,9 @@ gate:
       - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_failed_fetch_is_kept_on_its_source_once_for_each_reason_on_postgresql
       - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_a_volume
       - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_postgresql
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_a_volume
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_postgresql
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved
       - crates/permguard-authority-plane/src/bench/spiffe.rs::a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves
       - crates/permguard-authority-plane/src/identity_sources/settings.rs::a_failed_fetch_keeps_a_bounded_reason
       - crates/permguard-all-in-one/tests/authority_api.rs::a_failed_fetch_is_shown_the_same_over_both_and_counted
