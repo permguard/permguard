@@ -856,6 +856,15 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
                     at: refused.at,
                     reason: refused.reason,
                 }),
+                fetch_failed: got
+                    .fetch_failed
+                    .into_iter()
+                    .map(|failed| v1::FetchFailed {
+                        url: failed.url,
+                        at: failed.at,
+                        reason: failed.reason,
+                    })
+                    .collect(),
             },
         )
     }
