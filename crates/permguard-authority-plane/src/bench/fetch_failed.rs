@@ -427,10 +427,30 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch() {
         .enable_all()
         .build()
         .expect("a runtime");
+    let network = Arc::new(Counting::new(answers));
+    let discovery = discovery_url(crate::identity_sources::oidc::tests::ISSUER);
+    // Each fetch of these addresses fails, unreachable, refused or its answer not kept: the
+    // failures of a material are the fetches of its addresses, one each.
+    let fetches = |material: &str| -> usize {
+        let urls: &[&str] = match material {
+            "bundle" => &[PARTNER_BUNDLE, SUPPLIER_BUNDLE],
+            "crl" => &[ROOT_CRL],
+            "discovery" => &[discovery.as_str()],
+            "jwks" => &[JWKS],
+            _ => &[],
+        };
+        urls.iter().map(|url| network.gets(url)).sum()
+    };
+    const MATERIALS: [&str; 4] = ["bundle", "crl", "discovery", "jwks"];
+    let all_counted = || {
+        MATERIALS.iter().all(|material| {
+            counted.of(&FETCH_FAILURES, &format!("material={material}")) == fetches(material) as f64
+        })
+    };
     runtime.block_on(async {
         let looping = tokio::spawn(crate::fetcher::run(
             Shared(Arc::clone(&bench)),
-            Arc::new(answers) as Arc<dyn crate::fetcher::Fetch>,
+            Arc::clone(&network) as Arc<dyn crate::fetcher::Fetch>,
             metrics,
         ));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -449,6 +469,14 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch() {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
         looping.abort();
+        // No fetch starts any more; one already running ends, and is counted, on its own.
+        while !all_counted() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a failed fetch was not counted"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     });
 
     let only = |name: &str| {
@@ -516,19 +544,62 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch() {
             reason: partner_failed.reason.clone(),
         }]
     );
-    // The two bundles' fetches wait a minute and more, one a held source's, one an egress
-    // refusal; the CRL, the discovery document and the JWKS, never held, are asked again from a
-    // second (F8), so the loop may count them again before it stops.
-    assert_eq!(
-        counted.of(&FETCH_FAILURES, "material=bundle"),
-        2.0,
-        "bundle"
-    );
-    for material in ["crl", "discovery", "jwks"] {
-        assert!(
-            counted.of(&FETCH_FAILURES, &format!("material={material}")) >= 1.0,
-            "{material}"
+    // Each failed fetch counted once, by its material: the discovery document and the JWKS,
+    // never held and unreachable, are asked again from a second (F8), as often as they failed.
+    for material in MATERIALS {
+        assert!(fetches(material) >= 1, "{material}: fetched");
+        assert_eq!(
+            counted.of(&FETCH_FAILURES, &format!("material={material}")),
+            fetches(material) as f64,
+            "{material}: once a failed fetch"
         );
+    }
+    // A refusal waits a minute and more: the held partner's, the supplier's the egress rules
+    // refuse, and the CRL its checks refuse were each fetched once.
+    for url in [PARTNER_BUNDLE, SUPPLIER_BUNDLE, ROOT_CRL] {
+        assert_eq!(network.gets(url), 1, "{url}");
+    }
+}
+
+/// `inner`, counting the fetches of each address.
+struct Counting {
+    inner: crate::fetcher::tests::Answers,
+    gets: Mutex<BTreeMap<String, usize>>,
+}
+
+impl Counting {
+    fn new(inner: crate::fetcher::tests::Answers) -> Self {
+        Self {
+            inner,
+            gets: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// How many times `url` was fetched.
+    fn gets(&self, url: &str) -> usize {
+        self.gets
+            .lock()
+            .expect("the fetches")
+            .get(url)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+impl crate::fetcher::Fetch for Counting {
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        accept: &'a str,
+        endpoint: &'a crate::fetcher::Endpoint,
+    ) -> permguard_core::BoxFuture<'a, Result<crate::fetcher::Fetched, Refused>> {
+        *self
+            .gets
+            .lock()
+            .expect("the fetches")
+            .entry(url.to_owned())
+            .or_default() += 1;
+        self.inner.get(url, accept, endpoint)
     }
 }
 
