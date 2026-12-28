@@ -1676,26 +1676,47 @@ assert_egress() {
         "${state}/egress-outside-idp.json") and $(jq -r '.fetched_at' "${state}/egress-inside-idp.json")"
 }
 
+# The failed fetches the source `name` keeps, as the Authority Plane shows them: `[]` when none.
+egress_failed() { # name
+    pg authority identity-sources get "$1" --type application | jq -c '.["fetch_failed"] // []'
+}
+
 # The proxy stopped at `LAB_EGRESS_STOPPED_AT`, by the Authority Plane's clock: `inside-idp`'s JWKS
-# is read again after it, on the fetcher's schedule, within its five minutes and a margin;
-# `outside-idp`'s has not been read since, and the one it holds still serves until its `max_age`.
-# That its read was tried, and failed, is the Authority Plane's log, which `scripts/compose-lab.sh`
-# reads.
+# is read again after it, on the fetcher's schedule, within its five minutes and a margin, and it
+# keeps no failed fetch; `outside-idp`'s has not been read since, the one it holds still serves
+# until its `max_age`, and its read, tried and failed, is kept on it as `fetch_failed` since the
+# proxy stopped, naming the proxy and never its password (SEC-072). The warning in the Authority
+# Plane's log, `scripts/compose-lab.sh` reads too.
 assert_egress_proxy_stopped() {
-    local stopped="${LAB_EGRESS_STOPPED_AT:?when the proxy stopped}" deadline=$((SECONDS + 420)) inside outside
-    step "egress: the proxy stopped, inside-idp read again past it, outside-idp not"
+    local stopped="${LAB_EGRESS_STOPPED_AT:?when the proxy stopped}" deadline=$((SECONDS + 420))
+    local inside outside failed
+    step "egress: the proxy stopped, inside-idp read again past it, outside-idp not, its failed read kept on it"
     until inside="$(egress_jwks inside-idp)" &&
         jq -e --argjson at "${stopped}" '.fresh and .fetched_at > $at' >/dev/null <<<"${inside}"; do
         [ "${SECONDS}" -lt "${deadline}" ] || fail "inside-idp was not read again after the proxy stopped: ${inside}"
         sleep 10
     done
+    until failed="$(egress_failed outside-idp)" &&
+        jq -e --argjson at "${stopped}" \
+            'length == 1 and (.[0].url | startswith("https://idp.outside.test/")) and .[0].at >= $at' \
+            >/dev/null <<<"${failed}"; do
+        [ "${SECONDS}" -lt "${deadline}" ] || fail "outside-idp keeps no failed read since the proxy stopped: ${failed}"
+        sleep 10
+    done
+    jq -e '.[0].reason | contains("the egress proxy")' >/dev/null <<<"${failed}" ||
+        fail "outside-idp's failed read does not say the proxy failed it: ${failed}"
+    ! grep -qF -- "$(cat "${lab}/egress/proxy-password")" <<<"${failed}" ||
+        fail "outside-idp's failed read names the proxy's password"
+    [ "$(egress_failed inside-idp)" = "[]" ] ||
+        fail "inside-idp, read past the proxy, keeps a failed read: $(egress_failed inside-idp)"
     outside="$(egress_jwks outside-idp)"
     jq -e --argjson at "${stopped}" '.fresh and .fetched_at <= $at and (.keys | length) == 1' \
         >/dev/null <<<"${outside}" ||
         fail "outside-idp was read with its proxy stopped, or no longer serves its last JWKS: ${outside}"
-    printf '%s\n%s\n' "${inside}" "${outside}" >"${state}/egress-proxy-stopped.json"
+    printf '%s\n%s\n%s\n' "${inside}" "${outside}" "${failed}" >"${state}/egress-proxy-stopped.json"
     log "inside-idp read at $(jq -r '.fetched_at' <<<"${inside}"), after the proxy stopped at ${stopped};" \
-        "outside-idp last read at $(jq -r '.fetched_at' <<<"${outside}"), serving until $(jq -r '.serves_until' <<<"${outside}")"
+        "outside-idp last read at $(jq -r '.fetched_at' <<<"${outside}"), serving until $(jq -r '.serves_until' <<<"${outside}");" \
+        "its read failed since $(jq -r '.[0].at' <<<"${failed}"): $(jq -r '.[0].reason' <<<"${failed}")"
 }
 
 # `resolve: proxy` (`LAB_EGRESS_RESOLVE=proxy`): a third source, `outside-by-name`, of the second

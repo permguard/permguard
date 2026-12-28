@@ -339,11 +339,11 @@ run_profile() {
         done
         echo "the collector received $(grep -c 'Span #' "${log}.collector.log") spans of service.name permguard"
 
-        step "${profile}: egress: the proxy stopped, the next read through it fails, the bypass is still read"
+        step "${profile}: egress: the proxy stopped, the next read through it fails, kept on its source, the bypass is still read"
         stopped="$(dc exec -T authority-plane date +%s)" || failed "the Authority Plane's clock was not read"
         dc stop egress-proxy >/dev/null 2>&1 || failed "the proxy did not stop"
         dc run --rm -e "LAB_EGRESS_STOPPED_AT=${stopped}" lab assert "${profile}" egress-proxy-stopped ||
-            failed "the sources did not hold with the proxy stopped"
+            failed "the sources did not hold, or the failed read was not kept on its source, with the proxy stopped"
         deadline=$((SECONDS + 120))
         until dc logs --no-color --since "${stopped}" authority-plane >"${log}.authority.log" 2>&1 &&
             line="$(grep -m1 -E '"authority\.fetch_failed".*idp\.outside\.test|idp\.outside\.test.*"authority\.fetch_failed"' \
