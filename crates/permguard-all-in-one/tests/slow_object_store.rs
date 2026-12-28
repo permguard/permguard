@@ -17,9 +17,14 @@
 //! until the bucket answers. Once it does, the pool serves again.
 //!
 //! That no async worker is held is proved where the workers can be watched, by the NOTP routes'
-//! own test, `a_slow_store_holds_the_pool_and_never_the_workers`: here, with the transfers run on
+//! own test, `a_slow_store_holds_the_pool_and_never_the_workers`. Here, with the transfers run on
 //! a worker instead of the pool, the Authority Plane still answered at once, and only the fifth
-//! pull, never answered, told the two apart.
+//! pull, never answered, told the two apart. The reason is in the code: a transfer resolves its
+//! ledger in the catalog before it reads the bucket, and on `postgresql-s3` that is a statement
+//! `permguard_postgres::database::blocking` runs in `tokio::task::block_in_place`, which hands the
+//! worker's core to a new thread and takes it back only if that thread has not started. The rest
+//! of the transfer, the bucket's waits included, then blocks a thread that drives no worker. It
+//! does so only while the runtime can start that thread: the pool is what bounds them.
 //!
 //! The Data Plane is not one of the Planes: a process on `postgresql-s3` runs none (X111), so the
 //! surface that shares the workers is the Authority Plane's. The test needs both servers, as
