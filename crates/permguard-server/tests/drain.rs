@@ -522,9 +522,8 @@ impl std::io::Write for Captured {
 
 /// req5 P2: the stop signal and what the stop then says to other processes are apart. Readiness
 /// goes false as soon as the stop is asked, while a close to a peer that never answers still
-/// waits; that close is cut at the time the drain and the release's reserve do not use, the cut
-/// said in the log, and the stop goes on to drain, the whole run within `shutdown.timeout` of the
-/// stop.
+/// waits; that close is cut at the time the drain does not use, the cut said in the log, and the
+/// stop goes on to drain, the whole run within `shutdown.timeout` of the stop.
 #[tokio::test(start_paused = true)]
 async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_within_the_budget() {
     let captured = Captured::default();
@@ -595,9 +594,9 @@ async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_wit
         "readiness is false before the close waits on anyone"
     );
     assert!(
-        took >= Duration::from_secs(2) && took <= Duration::from_secs(5),
-        "the close cut at the time the drain and the release do not use, 5s - 2s - 1s, and the \
-         run within `shutdown.timeout`: {took:?}"
+        took >= Duration::from_secs(3) && took <= Duration::from_secs(5),
+        "the close cut at the time the drain does not use, 5s - 2s, and the run within \
+         `shutdown.timeout`: {took:?}"
     );
     let journal = journal.lock().unwrap().clone();
     assert!(
@@ -607,13 +606,14 @@ async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_wit
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(
         log.lines()
-            .any(|line| line.contains("server.closing_cut") && line.contains("bound_ms=2000")),
+            .any(|line| line.contains("server.closing_cut") && line.contains("bound_ms=3000")),
         "the cut is said: {log}"
     );
 }
 
-/// A drain that takes all the time it is given, finishing just inside its deadline.
-struct Unhurried;
+/// A drain that takes all the time it is given, finishing just inside its deadline, and keeps how
+/// long it was given.
+struct Unhurried(Arc<Mutex<Option<Duration>>>);
 
 impl Service for Unhurried {
     fn name(&self) -> &'static str {
@@ -630,6 +630,7 @@ impl Service for Unhurried {
         deadline: std::time::Instant,
     ) -> BoxFuture<'a, Result<Drained>> {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
+        *self.0.lock().unwrap() = Some(left);
         Box::pin(async move {
             tokio::time::sleep(left.saturating_sub(Duration::from_millis(10))).await;
             Ok(Drained::Complete)
@@ -647,10 +648,12 @@ impl Service for Unhurried {
 
 /// req5 P2: the close, the drain and the release share `shutdown.timeout` and never exceed it. A
 /// close that never ends and a drain that uses all its time still leave the release its reserve,
-/// one second: the run ends clean within the budget, never incomplete for the split alone.
+/// one second, the drain giving it from its own: the run ends clean within the budget, never
+/// incomplete for the split alone.
 #[tokio::test(start_paused = true)]
 async fn a_close_that_never_ends_and_a_full_drain_still_leave_the_release_its_time() {
-    let services: Vec<Box<dyn Service>> = vec![Box::new(Unhurried)];
+    let given = Arc::new(Mutex::new(None));
+    let services: Vec<Box<dyn Service>> = vec![Box::new(Unhurried(Arc::clone(&given)))];
     let config = config("2s", "5s");
     let storage = MemoryStorage::new();
     let audit = RecordingAuditSink::new();
@@ -670,5 +673,11 @@ async fn a_close_that_never_ends_and_a_full_drain_still_leave_the_release_its_ti
     assert!(
         took <= Duration::from_secs(5),
         "within `shutdown.timeout`: {took:?}"
+    );
+    // The close cut at 5s - 2s; the drain gave the release its second, and no more.
+    let given = given.lock().unwrap().expect("the drain ran");
+    assert!(
+        given >= Duration::from_millis(990) && given <= Duration::from_secs(1),
+        "the drain's 2 s less the release's second: {given:?}"
     );
 }

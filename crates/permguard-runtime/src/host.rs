@@ -21,12 +21,14 @@
 //!    keep serving for `shutdown.deregister_delay`, the time an orchestrator takes to remove the
 //!    endpoint, and the Planes enter Draining only after it;
 //! 2. what the stop says to other processes, such as ending this boot's sessions at a shared Plane,
-//!    is said next, while the Planes still serve, within the time the drain and the release do not
-//!    use (`shutdown.timeout` less `shutdown.drain_timeout` less the release's reserve of one
-//!    second); past it the stop goes on and logs `server.closing_cut` (req5 P2);
+//!    is said next, while the Planes still serve, within the time the drain does not use
+//!    (`shutdown.timeout` less `shutdown.drain_timeout`); past it the stop goes on and logs
+//!    `server.closing_cut` (req5 P2);
 //! 3. every service stops its intake, in reverse order and without waiting, so no listener still
 //!    accepts while another drains (WP-2.7);
-//! 4. every service drains what it has in flight, in reverse order, within `shutdown.drain_timeout`;
+//! 4. every service drains what it has in flight, in reverse order, within `shutdown.drain_timeout`
+//!    and never past one second, `MIN_SHUTDOWN_RELEASE`, before the end of `shutdown.timeout`:
+//!    after a close that used its whole time, the drain gives up to that second for the release;
 //!    what is cut at that deadline makes the drain incomplete;
 //! 5. services stop in the reverse of the order they started;
 //! 6. storage is released — it may have buffered writes or a pool to drain;
@@ -429,13 +431,12 @@ impl ServerHost for DefaultServerHost {
             // other processes first, while the Planes still serve; the drain; and the release,
             // which seals the trail and frees the store and always keeps the least the
             // configuration guarantees it, `MIN_SHUTDOWN_RELEASE`. The close gets the time the
-            // drain does not use less that reserve; past it the stop goes on and says so.
+            // drain does not use, at least that second; past it the stop goes on and says so.
             let release = permguard_core::config::MIN_SHUTDOWN_RELEASE;
             let closing_bound = context
                 .config()
                 .shutdown_timeout()
-                .saturating_sub(context.config().shutdown_drain_timeout())
-                .saturating_sub(release);
+                .saturating_sub(context.config().shutdown_drain_timeout());
             if within(started + closing_bound, closing).await.is_none() {
                 warn!(
                     event.name = "server.closing_cut",
@@ -445,7 +446,8 @@ impl ServerHost for DefaultServerHost {
                      drain and the release do not use: the stop goes on without it"
                 );
             }
-            // The drain gets its whole `drain_timeout` from here, and the release its reserve.
+            // The drain gets its whole `drain_timeout` from here, less what a close that used
+            // its whole time leaves the release short of its reserve: at most that second.
             let drain_deadline = (Instant::now() + context.config().shutdown_drain_timeout())
                 .min(deadline.checked_sub(release).unwrap_or(started));
             // The listeners keep serving while an orchestrator removes the endpoint: readiness
