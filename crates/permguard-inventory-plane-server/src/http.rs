@@ -121,3 +121,132 @@ async fn host(
     let result = blocking(&served, move |inventory| inventory.host(&actor, &host_id)).await;
     answer(&served, result)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use http_body_util::BodyExt as _;
+    use permguard_core::authz::{Resource, Selector};
+    use permguard_host::authz::{Authorization, PublicGrant};
+    use permguard_host::blocking::{Blocking, Store};
+    use permguard_host::inventory::Ack;
+    use permguard_host::membership::registration::testing::registrar_on;
+    use permguard_host::platform::HeldPlatform;
+    use permguard_host::spaces::PlaneId;
+    use permguard_host::time::TimeGuard;
+    use permguard_inventory_plane::hosts::{Change, HostStore, Kept, StoreError};
+    use permguard_inventory_plane::{Inventory, Liveness, Refusal};
+    use tower::ServiceExt as _;
+
+    use super::{PARTITION_PATH, Served, routes};
+
+    /// Hosts kept where every call answers after its delay, none kept.
+    struct SlowHosts(Duration);
+
+    impl HostStore for SlowHosts {
+        fn change(
+            &self,
+            _host_id: &str,
+            _change: Change<'_>,
+        ) -> Result<Result<Ack, Refusal>, StoreError> {
+            std::thread::sleep(self.0);
+            Err(StoreError("slow".to_owned()))
+        }
+
+        fn get(&self, _host_id: &str) -> Result<Option<Kept>, StoreError> {
+            std::thread::sleep(self.0);
+            Ok(None)
+        }
+
+        fn all(&self) -> Result<Vec<Kept>, StoreError> {
+            std::thread::sleep(self.0);
+            Ok(Vec::new())
+        }
+    }
+
+    /// req5 P8: behind Hosts that answer each read after a second and a half, partition reads,
+    /// as many at once as the Inventory Plane's store pool holds and more than the runtime's
+    /// workers, hold threads of the pool, never a worker; one more is refused at once,
+    /// `overloaded` (503).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slow_hosts_hold_the_pool_and_never_the_workers() {
+        const SLOW: Duration = Duration::from_millis(1500);
+        let record = permguard_host::platform::testing::record("https://localhost:8443")
+            .expect("a platform record");
+        let platform = HeldPlatform::in_memory(record.platform().clone());
+        let own = record.inventory().identifier.clone();
+        platform.offer(record);
+        let registrations =
+            std::env::temp_dir().join(format!("pg-inventory-slow-hosts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&registrations);
+        let inventory = Inventory::new(
+            own,
+            Arc::new(SlowHosts(SLOW)),
+            // `inventory.read` public on the Inventory Plane: this test is about the pool.
+            Arc::new(Authorization::public_only(&[PublicGrant::new(
+                &[permguard_core::authz::operations::INVENTORY_READ],
+                Selector::under(Resource::plane(permguard_inventory_plane::SELECTOR_PLANE)),
+            )])),
+            Arc::new(platform),
+            Arc::new(TimeGuard::system(Duration::from_secs(5))),
+            Liveness {
+                report_interval: Duration::from_secs(60),
+                host_dead_after: Duration::from_secs(900),
+            },
+            registrar_on(&registrations, PlaneId::from_bytes([0x10; 16])),
+            Duration::from_secs(300),
+        );
+        let pool = Blocking::store(
+            Store::InventoryPlane,
+            3,
+            permguard_core::metrics::Metrics::none(),
+        );
+        let router = routes(Served {
+            inventory: Arc::new(inventory),
+            disclosure: permguard_core::Disclosure::default(),
+            pool: pool.clone(),
+        })
+        // A caller with no credential, the public grants alone: every one, here.
+        .layer(axum::Extension(std::sync::Arc::new(
+            permguard_core::authz::Actor::Anonymous,
+        )));
+        let ask = || {
+            let router = router.clone();
+            async move {
+                let answer = router
+                    .oneshot(
+                        axum::http::Request::builder()
+                            .uri(PARTITION_PATH)
+                            .body(axum::body::Body::empty())
+                            .expect("a request"),
+                    )
+                    .await
+                    .expect("answered");
+                let status = answer.status().as_u16();
+                let body = answer
+                    .into_body()
+                    .collect()
+                    .await
+                    .expect("reads")
+                    .to_bytes()
+                    .to_vec();
+                (status, body)
+            }
+        };
+        // Answered, slowly, when the pool has room: what the slow store serves is a read.
+        let (status, body) = ask().await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
+            &pool,
+            SLOW,
+            permguard_core::limits::OVERLOADED,
+            ask,
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&registrations);
+    }
+}

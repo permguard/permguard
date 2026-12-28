@@ -1021,6 +1021,53 @@ mod gate {
         }
     }
 
+    /// req5 P8: behind a catalog that answers each lookup after a second and a half, event reads,
+    /// as many at once as the Control Plane's store pool holds and more than the runtime's workers,
+    /// hold threads of the pool while their scope is resolved, never a worker; one more is refused
+    /// at once, `overloaded` (503).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_catalog_holds_the_pool_and_never_the_workers() {
+        const SLOW: std::time::Duration = std::time::Duration::from_millis(1500);
+        let mut slow = facade("plane/control/*");
+        slow.catalog = Some(Arc::new(crate::testing::Slow(SLOW)));
+        slow.pool = permguard_host::blocking::Blocking::store(
+            permguard_host::blocking::Store::ControlPlane,
+            3,
+            permguard_core::metrics::Metrics::none(),
+        );
+        let pool = slow.pool.clone();
+        let router = routes(slow).layer(axum::Extension(auditor()));
+        permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
+            &pool,
+            SLOW,
+            permguard_core::limits::OVERLOADED,
+            || {
+                let router = router.clone();
+                async move {
+                    let answer = router
+                        .oneshot(
+                            axum::http::Request::builder()
+                                .uri("/events/v1alpha1/zones/acme/ledgers/main/records")
+                                .body(axum::body::Body::empty())
+                                .expect("a request"),
+                        )
+                        .await
+                        .expect("answered");
+                    let status = answer.status().as_u16();
+                    let body = answer
+                        .into_body()
+                        .collect()
+                        .await
+                        .expect("reads")
+                        .to_bytes()
+                        .to_vec();
+                    (status, body)
+                }
+            },
+        )
+        .await;
+    }
+
     /// WP-7.4a, owner decisions of 2026-10-21: the event store's discovery document carries the
     /// common header, the same on REST and over gRPC, and a retired interface's document is
     /// refused `interface_retired` on both, never answered under another id.

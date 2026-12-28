@@ -195,6 +195,11 @@ fn bearer_interceptor(
 /// A facade over its own volume, the administrator's token holding every Host operation and
 /// `keys.read` public, as a deployment would declare it.
 fn facade(tag: &str) -> Arc<HostApi> {
+    facade_on(tag).0
+}
+
+/// [`facade`], and the volume it keeps its stores on.
+fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let mutations = Arc::new(
@@ -375,7 +380,7 @@ fn facade(tag: &str) -> Arc<HostApi> {
             Arc::new(FixedSweep) as Arc<dyn permguard_host::gc::GcJob>,
         )
         .expect("the object sweep is provided");
-    api
+    (api, root)
 }
 
 /// A sweep answering one ledger's fixed report (WP-7.11b).
@@ -4333,4 +4338,69 @@ async fn a_full_host_api_pool_sheds_a_blocking_call_at_once() {
     let (status, answer) = ask().await;
     assert_ne!(status, 503, "served once the slot is back: {answer}");
     assert!(status < 500, "{status}: {answer}");
+}
+
+/// req5 P8: behind a slow disk, every flush of the volume taking a second and a half, grant
+/// creations of the Operations API, as many at once as its store pool holds and more than the
+/// runtime's workers, hold threads of the pool and never a worker; one more is refused at once,
+/// `overloaded` (503), and each held one is answered once its store calls return.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_store_holds_the_operations_api_pool_and_never_the_workers() {
+    const SLOW: std::time::Duration = std::time::Duration::from_millis(1500);
+    let (api, root) = facade_on("slow-store");
+    let pool = permguard_host::blocking::Blocking::store(
+        permguard_host::blocking::Store::OperationsApi,
+        3,
+        permguard_core::Metrics::none(),
+    );
+    let router = host_api::routes(api, Disclosure::Minimal, pool.clone())
+        .layer(ActorLayer::new(Arc::new(Bearers)));
+    let _slow = permguard_core::fault::inject(
+        &root,
+        permguard_core::fault::Fault::SlowFsync { delay: SLOW },
+    );
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
+        &pool,
+        SLOW,
+        permguard_core::limits::OVERLOADED,
+        || {
+            let key = format!(
+                "slow-store-{}",
+                next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            let router = router.clone();
+            async move {
+                let (task, _) = Transport::task();
+                let request = Request::builder()
+                    .method("POST")
+                    .uri("/host/v1/members/grants")
+                    .header("authorization", format!("Bearer {ADMIN}"))
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", key)
+                    .body(axum::body::Body::from(
+                        json!({
+                            "prefix": "permguard://cluster.local/global/local-region/platform/data-plane/",
+                            "selector": "plane/data/*",
+                            "tasks": [task],
+                            "approval": "manual",
+                            "min_assurance": "production",
+                        })
+                        .to_string(),
+                    ))
+                    .expect("a request");
+                let response = router.oneshot(request).await.expect("answered");
+                let status = response.status().as_u16();
+                let body = response
+                    .into_body()
+                    .collect()
+                    .await
+                    .expect("reads")
+                    .to_bytes()
+                    .to_vec();
+                (status, body)
+            }
+        },
+    )
+    .await;
 }

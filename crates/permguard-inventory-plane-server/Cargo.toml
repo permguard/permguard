@@ -57,3 +57,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tonic.workspace = true
 tracing.workspace = true
 
+
+[dev-dependencies]
+# The store pool's slow-store proof and a registrar on a test's volume.
+permguard-host = { workspace = true, features = ["test-support"] }
+# A router asked in process, its answer read whole.
+tower.workspace = true
+http-body-util.workspace = true

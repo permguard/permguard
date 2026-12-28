@@ -277,6 +277,95 @@ pub fn for_tests(store: Store) -> Blocking {
     )
 }
 
+/// What a surface's tests prove of its store pool behind a slow store (req5 P1, P8, P10).
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    #![allow(clippy::expect_used)]
+
+    use std::future::Future;
+    use std::time::{Duration, Instant};
+
+    use super::Blocking;
+
+    /// What one request answered: its status and its body.
+    pub type Answered = (u16, Vec<u8>);
+
+    /// Proves that `ask`, a request of a surface whose store answers each call after `slow`,
+    /// holds a thread of the surface's `pool` and never an async worker, on a runtime of two
+    /// workers or fewer: as many requests at once as the pool holds take every slot; a task of the
+    /// runtime runs meanwhile; one more is refused at once, 503 saying `shed`, never queued; each
+    /// held one is answered, not shed, once its store call returns, and every slot comes back.
+    /// Called from a `#[tokio::test]`'s body, which runs on a thread of its own, never a worker.
+    /// `shed` is what the surface's refusal of a full pool says: the pool's `overloaded` message
+    /// in a Permguard refusal, `temporarily_unavailable` at a token endpoint, which says no more.
+    pub async fn a_slow_store_holds_the_pool_and_never_the_workers<F, Fut>(
+        pool: &Blocking,
+        slow: Duration,
+        shed: &str,
+        ask: F,
+    ) where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Answered> + Send + 'static,
+    {
+        let bound = pool.capacity();
+        let held: Vec<_> = (0..bound)
+            .map(|_| {
+                let asked = ask();
+                tokio::spawn(async move {
+                    let started = Instant::now();
+                    (asked.await, started.elapsed())
+                })
+            })
+            .collect();
+        // The requests reach their store call, then the workers are free: a task of the runtime
+        // runs at once. Asked first, so a request that called its store on a worker is seen as
+        // the workers it holds, whatever else it does.
+        // Waited and timed by the wall clock, never the runtime's timer: a timer is driven by a
+        // worker, so with every worker held it would fire only once one is let go, too late to
+        // see it. The test's body runs on its own thread, which is no worker, so it may block.
+        std::thread::sleep(slow / 4);
+        let asked = Instant::now();
+        let free = tokio::spawn(async { 1 }).await.expect("the task");
+        let took = asked.elapsed();
+        assert!(
+            free == 1 && took < slow / 4,
+            "a worker runs a task while the store is slow, at once: it took {took:?}"
+        );
+        let deadline = Instant::now() + slow / 4;
+        while pool.in_flight() < bound && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            pool.in_flight(),
+            bound,
+            "the requests behind the slow store hold the pool's {bound} slots"
+        );
+
+        // One more is shed at once.
+        let started = Instant::now();
+        let (status, body) = ask().await;
+        let said = String::from_utf8_lossy(&body).into_owned();
+        assert_eq!(status, 503, "the request past the bound is shed: {said}");
+        assert!(said.contains(shed), "the pool's refusal: {said}");
+        assert!(
+            started.elapsed() < slow / 2,
+            "the shed is answered at once, never queued: {:?}",
+            started.elapsed()
+        );
+
+        for request in held {
+            let ((status, body), took) = request.await.expect("the request's task");
+            let said = String::from_utf8_lossy(&body);
+            assert_ne!(status, 503, "a request within the bound is served: {said}");
+            assert!(
+                took >= slow,
+                "it waited on the slow store: {took:?}, {status} {said}"
+            );
+        }
+        assert_eq!(pool.in_flight(), 0, "every slot is given back");
+    }
+}
+
 /// Why a piece of blocking work produced no answer.
 #[derive(Debug)]
 pub enum Refused {

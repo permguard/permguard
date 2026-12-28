@@ -106,15 +106,21 @@ impl<T: Clone> Held<T> {
     }
 }
 
-/// The identities and the sources of a product of its own, in memory.
+/// The identities and the sources of a product of its own, in memory; each read of the identities
+/// answered after `slow`, milliseconds, a backend past its bound, when a test sets it.
 #[derive(Default)]
 struct Memory {
     identities: Mutex<Held<Identity>>,
     sources: Mutex<Held<IdentitySource>>,
+    slow: std::sync::atomic::AtomicU64,
 }
 
 impl Memory {
     fn identities(&self) -> std::sync::MutexGuard<'_, Held<Identity>> {
+        let slow = self.slow.load(std::sync::atomic::Ordering::SeqCst);
+        if slow > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(slow));
+        }
         self.identities
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -480,6 +486,11 @@ fn person(name: &str, source: &str) -> Identity {
 /// lucia admitting it, and mario admitting another; and an `x509` source of the issuer's CA
 /// `anchor`, so the Authority Plane's listener takes the certificates it signs.
 fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
+    backends_of(kinds, anchor).0
+}
+
+/// [`backends`], and the memory they keep the identities in.
+fn backends_of(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> (Backends, Arc<Memory>) {
     let memory = Arc::new(Memory::default());
     let source = example_source();
     let serde_json::Value::Object(settings) = serde_json::json!({ "anchor": { "pem": anchor } })
@@ -527,12 +538,15 @@ fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
             .collect(),
         Vec::new(),
     );
-    Backends {
-        identities: memory.clone(),
-        identity_sources: memory,
-        permissions: Arc::new(Catalog),
-        kinds,
-    }
+    (
+        Backends {
+            identities: memory.clone(),
+            identity_sources: memory.clone(),
+            permissions: Arc::new(Catalog),
+            kinds,
+        },
+        memory,
+    )
 }
 
 /// A loopback port reserved for this test ([`permguard_conformance::ports`]).
@@ -1035,4 +1049,74 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
     );
     renewed.expect("a new JWT in the file gets the next token");
     assert!(mtls.is_err(), "a JWT reaches TLS listeners only");
+}
+
+/// req5 P8: behind an identity directory that answers each read after a second and a half, token
+/// requests at `/token`, as many at once as the Authority Plane's store pool holds and more than
+/// the runtime's workers, hold threads of the pool and never a worker; one more is refused at once,
+/// `overloaded` (503). The pool is the process's, made here first with two slots, as the plane's
+/// composition then takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_identity_directory_holds_the_pool_and_never_the_workers() {
+    const SLOW: std::time::Duration = std::time::Duration::from_millis(1500);
+    let pool = permguard_host::blocking::store(
+        permguard_host::blocking::Store::AuthorityPlane,
+        &permguard_core::Config::from_layers(
+            permguard_core::config::BuildSettings::new(
+                "0.0.0-test",
+                "2022",
+                "Nitro Agility S.r.l.",
+            ),
+            Vec::<String>::new(),
+            permguard_core::config::Layers::new().with_environment([(
+                permguard_core::config::SETTING_MAX_BLOCKING.to_owned(),
+                "2".to_owned(),
+            )]),
+        )
+        .expect("a configuration"),
+        &permguard_core::Metrics::none(),
+    );
+    assert_eq!(pool.capacity(), 2, "the process's pool, made here first");
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-authority-slow-directory-{}",
+        std::process::id()
+    ));
+    let port = free_port();
+    let path = configure(&dir, port);
+    let issuer = permguard_host::x509::testing::Ca::new("example issuer", None);
+    issued(&issuer, &dir, "lucia");
+    let (backends, memory) = backends_of(
+        vec![Arc::new(Example::named("example", issuer.der()))],
+        &issuer.pem(),
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (ended, ()) = tokio::join!(serve(&path, backends, stopped), async {
+        discovery(&dir, port)
+            .await
+            .expect("the composition serves its discovery document");
+        let (status, answer) = token(&dir, port, "lucia", "lucia", None).await;
+        assert_eq!(status, 200, "served before the directory is slow: {answer}");
+        memory.slow.store(
+            u64::try_from(SLOW.as_millis()).expect("milliseconds"),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        let dir = Arc::new(dir.clone());
+        permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
+            &pool,
+            SLOW,
+            "temporarily_unavailable",
+            || {
+                let dir = Arc::clone(&dir);
+                async move {
+                    let (status, answer) = token(&dir, port, "lucia", "lucia", None).await;
+                    (status, answer.to_string().into_bytes())
+                }
+            },
+        )
+        .await;
+        memory.slow.store(0, std::sync::atomic::Ordering::SeqCst);
+        let _ = stop.send(());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    ended.expect("the composition stops cleanly");
 }
