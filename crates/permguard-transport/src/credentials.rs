@@ -201,50 +201,80 @@ impl Credentials {
     /// that does is past its `not_after` with no new one.
     pub fn pick(&self, server_name: &str) -> Option<(PermguardId, Arc<CertifiedKey>)> {
         let wanted = server_name.trim_end_matches('.').to_ascii_lowercase();
-        self.spaces.iter().find_map(|space| {
-            let mut read = space.read.lock().unwrap_or_else(PoisonError::into_inner);
-            match &space.served.source {
-                Served::Files {
-                    certificate, chain, ..
-                } => {
-                    // A certificate replaced on disk is what the next connection shows.
-                    let now =
-                        Stamp::Modified(modified(certificate), chain.as_deref().and_then(modified));
-                    if now != read.stamp {
-                        self.reload(space, &mut read);
-                    }
+        self.spaces
+            .iter()
+            .find_map(|space| self.offered(space, &wanted, Asked::Known))
+            .or_else(|| {
+                // A name no space holds may be one an SVID gained at its last rotation: each SVID
+                // space's SVID held is read, which never waits on its Workload API, its names
+                // taken again, and the name matched again.
+                self.spaces
+                    .iter()
+                    .find_map(|space| self.offered(space, &wanted, Asked::Unknown))
+            })
+    }
+
+    /// The credential of `space` a caller asking `wanted` is shown, read again as its source holds
+    /// it now: a certificate file at every handshake, an SVID when the space holds `wanted`, or,
+    /// once no space holds it, every SVID.
+    fn offered(
+        &self,
+        space: &Space,
+        wanted: &str,
+        asked: Asked,
+    ) -> Option<(PermguardId, Arc<CertifiedKey>)> {
+        let mut read = space.read.lock().unwrap_or_else(PoisonError::into_inner);
+        match &space.served.source {
+            Served::Files {
+                certificate, chain, ..
+            } => {
+                // Read at the first pass already: no rotation adds a name to a file later.
+                if asked == Asked::Unknown {
+                    return None;
                 }
-                // An SVID is read only for the space the caller asks, so a handshake never waits
-                // on another space's.
-                Served::Svid { read: svid, .. } => {
-                    if !read.names.contains(&wanted) {
-                        return None;
-                    }
-                    match svid() {
-                        Ok((chain, _)) => {
-                            if Stamp::Chain(chain) != read.stamp {
-                                self.reload(space, &mut read);
-                            }
-                        }
-                        Err(error) => return space.unshown(&error),
-                    }
-                    if let Some(expires) = read
-                        .expires
-                        .filter(|expires| *expires <= permguard_core::time::unix_now())
-                    {
-                        return space.unshown(&format!(
-                            "{} ended at {}",
-                            space.served.source,
-                            permguard_core::time::to_rfc3339(i64::try_from(expires).unwrap_or(0))
-                        ));
-                    }
-                    space.unshown.store(false, Ordering::Relaxed);
+                // A certificate replaced on disk is what the next connection shows.
+                let now =
+                    Stamp::Modified(modified(certificate), chain.as_deref().and_then(modified));
+                if now != read.stamp {
+                    self.reload(space, &mut read);
                 }
             }
-            read.names
-                .contains(&wanted)
-                .then(|| (space.served.identifier.clone(), Arc::clone(&read.certified)))
-        })
+            Served::Svid { read: svid, .. } => {
+                // A name the space holds reads its SVID alone, so a handshake never waits on
+                // another space's.
+                let holds = read.names.iter().any(|name| name == wanted);
+                if asked == Asked::Known && !holds {
+                    return None;
+                }
+                match svid() {
+                    Ok((chain, _)) => {
+                        if Stamp::Chain(chain) != read.stamp {
+                            self.reload(space, &mut read);
+                        }
+                    }
+                    Err(error) if holds => return space.unshown(&error),
+                    Err(_) => return None,
+                }
+                if !read.names.iter().any(|name| name == wanted) {
+                    return None;
+                }
+                if let Some(expires) = read
+                    .expires
+                    .filter(|expires| *expires <= permguard_core::time::unix_now())
+                {
+                    return space.unshown(&format!(
+                        "{} ended at {}",
+                        space.served.source,
+                        permguard_core::time::to_rfc3339(i64::try_from(expires).unwrap_or(0))
+                    ));
+                }
+                space.unshown.store(false, Ordering::Relaxed);
+            }
+        }
+        read.names
+            .iter()
+            .any(|name| name == wanted)
+            .then(|| (space.served.identifier.clone(), Arc::clone(&read.certified)))
     }
 
     /// Reads `space`'s credential again into `read`: a certificate replaced on disk, or an SVID
@@ -298,6 +328,14 @@ impl Credentials {
                 .then(|| ShownSpace(space.served.identifier.clone()))
         })
     }
+}
+
+/// Which pass of [`Credentials::pick`] a space is asked in: the name one of the names held, or no
+/// space's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Known,
+    Unknown,
 }
 
 impl Space {

@@ -638,12 +638,66 @@ fn a_handshake_reads_the_svid_of_the_space_it_asks_alone() {
         read_at_start,
         "billing's SVID not read for payments' handshake"
     );
+    // A name no space holds reads every SVID held, which never waits on a Workload API: here the
+    // read answers at once again.
+    hangs.store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(credentials.pick("unknown.acme.internal").is_none());
     assert_eq!(
         billing_reads.load(std::sync::atomic::Ordering::SeqCst),
-        read_at_start,
-        "nor for a name no space holds"
+        read_at_start + 1,
+        "a name no space holds reads each SVID once"
     );
+}
+
+/// Authority Plane and SPIFFE, Renewal (`req5-startup-and-lab-robustness.md` F7): an SVID rotated
+/// with a DNS name it did not hold is shown to the first caller asking that name, with no handshake
+/// asking one of its old names first; a name no SVID holds is still refused.
+#[test]
+fn a_dns_name_an_svid_gains_at_rotation_is_served_at_once() {
+    let spiffe_id = "spiffe://acme.com/ns/billing/sa/control-plane";
+    let (old, new) = ("cp.billing.acme.internal", "cp-2.billing.acme.internal");
+    let given = Arc::new(std::sync::Mutex::new(svid_valid_for(
+        spiffe_id,
+        &[old],
+        3600,
+    )));
+    let read: permguard_transport::SvidRead = {
+        let given = Arc::clone(&given);
+        Arc::new(move || Ok(given.lock().unwrap().clone()))
+    };
+    let credentials = Credentials::new(vec![
+        served(
+            PAYMENTS,
+            credential(
+                &scratch("renamed"),
+                "payments",
+                PAYMENTS,
+                &["cp.payments.acme.internal"],
+            ),
+        ),
+        served_svid(BILLING, spiffe_id, read),
+    ])
+    .expect("two spaces");
+    assert!(credentials.pick(new).is_none(), "not a name it holds yet");
+    *given.lock().unwrap() = svid_valid_for(spiffe_id, &[new], 3600);
+    let (shown, certified) = credentials.pick(new).expect("the new name, at once");
+    assert_eq!(shown.to_string(), BILLING);
+    let (_, leaf) = X509Certificate::from_der(certified.cert[0].as_ref()).expect("a certificate");
+    assert!(
+        leaf.subject_alternative_name()
+            .expect("its SANs")
+            .expect("present")
+            .value
+            .general_names
+            .iter()
+            .any(|name| matches!(name, GeneralName::DNSName(dns) if *dns == new)),
+        "the rotated SVID"
+    );
+    assert!(
+        credentials.pick(old).is_none(),
+        "the name it no longer holds"
+    );
+    assert!(credentials.pick("cp.payments.acme.internal").is_some());
 }
 
 /// Authority Plane and SPIFFE, Renewal (`req5-startup-and-lab-robustness.md` F7, Never past its

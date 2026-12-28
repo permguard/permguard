@@ -298,3 +298,33 @@ fn one_workload_api_per_space_serves_its_three_readers() {
         open.load(Ordering::SeqCst) == 0
     });
 }
+
+/// A rotation the agent pushes with a DNS name the SVID did not hold is served under that name to
+/// the first handshake asking it, with no handshake asking the old name first.
+#[test]
+fn a_dns_name_gained_at_rotation_is_served_at_once() {
+    const NEW_NAME: &str = "cp-2.billing.acme.internal";
+    let ca = Ca::new("acme", None);
+    let (push, pushed) = tokio::sync::watch::channel(vec![svid(&ca, 3600)]);
+    let (socket, made, _) = serve(vec![Call::Pushed(pushed)]);
+    let handshake =
+        permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceCredential {
+            space: Some(permguard_host::spaces::PlaneId::from_bytes([2; 16])),
+            identifier: PermguardId::parse(BILLING).expect("an identifier"),
+            source: Source::Svid {
+                socket,
+                id: SPIFFE_ID.to_owned(),
+            },
+        }]))
+        .expect("the Peer API's credentials");
+    assert!(
+        handshake.pick(NEW_NAME).is_none(),
+        "not a name it holds yet"
+    );
+    push.send(vec![svid_named(&ca, &[NAME, NEW_NAME], 3600)])
+        .expect("pushed");
+    eventually("the new name served", Duration::from_secs(5), || {
+        handshake.pick(NEW_NAME).is_some()
+    });
+    assert_eq!(made.load(Ordering::SeqCst), 1, "one stream");
+}
