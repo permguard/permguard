@@ -68,14 +68,38 @@ is cut.
   The Authority Plane's token endpoint answers a full pool `temporarily_unavailable` (503).
   The Control Plane's decision and event reads answer it as their store's `unavailable` (503).
   On a coordinator, a peer session's frames are handled in the Peer API's pool: a frame that finds it full is answered `unavailable`, which a member retries as it does any transient refusal, and the channel ends.
-  A refusal is logged `surface.shed` with the pool's name, and counted in `permguard_store_pool_refused_total`.
+  A flood of refusals is logged once at `warn` when it starts, `surface.shed`, and once at `info` when a second has passed without one, `surface.shed_ended`, with the pool's name and how many were refused; each refusal is counted in `permguard_store_pool_refused_total`.
 - **A server's runtime lends as many blocking threads as every pool it can hold at once, plus a reserve of 64, never fewer than 512: the Data Plane's evaluation slots, its two pools and the six store pools, `PERMGUARD_MAX_BLOCKING` each (D-004).**
   Before, it lent 512 whatever the configuration: at the defaults the pools alone could ask for more than that, so a pool with permits free could still wait, unseen, for a thread another pool held, and a larger `PERMGUARD_MAX_BLOCKING` only made that wait longer.
   At the defaults a server now lends the Host's cores plus 576 threads; a pool that is never made, as on a process that does not serve its surface, takes none of them.
   Every binary builds its runtime from its configuration, after reading it, so `PERMGUARD_MAX_BLOCKING` sizes the runtime it runs on.
+- **Shedding is logged once when it starts and once when it ends, with its count, instead of once for every request refused: `surface.shed` at `warn` with the bound reached, then `surface.shed_ended` at `info` with `shed` and `lasted_ms` once a second has passed without a refusal.**
+  This holds for a surface's request budget, `bound="requests"`, its bytes in flight, `bound="request_bytes"`, and each store pool, by `pool`.
+  Before, a flood of refusals wrote one line each, enough to fill a disk or a log pipeline; every refusal is still counted in the surface's metrics by its 503.
+- **An HTTP/2 connection with no stream open for 5 minutes is closed with GOAWAY, so a client that answers the pings and never opens a stream no longer holds its connection, and its share of `limits.connections_per_peer`, for ever.**
+  A client so closed reconnects, as it does past `connection_lifetime`.
+  A stream that stays open, a watch among them, keeps its connection however long it lasts; HTTP/1 keeps its idle bound as before.
+  The bound is fixed, not a setting.
+- **`limits.connections_per_peer` counts an IPv6 peer by its /64, and an IPv4-mapped IPv6 address as the IPv4 address it maps.**
+  Before, each IPv6 address counted alone, so one host holding a /64 could open the per-peer cap from as many addresses as it liked; IPv4 addresses still count one by one.
+  An exemption is still read against the peer's own address, and `transport.peer_saturated` names the group counted as `peer.counted_as`.
+- **The answer to a Host's background calls, the revocations watch of a coordinating Plane, the registration and audit-ship pass and the deliveries to a shared Audit or Inventory Plane, is refused past 1 MiB, as malformed, where 64 MiB was read before; every other call keeps its 64 MiB.**
+  The revocations watch asks its pages 250 revocations at a time, where it asked 1000, so a page of identifiers as long as an identifier may be still fits.
 
 ### Fixed
 
+- **A Host asked to stop is not ready at once, and a shared Audit Plane that does not answer no longer holds the stop: what the stop says to it is cut at the time the drain does not use, `shutdown.timeout` less `shutdown.drain_timeout`.**
+  Before, readiness stayed true, and the `shutdown.timeout` clock did not start, until this boot's `audit.ship` sessions had been ended at the Audit Plane, which waited with no bound; an orchestrator then killed the process past its grace, with nothing drained.
+  The cut is logged at `warn`, `server.closing_cut`, and the drain goes on within its own budget; the sessions end at their tokens' expiry, as after a crash.
+  A delivery to a shared Audit or Inventory Plane runs as blocking work, off the async workers, and the process exits within its budget without waiting for a call the stop gave up on.
+- **A synchronous call's timeout bounds the whole exchange, the answer included: a peer that sends one byte every few seconds fails the call at its deadline, as a timeout, instead of keeping it open for hours.**
+  Each address it resolves to still gets the whole timeout to connect.
+- **Vault Transit custody sends four requests at once and holds at most 16 more waiting, refusing the next at once, `the KMS client is busy`; a caller waits for its answer 20 seconds at most, and a request whose caller has gone, or whose wait has passed, is dropped before it is sent.**
+  Before, one request was sent at a time from a queue without bound, and a caller waited with no deadline, so behind a slow Vault the backlog never drained.
+- **The Authority refresh, the S3 client and Vault Transit custody give each address a name resolves to 5 seconds to connect, and try the next, instead of spending their whole bound on a first address that drops packets.**
+  Before, the Authority refresh spent its 5 seconds there and its status lists expired, tokens then refused.
+- **The Authority refresh's retries, of the key set and lists and of the platform document, and a member space's join retries are spread by 20% either way, as the trust fetcher's are, so Hosts that restarted together no longer retry together.**
+  A wait after success keeps its exact cadence.
 - **The Authority Plane's records of issued and refused tokens and its other reads and writes, the Operations API's calls, the Control Plane's event reads and a member's first contact run in their store pool, never on an async worker.**
   Before, each of these still called its store on the worker that served the request, after the pool or beside it, so a slow store held a worker every other request of the process needed.
   A token request that finds the pool full is refused `temporarily_unavailable` (503), as before, and its refusal is recorded in the pool if a slot is free by then; otherwise it is logged `authority.token_unrecorded` at `warn`.
