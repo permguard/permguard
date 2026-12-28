@@ -864,7 +864,7 @@ impl Schedule {
                 .saturating_mul(1 << attempts.failures.min(16))
                 .min(MAX_BACKOFF)
         };
-        attempts.retry_at = now.saturating_add(jittered(wait));
+        attempts.retry_at = now.saturating_add(permguard_host::jitter::jittered(wait));
     }
 
     fn lock_held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Attempts>> {
@@ -874,15 +874,6 @@ impl Schedule {
     fn lock_running(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// `wait`, give or take a fifth.
-fn jittered(wait: u64) -> u64 {
-    use ring::rand::SecureRandom as _;
-    let mut byte = [0_u8; 1];
-    let _ = ring::rand::SystemRandom::new().fill(&mut byte);
-    let fifth = wait / 5;
-    wait - fifth + (fifth * 2 * u64::from(byte[0])) / 255
 }
 
 /// How many fetches run at once: [`PER_TENANT`] a tenant, [`PER_PLANE`] in all. A fetch runs only

@@ -45,7 +45,7 @@ tracing.workspace = true
 # connection to a name's addresses, each within a bound of its own (`net`).
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 # The OS CSPRNG, for the volume identity (`storage::volume`); the access tokens' and status lists'
-# signatures (`authz`).
+# signatures (`authz`); the retry jitter (`jitter`).
 ring.workspace = true
 sha2.workspace = true
 # The one URI SAN of the Host's and each Plane's credential, its identifier (`credential`); the

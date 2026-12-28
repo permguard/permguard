@@ -16,7 +16,7 @@
 //! | transport        | https, the server proving the identifier expected under `platform.anchor` (`req1-iam-community.md` Who the server is), whatever name it is reached by: the Platform Plane `platform.identifier`, the Authority Plane the identifier the record names; no redirect; 5 s to connect, 15 s in all |
 //! | identity         | the first Host identity the key sets are bound to trusted and recorded in the Host's trail, `attested` over a connection proved under `platform.anchor`; any other refused until an operator confirms it |
 //! | size             | a key set over 256 KiB, a list over 1 MiB, a platform document over 64 KiB, refused       |
-//! | failure          | counted, retried from 5 s, doubling up to `revocation.refresh`; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
+//! | failure          | counted, retried from 5 s, doubling up to `revocation.refresh`, each wait given or taken a fifth; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
 //! | reported         | every 15 s: `degraded: token-status` on the Host while a held list has expired, `degraded: revocation.stale` while one is older than `revocation.max_staleness`, the platform record's standing (`platform.unreachable`, `platform_changed`), and the metrics below |
 
 use std::sync::Arc;
@@ -262,7 +262,9 @@ async fn read_platform(source: Source, observing: Observing) {
                     retry.max(FIRST_RETRY)
                 };
                 retry = (retry * 2).min(source.platform_refresh);
-                pause
+                // Given or taken a fifth, so Hosts that failed together do not retry together
+                // (req5 P7).
+                permguard_host::jitter::jittered_duration(pause)
             }
         };
         report_platform(&source.platform, &observing);
@@ -411,7 +413,9 @@ async fn run(
                 metrics.count(&REFRESH_FAILURES, &[]);
                 let pause = retry;
                 retry = (retry * 2).min(source.refresh);
-                pause
+                // Given or taken a fifth, so Hosts that failed together do not retry together
+                // (req5 P7); the cadence after a fetch stays `revocation.refresh` exactly.
+                permguard_host::jitter::jittered_duration(pause)
             }
         };
         // A token naming a key the set lacks, or a list none of which is held, wakes the next

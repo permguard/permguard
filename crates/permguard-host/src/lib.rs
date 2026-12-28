@@ -28,6 +28,7 @@ pub mod hardening;
 pub mod holds;
 pub mod identity;
 pub mod inventory;
+pub mod jitter;
 pub mod jobs;
 pub mod keys;
 pub mod membership;

@@ -150,6 +150,9 @@ fn report(health: &Health, joined: &Joined, space: PlaneId, outcome: Result<(), 
 async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &Joined) {
     let mut wait = FIRST_RETRY;
     loop {
+        // Joined, the round's pace exactly; otherwise each wait is given or taken a fifth, so
+        // Hosts that restarted together do not ask together (req5 P7).
+        let mut steady = false;
         match api.join_followed(space).await {
             Ok(views) => {
                 let live = views
@@ -171,6 +174,7 @@ async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &
                     Err("no grant there admits it".to_owned())
                 } else {
                     wait = ROUND;
+                    steady = true;
                     Ok(())
                 };
                 report(health, joined, space, outcome);
@@ -232,7 +236,12 @@ async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &
                 }
             }
         }
-        tokio::time::sleep(wait).await;
+        tokio::time::sleep(if steady {
+            wait
+        } else {
+            permguard_host::jitter::jittered_duration(wait)
+        })
+        .await;
         wait = (wait * 2).min(ROUND);
     }
 }
