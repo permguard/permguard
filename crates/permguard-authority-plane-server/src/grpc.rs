@@ -120,11 +120,22 @@ impl Served {
             .map_err(|refusal| self.refuse(&refusal))
     }
 
-    /// The tenant `name` names, read as the facade reads one.
-    fn tenant(&self, name: &str) -> Result<permguard_core::identifier::Tenant, Status> {
-        self.authority
-            .tenant(name)
-            .map_err(|refusal| self.refuse(&refusal))
+    /// The tenant `name` names, read as the facade reads one, in the plane's store pool.
+    async fn tenant(&self, name: &str) -> Result<permguard_core::identifier::Tenant, Status> {
+        let name = name.to_owned();
+        self.blocking(move |authority| authority.tenant(&name))
+            .await
+    }
+
+    /// `call` in the plane's store pool (req5 P8), answered as the facade answers it, a full pool
+    /// as `overloaded` (503): every read of the plane's stores, off the async workers.
+    async fn pooled<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Authority) -> Result<T, Refusal> + Send + 'static,
+    ) -> Result<T, Refusal> {
+        self.pool
+            .call(crate::COMPONENT, &self.authority, call)
+            .await
     }
 }
 
@@ -636,7 +647,7 @@ impl v1::token_service_server::TokenService for Served {
         let dpop = match dpop {
             Ok(dpop) => dpop,
             Err(refusal) => {
-                self.authority.record_refused("", &source, &refusal).await;
+                crate::http::record_refused(&self.authority, &self.pool, &source, &refusal).await;
                 return Err(self.with_nonce(token_status(&refusal)));
             }
         };
@@ -680,8 +691,8 @@ impl v1::token_service_server::TokenService for Served {
     }
 
     async fn get_keys(&self, _request: Request<v1::GetKeysRequest>) -> Answer<v1::GetKeysResponse> {
-        self.authority
-            .keys_document()
+        self.pooled(move |authority| authority.keys_document())
+            .await
             .map(|document| {
                 Response::new(v1::GetKeysResponse {
                     jwks_json: document.to_string(),
@@ -694,8 +705,8 @@ impl v1::token_service_server::TokenService for Served {
         &self,
         _request: Request<v1::ListStatusListsRequest>,
     ) -> Answer<v1::ListStatusListsResponse> {
-        self.authority
-            .list_ids()
+        self.pooled(move |authority| authority.list_ids())
+            .await
             .map(|lists| Response::new(v1::ListStatusListsResponse { lists }))
             .map_err(|refusal| self.refuse(&refusal))
     }
@@ -704,8 +715,8 @@ impl v1::token_service_server::TokenService for Served {
         &self,
         request: Request<v1::GetStatusListRequest>,
     ) -> Answer<v1::GetStatusListResponse> {
-        self.authority
-            .list_token(&request.into_inner().id)
+        self.pooled(move |authority| authority.list_token(&request.into_inner().id))
+            .await
             .map(|token| Response::new(v1::GetStatusListResponse { token }))
             .map_err(|refusal| self.refuse(&refusal))
     }
@@ -717,13 +728,16 @@ impl v1::token_service_server::TokenService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         self.read(
-            self.authority.list_tokens(
-                &actor,
-                None,
-                Some(&asked.status),
-                page_size_of(asked.page_size),
-                page_token_of(&asked.page_token),
-            ),
+            self.pooled(move |authority| {
+                authority.list_tokens(
+                    &actor,
+                    None,
+                    Some(&asked.status),
+                    page_size_of(asked.page_size),
+                    page_token_of(&asked.page_token),
+                )
+            })
+            .await,
             |listed| v1::ListTokensResponse {
                 tokens: listed.tokens.into_iter().map(token_out).collect(),
                 next_page_token: listed.next_page_token,
@@ -757,8 +771,8 @@ impl v1::token_service_server::TokenService for Served {
 impl v1::plan_service_server::PlanService for Served {
     async fn get_plan(&self, request: Request<v1::GetPlanRequest>) -> Answer<v1::PlanResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        self.authority
-            .get_plan(&actor, &request.into_inner().plan_id)
+        self.pooled(move |authority| authority.get_plan(&actor, &request.into_inner().plan_id))
+            .await
             .map(|plan| {
                 Response::new(v1::PlanResponse {
                     plan: Some(plan_out(plan)),
@@ -797,15 +811,20 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
     ) -> Answer<v1::ListIdentitySourcesResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let tenant = crate::http::listed(&asked.tenant).map_err(|refusal| self.refuse(&refusal))?;
+        let tenant = crate::http::listed(&asked.tenant)
+            .map_err(|refusal| self.refuse(&refusal))?
+            .map(str::to_owned);
         self.read(
-            self.authority.list_identity_sources(
-                &actor,
-                tenant,
-                given(asked.r#type).as_deref(),
-                page_size_of(asked.page_size),
-                page_token_of(&asked.page_token),
-            ),
+            self.pooled(move |authority| {
+                authority.list_identity_sources(
+                    &actor,
+                    tenant.as_deref(),
+                    given(asked.r#type).as_deref(),
+                    page_size_of(asked.page_size),
+                    page_token_of(&asked.page_token),
+                )
+            })
+            .await,
             |listed| v1::ListIdentitySourcesResponse {
                 identity_sources: listed
                     .identity_sources
@@ -844,8 +863,10 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         self.read(
-            self.authority
-                .get_identity_source(&actor, &asked.tenant, &asked.name),
+            self.pooled(move |authority| {
+                authority.get_identity_source(&actor, &asked.tenant, &asked.name)
+            })
+            .await,
             |got| v1::GetIdentitySourceResponse {
                 identity_source: Some(source_out(got.identity_source)),
                 revision: got.revision,
@@ -962,11 +983,14 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         self.read(
-            self.authority.export_identity_sources(
-                &actor,
-                &asked.tenant,
-                given(asked.r#type).as_deref(),
-            ),
+            self.pooled(move |authority| {
+                authority.export_identity_sources(
+                    &actor,
+                    &asked.tenant,
+                    given(asked.r#type).as_deref(),
+                )
+            })
+            .await,
             sources_document_out,
         )
     }
@@ -1052,7 +1076,7 @@ impl Served {
     ) -> Answer<v1::IdentityResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         let change = IdentityChange {
             idempotency,
             expected_revision: asked.expected_revision,
@@ -1075,21 +1099,24 @@ impl v1::identity_service_server::IdentityService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let tenant = match crate::http::listed(&asked.tenant) {
-            Ok(Some(tenant)) => Some(self.tenant(tenant)?),
+            Ok(Some(tenant)) => Some(self.tenant(tenant).await?),
             Ok(None) => None,
             Err(refusal) => return Err(self.refuse(&refusal)),
         };
         let identifier = given(asked.identifier);
         let source = given(asked.source);
         self.read(
-            self.authority.list_identities(
-                &actor,
-                tenant,
-                identifier.as_deref(),
-                source.as_deref(),
-                page_size_of(asked.page_size),
-                page_token_of(&asked.page_token),
-            ),
+            self.pooled(move |authority| {
+                authority.list_identities(
+                    &actor,
+                    tenant,
+                    identifier.as_deref(),
+                    source.as_deref(),
+                    page_size_of(asked.page_size),
+                    page_token_of(&asked.page_token),
+                )
+            })
+            .await,
             |listed| v1::ListIdentitiesResponse {
                 tenants: listed
                     .tenants
@@ -1123,9 +1150,10 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::GetIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         self.read(
-            self.authority.get_identity(&actor, tenant, &asked.name),
+            self.pooled(move |authority| authority.get_identity(&actor, tenant, &asked.name))
+                .await,
             |identity| v1::GetIdentityResponse {
                 identity: Some(identity_out(identity)),
             },
@@ -1138,7 +1166,7 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::IdentityResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         let create = CreateIdentity {
             idempotency,
             name: asked.name,
@@ -1159,7 +1187,7 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::IdentityResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         let update = UpdateIdentity {
             idempotency,
             description: asked.description,
@@ -1193,7 +1221,7 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::IdentitiesChangeResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         let delete = IdentityChange {
             idempotency,
             expected_revision: asked.expected_revision,
@@ -1212,10 +1240,12 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::ExplainIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         self.read(
-            self.authority
-                .explain_identity(&actor, tenant, &asked.name, &asked.resource),
+            self.pooled(move |authority| {
+                authority.explain_identity(&actor, tenant, &asked.name, &asked.resource)
+            })
+            .await,
             explained_out,
         )
     }
@@ -1226,10 +1256,12 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::ExplainIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         self.read(
-            self.authority
-                .whoami(&actor, tenant, Some(asked.resource.as_str())),
+            self.pooled(move |authority| {
+                authority.whoami(&actor, tenant, Some(asked.resource.as_str()))
+            })
+            .await,
             explained_out,
         )
     }
@@ -1240,9 +1272,10 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::ListAssignmentsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         self.read(
-            self.authority.list_assignments(&actor, tenant, &asked.name),
+            self.pooled(move |authority| authority.list_assignments(&actor, tenant, &asked.name))
+                .await,
             |listed| v1::ListAssignmentsResponse {
                 identity: listed.identity,
                 identifier: listed.identifier,
@@ -1262,7 +1295,7 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::AttachPermissionResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         let attach = AttachPermission {
             idempotency,
             resource: asked.resource,
@@ -1298,7 +1331,7 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::IdentitiesChangeResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         let detach = DetachPermission {
             idempotency,
             id: asked.id,
@@ -1319,15 +1352,18 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::ListTokensResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         self.read(
-            self.authority.list_tokens(
-                &actor,
-                Some((tenant, &asked.name)),
-                Some(&asked.status),
-                page_size_of(asked.page_size),
-                page_token_of(&asked.page_token),
-            ),
+            self.pooled(move |authority| {
+                authority.list_tokens(
+                    &actor,
+                    Some((tenant, &asked.name)),
+                    Some(&asked.status),
+                    page_size_of(asked.page_size),
+                    page_token_of(&asked.page_token),
+                )
+            })
+            .await,
             |listed| v1::ListTokensResponse {
                 tokens: listed.tokens.into_iter().map(token_out).collect(),
                 next_page_token: listed.next_page_token,
@@ -1340,9 +1376,10 @@ impl v1::identity_service_server::IdentityService for Served {
         request: Request<v1::ExportIdentitiesRequest>,
     ) -> Answer<v1::IdentitiesDocument> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let tenant = self.tenant(&request.into_inner().tenant)?;
+        let tenant = self.tenant(&request.into_inner().tenant).await?;
         self.read(
-            self.authority.export_identities(&actor, tenant),
+            self.pooled(move |authority| authority.export_identities(&actor, tenant))
+                .await,
             identities_document_out,
         )
     }
@@ -1353,7 +1390,7 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::IdentitiesChangeResponse> {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
-        let tenant = self.tenant(&asked.tenant)?;
+        let tenant = self.tenant(&asked.tenant).await?;
         let apply = ApplyIdentities {
             idempotency,
             document: identities_document_in(asked.document)?,
@@ -1376,11 +1413,14 @@ impl v1::permission_service_server::PermissionService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         self.read(
-            self.authority.list_permissions(
-                &actor,
-                page_size_of(asked.page_size),
-                page_token_of(&asked.page_token),
-            ),
+            self.pooled(move |authority| {
+                authority.list_permissions(
+                    &actor,
+                    page_size_of(asked.page_size),
+                    page_token_of(&asked.page_token),
+                )
+            })
+            .await,
             |listed| v1::ListPermissionsResponse {
                 version: listed.version,
                 permissions: listed.permissions.into_iter().map(permission_out).collect(),
@@ -1395,11 +1435,13 @@ impl v1::permission_service_server::PermissionService for Served {
     ) -> Answer<v1::GetPermissionResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let name = request.into_inner().name;
-        self.read(self.authority.get_permission(&actor, &name), |permission| {
-            v1::GetPermissionResponse {
+        self.read(
+            self.pooled(move |authority| authority.get_permission(&actor, &name))
+                .await,
+            |permission| v1::GetPermissionResponse {
                 permission: Some(permission_out(permission)),
-            }
-        })
+            },
+        )
     }
 
     async fn list_holders(
@@ -1409,17 +1451,20 @@ impl v1::permission_service_server::PermissionService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let tenant = match given(asked.tenant) {
-            Some(tenant) => Some(self.tenant(&tenant)?),
+            Some(tenant) => Some(self.tenant(&tenant).await?),
             None => None,
         };
         self.read(
-            self.authority.list_holders(
-                &actor,
-                &asked.name,
-                tenant,
-                page_size_of(asked.page_size),
-                page_token_of(&asked.page_token),
-            ),
+            self.pooled(move |authority| {
+                authority.list_holders(
+                    &actor,
+                    &asked.name,
+                    tenant,
+                    page_size_of(asked.page_size),
+                    page_token_of(&asked.page_token),
+                )
+            })
+            .await,
             |listed| v1::ListHoldersResponse {
                 permission: listed.permission,
                 holders: listed
@@ -1459,16 +1504,18 @@ impl v1::revocation_service_server::RevocationService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let size = (asked.page_size > 0).then_some(asked.page_size as usize);
-        self.authority
-            .list_revocations(&actor, size, Some(&asked.page_token))
-            .map(|listed| {
-                Response::new(v1::ListRevocationsResponse {
-                    revision: listed.revision,
-                    revocations: listed.revocations.into_iter().map(revocation_out).collect(),
-                    next_page_token: listed.next_page_token,
-                })
+        self.pooled(move |authority| {
+            authority.list_revocations(&actor, size, Some(&asked.page_token))
+        })
+        .await
+        .map(|listed| {
+            Response::new(v1::ListRevocationsResponse {
+                revision: listed.revision,
+                revocations: listed.revocations.into_iter().map(revocation_out).collect(),
+                next_page_token: listed.next_page_token,
             })
-            .map_err(|refusal| self.refuse(&refusal))
+        })
+        .map_err(|refusal| self.refuse(&refusal))
     }
 
     async fn revoke_host(

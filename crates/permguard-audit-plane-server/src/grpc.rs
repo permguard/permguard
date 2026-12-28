@@ -340,11 +340,21 @@ impl pb::audit_service_server::AuditService for Served {
             })
             .await;
         let answered = match read {
-            Ok((recovering, export)) => self
-                .plane
-                .record_recovery(&recovering, &export)
-                .await
-                .map(|()| export),
+            Ok((recovering, export)) => {
+                // The record is a store write: in the plane's store pool (req5 P8).
+                self.pool
+                    .call_to_end(
+                        permguard_audit_plane::COMPONENT,
+                        &self.plane,
+                        move |plane| async move {
+                            plane
+                                .record_recovery(&recovering, &export)
+                                .await
+                                .map(|()| export)
+                        },
+                    )
+                    .await
+            }
             Err(refusal) => Err(refusal),
         };
         self.answer(answered, |export| pb::RecoveryExport {

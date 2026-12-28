@@ -260,11 +260,22 @@ async fn recovery(
     })
     .await;
     let answered = match read {
-        Ok((recovering, export)) => served
-            .plane
-            .record_recovery(&recovering, &export)
-            .await
-            .map(|()| export),
+        Ok((recovering, export)) => {
+            // The record is a store write: in the plane's store pool (req5 P8).
+            served
+                .pool
+                .call_to_end(
+                    permguard_audit_plane::COMPONENT,
+                    &served.plane,
+                    move |plane| async move {
+                        plane
+                            .record_recovery(&recovering, &export)
+                            .await
+                            .map(|()| export)
+                    },
+                )
+                .await
+        }
         Err(refusal) => Err(refusal),
     };
     match answered {

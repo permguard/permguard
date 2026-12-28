@@ -74,6 +74,21 @@ impl Served {
             .map_err(|refusal| self.refuse(refusal))
     }
 
+    /// [`Served::blocking`] for a facade call that awaits between its store calls: it runs to its
+    /// end on a thread of the listener's store pool, so none of its store calls runs on an async
+    /// worker.
+    async fn awaited<T, F, Fut>(&self, call: F) -> Result<T, Status>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<HostApi>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, Refusal>>,
+    {
+        self.pool
+            .call_to_end(self.component(), &self.api, call)
+            .await
+            .map_err(|refusal| self.refuse(refusal))
+    }
+
     /// The listener these services answer on, as its records name it.
     fn component(&self) -> &'static str {
         if self.peer_api {
@@ -382,9 +397,8 @@ impl IdentityService for Served {
             .cloned();
         let actor = permguard_transport::actor_of(request.extensions());
         let responder = self
-            .api
-            .peer_responder(&actor, peer.as_deref(), binding.as_deref())
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.peer_responder(&actor, peer.as_deref(), binding.as_deref()))
+            .await?;
         Ok(Response::new(super::peer::respond(
             responder,
             request.into_inner(),
@@ -397,10 +411,7 @@ impl IdentityService for Served {
         request: Request<v1::GetIdentityRequest>,
     ) -> Answer<v1::GetIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let view = self
-            .api
-            .identity(&actor)
-            .map_err(|refusal| self.refuse(refusal))?;
+        let view = self.blocking(move |api| api.identity(&actor)).await?;
         Ok(Response::new(v1::GetIdentityResponse {
             document: raw(&view.document)?,
             successions: view
@@ -424,16 +435,17 @@ impl IdentityService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let proved = self
-            .api
-            .verify_identity(
-                &actor,
-                api::identity::VerifyIdentity {
-                    address: asked.address,
-                    identifier: asked.identifier,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.verify_identity(
+                    &actor,
+                    api::identity::VerifyIdentity {
+                        address: asked.address,
+                        identifier: asked.identifier,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::VerifyIdentityResponse {
             identifier: proved.identifier,
             host_id: proved.host_id,
@@ -455,16 +467,17 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let rotated = self
-            .api
-            .rotate_identity(
-                &actor,
-                api::RotateIdentity {
-                    idempotency,
-                    expected_epoch: asked.expected_epoch,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.rotate_identity(
+                    &actor,
+                    api::RotateIdentity {
+                        idempotency,
+                        expected_epoch: asked.expected_epoch,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::RotateIdentityResponse {
             receipt: Some(receipt(rotated.receipt)),
             succession: raw(&rotated.succession)?,
@@ -482,17 +495,18 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let planned = self
-            .api
-            .plan_identity_reset(
-                &actor,
-                api::reset::PlanIdentityReset {
-                    idempotency,
-                    mode: asked.mode,
-                    reason: asked.reason,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.plan_identity_reset(
+                    &actor,
+                    api::reset::PlanIdentityReset {
+                        idempotency,
+                        mode: asked.mode,
+                        reason: asked.reason,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::PlanIdentityResetResponse {
             plan_id: planned.plan_id,
             plan_digest: planned.plan_digest,
@@ -527,16 +541,17 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let done = self
-            .api
-            .run_identity_reset(
-                &actor,
-                api::reset::RunIdentityReset {
-                    idempotency,
-                    receipt: b64(&asked.receipt),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.run_identity_reset(
+                    &actor,
+                    api::reset::RunIdentityReset {
+                        idempotency,
+                        receipt: b64(&asked.receipt),
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::RunIdentityResetResponse {
             receipt: Some(receipt(done.receipt)),
             old_host_id: done.old_host_id,
@@ -580,17 +595,18 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let planned = self
-            .api
-            .plan_authority_trust(
-                &actor,
-                api::authority::PlanAuthorityTrust {
-                    idempotency,
-                    identity: asked.identity,
-                    reason: asked.reason,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.plan_authority_trust(
+                    &actor,
+                    api::authority::PlanAuthorityTrust {
+                        idempotency,
+                        identity: asked.identity,
+                        reason: asked.reason,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::PlanAuthorityTrustResponse {
             plan_id: planned.plan_id,
             plan_digest: planned.plan_digest,
@@ -612,16 +628,17 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let trusted = self
-            .api
-            .run_authority_trust(
-                &actor,
-                api::authority::RunAuthorityTrust {
-                    idempotency,
-                    receipt: b64(&asked.receipt),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.run_authority_trust(
+                    &actor,
+                    api::authority::RunAuthorityTrust {
+                        idempotency,
+                        receipt: b64(&asked.receipt),
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::RunAuthorityTrustResponse {
             receipt: Some(receipt(trusted.receipt)),
             identity: trusted.identity,
@@ -634,10 +651,7 @@ impl IdentityService for Served {
         request: Request<v1::ListCredentialsRequest>,
     ) -> Answer<v1::ListCredentialsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let listed = self
-            .api
-            .credentials(&actor)
-            .map_err(|refusal| self.refuse(refusal))?;
+        let listed = self.blocking(move |api| api.credentials(&actor)).await?;
         Ok(Response::new(v1::ListCredentialsResponse {
             credentials: listed
                 .credentials
@@ -661,10 +675,7 @@ impl IdentityService for Served {
         request: Request<v1::ListRingBindingsRequest>,
     ) -> Answer<v1::ListRingBindingsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let bindings = self
-            .api
-            .ring_bindings(&actor)
-            .map_err(|refusal| self.refuse(refusal))?;
+        let bindings = self.blocking(move |api| api.ring_bindings(&actor)).await?;
         Ok(Response::new(v1::ListRingBindingsResponse {
             bindings: bindings
                 .bindings
@@ -688,10 +699,7 @@ impl KeyService for Served {
         request: Request<v1::ListKeyRingsRequest>,
     ) -> Answer<v1::ListKeyRingsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let rings = self
-            .api
-            .rings(&actor)
-            .map_err(|refusal| self.refuse(refusal))?;
+        let rings = self.blocking(move |api| api.rings(&actor)).await?;
         Ok(Response::new(v1::ListKeyRingsResponse {
             rings: rings
                 .rings
@@ -711,9 +719,8 @@ impl KeyService for Served {
         request: Request<v1::GetKeyRingRequest>,
     ) -> Answer<v1::GetKeyRingResponse> {
         let view = self
-            .api
-            .ring(&request.into_inner().ring)
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.ring(&request.into_inner().ring))
+            .await?;
         Ok(Response::new(ring_out(view)?))
     }
 
@@ -723,9 +730,8 @@ impl KeyService for Served {
     ) -> Answer<v1::GetKeyRingStatesResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let states = self
-            .api
-            .ring_key_states(&actor, &request.into_inner().ring)
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.ring_key_states(&actor, &request.into_inner().ring))
+            .await?;
         Ok(Response::new(key_states_out(states)))
     }
 
@@ -740,17 +746,18 @@ impl KeyService for Served {
         );
         let asked = request.into_inner();
         let rotated = self
-            .api
-            .rotate_ring(
-                &actor,
-                &asked.ring,
-                api::RotateRing {
-                    idempotency,
-                    expected_epoch: asked.expected_epoch,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.rotate_ring(
+                    &actor,
+                    &asked.ring,
+                    api::RotateRing {
+                        idempotency,
+                        expected_epoch: asked.expected_epoch,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::RotateKeyRingResponse {
             receipt: Some(receipt(rotated.receipt)),
             kid: rotated.kid,
@@ -768,20 +775,21 @@ impl KeyService for Served {
         );
         let asked = request.into_inner();
         let planned = self
-            .api
-            .plan_key_revoke(
-                &actor,
-                &asked.ring,
-                api::PlanKeyRevoke {
-                    idempotency,
-                    kid: asked.kid,
-                    reason: asked.reason,
-                    compromised_at: asked.compromised_at,
-                    expected_epoch: asked.expected_epoch,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.plan_key_revoke(
+                    &actor,
+                    &asked.ring,
+                    api::PlanKeyRevoke {
+                        idempotency,
+                        kid: asked.kid,
+                        reason: asked.reason,
+                        compromised_at: asked.compromised_at,
+                        expected_epoch: asked.expected_epoch,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::PlanKeyRevokeResponse {
             plan_id: planned.plan_id,
             plan_digest: planned.plan_digest,
@@ -803,17 +811,18 @@ impl KeyService for Served {
         );
         let asked = request.into_inner();
         let revoked = self
-            .api
-            .run_key_revoke(
-                &actor,
-                &asked.ring,
-                api::RunKeyRevoke {
-                    idempotency,
-                    receipt: b64(&asked.receipt),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.run_key_revoke(
+                    &actor,
+                    &asked.ring,
+                    api::RunKeyRevoke {
+                        idempotency,
+                        receipt: b64(&asked.receipt),
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::RunKeyRevokeResponse {
             receipt: Some(receipt(revoked.receipt)),
             kid: revoked.kid,
@@ -829,17 +838,18 @@ impl KeyService for Served {
         // An empty string is no value, as an absent query member is on REST.
         let given = |text: String| (!text.is_empty()).then_some(text);
         let page = self
-            .api
-            .key_bundle(
-                &actor,
-                &api::KeyBundleQuery {
-                    resource: request.resource,
-                    frontier: given(request.frontier),
-                    cursor: given(request.cursor),
-                    limit: request.limit,
-                },
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.key_bundle(
+                    &actor,
+                    &api::KeyBundleQuery {
+                        resource: request.resource,
+                        frontier: given(request.frontier),
+                        cursor: given(request.cursor),
+                        limit: request.limit,
+                    },
+                )
+            })
+            .await?;
         Ok(Response::new(v1::GetKeyBundleResponse {
             resource: page.resource,
             manifest: raw(&page.manifest)?,
@@ -862,10 +872,7 @@ impl OperationsService for Served {
         request: Request<v1::GetStatusRequest>,
     ) -> Answer<v1::GetStatusResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let status = self
-            .api
-            .status(&actor)
-            .map_err(|refusal| self.refuse(refusal))?;
+        let status = self.blocking(move |api| api.status(&actor)).await?;
         Ok(Response::new(v1::GetStatusResponse {
             live: status.live,
             ready: status.ready,
@@ -927,9 +934,8 @@ impl OperationsService for Served {
     ) -> Answer<v1::GetEffectiveConfigResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let effective = self
-            .api
-            .effective_config(&actor)
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.effective_config(&actor))
+            .await?;
         Ok(Response::new(v1::GetEffectiveConfigResponse {
             revision: effective.revision,
             settings: effective
@@ -1112,9 +1118,8 @@ impl OperationsService for Served {
         let asked = request.into_inner();
         let status = (!asked.status.is_empty()).then_some(asked.status);
         let listed = self
-            .api
-            .plans(&actor, status.as_deref())
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.plans(&actor, status.as_deref()))
+            .await?;
         Ok(Response::new(v1::ListPlansResponse {
             plans: listed
                 .plans
@@ -1135,14 +1140,15 @@ impl OperationsService for Served {
         );
         let asked = request.into_inner();
         let approved = self
-            .api
-            .approve_plan(
-                &actor,
-                &asked.plan_id,
-                api::plans::ApprovePlan { idempotency },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.approve_plan(
+                    &actor,
+                    &asked.plan_id,
+                    api::plans::ApprovePlan { idempotency },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::ApprovePlanResponse {
             receipt: Some(receipt(approved.receipt)),
             plan: Some(plan_out(approved.plan)?),

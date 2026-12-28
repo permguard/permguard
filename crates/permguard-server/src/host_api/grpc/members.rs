@@ -313,14 +313,15 @@ impl MembershipService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
-            .api
-            .members(
-                &actor,
-                blank(asked.status).as_deref(),
-                (asked.page_size != 0).then_some(asked.page_size as usize),
-                blank(asked.page_token).as_deref(),
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.members(
+                    &actor,
+                    blank(asked.status).as_deref(),
+                    (asked.page_size != 0).then_some(asked.page_size as usize),
+                    blank(asked.page_token).as_deref(),
+                )
+            })
+            .await?;
         Ok(Response::new(v1::ListMembersResponse {
             members: listed
                 .members
@@ -338,9 +339,8 @@ impl MembershipService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let view = self
-            .api
-            .member(&actor, &asked.membership_id)
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.member(&actor, &asked.membership_id))
+            .await?;
         Ok(Response::new(v1::GetMemberResponse {
             member: Some(member_out(view)?),
         }))
@@ -357,25 +357,26 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .api
-            .approve_member(
-                &actor,
-                &asked.membership_id,
-                ApproveMember {
-                    idempotency,
-                    expected_revision: asked.expected_revision,
-                    narrow: asked.narrow.map(scope_in),
-                    lease_policy: asked.lease_policy.map(lease_in),
-                    assurance: asked.assurance.map(|offer| AssuranceOffer {
-                        approvals: approvals_in(offer.approvals),
-                        evidence: evidence_in(offer.evidence),
-                    }),
-                    name: asked.name,
-                    groups: asked.groups.map(|groups| groups.names),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.approve_member(
+                    &actor,
+                    &asked.membership_id,
+                    ApproveMember {
+                        idempotency,
+                        expected_revision: asked.expected_revision,
+                        narrow: asked.narrow.map(scope_in),
+                        lease_policy: asked.lease_policy.map(lease_in),
+                        assurance: asked.assurance.map(|offer| AssuranceOffer {
+                            approvals: approvals_in(offer.approvals),
+                            evidence: evidence_in(offer.evidence),
+                        }),
+                        name: asked.name,
+                        groups: asked.groups.map(|groups| groups.names),
+                    },
+                )
+                .await
+            })
+            .await?;
         let Changed {
             answer,
             status,
@@ -407,10 +408,8 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .api
-            .reject_member(&actor, &id, change)
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move { api.reject_member(&actor, &id, change).await })
+            .await?;
         let Changed {
             answer,
             status,
@@ -442,10 +441,8 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .api
-            .suspend_member(&actor, &id, change)
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move { api.suspend_member(&actor, &id, change).await })
+            .await?;
         let Changed {
             answer,
             status,
@@ -477,10 +474,8 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .api
-            .resume_member(&actor, &id, change)
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move { api.resume_member(&actor, &id, change).await })
+            .await?;
         let Changed {
             answer,
             status,
@@ -512,10 +507,8 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .api
-            .fence_member(&actor, &id, change)
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move { api.fence_member(&actor, &id, change).await })
+            .await?;
         let Changed {
             answer,
             status,
@@ -541,19 +534,20 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .api
-            .accept_import_gaps(
-                &actor,
-                permguard_host::api::imports::AcceptImportGaps {
-                    idempotency,
-                    resource: asked.resource,
-                    origin: asked.origin,
-                    run: asked.run,
-                    reason: asked.reason,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.accept_import_gaps(
+                    &actor,
+                    permguard_host::api::imports::AcceptImportGaps {
+                        idempotency,
+                        resource: asked.resource,
+                        origin: asked.origin,
+                        run: asked.run,
+                        reason: asked.reason,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::AcceptImportGapsResponse {
             receipt: Some(receipt(answer.receipt)),
             accepted: answer.accepted,
@@ -571,19 +565,20 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .api
-            .change_member_record(
-                &actor,
-                &asked.membership_id,
-                ChangeMemberRecord {
-                    idempotency,
-                    expected_revision: asked.expected_revision,
-                    name: asked.name,
-                    groups: asked.groups.map(|groups| groups.names),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.change_member_record(
+                    &actor,
+                    &asked.membership_id,
+                    ChangeMemberRecord {
+                        idempotency,
+                        expected_revision: asked.expected_revision,
+                        name: asked.name,
+                        groups: asked.groups.map(|groups| groups.names),
+                    },
+                )
+                .await
+            })
+            .await?;
         let Changed {
             answer,
             status,
@@ -609,22 +604,23 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .api
-            .appraise_member(
-                &actor,
-                &asked.membership_id,
-                AppraiseMember {
-                    idempotency,
-                    expected_revision: asked.expected_revision,
-                    approvals: approvals_in(asked.approvals),
-                    evidence: evidence_in(asked.evidence),
-                    revoke: asked.revoke.map(|revoke| RevokeBinding {
-                        reason: revoke.reason,
-                    }),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.appraise_member(
+                    &actor,
+                    &asked.membership_id,
+                    AppraiseMember {
+                        idempotency,
+                        expected_revision: asked.expected_revision,
+                        approvals: approvals_in(asked.approvals),
+                        evidence: evidence_in(asked.evidence),
+                        revoke: asked.revoke.map(|revoke| RevokeBinding {
+                            reason: revoke.reason,
+                        }),
+                    },
+                )
+                .await
+            })
+            .await?;
         let Changed {
             answer,
             status,
@@ -650,18 +646,19 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let planned = self
-            .api
-            .plan_member_revoke(
-                &actor,
-                &asked.membership_id,
-                PlanMemberRevoke {
-                    idempotency,
-                    reason: asked.reason,
-                    expected_revision: asked.expected_revision,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.plan_member_revoke(
+                    &actor,
+                    &asked.membership_id,
+                    PlanMemberRevoke {
+                        idempotency,
+                        reason: asked.reason,
+                        expected_revision: asked.expected_revision,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::PlanMemberRevokeResponse {
             plan_id: planned.plan_id,
             plan_digest: planned.plan_digest,
@@ -683,17 +680,18 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .api
-            .run_member_revoke(
-                &actor,
-                &asked.membership_id,
-                RunMemberRevoke {
-                    idempotency,
-                    receipt: super::b64(&asked.receipt),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.run_member_revoke(
+                    &actor,
+                    &asked.membership_id,
+                    RunMemberRevoke {
+                        idempotency,
+                        receipt: super::b64(&asked.receipt),
+                    },
+                )
+                .await
+            })
+            .await?;
         let Changed {
             answer,
             status,
@@ -715,9 +713,8 @@ impl MembershipService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
-            .api
-            .member_sessions(&actor, &asked.membership_id)
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.member_sessions(&actor, &asked.membership_id))
+            .await?;
         Ok(Response::new(v1::ListMemberSessionsResponse {
             sessions: listed
                 .sessions
@@ -745,18 +742,19 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let replaced = self
-            .api
-            .replace_control(
-                &actor,
-                ReplaceControl {
-                    idempotency,
-                    reason: asked.reason,
-                    drain_timeout_seconds: asked.drain_timeout_seconds,
-                    abandon_unshipped: asked.abandon_unshipped,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.replace_control(
+                    &actor,
+                    ReplaceControl {
+                        idempotency,
+                        reason: asked.reason,
+                        drain_timeout_seconds: asked.drain_timeout_seconds,
+                        abandon_unshipped: asked.abandon_unshipped,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::ReplaceControlResponse {
             ended: replaced.ended.into_iter().map(ended_out).collect(),
             abandoned: replaced
@@ -788,16 +786,17 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let released = self
-            .api
-            .release_control(
-                &actor,
-                ReleaseControl {
-                    idempotency,
-                    reason: asked.reason,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.release_control(
+                    &actor,
+                    ReleaseControl {
+                        idempotency,
+                        reason: asked.reason,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(v1::ReleaseControlResponse {
             ended: released.ended.into_iter().map(ended_out).collect(),
         }))
@@ -814,10 +813,11 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let view = self
-            .api
-            .sync_membership(&actor, &asked.membership_id, SyncMembership { idempotency })
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.sync_membership(&actor, &asked.membership_id, SyncMembership { idempotency })
+                    .await
+            })
+            .await?;
         Ok(Response::new(v1::SyncMembershipResponse {
             member: Some(member_out(view)?),
         }))
@@ -834,10 +834,11 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let verified = self
-            .api
-            .verify_member(&actor, &asked.membership_id, VerifyMember { idempotency })
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.verify_member(&actor, &asked.membership_id, VerifyMember { idempotency })
+                    .await
+            })
+            .await?;
         Ok(Response::new(v1::VerifyMemberResponse {
             membership_id: verified.membership_id,
             status: verified.status,
@@ -904,18 +905,19 @@ impl Served {
         );
         let asked = request.into_inner();
         let changed = self
-            .api
-            .change_grant(
-                &actor,
-                &asked.grant_id,
-                change,
-                ChangeGrant {
-                    idempotency,
-                    expected_revision: asked.expected_revision,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.change_grant(
+                    &actor,
+                    &asked.grant_id,
+                    change,
+                    ChangeGrant {
+                        idempotency,
+                        expected_revision: asked.expected_revision,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(grant_changed(changed)))
     }
 }
@@ -935,25 +937,26 @@ impl GrantService for Served {
         );
         let asked = request.into_inner();
         let created = self
-            .api
-            .create_grant(
-                &actor,
-                CreateGrant {
-                    idempotency,
-                    parent: asked.parent,
-                    prefix: asked.prefix,
-                    selector: asked.selector,
-                    tasks: asked.tasks.into_iter().map(task_in).collect(),
-                    approval: asked.approval,
-                    auto_approve_limit: asked.auto_approve_limit,
-                    max_instances: asked.max_instances,
-                    max_depth: asked.max_depth,
-                    expires: asked.expires,
-                    min_assurance: asked.min_assurance,
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
+            .awaited(move |api| async move {
+                api.create_grant(
+                    &actor,
+                    CreateGrant {
+                        idempotency,
+                        parent: asked.parent,
+                        prefix: asked.prefix,
+                        selector: asked.selector,
+                        tasks: asked.tasks.into_iter().map(task_in).collect(),
+                        approval: asked.approval,
+                        auto_approve_limit: asked.auto_approve_limit,
+                        max_instances: asked.max_instances,
+                        max_depth: asked.max_depth,
+                        expires: asked.expires,
+                        min_assurance: asked.min_assurance,
+                    },
+                )
+                .await
+            })
+            .await?;
         Ok(Response::new(grant_changed(created)))
     }
 
@@ -964,14 +967,15 @@ impl GrantService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
-            .api
-            .grants(
-                &actor,
-                blank(asked.status).as_deref(),
-                (asked.page_size != 0).then_some(asked.page_size as usize),
-                blank(asked.page_token).as_deref(),
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.grants(
+                    &actor,
+                    blank(asked.status).as_deref(),
+                    (asked.page_size != 0).then_some(asked.page_size as usize),
+                    blank(asked.page_token).as_deref(),
+                )
+            })
+            .await?;
         Ok(Response::new(v1::ListGrantsResponse {
             grants: listed.grants.into_iter().map(grant_out).collect(),
             next_page_token: listed.next_page_token,
@@ -984,9 +988,8 @@ impl GrantService for Served {
     ) -> Answer<v1::GetGrantResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let grant = self
-            .api
-            .grant(&actor, &request.get_ref().grant_id)
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| api.grant(&actor, &request.get_ref().grant_id))
+            .await?;
         Ok(Response::new(v1::GetGrantResponse {
             grant: Some(grant_out(grant)),
         }))

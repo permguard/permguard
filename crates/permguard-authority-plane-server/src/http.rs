@@ -205,6 +205,39 @@ async fn blocking<T: Send + 'static>(
         .await
 }
 
+/// Records a refused token request in the plane's store pool, since its audit record is a store
+/// write (req5 P8). A full pool leaves it unrecorded, warned as a record the trail did not take.
+pub(crate) async fn record_refused(
+    authority: &Arc<Authority>,
+    pool: &Blocking,
+    source: &str,
+    refusal: &TokenRefusal,
+) {
+    let (authority, source, refusal) = (Arc::clone(authority), source.to_owned(), refusal.clone());
+    let recorded = pool
+        .run_to_end(&[], move || async move {
+            authority.record_refused("", &source, &refusal).await;
+        })
+        .await;
+    if let Err(refused) = recorded {
+        tracing::warn!(
+            event.name = "authority.token_unrecorded",
+            component = crate::COMPONENT,
+            error = %refused,
+            "a refused token request could not be recorded in the audit trail"
+        );
+    }
+}
+
+/// The tenant `name` names, as the tenant directory holds it, read in the plane's store pool.
+async fn tenant_of(
+    served: &Served,
+    name: &str,
+) -> Result<permguard_core::identifier::Tenant, Refusal> {
+    let name = name.to_owned();
+    blocking(served, move |authority| authority.tenant(&name)).await
+}
+
 /// Decodes `%XX` and `+` of a form or query member.
 pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -395,7 +428,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
     ) {
         Ok(dpop) => dpop,
         Err(refusal) => {
-            served.authority.record_refused("", &source, &refusal).await;
+            record_refused(&served.authority, &served.pool, &source, &refusal).await;
             return with_nonce(&served.authority, token_refused(&refusal));
         }
     };
@@ -428,7 +461,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
             ..parsed
         },
         Err(refusal) => {
-            served.authority.record_refused("", &source, &refusal).await;
+            record_refused(&served.authority, &served.pool, &source, &refusal).await;
             return token_refused(&refusal);
         }
     };
@@ -532,7 +565,8 @@ async fn metadata(State(served): State<Served>) -> Response {
 }
 
 async fn keys(State(served): State<Served>) -> Response {
-    match served.authority.keys_document() {
+    // The keys are read from the plane's ring: in the store pool (req5 P8).
+    match blocking(&served, Authority::keys_document).await {
         Ok(document) => {
             let mut response = (StatusCode::OK, Json(document)).into_response();
             response.headers_mut().insert(
@@ -561,14 +595,14 @@ async fn identity_sources(State(served): State<Served>) -> Response {
 }
 
 async fn status_lists(State(served): State<Served>) -> Response {
-    match served.authority.list_ids() {
+    match blocking(&served, Authority::list_ids).await {
         Ok(lists) => (StatusCode::OK, Json(StatusListIds { lists })).into_response(),
         Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
     }
 }
 
 async fn status_list(State(served): State<Served>, Path(id): Path<String>) -> Response {
-    match served.authority.list_token(&id) {
+    match blocking(&served, move |authority| authority.list_token(&id)).await {
         Ok(token) => {
             let mut response = (StatusCode::OK, token).into_response();
             response.headers_mut().insert(
@@ -587,11 +621,12 @@ async fn list_tokens(
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(query.as_deref(), &["status", "page_size", "page_token"]);
-    let result = page_size(found[1].as_deref()).and_then(|size| {
-        served
-            .authority
-            .list_tokens(&actor, None, found[0].as_deref(), size, found[2].as_deref())
-    });
+    let result = blocking(&served, move |authority| {
+        page_size(found[1].as_deref()).and_then(|size| {
+            authority.list_tokens(&actor, None, found[0].as_deref(), size, found[2].as_deref())
+        })
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -626,11 +661,11 @@ async fn list_revocations(
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(query.as_deref(), &["page_size", "page_token"]);
-    let result = page_size(found[0].as_deref()).and_then(|size| {
-        served
-            .authority
-            .list_revocations(&actor, size, found[1].as_deref())
-    });
+    let result = blocking(&served, move |authority| {
+        page_size(found[0].as_deref())
+            .and_then(|size| authority.list_revocations(&actor, size, found[1].as_deref()))
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -730,15 +765,18 @@ async fn list_identity_sources(
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(query.as_deref(), &["type", "page_size", "page_token"]);
-    let result = listed(&tenant).and_then(|tenant| {
-        served.authority.list_identity_sources(
-            &actor,
-            tenant,
-            found[0].as_deref(),
-            page_size(found[1].as_deref())?,
-            found[2].as_deref(),
-        )
-    });
+    let result = blocking(&served, move |authority| {
+        listed(&tenant).and_then(|tenant| {
+            authority.list_identity_sources(
+                &actor,
+                tenant,
+                found[0].as_deref(),
+                page_size(found[1].as_deref())?,
+                found[2].as_deref(),
+            )
+        })
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -751,7 +789,10 @@ async fn get_identity_source(
     answer(
         &served,
         StatusCode::OK,
-        served.authority.get_identity_source(&actor, &tenant, &name),
+        blocking(&served, move |authority| {
+            authority.get_identity_source(&actor, &tenant, &name)
+        })
+        .await,
     )
 }
 
@@ -882,9 +923,10 @@ async fn export_identity_sources(
     answer(
         &served,
         StatusCode::OK,
-        served
-            .authority
-            .export_identity_sources(&actor, &tenant, found[0].as_deref()),
+        blocking(&served, move |authority| {
+            authority.export_identity_sources(&actor, &tenant, found[0].as_deref())
+        })
+        .await,
     )
 }
 
@@ -921,22 +963,21 @@ async fn list_identities(
         query.as_deref(),
         &["identifier", "source", "page_size", "page_token"],
     );
-    let result = listed(&tenant)
-        .and_then(|tenant| {
-            tenant
-                .map(|tenant| served.authority.tenant(tenant))
-                .transpose()
-        })
-        .and_then(|tenant| {
-            served.authority.list_identities(
-                &actor,
-                tenant,
-                found[0].as_deref().filter(|text| !text.is_empty()),
-                found[1].as_deref().filter(|text| !text.is_empty()),
-                page_size(found[2].as_deref())?,
-                found[3].as_deref(),
-            )
-        });
+    let result = blocking(&served, move |authority| {
+        listed(&tenant)
+            .and_then(|tenant| tenant.map(|tenant| authority.tenant(tenant)).transpose())
+            .and_then(|tenant| {
+                authority.list_identities(
+                    &actor,
+                    tenant,
+                    found[0].as_deref().filter(|text| !text.is_empty()),
+                    found[1].as_deref().filter(|text| !text.is_empty()),
+                    page_size(found[2].as_deref())?,
+                    found[3].as_deref(),
+                )
+            })
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -947,26 +988,34 @@ async fn get_identity(
     Path((tenant, named)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let tenant = match served.authority.tenant(&tenant) {
+    let tenant = match tenant_of(&served, &tenant).await {
         Ok(tenant) => tenant,
         Err(refusal) => return wire::http_refusal(&refusal, served.disclosure),
     };
     match action_of(&named) {
-        (name, None) => answer(
-            &served,
-            StatusCode::OK,
-            served.authority.get_identity(&actor, tenant, name),
-        ),
+        (name, None) => {
+            let name = name.to_owned();
+            answer(
+                &served,
+                StatusCode::OK,
+                blocking(&served, move |authority| {
+                    authority.get_identity(&actor, tenant, &name)
+                })
+                .await,
+            )
+        }
         (name, Some("explain")) => {
+            let name = name.to_owned();
             let resource = query_members(query.as_deref(), &["resource"])[0]
                 .clone()
                 .unwrap_or_default();
             answer(
                 &served,
                 StatusCode::OK,
-                served
-                    .authority
-                    .explain_identity(&actor, tenant, name, &resource),
+                blocking(&served, move |authority| {
+                    authority.explain_identity(&actor, tenant, &name, &resource)
+                })
+                .await,
             )
         }
         _ => wire::http_refusal(
@@ -984,10 +1033,12 @@ async fn whoami(
     RawQuery(query): RawQuery,
 ) -> Response {
     let resource = query_members(query.as_deref(), &["resource"])[0].clone();
-    let result = served
-        .authority
-        .tenant(&tenant)
-        .and_then(|tenant| served.authority.whoami(&actor, tenant, resource.as_deref()));
+    let result = blocking(&served, move |authority| {
+        authority
+            .tenant(&tenant)
+            .and_then(|tenant| authority.whoami(&actor, tenant, resource.as_deref()))
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -1000,7 +1051,7 @@ async fn create_identity(
     bytes: Bytes,
 ) -> Response {
     let result = match (
-        served.authority.tenant(&tenant),
+        tenant_of(&served, &tenant).await,
         body::<CreateIdentity>(&bytes),
     ) {
         (Ok(tenant), Ok(mut create)) => {
@@ -1024,7 +1075,7 @@ async fn update_identity(
     bytes: Bytes,
 ) -> Response {
     let result = match (
-        served.authority.tenant(&tenant),
+        tenant_of(&served, &tenant).await,
         body::<UpdateIdentity>(&bytes),
     ) {
         (Ok(tenant), Ok(mut update)) => {
@@ -1060,7 +1111,7 @@ async fn identity_action(
     };
     let name = name.to_owned();
     let result = match (
-        served.authority.tenant(&tenant),
+        tenant_of(&served, &tenant).await,
         body_or_default::<StateBody>(&bytes),
     ) {
         (Ok(tenant), Ok(asked)) => {
@@ -1088,16 +1139,19 @@ async fn delete_identity(
     Idempotent(idempotency): Idempotent,
 ) -> Response {
     let found = query_members(query.as_deref(), &["expected_revision", "allow_widen"]);
-    let asked = served.authority.tenant(&tenant).and_then(|tenant| {
-        Ok((
-            tenant,
-            IdentityChange {
-                idempotency,
-                expected_revision: number(found[0].as_deref(), "expected_revision")?,
-                allow_widen: flag(found[1].as_deref(), "allow_widen")?,
-            },
-        ))
-    });
+    let asked = blocking(&served, move |authority| {
+        authority.tenant(&tenant).and_then(|tenant| {
+            Ok((
+                tenant,
+                IdentityChange {
+                    idempotency,
+                    expected_revision: number(found[0].as_deref(), "expected_revision")?,
+                    allow_widen: flag(found[1].as_deref(), "allow_widen")?,
+                },
+            ))
+        })
+    })
+    .await;
     let result = match asked {
         Ok((tenant, delete)) => {
             blocking(&served, move |authority| {
@@ -1116,10 +1170,12 @@ async fn export_identities(
     ActorOf(actor): ActorOf,
     Path(tenant): Path<String>,
 ) -> Response {
-    let result = served
-        .authority
-        .tenant(&tenant)
-        .and_then(|tenant| served.authority.export_identities(&actor, tenant));
+    let result = blocking(&served, move |authority| {
+        authority
+            .tenant(&tenant)
+            .and_then(|tenant| authority.export_identities(&actor, tenant))
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -1132,7 +1188,7 @@ async fn apply_identities(
     bytes: Bytes,
 ) -> Response {
     let result = match (
-        served.authority.tenant(&tenant),
+        tenant_of(&served, &tenant).await,
         body::<ApplyIdentities>(&bytes),
     ) {
         (Ok(tenant), Ok(mut apply)) => {
@@ -1153,10 +1209,12 @@ async fn list_assignments(
     ActorOf(actor): ActorOf,
     Path((tenant, name)): Path<(String, String)>,
 ) -> Response {
-    let result = served
-        .authority
-        .tenant(&tenant)
-        .and_then(|tenant| served.authority.list_assignments(&actor, tenant, &name));
+    let result = blocking(&served, move |authority| {
+        authority
+            .tenant(&tenant)
+            .and_then(|tenant| authority.list_assignments(&actor, tenant, &name))
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -1169,7 +1227,7 @@ async fn attach_permission(
     bytes: Bytes,
 ) -> Response {
     let result = match (
-        served.authority.tenant(&tenant),
+        tenant_of(&served, &tenant).await,
         body::<AttachPermission>(&bytes),
     ) {
         (Ok(tenant), Ok(mut attach)) => {
@@ -1220,18 +1278,21 @@ async fn detach(
         query.as_deref(),
         &["resource", "expected_revision", "allow_widen"],
     );
-    let asked = served.authority.tenant(&tenant).and_then(|tenant| {
-        Ok((
-            tenant,
-            DetachPermission {
-                idempotency,
-                resource: if id.is_some() { None } else { found[0].clone() },
-                id,
-                expected_revision: number(found[1].as_deref(), "expected_revision")?,
-                allow_widen: flag(found[2].as_deref(), "allow_widen")?,
-            },
-        ))
-    });
+    let asked = blocking(&served, move |authority| {
+        authority.tenant(&tenant).and_then(|tenant| {
+            Ok((
+                tenant,
+                DetachPermission {
+                    idempotency,
+                    resource: if id.is_some() { None } else { found[0].clone() },
+                    id,
+                    expected_revision: number(found[1].as_deref(), "expected_revision")?,
+                    allow_widen: flag(found[2].as_deref(), "allow_widen")?,
+                },
+            ))
+        })
+    })
+    .await;
     let result = match asked {
         Ok((tenant, detach)) => {
             blocking(&served, move |authority| {
@@ -1252,15 +1313,18 @@ async fn list_identity_tokens(
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(query.as_deref(), &["status", "page_size", "page_token"]);
-    let result = served.authority.tenant(&tenant).and_then(|tenant| {
-        served.authority.list_tokens(
-            &actor,
-            Some((tenant, &name)),
-            found[0].as_deref(),
-            page_size(found[1].as_deref())?,
-            found[2].as_deref(),
-        )
-    });
+    let result = blocking(&served, move |authority| {
+        authority.tenant(&tenant).and_then(|tenant| {
+            authority.list_tokens(
+                &actor,
+                Some((tenant, &name)),
+                found[0].as_deref(),
+                page_size(found[1].as_deref())?,
+                found[2].as_deref(),
+            )
+        })
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -1271,11 +1335,11 @@ async fn list_permissions(
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(query.as_deref(), &["page_size", "page_token"]);
-    let result = page_size(found[0].as_deref()).and_then(|size| {
-        served
-            .authority
-            .list_permissions(&actor, size, found[1].as_deref())
-    });
+    let result = blocking(&served, move |authority| {
+        page_size(found[0].as_deref())
+            .and_then(|size| authority.list_permissions(&actor, size, found[1].as_deref()))
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -1288,7 +1352,10 @@ async fn get_permission(
     answer(
         &served,
         StatusCode::OK,
-        served.authority.get_permission(&actor, &name),
+        blocking(&served, move |authority| {
+            authority.get_permission(&actor, &name)
+        })
+        .await,
     )
 }
 
@@ -1300,20 +1367,23 @@ async fn list_holders(
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(query.as_deref(), &["tenant", "page_size", "page_token"]);
-    let result = found[0]
-        .as_deref()
-        .filter(|tenant| !tenant.is_empty())
-        .map(|tenant| served.authority.tenant(tenant))
-        .transpose()
-        .and_then(|tenant| {
-            served.authority.list_holders(
-                &actor,
-                &name,
-                tenant,
-                page_size(found[1].as_deref())?,
-                found[2].as_deref(),
-            )
-        });
+    let result = blocking(&served, move |authority| {
+        found[0]
+            .as_deref()
+            .filter(|tenant| !tenant.is_empty())
+            .map(|tenant| authority.tenant(tenant))
+            .transpose()
+            .and_then(|tenant| {
+                authority.list_holders(
+                    &actor,
+                    &name,
+                    tenant,
+                    page_size(found[1].as_deref())?,
+                    found[2].as_deref(),
+                )
+            })
+    })
+    .await;
     answer(&served, StatusCode::OK, result)
 }
 
@@ -1342,7 +1412,7 @@ async fn get_plan(
     answer(
         &served,
         StatusCode::OK,
-        served.authority.get_plan(&actor, &id),
+        blocking(&served, move |authority| authority.get_plan(&actor, &id)).await,
     )
 }
 

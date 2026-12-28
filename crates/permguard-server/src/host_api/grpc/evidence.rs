@@ -81,20 +81,21 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let page = self
-            .api
-            .audit_records(
-                &actor,
-                &request.class,
-                &AuditQuery {
-                    resource: request.resource,
-                    from: request.from,
-                    to: request.to,
-                    cursor: given(request.cursor),
-                    limit: request.limit,
-                    malformed: None,
-                },
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.audit_records(
+                    &actor,
+                    &request.class,
+                    &AuditQuery {
+                        resource: request.resource,
+                        from: request.from,
+                        to: request.to,
+                        cursor: given(request.cursor),
+                        limit: request.limit,
+                        malformed: None,
+                    },
+                )
+            })
+            .await?;
         Ok(Response::new(v1::ListAuditRecordsResponse {
             class: page.class,
             resource: page.resource,
@@ -113,16 +114,17 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let held = self
-            .api
-            .audit_checkpoints(
-                &actor,
-                &request.class,
-                &AuditCheckpointQuery {
-                    resource: request.resource,
-                    period: given(request.period),
-                },
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.audit_checkpoints(
+                    &actor,
+                    &request.class,
+                    &AuditCheckpointQuery {
+                        resource: request.resource,
+                        period: given(request.period),
+                    },
+                )
+            })
+            .await?;
         Ok(Response::new(v1::ListAuditCheckpointsResponse {
             class: held.class,
             resource: held.resource,
@@ -140,15 +142,16 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let taken = self
-            .api
-            .audit_checkpoint(
-                &actor,
-                &request.class,
-                &AuditCheckpointRequest {
-                    resource: request.resource,
-                },
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.audit_checkpoint(
+                    &actor,
+                    &request.class,
+                    &AuditCheckpointRequest {
+                        resource: request.resource,
+                    },
+                )
+            })
+            .await?;
         Ok(Response::new(v1::CheckpointAuditResponse {
             class: taken.class,
             resource: taken.resource,
@@ -164,19 +167,20 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let page = self
-            .api
-            .audit_export(
-                &actor,
-                &request.class,
-                &AuditExportQuery {
-                    resource: request.resource,
-                    frontier: request.frontier,
-                    cursor: given(request.cursor),
-                    limit: request.limit,
-                    malformed: None,
-                },
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.audit_export(
+                    &actor,
+                    &request.class,
+                    &AuditExportQuery {
+                        resource: request.resource,
+                        frontier: request.frontier,
+                        cursor: given(request.cursor),
+                        limit: request.limit,
+                        malformed: None,
+                    },
+                )
+            })
+            .await?;
         Ok(Response::new(v1::ExportAuditResponse {
             class: page.class,
             resource: page.resource,
@@ -198,9 +202,8 @@ impl EvidenceService for Served {
     ) -> Answer<v1::ListStreamsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let streams = self
-            .api
-            .streams_list(&actor)
-            .map_err(|refusal| self.refuse(refusal))?
+            .blocking(move |api| api.streams_list(&actor))
+            .await?
             .streams;
         Ok(Response::new(v1::ListStreamsResponse {
             streams: streams
@@ -233,14 +236,15 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let frontier = self
-            .api
-            .stream_frontier(
-                &actor,
-                &request.plane,
-                &request.stream_type,
-                &query(request.resource),
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.stream_frontier(
+                    &actor,
+                    &request.plane,
+                    &request.stream_type,
+                    &query(request.resource),
+                )
+            })
+            .await?;
         Ok(Response::new(v1::GetStreamFrontierResponse {
             resource: frontier.resource,
             producer: frontier
@@ -275,21 +279,22 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let page = self
-            .api
-            .stream_records(
-                &actor,
-                &request.plane,
-                &request.stream_type,
-                &StreamQuery {
-                    resource: request.resource,
-                    producer: given(request.producer),
-                    run: given(request.run),
-                    from: request.from,
-                    limit: request.limit,
-                    malformed: None,
-                },
-            )
-            .map_err(|refusal| self.refuse(refusal))?;
+            .blocking(move |api| {
+                api.stream_records(
+                    &actor,
+                    &request.plane,
+                    &request.stream_type,
+                    &StreamQuery {
+                        resource: request.resource,
+                        producer: given(request.producer),
+                        run: given(request.run),
+                        from: request.from,
+                        limit: request.limit,
+                        malformed: None,
+                    },
+                )
+            })
+            .await?;
         Ok(Response::new(v1::ListStreamRecordsResponse {
             resource: page.resource,
             run: page.run,
@@ -324,14 +329,15 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let runs = self
-            .api
-            .stream_signers(
-                &actor,
-                &request.plane,
-                &request.stream_type,
-                &query(request.resource),
-            )
-            .map_err(|refusal| self.refuse(refusal))?
+            .blocking(move |api| {
+                api.stream_signers(
+                    &actor,
+                    &request.plane,
+                    &request.stream_type,
+                    &query(request.resource),
+                )
+            })
+            .await?
             .runs;
         Ok(Response::new(v1::ListStreamSignersResponse {
             runs: runs
@@ -361,14 +367,15 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let subscriptions = self
-            .api
-            .stream_subscriptions(
-                &actor,
-                &request.plane,
-                &request.stream_type,
-                &query(request.resource),
-            )
-            .map_err(|refusal| self.refuse(refusal))?
+            .blocking(move |api| {
+                api.stream_subscriptions(
+                    &actor,
+                    &request.plane,
+                    &request.stream_type,
+                    &query(request.resource),
+                )
+            })
+            .await?
             .subscriptions;
         Ok(Response::new(v1::ListStreamSubscriptionsResponse {
             subscriptions: subscriptions
@@ -399,14 +406,15 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let gaps = self
-            .api
-            .stream_gaps(
-                &actor,
-                &request.plane,
-                &request.stream_type,
-                &query(request.resource),
-            )
-            .map_err(|refusal| self.refuse(refusal))?
+            .blocking(move |api| {
+                api.stream_gaps(
+                    &actor,
+                    &request.plane,
+                    &request.stream_type,
+                    &query(request.resource),
+                )
+            })
+            .await?
             .gaps;
         Ok(Response::new(v1::ListStreamGapsResponse {
             gaps: gaps
@@ -428,14 +436,15 @@ impl EvidenceService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let anchors = self
-            .api
-            .stream_anchors(
-                &actor,
-                &request.plane,
-                &request.stream_type,
-                &query(request.resource),
-            )
-            .map_err(|refusal| self.refuse(refusal))?
+            .blocking(move |api| {
+                api.stream_anchors(
+                    &actor,
+                    &request.plane,
+                    &request.stream_type,
+                    &query(request.resource),
+                )
+            })
+            .await?
             .anchors;
         Ok(Response::new(v1::ListStreamAnchorsResponse {
             anchors: anchors

@@ -568,6 +568,28 @@ impl Blocking {
             .unwrap_or_else(|refused| Err(E::from(refused.refusal(component))))
     }
 
+    /// [`Blocking::call`] for a call that awaits between its store calls: it runs to its end on a
+    /// thread of this pool, as [`Blocking::run_to_end`] runs it, so none of its store calls runs on
+    /// an async worker.
+    pub async fn call_to_end<S, T, E, F, Fut>(
+        &self,
+        component: &'static str,
+        state: &Arc<S>,
+        call: F,
+    ) -> Result<T, E>
+    where
+        S: ?Sized + Send + Sync + 'static,
+        T: Send + 'static,
+        E: From<ApiError> + Send + 'static,
+        F: FnOnce(Arc<S>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>>,
+    {
+        let state = Arc::clone(state);
+        self.run_to_end(&[], move || call(state))
+            .await
+            .unwrap_or_else(|refused| Err(E::from(refused.refusal(component))))
+    }
+
     /// Runs `work`, an operation whose steps block and await alike, to its end on a thread of the
     /// pool, or refuses because the bound is reached: a facade call whose store calls block between
     /// the audit records and the waits it awaits. The thread drives the future itself, so every
