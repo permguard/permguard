@@ -161,15 +161,26 @@ fn serve(calls: Vec<Call>) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     (format!("tcp://{address}"), made, open)
 }
 
-/// An SVID of [`SPIFFE_ID`] with the DNS name [`NAME`], signed by `ca`, valid from a minute ago
-/// for `seconds` from now: the space's credential as SPIRE issues it.
+/// An SVID of [`SPIFFE_ID`] with the DNS name [`NAME`], signed by `ca`, valid from now for
+/// `seconds`: the space's credential as SPIRE issues it.
 fn svid(ca: &Ca, seconds: u64) -> X509Svid {
+    svid_named(ca, &[NAME], seconds)
+}
+
+/// [`svid`], with the DNS names `names`.
+fn svid_named(ca: &Ca, names: &[&str], seconds: u64) -> X509Svid {
     let now = permguard_core::time::unix_now();
-    let mut params = rcgen::CertificateParams::new(vec![NAME.to_owned()]).expect("params");
+    let mut params = rcgen::CertificateParams::new(
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>(),
+    )
+    .expect("params");
     params
         .subject_alt_names
         .push(rcgen::SanType::URI(SPIFFE_ID.try_into().expect("a URI")));
-    params.not_before = rcgen::date_time_ymd(1970, 1, 1) + Duration::from_secs(now - 60);
+    params.not_before = rcgen::date_time_ymd(1970, 1, 1) + Duration::from_secs(now);
     params.not_after = rcgen::date_time_ymd(1970, 1, 1) + Duration::from_secs(now + seconds);
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);

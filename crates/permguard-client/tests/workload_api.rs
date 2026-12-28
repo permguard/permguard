@@ -334,25 +334,6 @@ fn a_malformed_socket_or_id_is_refused() {
     assert!(CertificateCredential::svid("tcp://127.0.0.1:1", Some(CHECKOUT)).is_ok());
 }
 
-/// An SVID of `id` past half its validity, issued in 2000, valid to 2030: still never asked
-/// again, the agent pushing its rotation.
-fn svid_due(ca: &Ca, id: &str) -> X509Svid {
-    let mut params = rcgen::CertificateParams::default();
-    params.subject_alt_names = vec![rcgen::SanType::URI(id.try_into().expect("a URI"))];
-    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
-    params.not_after = rcgen::date_time_ymd(2030, 1, 1);
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
-    let certificate = params.signed_by(&key, &issuer).expect("signed");
-    X509Svid {
-        spiffe_id: id.to_owned(),
-        x509_svid: [certificate.der().to_vec(), ca.der()].concat(),
-        x509_svid_key: key.serialize_der(),
-        bundle: ca.der(),
-        hint: String::new(),
-    }
-}
-
 /// At start, the SVID named is taken from the stream's second message, when the agent has synced
 /// it, the first giving another workload's only: one call, read on.
 #[test]
@@ -447,12 +428,12 @@ fn at_start_an_svid_never_given_is_refused_within_the_bound() {
     assert!(calls.lock().unwrap().len() > 2, "asked again and again");
 }
 
-/// An SVID of `id` valid from a minute ago for `seconds` from now.
+/// An SVID of `id` valid from now for `seconds`.
 fn svid_for(ca: &Ca, id: &str, seconds: u64) -> X509Svid {
     let now = permguard_core::time::unix_now();
     let mut params = rcgen::CertificateParams::default();
     params.subject_alt_names = vec![rcgen::SanType::URI(id.try_into().expect("a URI"))];
-    params.not_before = rcgen::date_time_ymd(1970, 1, 1) + Duration::from_secs(now - 60);
+    params.not_before = rcgen::date_time_ymd(1970, 1, 1) + Duration::from_secs(now);
     params.not_after = rcgen::date_time_ymd(1970, 1, 1) + Duration::from_secs(now + seconds);
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
@@ -467,11 +448,11 @@ fn svid_for(ca: &Ca, id: &str, seconds: u64) -> X509Svid {
 }
 
 /// Renewal: the stream stays open, and each SVID the agent pushes on it is the one read next,
-/// with no new ask; an SVID past half its validity is not asked again either.
+/// with no new ask.
 #[test]
 fn a_rotation_pushed_on_the_open_stream_is_taken() {
     let ca = Ca::new("acme", None);
-    let (push, pushed) = tokio::sync::watch::channel(vec![svid_due(&ca, CHECKOUT)]);
+    let (push, pushed) = tokio::sync::watch::channel(vec![svid_for(&ca, CHECKOUT, 3600)]);
     let agent = serve_agent(vec![Call::Pushed(pushed)]);
     let api = WorkloadApi::new(&agent.socket, Some(CHECKOUT)).expect("a Workload API");
     let (first, _) = api.fetch().expect("the first SVID");
@@ -608,4 +589,49 @@ fn a_dropped_workload_api_leaves_no_renewal_behind() {
         started.elapsed()
     );
     eventually("the call ended", || agent.under_way() == 0);
+}
+
+/// The guard (`req5-startup-and-lab-robustness.md` O3, its fallback): an agent that gives one SVID
+/// and then keeps its stream open in silence, pushing no rotation, has the stream dropped once the
+/// SVID held is past two thirds of its validity and opened again; the SVID the new stream gives is
+/// served before the old one ends, and every read meanwhile served the one held.
+#[test]
+fn a_silent_stream_is_opened_again_past_the_renewal_point() {
+    let ca = Ca::new("acme", None);
+    let renewed = svid_for(&ca, CHECKOUT, 3600);
+    let agent = serve_agent(vec![
+        Call::Messages(vec![vec![svid_for(&ca, CHECKOUT, 12)]], Open::Kept),
+        Call::Messages(vec![vec![renewed.clone()]], Open::Kept),
+    ]);
+    let api = WorkloadApi::new(&agent.socket, Some(CHECKOUT)).expect("a Workload API");
+    let (held, _) = api.fetch().expect("the first SVID");
+    let started = Instant::now();
+    let until = started + Duration::from_secs(15);
+    loop {
+        let (chain, _) = api.fetch().expect("an SVID before the one held ends");
+        if chain != held {
+            let shown =
+                permguard_host::x509::pem_certificates(std::str::from_utf8(&chain).unwrap())
+                    .expect("PEM");
+            assert_eq!(
+                shown[0],
+                renewed.x509_svid[..shown[0].len()],
+                "the new stream's SVID"
+            );
+            break;
+        }
+        assert!(Instant::now() < until, "no new stream within 15s");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(5),
+        "asked again only past the renewal point, after {waited:?}"
+    );
+    assert_eq!(
+        agent.calls(),
+        2,
+        "the silent stream dropped, one new stream"
+    );
+    eventually("the silent stream ended", || agent.under_way() == 1);
 }
