@@ -723,9 +723,9 @@ pub const SETTING_AUTHZ_QUARANTINE_COOLDOWN: &str = "PERMGUARD_AUTHZ_QUARANTINE_
 /// evaluation runs on a pool of its own, [`SETTING_EVALUATION_CONCURRENCY`] (TS-3).
 ///
 /// It sizes every store pool too (req5 P1, P8, P10): the Control Plane, its catalog and policy
-/// transfers included, the Authority, Audit and Inventory Planes, the Host API and a coordinator's
-/// peer sessions each run their store calls in a pool of this many, and a full one refuses at
-/// once, `overloaded`, as the plane's do.
+/// transfers included, the Authority, Audit and Inventory Planes, the Operations API and the Peer
+/// API, a coordinator's peer sessions included, each run their store calls in a pool of this many,
+/// and a full one refuses at once, `overloaded`, as the plane's do.
 pub const SETTING_MAX_BLOCKING: &str = "PERMGUARD_MAX_BLOCKING";
 
 /// How many policy evaluations run at once (TS-3, P5 separate pools).

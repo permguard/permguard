@@ -44,7 +44,7 @@
 //! # The store pools of the surfaces (req5 P1, P8, P10)
 //!
 //! A surface that serves the Control Plane's catalog and policy transfers, the Authority, Audit and
-//! Inventory Planes, the Host API, or a coordinator's peer sessions runs its store calls in a pool
+//! Inventory Planes, the Operations API, or the Peer API with a coordinator's peer sessions runs its store calls in a pool
 //! of its own, [`Store`], of `max_blocking` slots and no queue: S3's exchange, a file's `fsync` and
 //! a PostgreSQL statement all block, and a pool per surface keeps a slow store behind one from
 //! holding another's, or the async workers every listener runs on. A full pool refuses at once;
@@ -192,10 +192,11 @@ pub enum Store {
     AuditPlane,
     /// The Inventory Plane's reads.
     InventoryPlane,
-    /// The Host API.
-    HostApi,
-    /// A coordinator's peer sessions: the membership store and the records members ship.
-    Peers,
+    /// The Operations API, `admin`: the Host's own operations.
+    OperationsApi,
+    /// The Peer API, `peer`: a coordinator's peer sessions, which write the membership store and
+    /// append the records members ship, and the registrations and shipments it takes.
+    PeerApi,
 }
 
 impl Store {
@@ -204,8 +205,8 @@ impl Store {
         Self::AuthorityPlane,
         Self::AuditPlane,
         Self::InventoryPlane,
-        Self::HostApi,
-        Self::Peers,
+        Self::OperationsApi,
+        Self::PeerApi,
     ];
 
     /// The name its series and its log lines carry.
@@ -215,8 +216,8 @@ impl Store {
             Self::AuthorityPlane => "authority-plane",
             Self::AuditPlane => "audit-plane",
             Self::InventoryPlane => "inventory-plane",
-            Self::HostApi => "host-api",
-            Self::Peers => "peers",
+            Self::OperationsApi => "operations-api",
+            Self::PeerApi => "peer-api",
         }
     }
 
@@ -226,15 +227,15 @@ impl Store {
         const AUTHORITY: &[Label<'static>] = &[(labels::POOL, "authority-plane")];
         const AUDIT: &[Label<'static>] = &[(labels::POOL, "audit-plane")];
         const INVENTORY: &[Label<'static>] = &[(labels::POOL, "inventory-plane")];
-        const HOST_API: &[Label<'static>] = &[(labels::POOL, "host-api")];
-        const PEERS: &[Label<'static>] = &[(labels::POOL, "peers")];
+        const OPERATIONS_API: &[Label<'static>] = &[(labels::POOL, "operations-api")];
+        const PEER_API: &[Label<'static>] = &[(labels::POOL, "peer-api")];
         match self {
             Self::ControlPlane => CONTROL,
             Self::AuthorityPlane => AUTHORITY,
             Self::AuditPlane => AUDIT,
             Self::InventoryPlane => INVENTORY,
-            Self::HostApi => HOST_API,
-            Self::Peers => PEERS,
+            Self::OperationsApi => OPERATIONS_API,
+            Self::PeerApi => PEER_API,
         }
     }
 
@@ -1046,7 +1047,7 @@ mod tests {
     async fn a_request_pool_bounds_its_work_statements_and_nothing_after() {
         let bound = std::time::Duration::from_millis(1500);
         let bounded =
-            Blocking::store(Store::HostApi, 1, Metrics::none()).bounding_statements(bound);
+            Blocking::store(Store::OperationsApi, 1, Metrics::none()).bounding_statements(bound);
         let seen = bounded
             .run(&[], permguard_core::statement_bound::current)
             .await
@@ -1062,7 +1063,7 @@ mod tests {
             "a future the pool drives runs under it too"
         );
 
-        let unbounded = Blocking::store(Store::HostApi, 1, Metrics::none());
+        let unbounded = Blocking::store(Store::OperationsApi, 1, Metrics::none());
         for _ in 0..8 {
             assert_eq!(
                 unbounded

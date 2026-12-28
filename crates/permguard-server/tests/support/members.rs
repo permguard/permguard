@@ -370,7 +370,7 @@ pub async fn peer_api(
         trusted,
         credential,
         address,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::Peers),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
     )
     .await
 }

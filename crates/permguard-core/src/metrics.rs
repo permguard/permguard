@@ -410,8 +410,8 @@ pub mod labels {
         /// The pool a surface runs its store calls in (`req5-startup-and-lab-robustness.md`, P1,
         /// P8, P10): one per surface, so a slow store behind one holds no other's.
         POOL, "pool", [
-            "control-plane", "authority-plane", "audit-plane", "inventory-plane", "host-api",
-            "peers",
+            "control-plane", "authority-plane", "audit-plane", "inventory-plane",
+            "operations-api", "peer-api",
         ]
     );
     label!(

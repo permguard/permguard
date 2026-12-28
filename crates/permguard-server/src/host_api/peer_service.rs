@@ -124,7 +124,7 @@ impl Service for PeerApiService {
                         api,
                         context.config().error_detail(),
                         permguard_host::blocking::store(
-                            permguard_host::blocking::Store::Peers,
+                            permguard_host::blocking::Store::PeerApi,
                             context.config(),
                             context.metrics(),
                         ),

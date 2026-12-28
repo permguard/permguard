@@ -55,8 +55,8 @@ pub const PEER_COMPONENT: &str = "peer-api";
 /// path nothing serves answered as the protocol's own "no such thing". The PeerChannel is the Peer
 /// API's: here it is `UNIMPLEMENTED`.
 ///
-/// Their blocking calls run in `pool`, the Host API's store pool in a server
-/// ([`permguard_host::blocking::Store::HostApi`]).
+/// Their blocking calls run in `pool`, the Operations API's store pool in a server
+/// ([`permguard_host::blocking::Store::OperationsApi`]).
 pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
     let rest = http::routes(Arc::clone(&api), disclosure, pool.clone());
     crate::plane::shared_port(rest, grpc_routes(api, disclosure, pool).into_axum_router())
@@ -70,8 +70,8 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Rout
 /// `SharedPlaneService` and its REST routes, each call under the token of its caller; every other
 /// path is the Operations API's, `UNIMPLEMENTED` here.
 ///
-/// Its blocking calls and its sessions' frames run in `pool`, the peers' store pool in a server
-/// ([`permguard_host::blocking::Store::Peers`]).
+/// Its blocking calls and its sessions' frames run in `pool`, the Peer API's store pool in a server
+/// ([`permguard_host::blocking::Store::PeerApi`]).
 pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
     let mut routes = RoutesBuilder::default();
     let peer_served =

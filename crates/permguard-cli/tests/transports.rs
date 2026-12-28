@@ -2067,7 +2067,9 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
                 permguard_server::host_api::routes(
                     api,
                     permguard_core::Disclosure::Full,
-                    permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+                    permguard_host::blocking::for_tests(
+                        permguard_host::blocking::Store::OperationsApi,
+                    ),
                 ),
             )
             .tls(Some(&settings))

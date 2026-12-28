@@ -10,10 +10,10 @@
 //! library's: a Host that only dials out links it and no listener. It is named here for the
 //! server that composes both.
 //!
-//! # The peers' store pool
+//! # The Peer API's store pool
 //!
 //! What the responder does with a frame writes the membership store and appends the decisions
-//! and audit records members ship, so each frame, and each abort, runs in the peers' store pool
+//! and audit records members ship, so each frame, and each abort, runs in the Peer API's store pool
 //! (`req5-startup-and-lab-robustness.md`, P10), never on an async worker. A full pool answers the
 //! frame `unavailable`, which a member takes as transient and asks again after its pause, and
 //! ends the channel at whatever stage the session is: the frame was not read, so no answer to it

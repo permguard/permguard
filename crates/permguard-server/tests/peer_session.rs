@@ -814,7 +814,7 @@ async fn two_hosts_prove_each_others_control_plane_over_loopback_mutual_tls_both
     }
 }
 
-/// req5 P10: a coordinator's peer handlers make their store calls in the peers' store pool, never
+/// req5 P10: a coordinator's peer handlers make their store calls in the Peer API's store pool, never
 /// on an async worker. With the pool full, a session's first frame is answered at once
 /// `unavailable`, which a member takes as transient, and the channel ends; once the pool has room
 /// again, the next session is served through it.
@@ -841,7 +841,7 @@ async fn a_full_peers_pool_answers_a_frame_unavailable_and_the_next_session_is_s
     )
     .await;
     let pool = permguard_host::blocking::Blocking::store(
-        permguard_host::blocking::Store::Peers,
+        permguard_host::blocking::Store::PeerApi,
         1,
         permguard_core::Metrics::none(),
     );

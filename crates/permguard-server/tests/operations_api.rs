@@ -2351,7 +2351,7 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
         host_api::http::routes(
             facade("vectors-rest"),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
@@ -2359,7 +2359,7 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
     let served = host_api::grpc::Served::new(
         facade("vectors-grpc"),
         Disclosure::Minimal,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     );
     // The server halves are the server crate's own; the client halves below are the
     // conformance crate's, generated from the same proto, as any caller's would be.
@@ -2476,7 +2476,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
         host_api::http::routes(
             facade("schemas"),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
@@ -2496,7 +2496,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
     let router = host_api::http::routes(
         facade("schemas-raw"),
         Disclosure::Minimal,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let router = &router;
@@ -2572,7 +2572,7 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
         host_api::http::routes(
             facade("codes"),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
@@ -2817,7 +2817,7 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
     let router = host_api::http::routes(
         facade("rest-shapes"),
         Disclosure::Minimal,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let send =
@@ -3474,14 +3474,14 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
     let router = host_api::routes(
         facade("walk"),
         Disclosure::Minimal,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
     .layer(ActorLayer::new(Arc::new(Bearers)));
     // What the Peer API alone serves is walked on its own router.
     let peer = host_api::peer_routes(
         facade("walk-peer"),
         Disclosure::Minimal,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::Peers),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
     )
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let root = permguard_conformance::contracts::root();
@@ -3755,7 +3755,7 @@ async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
     let router = host_api::routes(
         facade("token-access"),
         Disclosure::Minimal,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
     .layer(ActorLayer::new(Arc::new(TokenBearers)));
     const TOKEN_BYTES: &str = "eyJTHEACCESSTOKENITSELF";
@@ -3866,7 +3866,7 @@ async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_els
     let router = host_api::routes(
         facade("malformed-query"),
         Disclosure::Minimal,
-        permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+        permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let ask = |path: String, who: Option<&'static str>| {
@@ -3970,7 +3970,7 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
         host_api::routes(
             Arc::clone(&api),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
@@ -3978,7 +3978,7 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
         host_api::peer_routes(
             Arc::clone(&api),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::Peers),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
         )
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
@@ -4041,7 +4041,7 @@ async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_wi
         host_api::routes(
             Arc::clone(&api),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
@@ -4049,7 +4049,7 @@ async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_wi
         host_api::peer_routes(
             Arc::clone(&api),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::Peers),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
         )
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
@@ -4109,7 +4109,7 @@ async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_call
         host_api::routes(
             Arc::clone(&api),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
@@ -4117,7 +4117,7 @@ async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_call
         host_api::peer_routes(
             Arc::clone(&api),
             Disclosure::Minimal,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::Peers),
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
         )
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
@@ -4264,13 +4264,13 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
     service.stop(&context).await.expect("stops");
 }
 
-/// req5 P8: the Operations API's blocking calls run in the Host API's store pool. Behind a store
+/// req5 P8: the Operations API's blocking calls run in the Operations API's store pool. Behind a store
 /// call that holds the pool's one slot, a backup listing is refused at once, `overloaded` (503),
 /// and never queued, while the runtime keeps answering; once the slot is back it is answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_full_host_api_pool_sheds_a_blocking_call_at_once() {
     let pool = permguard_host::blocking::Blocking::store(
-        permguard_host::blocking::Store::HostApi,
+        permguard_host::blocking::Store::OperationsApi,
         1,
         permguard_core::Metrics::none(),
     );

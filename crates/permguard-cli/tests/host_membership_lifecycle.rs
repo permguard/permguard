@@ -507,7 +507,9 @@ fn launch_host(
                 permguard_server::host_api::routes(
                     Arc::clone(&api),
                     Disclosure::Full,
-                    permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+                    permguard_host::blocking::for_tests(
+                        permguard_host::blocking::Store::OperationsApi,
+                    ),
                 ),
             )
             .tls(Some(&settings))

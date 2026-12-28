@@ -92,7 +92,7 @@ impl Service for OperationsApiService {
                             api,
                             context.config().error_detail(),
                             permguard_host::blocking::store(
-                                permguard_host::blocking::Store::HostApi,
+                                permguard_host::blocking::Store::OperationsApi,
                                 context.config(),
                                 context.metrics(),
                             ),
