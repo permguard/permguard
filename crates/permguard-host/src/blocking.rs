@@ -1168,6 +1168,10 @@ mod tests {
             .with_writer(move || writer.clone())
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
+        // A second dispatcher, alive while this one is. With one alone, tracing caches whether an
+        // event is wanted by the default of the thread that reaches it first: the shedding thread
+        // of another test of this process, which has no subscriber, would leave the end unsaid.
+        let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let text = || String::from_utf8_lossy(&logs.0.lock().expect("not poisoned")).into_owned();
 
         let full = AtCapacity {

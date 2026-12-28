@@ -1459,6 +1459,10 @@ async fn test_a_flood_is_logged_once_at_its_start_and_once_at_its_end_with_its_c
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // A second dispatcher, alive while this one is. With one alone, tracing caches whether an
+    // event is wanted by the default of the thread that reaches it first: the shedding thread
+    // of another test of this process, which has no subscriber, would leave the end unsaid.
+    let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let entered = Arc::new(Tally::default());
     let release = Arc::new(Notify::new());
