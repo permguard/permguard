@@ -213,10 +213,10 @@ pub(crate) async fn record_refused(
     source: &str,
     refusal: &TokenRefusal,
 ) {
-    let (authority, source, refusal) = (Arc::clone(authority), source.to_owned(), refusal.clone());
+    let (recording, source, refusal) = (Arc::clone(authority), source.to_owned(), refusal.clone());
     let recorded = pool
         .run_to_end(&[], move || async move {
-            authority.record_refused("", &source, &refusal).await;
+            recording.record_refused("", &source, &refusal).await;
         })
         .await;
     if let Err(refused) = recorded {
@@ -528,8 +528,9 @@ pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Vec
 }
 
 /// Issues a token off the async workers, in the plane's store pool, the request held to the
-/// per-source rate alone; a full pool sheds it as `temporarily_unavailable` (503). Shared by both
-/// transports.
+/// per-source rate alone, and records it there, issued or refused, since its audit record is a
+/// store write (req5 P8); a full pool sheds it as `temporarily_unavailable` (503), the shed warned
+/// as a record the trail did not take. Shared by both transports.
 pub(crate) async fn issue(
     authority: &Arc<Authority>,
     pool: &Blocking,
@@ -539,22 +540,25 @@ pub(crate) async fn issue(
     let client_id = request.client_id.clone();
     let (issuing, from) = (Arc::clone(authority), source.clone());
     let answered = pool
-        .run(&[], move || issuing.issue_token(&request, &from))
-        .await
-        .unwrap_or_else(|refused| {
-            Err(TokenRefusal::Unavailable(
-                refused.refusal(crate::COMPONENT).message().to_owned(),
-            ))
-        });
+        .run_to_end(&[], move || async move {
+            match issuing.issue_token(&request, &from) {
+                Ok(issued) => {
+                    issuing.record_issued(&issued).await;
+                    Ok(issued.answer)
+                }
+                Err(refusal) => {
+                    issuing.record_refused(&client_id, &from, &refusal).await;
+                    Err(refusal)
+                }
+            }
+        })
+        .await;
     match answered {
-        Ok(issued) => {
-            authority.record_issued(&issued).await;
-            Ok(issued.answer)
-        }
-        Err(refusal) => {
-            authority
-                .record_refused(&client_id, &source, &refusal)
-                .await;
+        Ok(answered) => answered,
+        Err(refused) => {
+            let refusal =
+                TokenRefusal::Unavailable(refused.refusal(crate::COMPONENT).message().to_owned());
+            record_refused(authority, pool, &source, &refusal).await;
             Err(refusal)
         }
     }
