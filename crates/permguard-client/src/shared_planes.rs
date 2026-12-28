@@ -46,7 +46,33 @@ struct Acked {
 
 /// One delivery at `peer`, the server proved to be `plane`, with the token of `space`'s
 /// credential (the Host's own under `None`): answers the acknowledgement's bytes.
-fn deliver(
+///
+/// The call is synchronous, so it runs as blocking work, never on an async worker (req5 P2): a
+/// slow Plane holds a blocking thread for the client's deadline, never the runtime.
+async fn deliver(
+    sources: &Sources,
+    anchor: &Arc<PlatformAnchor>,
+    plane: &PermguardId,
+    peer: &str,
+    space: Option<PlaneId>,
+    path: &'static str,
+    body: serde_json::Value,
+) -> Result<Vec<u8>, Refusal> {
+    let (sources, anchor, plane, peer) = (
+        Arc::clone(sources),
+        Arc::clone(anchor),
+        plane.clone(),
+        peer.to_owned(),
+    );
+    tokio::task::spawn_blocking(move || {
+        deliver_now(&sources, &anchor, &plane, &peer, space, path, &body)
+    })
+    .await
+    .map_err(|error| unavailable(format!("the delivery did not end: {error}")))?
+}
+
+/// [`deliver`], on the calling thread.
+fn deliver_now(
     sources: &Sources,
     anchor: &Arc<PlatformAnchor>,
     plane: &PermguardId,
@@ -113,8 +139,9 @@ impl ship::AuditPlane for PeerAuditPlane {
                 &destination.peer,
                 space,
                 "/host/v1/audit-ship",
-                &body,
-            )?;
+                body,
+            )
+            .await?;
             ship::Ack::decode(&ack).map_err(|error| unavailable(error.0))
         })
     }
@@ -133,8 +160,9 @@ impl ship::AuditPlane for PeerAuditPlane {
                 &destination.peer,
                 None,
                 "/host/v1/audit-ship/heartbeat",
-                &body,
-            )?;
+                body,
+            )
+            .await?;
             ship::HeartbeatAck::decode(&ack).map_err(|error| unavailable(error.0))
         })
     }
@@ -162,8 +190,9 @@ impl inventory::InventoryPlane for PeerInventoryPlane {
                 &destination.peer,
                 None,
                 "/host/v1/inventory-report",
-                &body,
-            )?;
+                body,
+            )
+            .await?;
             inventory::Ack::decode(&ack).map_err(|error| unavailable(error.0))
         })
     }
@@ -182,8 +211,9 @@ impl inventory::InventoryPlane for PeerInventoryPlane {
                 &destination.peer,
                 None,
                 "/host/v1/inventory-report/heartbeat",
-                &body,
-            )?;
+                body,
+            )
+            .await?;
             inventory::Ack::decode(&ack).map_err(|error| unavailable(error.0))
         })
     }
@@ -255,4 +285,114 @@ pub fn peers(
         Arc::new(move |space| sources.source(space)),
         anchor,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use crate::token_source::{AuthorityPlane, Credential, Jwt, Renewal, TokenSource};
+
+    const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/audit-plane/default";
+
+    /// A listener that accepts every connection and never answers, holding each until released.
+    struct Silent {
+        address: std::net::SocketAddr,
+        held: Arc<Mutex<Vec<std::net::TcpStream>>>,
+    }
+
+    impl Silent {
+        fn start() -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+            let address = listener.local_addr().expect("its address");
+            let held = Arc::new(Mutex::new(Vec::new()));
+            let holding = Arc::clone(&held);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    holding.lock().expect("the held").push(stream);
+                }
+            });
+            Self { address, held }
+        }
+
+        /// Closes every connection held, so a call still waiting on one ends at once.
+        fn release(&self) {
+            self.held.lock().expect("the held").clear();
+        }
+    }
+
+    /// req5 P2: a delivery is a synchronous call, run as blocking work: on a runtime of one
+    /// worker, a Plane that never answers holds a blocking thread, never the worker, so the
+    /// runtime's other tasks run on and the caller's own bound cuts its wait.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_delivery_to_a_plane_that_never_answers_holds_no_async_worker() {
+        let silent = Silent::start();
+        let ca = permguard_host::x509::testing::Ca::new("acme credential CA", None);
+        let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
+        let url = format!("https://{}", silent.address);
+        let source = Arc::new(
+            TokenSource::new(
+                AuthorityPlane {
+                    url: url.clone(),
+                    issuer: None,
+                },
+                Credential::Jwt(Jwt::provider(|| {
+                    Ok(zeroize::Zeroizing::new("a.b.c".to_owned()))
+                })),
+                None,
+                Renewal::Workload,
+                crate::tls::TlsOptions::default(),
+            )
+            .expect("a token source"),
+        );
+        let sources: Sources = Arc::new(move |_| Ok(Arc::clone(&source)));
+        let plane = PermguardId::parse(AUDIT_PLANE).expect("an identifier");
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticking = Arc::clone(&ticks);
+        let ticker = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                ticking.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let asked = Instant::now();
+        let waited = tokio::time::timeout(
+            Duration::from_secs(1),
+            deliver(
+                &sources,
+                &anchor,
+                &plane,
+                &url,
+                None,
+                "/host/v1/audit-ship/heartbeat",
+                serde_json::json!({ "heartbeat": "" }),
+            ),
+        )
+        .await;
+        let took = asked.elapsed();
+        ticker.abort();
+        silent.release();
+
+        assert!(
+            waited.is_err(),
+            "the delivery still waited on the silent Plane when its caller's bound cut it"
+        );
+        assert!(
+            took < Duration::from_secs(2),
+            "the caller's bound cut its wait at once: {took:?}"
+        );
+        assert!(
+            ticks.load(Ordering::SeqCst) >= 10,
+            "the runtime's other tasks ran meanwhile: {} ticks",
+            ticks.load(Ordering::SeqCst)
+        );
+    }
 }

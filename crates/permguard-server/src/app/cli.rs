@@ -130,6 +130,10 @@ impl App {
                 None => self.drained(&action).await.unwrap_or(Ok(())),
             }
         });
+        // The run has ended within its shutdown budget: blocking work still under way past it,
+        // such as a call to a peer that never answered and the stop gave up on, is abandoned, not
+        // waited for, so the process exits when the budget says (req5 P2).
+        runtime.shutdown_background();
         self.exit_code(ran)
     }
 

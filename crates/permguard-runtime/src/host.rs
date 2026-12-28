@@ -20,16 +20,21 @@
 //!    while the process is still able to finish what it already has; the listeners and the Planes
 //!    keep serving for `shutdown.deregister_delay`, the time an orchestrator takes to remove the
 //!    endpoint, and the Planes enter Draining only after it;
-//! 2. every service stops its intake, in reverse order and without waiting, so no listener still
+//! 2. what the stop says to other processes, such as ending this boot's sessions at a shared Plane,
+//!    is said next, while the Planes still serve, within the time the drain does not use
+//!    (`shutdown.timeout` less `shutdown.drain_timeout`); past it the stop goes on and logs
+//!    `server.closing_cut` (req5 P2);
+//! 3. every service stops its intake, in reverse order and without waiting, so no listener still
 //!    accepts while another drains (WP-2.7);
-//! 3. every service drains what it has in flight, in reverse order, within `shutdown.drain_timeout`;
+//! 4. every service drains what it has in flight, in reverse order, within `shutdown.drain_timeout`;
 //!    what is cut at that deadline makes the drain incomplete;
-//! 4. services stop in the reverse of the order they started;
-//! 5. storage is released — it may have buffered writes or a pool to drain;
-//! 6. the audit sink is released **last**, after the final record, because a sink flushed before the
+//! 5. services stop in the reverse of the order they started;
+//! 6. storage is released — it may have buffered writes or a pool to drain;
+//! 7. the audit sink is released **last**, after the final record, because a sink flushed before the
 //!    last write is a trail with a hole in it;
-//! 7. all of it shares one budget, `shutdown.timeout`, and when anything did not finish the host
-//!    returns an `IncompleteDrain` naming it, which the process exits with status `75`: never clean.
+//! 8. all of it shares one budget, `shutdown.timeout`, its clock started when the stop is asked, and
+//!    when anything did not finish the host returns an `IncompleteDrain` naming it, which the
+//!    process exits with status `75`: never clean.
 
 use std::future::Future;
 
@@ -377,6 +382,15 @@ impl ServerHost for DefaultServerHost {
         context: &'a ServerContext<'a>,
         shutdown: BoxFuture<'a, ()>,
     ) -> BoxFuture<'a, Result<()>> {
+        self.run_closing(context, shutdown, Box::pin(std::future::ready(())))
+    }
+
+    fn run_closing<'a>(
+        &'a self,
+        context: &'a ServerContext<'a>,
+        shutdown: BoxFuture<'a, ()>,
+        closing: BoxFuture<'a, ()>,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             transition(context, "server.starting", COMPONENT, "starting");
 
@@ -400,18 +414,34 @@ impl ServerHost for DefaultServerHost {
 
             shutdown.await;
 
-            // Readiness goes first and on its own: from here the process still finishes what it has,
-            // but nothing new should be routed to it.
+            // Readiness goes first and on its own, as soon as the stop is asked and before anything
+            // waits on another process: from here the process still finishes what it has, but
+            // nothing new should be routed to it (req5 P2).
             context.health().set_ready(false);
             transition(context, "server.stopping", COMPONENT, "stopping");
 
             // Every Plane drains with the Host; a failed one stays failed, which is terminal.
-            // One total budget, aligned with the orchestrator's grace; the drain gets the first
-            // `drain_timeout` of it, the release the rest (WP-2.7).
+            // One total budget, aligned with the orchestrator's grace, its clock started with the
+            // stop; the drain gets `drain_timeout` of it, the release the rest (WP-2.7).
             let started = Instant::now();
             let deadline = started + context.config().shutdown_timeout();
+            // What the stop says to other processes first, while the Planes still serve, within
+            // the time the drain does not use; past it the stop goes on and says so (req5 P2).
+            let closing_bound = context
+                .config()
+                .shutdown_timeout()
+                .saturating_sub(context.config().shutdown_drain_timeout());
+            if within(started + closing_bound, closing).await.is_none() {
+                warn!(
+                    event.name = "server.closing_cut",
+                    component = COMPONENT,
+                    bound_ms = u64::try_from(closing_bound.as_millis()).unwrap_or(u64::MAX),
+                    "what the stop says to other processes did not finish within the time the \
+                     drain does not use: the stop goes on without it"
+                );
+            }
             let drain_deadline =
-                (started + context.config().shutdown_drain_timeout()).min(deadline);
+                (Instant::now() + context.config().shutdown_drain_timeout()).min(deadline);
             // The listeners keep serving while an orchestrator removes the endpoint: readiness
             // false is what it reads, and intake closed before it has would refuse what it still
             // routes. So the Planes keep accepting work through the delay and enter Draining

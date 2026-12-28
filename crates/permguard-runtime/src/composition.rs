@@ -4761,6 +4761,8 @@ impl Composition {
         // A Host stops, too, when the first document it reads names no source of a credential it
         // holds (SEC-054): it refuses to start, saying why.
         let mut infrastructure_refused = infrastructure_refused;
+        // The stop signal alone: the host marks itself not ready the moment it resolves, before
+        // the close below waits on any other process, and bounds that close (req5 P2).
         let shutdown = Box::pin(async move {
             let refused = async {
                 // No credential is checked on this Host when nothing can send: it never stops so.
@@ -4776,11 +4778,13 @@ impl Composition {
                 () = shutdown => {}
                 () = refused => {}
             }
+        }) as permguard_core::BoxFuture<'_, ()>;
+        let closing = Box::pin(async move {
             if let Some(registering) = registering {
                 registering.close().await;
             }
         }) as permguard_core::BoxFuture<'_, ()>;
-        let outcome = self.server.run(&context, shutdown).await;
+        let outcome = self.server.run_closing(&context, shutdown, closing).await;
         if let Some(reason) = platform
             .as_ref()
             .and_then(|platform| platform.stop_reason())

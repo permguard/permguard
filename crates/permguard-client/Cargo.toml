@@ -69,7 +69,8 @@ authority-refresh = [
 # The Host's calls at the partition's Audit and Inventory Plane in another process
 # (`shared_planes::peers`): enrolment, key registration, the trail shipped and the report sent, on
 # their Peer API over REST, each with the caller's token from its credential.
-shared-planes = ["authority", "http", "dep:anyhow"]
+# Each delivery runs as blocking work on the caller's runtime, never on its workers (req5 P2).
+shared-planes = ["authority", "http", "dep:anyhow", "dep:tokio"]
 # The membership session's member half: how a member space reaches the Control Plane it follows,
 # one TLS 1.3 connection and one session per exchange, each with the space's token from its
 # credential. A Host that only dials out links this and no listener.
