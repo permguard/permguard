@@ -21,7 +21,7 @@ crash-points = []
 # every crate that authorizes a token, a certificate authority signing credentials
 # (`x509::testing`), and the proof a surface's store pool holds behind a slow store
 # (`blocking::testing`), which waits on the runtime's clock. Tests only.
-test-support = ["dep:rcgen", "tokio/time"]
+test-support = ["dep:rcgen", "tokio/time", "permguard-core/test-support"]
 
 [dependencies]
 permguard-authority-contract.workspace = true
@@ -41,8 +41,9 @@ serde_json.workspace = true
 # What the Host records as it starts and serves.
 tracing.workspace = true
 # The bounded pools every surface runs its blocking store calls in (`blocking`): a permit taken
-# before the work is handed to the runtime's blocking threads, and refused when none is free.
-tokio = { workspace = true, features = ["rt", "sync"] }
+# before the work is handed to the runtime's blocking threads, and refused when none is free. A
+# connection to a name's addresses, each within a bound of its own (`net`).
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 # The OS CSPRNG, for the volume identity (`storage::volume`); the access tokens' and status lists'
 # signatures (`authz`).
 ring.workspace = true

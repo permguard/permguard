@@ -37,8 +37,9 @@ pub const FIRST_RETRY: Duration = Duration::from_secs(5);
 /// The first retry of the platform document while no record is held: the Platform Plane may be
 /// this very process, its listener about to bind.
 pub const FIRST_PLATFORM_RETRY: Duration = Duration::from_secs(1);
-/// How long a connection may take.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the name's resolution may take, and then each address it resolves to to accept a
+/// connection, before the next is tried (req5 P6).
+pub const CONNECT_TIMEOUT: Duration = permguard_host::net::ADDRESS_BOUND;
 /// How long a whole fetch may take, connection included.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often the lists' standing is reported.
@@ -717,18 +718,21 @@ async fn get(url: &str, tls: &tokio_rustls::TlsConnector, max: usize) -> Result<
         .trim_end_matches(']')
         .to_owned();
     let exchange = async {
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let addresses = crate::resolve::addresses(&host, port).await?;
-            tokio::net::TcpStream::connect(addresses.as_slice()).await
-        })
-        .await
-        .map_err(|_| {
-            format!(
-                "connecting to {url}: no answer within {}s",
-                CONNECT_TIMEOUT.as_secs()
-            )
-        })?
-        .map_err(|error| format!("connecting to {url}: {error}"))?;
+        // The name within its own bound; then each address it resolves to within
+        // `CONNECT_TIMEOUT`, the next tried when one does not connect (req5 P6).
+        let addresses =
+            tokio::time::timeout(CONNECT_TIMEOUT, crate::resolve::addresses(&host, port))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "resolving {url}: no answer within {}s",
+                        CONNECT_TIMEOUT.as_secs()
+                    )
+                })?
+                .map_err(|error| format!("resolving {url}: {error}"))?;
+        let tcp = permguard_host::net::connect_within(&addresses, CONNECT_TIMEOUT)
+            .await
+            .map_err(|error| format!("connecting to {url}: {error}"))?;
         let name = rustls::pki_types::ServerName::try_from(host.clone())
             .map_err(|error| format!("the host name of {url}: {error}"))?;
         let stream = tls
@@ -1050,6 +1054,44 @@ mod tests {
                 .authenticate(&presented(&token, &audiences))
                 .is_err(),
             "the revoked token is refused once the new list is held"
+        );
+    }
+
+    /// req5 P6: an Authority Plane whose name resolves first to an address that drops packets is
+    /// reached at its next one, the first costing its own [`CONNECT_TIMEOUT`] and no more, so
+    /// the key set is still fetched.
+    #[tokio::test]
+    async fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
+        let authority = Arc::new(TestAuthority::new());
+        let fixture = Fixture::serving(Arc::clone(&authority)).await;
+        let blackhole = permguard_host::net::testing::Blackhole::new().expect("a blackhole");
+        let name = "p6-authority.test";
+        permguard_core::resolve::testing::pin(
+            name,
+            vec![
+                blackhole.address(),
+                std::net::SocketAddr::from(([127, 0, 0, 1], fixture.port)),
+            ],
+        );
+        fixture.platform.offer(record(
+            AUTHORITY_PLANE,
+            &format!("https://{name}:{}", fixture.port),
+        ));
+        let source = fixture.source(Duration::from_secs(30));
+        let reach = Reach::of(&source).expect("the Authority Plane");
+        assert_eq!(reach.url, format!("https://{name}:{}", fixture.port));
+
+        let trust =
+            Arc::new(AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane()));
+        let asked = std::time::Instant::now();
+        fetch_keys(&trust, &reach, permguard_core::time::unix_now())
+            .await
+            .expect("the next address answers");
+        let took = asked.elapsed();
+        assert!(trust.anchor().is_some(), "the key set is held");
+        assert!(
+            took >= CONNECT_TIMEOUT && took < CONNECT_TIMEOUT + Duration::from_secs(2),
+            "the first address cost its own bound, {CONNECT_TIMEOUT:?}, and no more: {took:?}"
         );
     }
 

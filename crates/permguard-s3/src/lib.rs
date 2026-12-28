@@ -552,7 +552,8 @@ impl Inner {
                 .await
                 .map_err(|error| unavailable(format!("resolving the store: {error}")))?
                 .map_err(|error| unavailable(format!("resolving the store: {error}")))?;
-        let tcp = tokio::net::TcpStream::connect(addresses.as_slice())
+        // Each address within its own bound, the next tried when one does not connect (req5 P6).
+        let tcp = permguard_host::net::connect(&addresses)
             .await
             .map_err(|error| unavailable(format!("reaching the store: {error}")))?;
         let _ = tcp.set_nodelay(true);
@@ -767,6 +768,78 @@ mod tests {
         assert!(
             !shown.contains("secret") && !shown.contains("access"),
             "{shown}"
+        );
+    }
+
+    /// req5 P6: a store whose first address drops packets is reached at its next one, that first
+    /// address costing its own 5 seconds and no more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let name = "p6.s3.test";
+        let ca = permguard_host::x509::testing::Ca::new("store CA", None);
+        let (der, key) = ca.issue_server_dns(&[name]);
+        #[allow(deprecated)]
+        let served = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![der.into()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .expect("the store's credential"),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let live = listener.local_addr().expect("its address");
+        let acceptor = tokio_rustls::TlsAcceptor::from(served);
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut head = Vec::new();
+                    let mut byte = [0_u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if !matches!(stream.read(&mut byte).await, Ok(1)) {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+        let blackhole = permguard_host::net::testing::Blackhole::new().expect("a blackhole");
+        permguard_core::resolve::testing::pin(name, vec![blackhole.address(), live]);
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.der().into()).expect("the store's CA");
+        let mut config = config(name, Tls::Verified(Arc::new(roots)));
+        config.port = live.port();
+        config.timeout = Duration::from_secs(20);
+        let bucket = Bucket::connect(config).expect("a client");
+        let asked = std::time::Instant::now();
+        let ready = tokio::task::spawn_blocking(move || bucket.ready())
+            .await
+            .expect("joined");
+        let took = asked.elapsed();
+        assert!(ready.is_ok(), "the next address answers: {ready:?}");
+        let bound = permguard_host::net::ADDRESS_BOUND;
+        assert!(
+            took >= bound && took < bound + Duration::from_secs(2),
+            "the first address cost its own bound, {bound:?}, and no more: {took:?}"
         );
     }
 }

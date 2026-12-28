@@ -36,7 +36,42 @@ pub const LOOPBACK: [IpAddr; 2] = [
 /// loopback addresses for a `localhost` name the system has no address for. Blocking while the
 /// system resolves: an asynchronous caller runs it on a blocking thread.
 pub fn addresses(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(pinned) = testing::pinned(host) {
+        return Ok(pinned);
+    }
     answer(host, port, system).addresses(port)
+}
+
+/// Names a test answers itself, so a caller can be given a first address that drops packets
+/// (req5 P6). Tests only.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+
+    fn pins() -> &'static Mutex<HashMap<String, Vec<SocketAddr>>> {
+        static PINS: OnceLock<Mutex<HashMap<String, Vec<SocketAddr>>>> = OnceLock::new();
+        PINS.get_or_init(Mutex::default)
+    }
+
+    /// Answers `host` with `addresses`, in their order and whatever port is asked, for the rest of
+    /// this process. A test pins a name of its own, so no other test's name is touched.
+    pub fn pin(host: &str, addresses: Vec<SocketAddr>) {
+        pins()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(host.to_ascii_lowercase(), addresses);
+    }
+
+    pub(super) fn pinned(host: &str) -> Option<Vec<SocketAddr>> {
+        pins()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&host.to_ascii_lowercase())
+            .cloned()
+    }
 }
 
 /// The loopback addresses `host` is dialled on in place of the system's answer: some for a
@@ -118,6 +153,19 @@ mod tests {
 
     fn no_such_host() -> io::Error {
         io::Error::other("no such host is known")
+    }
+
+    #[test]
+    fn a_pinned_name_answers_its_addresses_in_order_whatever_the_port() {
+        let pinned: Vec<SocketAddr> = vec![
+            "127.0.0.1:9".parse().expect("an address"),
+            "127.0.0.1:10".parse().expect("an address"),
+        ];
+        testing::pin("Pinned.resolve.test", pinned.clone());
+        assert_eq!(
+            addresses("pinned.resolve.test", 443).expect("answered"),
+            pinned
+        );
     }
 
     #[test]

@@ -32,7 +32,6 @@ backend = [
     "streams",
     "dep:anyhow",
     "dep:permguard-database",
-    "dep:permguard-host",
     "dep:permguard-host-postgres",
     "dep:permguard-std",
     "dep:ring",
@@ -40,7 +39,7 @@ backend = [
     "dep:tracing",
 ]
 # A stream consumer's runs on PostgreSQL and S3: its batches and ring statements in the bucket.
-streams = ["dep:permguard-host", "dep:permguard-postgres", "dep:permguard-stream"]
+streams = ["dep:permguard-postgres", "dep:permguard-stream"]
 # The Control Plane's stores whose objects this bucket keeps: a ledger's, and the archives. They
 # live here and not in the Control Plane's own package, whose domain links no network client.
 # The Authority Plane's stores on the backend: its identities, Identity Sources, tokens and marks.
@@ -51,7 +50,6 @@ authority-plane = ["dep:permguard-authority-plane", "dep:permguard-postgres"]
 inventory-plane = ["dep:permguard-inventory-plane", "dep:permguard-postgres"]
 control-plane = [
     "dep:permguard-control-plane",
-    "dep:permguard-host",
     "dep:permguard-notp",
     "dep:permguard-host-postgres",
     "dep:permguard-objects",
@@ -70,7 +68,8 @@ permguard-audit-plane = { workspace = true, optional = true }
 permguard-authority-plane = { workspace = true, optional = true }
 permguard-inventory-plane = { workspace = true, optional = true }
 permguard-control-plane = { workspace = true, optional = true }
-permguard-host = { workspace = true, optional = true }
+# A connection to the store's addresses, each within a bound of its own (`net`, req5 P6).
+permguard-host.workspace = true
 permguard-notp = { workspace = true, optional = true }
 permguard-objects = { workspace = true, optional = true }
 permguard-database = { workspace = true, optional = true }
