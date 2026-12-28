@@ -522,7 +522,13 @@ mod tests {
     /// its pings, and never opens a stream: the frames it is sent, by type and when, until the
     /// server closes the connection.
     async fn never_a_stream(address: SocketAddr) -> Vec<(u8, Duration)> {
-        let mut tcp = TcpStream::connect(address).await.expect("connected");
+        never_a_stream_on(TcpStream::connect(address).await.expect("connected")).await
+    }
+
+    /// [`never_a_stream`] on a connection already made: in the clear or over TLS.
+    async fn never_a_stream_on<S: AsyncRead + AsyncWrite + Unpin>(
+        mut tcp: S,
+    ) -> Vec<(u8, Duration)> {
         tcp.write_all(PREFACE).await.expect("the preface");
         tcp.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
             .await
@@ -666,5 +672,158 @@ mod tests {
             frames.iter().any(|(kind, at)| *kind == 7 && *at < BOUND),
             "GOAWAY at the stop, before the idle bound: {frames:?}"
         );
+    }
+
+    /// A surface served over TLS, through the listener the Hosts start, its certificate one this
+    /// test made for `localhost`, its idle bound [`BOUND`]; and a client config that trusts it and
+    /// asks for HTTP/2.
+    struct OverTls {
+        surface: crate::Surface,
+        client: Arc<rustls::ClientConfig>,
+        directory: std::path::PathBuf,
+    }
+
+    impl OverTls {
+        async fn start(name: &str) -> Self {
+            let directory = std::env::temp_dir()
+                .join(format!("permguard-serve-tls-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&directory).expect("the fixture directory");
+            let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+                .expect("a certificate");
+            let certificate = directory.join("server.pem");
+            let key = directory.join("server.key");
+            std::fs::write(&certificate, issued.cert.pem()).expect("written");
+            std::fs::write(&key, issued.signing_key.serialize_pem()).expect("written");
+            let settings = permguard_core::TlsSettings::new(&certificate, &key);
+            let router = axum::Router::new()
+                .route("/", get(|| async { "answered" }))
+                .route("/watch", get(|| async { Body::new(Watching) }));
+            let surface = crate::Surface::listener("idle-tls", "127.0.0.1:0", router)
+                .tls(Some(&settings))
+                .idle_http2(BOUND)
+                .start()
+                .await
+                .expect("the listener binds");
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(issued.cert.der().clone())
+                .expect("the certificate is a root");
+            // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut client = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("the ring provider's versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            client.alpn_protocols = vec![b"h2".to_vec()];
+            Self {
+                surface,
+                client: Arc::new(client),
+                directory,
+            }
+        }
+
+        /// A TLS connection to the surface, its handshake done and HTTP/2 agreed.
+        async fn connect(&self) -> tokio_rustls::client::TlsStream<TcpStream> {
+            let tcp = TcpStream::connect(self.surface.address())
+                .await
+                .expect("connected");
+            let tls = tokio_rustls::TlsConnector::from(Arc::clone(&self.client))
+                .connect(
+                    rustls::pki_types::ServerName::try_from("localhost").expect("a name"),
+                    tcp,
+                )
+                .await
+                .expect("the handshake");
+            assert_eq!(
+                tls.get_ref().1.alpn_protocol(),
+                Some(&b"h2"[..]),
+                "HTTP/2 agreed"
+            );
+            tls
+        }
+
+        async fn stop(self) {
+            self.surface
+                .stop(Duration::from_secs(1))
+                .await
+                .expect("the listener stops");
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    /// req5 P5 over TLS: through the surface's own TLS acceptor, an HTTP/2 connection that answers
+    /// its pings and never opens a stream is closed with GOAWAY once the bound has passed: the
+    /// protocol is read from the stream the acceptor decrypted.
+    #[tokio::test]
+    async fn over_tls_an_http2_connection_that_never_opens_a_stream_is_closed_with_goaway() {
+        let served = OverTls::start("never").await;
+        let tls = served.connect().await;
+        let frames = tokio::time::timeout(Duration::from_secs(10), never_a_stream_on(tls))
+            .await
+            .expect("the server closed the connection");
+        let goaway = frames
+            .iter()
+            .find(|(kind, _)| *kind == 7)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("no GOAWAY was sent: {frames:?}"));
+        assert!(
+            goaway >= BOUND && goaway < BOUND + SLACK,
+            "GOAWAY once the bound passed, {BOUND:?}: {goaway:?}"
+        );
+        served.stop().await;
+    }
+
+    /// req5 P5 over TLS: a watch keeps its connection past the bound, through the surface's own
+    /// TLS acceptor, and the connection is closed a bound after the watch ends.
+    #[tokio::test]
+    async fn over_tls_a_watch_keeps_its_connection_past_the_bound() {
+        let served = OverTls::start("watch").await;
+        let tls = served.connect().await;
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+                .await
+                .expect("an HTTP/2 connection");
+        let connection = tokio::spawn(connection);
+        let watch = sender
+            .send_request(
+                http::Request::get("https://localhost/watch")
+                    .body(http_body_util::Empty::<Bytes>::new())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the watch answers");
+        assert_eq!(watch.status(), http::StatusCode::OK);
+
+        tokio::time::sleep(BOUND * 4).await;
+        assert!(
+            !connection.is_finished(),
+            "a connection with a watch open is kept past the bound"
+        );
+        let answered = sender
+            .send_request(
+                http::Request::get("https://localhost/")
+                    .body(http_body_util::Empty::<Bytes>::new())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the connection still serves");
+        assert_eq!(answered.status(), http::StatusCode::OK);
+        drop(answered);
+
+        drop(watch);
+        let ended = Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), connection)
+            .await
+            .expect("closed once idle")
+            .expect("joined")
+            .expect("closed gracefully, with GOAWAY");
+        let after = ended.elapsed();
+        assert!(
+            after >= BOUND && after < BOUND + SLACK,
+            "closed a bound, {BOUND:?}, after the watch ended: {after:?}"
+        );
+        served.stop().await;
     }
 }

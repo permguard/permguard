@@ -99,6 +99,9 @@ pub struct Listener<'a> {
     credentials: Option<Arc<crate::credentials::Credentials>>,
     /// The key the Host's custody holds, when the TLS settings name one by its reference.
     held_key: Option<crate::material::HeldKey>,
+    /// How long an HTTP/2 connection may have no stream open: [`serve::IDLE`], fixed (req5 P5),
+    /// shorter in this crate's tests alone.
+    idle: Duration,
 }
 
 impl<'a> Listener<'a> {
@@ -188,6 +191,15 @@ impl<'a> Listener<'a> {
         self
     }
 
+    /// Closes an HTTP/2 connection with no stream open past `idle` in place of [`serve::IDLE`]:
+    /// for this crate's tests alone, the bound being no setting.
+    #[cfg(test)]
+    pub(crate) fn idle_http2(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+
+        self
+    }
+
     /// Serves this listener over TLS as `tls` describes, or in the clear when it is `None`.
     pub fn tls(mut self, tls: Option<&'a TlsSettings>) -> Self {
         self.tls = tls;
@@ -261,6 +273,7 @@ impl<'a> Listener<'a> {
             public_url,
             credentials,
             held_key,
+            idle,
         } = self;
 
         let parsed: SocketAddr = address
@@ -496,7 +509,8 @@ impl<'a> Listener<'a> {
                 .layer(request::IdentityLayer::new());
 
             // Each connection as the limits say, and an HTTP/2 one with no stream open closed
-            // with GOAWAY past `serve::IDLE` (req5 P5).
+            // with GOAWAY past `idle`, `serve::IDLE` outside this crate's tests (req5 P5); over
+            // TLS, the protocol is read from the stream the acceptor decrypted.
             let builder = Arc::new(connection_builder(&limits));
             let listener = match tokio::net::TcpListener::from_std(listener) {
                 Ok(listener) => listener,
@@ -523,14 +537,14 @@ impl<'a> Listener<'a> {
                         )
                         .measured(surface, measuring.clone()),
                     );
-                    serve::serve(listener, acceptor, service, builder, serving, serve::IDLE).await;
+                    serve::serve(listener, acceptor, service, builder, serving, idle).await;
                 }
                 None => {
                     let acceptor = NoDelay(
                         LimitedAcceptor::new(ClearPeerAcceptor, limits.clone())
                             .measured(surface, measuring.clone()),
                     );
-                    serve::serve(listener, acceptor, service, builder, serving, serve::IDLE).await;
+                    serve::serve(listener, acceptor, service, builder, serving, idle).await;
                 }
             }
         });
@@ -595,6 +609,7 @@ impl Surface {
             public_url: None,
             credentials: None,
             held_key: None,
+            idle: serve::IDLE,
         }
     }
 
