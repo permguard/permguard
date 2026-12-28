@@ -76,6 +76,9 @@ is cut.
   A handshake reads only the SVID of the space whose name the caller asks, so one space's agent never holds another's handshake.
   Past its `not_after`, with no new SVID, the space shows no credential on the Peer API, logged once as `transport.credential_unshown`, and its proofs and outbound connections fail, as before for an expired certificate; before, the handshake still showed the expired SVID.
   The first SVID is still waited for 30 s at start, and the stream ends with the last of its readers, as when a Host stops.
+- **A Host's outbound credential caught mid-rotation, a certificate or key file missing or cut short, or a certificate written before its key, keeps the pair it holds while that pair is valid, instead of failing the connection.**
+  This holds for a key file and for a key the Host's custody holds, and is what the Peer API's own listener already did: the new pair is taken at the first connection once the certificate and its key agree again.
+  The first failure is logged once at `warn`, `client.credential_not_reloaded`, with when the pair held ends, and the recovery at `info`, `client.credential_reloaded`; a pair held past its `not_after` is never used, and the read fails as before.
 
 ## [0.4.2] - 2026-12-27
 

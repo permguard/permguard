@@ -268,6 +268,9 @@ pub struct CertificateCredential {
     /// space, whose identifier is fixed at start, whatever names its certificate carries.
     named: Option<String>,
     held: std::sync::Mutex<Option<Arc<Certificate>>>,
+    /// Whether the log said the held pair is kept while a new one does not load: once, until a
+    /// pair loads again.
+    keeping: AtomicBool,
 }
 
 /// Where a certificate credential is read from.
@@ -396,15 +399,69 @@ impl CertificateCredential {
             source,
             named: None,
             held: std::sync::Mutex::new(None),
+            keeping: AtomicBool::new(false),
         }
     }
 
     /// The credential as its source holds it now: the one held while it is unchanged, else the
     /// new one, so a certificate replaced on disk, or an SVID the Workload API rotated, is what
     /// the next connection shows.
+    ///
+    /// A pair of files caught mid-rotation, a file missing or cut short, or a certificate and a key
+    /// that do not match, as a rotation that writes the certificate before its key leaves them,
+    /// keeps the pair held while it is valid, and the log says so once; the new pair is taken at
+    /// the first use once both agree (`req1-iam-community.md` Run a Plane with its credential,
+    /// Replacement half done). A pair held past its `not_after` is never kept: the read fails. An
+    /// SVID follows its Workload API's renewal, which keeps the SVID held until its end.
     pub fn current(&self) -> Result<Arc<Certificate>, String> {
-        // The chain, the key's PEM when it is read (none for a key the custody holds), the digest
-        // that tells a change, and what the source is named in an error.
+        let read = self.read();
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let error = match read.and_then(|read| self.taken(held.as_ref(), read)) {
+            Ok(read) => {
+                if self.keeping.swap(false, Ordering::Relaxed) {
+                    tracing::info!(
+                        event.name = "client.credential_reloaded",
+                        component = "client",
+                        certificate = %read.named(),
+                        "the certificate and its key agree again: the pair read is taken"
+                    );
+                }
+                *held = Some(Arc::clone(&read));
+                return Ok(read);
+            }
+            Err(error) => error,
+        };
+        // An SVID's Workload API keeps the one held itself, and refuses it past its end.
+        let keeps = match &self.source {
+            Source::Files(_) | Source::Held { .. } => true,
+            #[cfg(feature = "grpc")]
+            Source::Workload(_) => false,
+        };
+        let now = permguard_core::time::unix_now();
+        let Some(kept) = held.as_ref().filter(|kept| keeps && kept.not_after > now) else {
+            return Err(error);
+        };
+        if !self.keeping.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                event.name = "client.credential_not_reloaded",
+                component = "client",
+                certificate = %kept.named(),
+                error = %error,
+                not_after = %permguard_core::time::to_rfc3339(
+                    i64::try_from(kept.not_after).unwrap_or(0)
+                ),
+                "the new certificate and key do not load: the pair held is used until they agree \
+                 or it ends"
+            );
+        }
+        Ok(Arc::clone(kept))
+    }
+
+    /// What the source holds now.
+    fn read(&self) -> Result<Material, String> {
         let (chain_pem, key_pem, digest, named) = match &self.source {
             Source::Files(CertificateFiles {
                 certificate,
@@ -436,11 +493,28 @@ impl CertificateCredential {
                 (chain_pem, Some(key_pem), digest, api.to_string())
             }
         };
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(kept) = held.as_ref()
+        Ok(Material {
+            chain_pem,
+            key_pem,
+            digest,
+            named,
+        })
+    }
+
+    /// The credential `material` makes: `held` while it is its own, else a new one, refused unless
+    /// its key is its certificate's and it names the identifier this credential is asked as.
+    fn taken(
+        &self,
+        held: Option<&Arc<Certificate>>,
+        material: Material,
+    ) -> Result<Arc<Certificate>, String> {
+        let Material {
+            chain_pem,
+            key_pem,
+            digest,
+            named,
+        } = material;
+        if let Some(kept) = held
             && kept.digest == digest
         {
             return Ok(Arc::clone(kept));
@@ -472,10 +546,20 @@ impl CertificateCredential {
             }
             read.client_id = Some(identifier.clone());
         }
-        let read = Arc::new(read);
-        *held = Some(Arc::clone(&read));
-        Ok(read)
+        Ok(Arc::new(read))
     }
+}
+
+/// What a certificate credential's source holds now, before it is read as a [`Certificate`].
+struct Material {
+    /// The certificate and its intermediates, PEM.
+    chain_pem: Vec<u8>,
+    /// The key's PEM when it is read: none for a key the custody holds.
+    key_pem: Option<Zeroizing<Vec<u8>>>,
+    /// What tells a change.
+    digest: [u8; 32],
+    /// What the source is named in an error.
+    named: String,
 }
 
 /// Refuses a certificate at `certificate` that is not of the key the custody holds: a replaced
