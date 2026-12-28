@@ -69,9 +69,17 @@ is cut.
   The Control Plane's decision and event reads answer it as their store's `unavailable` (503).
   On a coordinator, a peer session's frames are handled in the Peer API's pool: a frame that finds it full is answered `unavailable`, which a member retries as it does any transient refusal, and the channel ends.
   A refusal is logged `surface.shed` with the pool's name, and counted in `permguard_store_pool_refused_total`.
+- **A server's runtime lends as many blocking threads as every pool it can hold at once, plus a reserve of 64, never fewer than 512: the Data Plane's evaluation slots, its two pools and the six store pools, `PERMGUARD_MAX_BLOCKING` each (D-004).**
+  Before, it lent 512 whatever the configuration: at the defaults the pools alone could ask for more than that, so a pool with permits free could still wait, unseen, for a thread another pool held, and a larger `PERMGUARD_MAX_BLOCKING` only made that wait longer.
+  At the defaults a server now lends the Host's cores plus 576 threads; a pool that is never made, as on a process that does not serve its surface, takes none of them.
+  Every binary builds its runtime from its configuration, after reading it, so `PERMGUARD_MAX_BLOCKING` sizes the runtime it runs on.
 
 ### Fixed
 
+- **The Authority Plane's records of issued and refused tokens and its other reads and writes, the Operations API's calls, the Control Plane's event reads and a member's first contact run in their store pool, never on an async worker.**
+  Before, each of these still called its store on the worker that served the request, after the pool or beside it, so a slow store held a worker every other request of the process needed.
+  A token request that finds the pool full is refused `temporarily_unavailable` (503), as before, and its refusal is recorded in the pool if a slot is free by then; otherwise it is logged `authority.token_unrecorded` at `warn`.
+  A check of the workspace now fails when a handler, or a helper handed its facade, calls the store outside the pool.
 - **A Host proved by an X.509-SVID, or by a certificate an external PKI names by its own names, waits at start for the published Identity Sources that map its identifier, 60 seconds at most, instead of stopping when the Authority Plane or the Platform Plane does not answer yet.**
   The read, and the Platform Plane's document when the Host holds no platform record, is asked again while it fails, after a pause that doubles from 100 ms up to 2 s, as the first SVID is waited for.
   Each answer is checked against the time it is read at, not the time the Host started; every space of the Host shares the one read.
