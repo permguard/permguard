@@ -302,13 +302,21 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
         request: Request<GetRingStatementRequest>,
     ) -> Result<Response<GetRingStatementResponse>, Status> {
         let challenge = request.into_inner().challenge;
-        let answered = if challenge.is_empty() {
-            self.0
-                .ring_statement()
-                .map(|presented| (presented, String::new()))
-        } else {
-            self.0.first_contact(&challenge)
-        };
+        // The ring statement is read from the Host's key registry: in the store pool (req5 P1).
+        let held = self.0.clone();
+        let answered = self
+            .0
+            .pool
+            .run(&[], move || {
+                if challenge.is_empty() {
+                    held.ring_statement()
+                        .map(|presented| (presented, String::new()))
+                } else {
+                    held.first_contact(&challenge)
+                }
+            })
+            .await
+            .unwrap_or_else(|refused| Err(refused.refusal(permguard_control_plane::COMPONENT)));
         match answered {
             Ok((presented, proof)) => Ok(Response::new(GetRingStatementResponse {
                 presentation: presented.presentation,

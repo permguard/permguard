@@ -41,7 +41,7 @@ impl EventLog for crate::served::Served<EventFacade> {
         // Same gate and resolution as the HTTP list, so the two transports narrow to the same
         // records (WP-6.3c).
         // A tail that waits is authorized again at every reading below.
-        match self.0.gate(&actor, scope.clone()) {
+        match self.0.gated(&actor, scope.clone()).await {
             Ok(_) => {}
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied(kind);
@@ -155,14 +155,18 @@ impl EventLog for crate::served::Served<EventFacade> {
         // Resolved the same way the HTTP surface resolves it, so a reader gets one answer whichever
         // transport asked: a name and an identity address the same ledger, and a scope nobody holds
         // is a refusal rather than an empty answer.
-        let scope = match self.0.gate(
-            &actor,
-            Scope::Tenant {
-                tenant,
-                zone: asked.zone,
-                ledger: asked.ledger,
-            },
-        ) {
+        let scope = match self
+            .0
+            .gated(
+                &actor,
+                Scope::Tenant {
+                    tenant,
+                    zone: asked.zone,
+                    ledger: asked.ledger,
+                },
+            )
+            .await
+        {
             Ok(scope) => scope,
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied("record");

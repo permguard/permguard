@@ -373,7 +373,7 @@ async fn record(
         zone,
         ledger,
     };
-    let scope = match facade.gate(&actor, asked) {
+    let scope = match facade.gated(&actor, asked).await {
         Ok(scope) => scope,
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied("record");
@@ -417,7 +417,7 @@ async fn serve(
 ) -> Response {
     // Authorization before any lookup that could say whether the ledger exists (WP-6.3c); a tail
     // that waits is authorized again at every reading below.
-    match facade.gate(&actor, scope.clone()) {
+    match facade.gated(&actor, scope.clone()).await {
         Ok(_) => {}
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied(kind);

@@ -149,15 +149,25 @@ async fn ring_statement(
 ) -> Response {
     use base64::Engine as _;
     let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-    let answered = crate::query::parse(query.as_deref(), &["challenge"], &[]).and_then(|query| {
-        match query.value("challenge") {
-            Some(challenge) => facade
-                .first_contact(&challenge)
-                .map(|(presented, proof)| (presented, Some(proof))),
-            None => facade.ring_statement().map(|presented| (presented, None)),
+    let presented = match crate::query::parse(query.as_deref(), &["challenge"], &[]) {
+        // The ring statement is read from the Host's key registry: in the store pool (req5 P1).
+        Ok(query) => {
+            let challenge = query.value("challenge");
+            let held = facade.clone();
+            facade
+                .pool
+                .run(&[], move || match challenge {
+                    Some(challenge) => held
+                        .first_contact(&challenge)
+                        .map(|(presented, proof)| (presented, Some(proof))),
+                    None => held.ring_statement().map(|presented| (presented, None)),
+                })
+                .await
+                .unwrap_or_else(|refused| Err(refused.refusal(permguard_control_plane::COMPONENT)))
         }
-    });
-    match answered {
+        Err(error) => Err(error),
+    };
+    match presented {
         Ok((presented, proof)) => {
             let mut document = serde_json::json!({
                 "presentation": encode(&presented.presentation),

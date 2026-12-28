@@ -59,6 +59,26 @@ pub struct EventFacade {
 }
 
 impl EventFacade {
+    /// [`Self::gate`] in the Control Plane's store pool, since it reads the catalog and the stores
+    /// to resolve the scope (req5 P8): a full pool is the store's `unavailable`, `overloaded`.
+    pub async fn gated(
+        &self,
+        actor: &Arc<permguard_core::authz::Actor>,
+        scope: Scope,
+    ) -> Result<Scope, crate::evidence::Gated<read::ReadError>> {
+        let (facade, actor) = (self.clone(), Arc::clone(actor));
+        self.pool
+            .run(&[], move || facade.gate(&actor, scope))
+            .await
+            .unwrap_or_else(|refused| {
+                Err(crate::evidence::Gated::Refused(
+                    read::ReadError::Unavailable(
+                        refused.refusal(crate::COMPONENT).message().to_owned(),
+                    ),
+                ))
+            })
+    }
+
     /// The scope `actor` may read under `evidence.read`, resolved to ids (WP-6.3c): refused before
     /// any lookup when nothing is granted under the plane, or nothing in the scope's tenant; an
     /// unknown scope `not_found` only under a whole-plane grant; any other on its ledger, a
