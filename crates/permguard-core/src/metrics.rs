@@ -407,14 +407,22 @@ pub mod labels {
         MATERIAL, "material", ["bundle", "crl", "discovery", "jwks"]
     );
     label!(
+        /// The pool a surface runs its store calls in (`req5-startup-and-lab-robustness.md`, P1,
+        /// P8, P10): one per surface, so a slow store behind one holds no other's.
+        POOL, "pool", [
+            "control-plane", "authority-plane", "audit-plane", "inventory-plane", "host-api",
+            "peers",
+        ]
+    );
+    label!(
         /// The label whose value a recording refused, for [`super::LABEL_VALUES_REFUSED`].
-        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "version", "space", "liveness", "material"]
+        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "version", "space", "liveness", "material", "pool"]
     );
 
     /// Every registered label.
     pub const ALL: &[LabelName] = &[
         OUTCOME, REASON, OP, ENCODING, ACTION, SCOPE, SURFACE, ROLE, METHOD, KIND, RESULT, STATUS,
-        VERSION, SPACE, LIVENESS, MATERIAL, LABEL,
+        VERSION, SPACE, LIVENESS, MATERIAL, POOL, LABEL,
     ];
 }
 

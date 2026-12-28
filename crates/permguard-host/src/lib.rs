@@ -18,6 +18,7 @@ pub mod api;
 pub mod audit;
 pub mod authz;
 pub mod backend;
+pub mod blocking;
 pub mod composition;
 pub mod credential;
 pub mod exports;

@@ -65,6 +65,7 @@ pub mod secrets;
 pub mod security;
 pub mod server;
 pub mod stages;
+pub mod statement_bound;
 pub mod storage;
 pub mod time;
 pub mod tls;

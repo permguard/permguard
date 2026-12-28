@@ -39,6 +39,9 @@ serde.workspace = true
 serde_json.workspace = true
 # What the Host records as it starts and serves.
 tracing.workspace = true
+# The bounded pools every surface runs its blocking store calls in (`blocking`): a permit taken
+# before the work is handed to the runtime's blocking threads, and refused when none is free.
+tokio = { workspace = true, features = ["rt", "sync"] }
 # The OS CSPRNG, for the volume identity (`storage::volume`); the access tokens' and status lists'
 # signatures (`authz`).
 ring.workspace = true
@@ -66,7 +69,7 @@ required-features = ["crash-points"]
 # Credentials of the tests (`credential`).
 rcgen.workspace = true
 # The audit handle and the Operations API mutations are async (`composition` and `api` tests).
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 # The Platform Plane's configuration the platform record's tests publish from (`platform`).
 serde_norway.workspace = true
 
