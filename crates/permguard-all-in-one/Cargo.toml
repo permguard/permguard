@@ -48,6 +48,9 @@ permguard-authority-contract.workspace = true
 # Transport parity (owner decision of 2026-11-15): every plane's documents read through the client
 # library's facade, over REST and over gRPC.
 permguard-client = { workspace = true, features = ["full"] }
+# A slow bucket behind the Control Plane (`tests/slow_object_store.rs`, req5 P1): the pull
+# negotiation a client sends, encoded as NOTP encodes it.
+permguard-notp.workspace = true
 # `gc tenant` through the Operations API (`tests/gc_tenant.rs`): the CLI's own library, the command
 # lines an operator types, run against the process.
 permguard-cli.workspace = true

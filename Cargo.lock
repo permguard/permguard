@@ -2496,6 +2496,7 @@ dependencies = [
  "permguard-inventory-plane",
  "permguard-inventory-plane-server",
  "permguard-languages",
+ "permguard-notp",
  "permguard-platform-plane-server",
  "permguard-postgres",
  "permguard-s3",
