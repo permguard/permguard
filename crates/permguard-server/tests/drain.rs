@@ -534,6 +534,10 @@ async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_wit
             .with_ansi(false)
             .finish(),
     );
+    // A second dispatcher, alive while this one is. With one alone, tracing caches whether an
+    // event is wanted by the default of the thread that reaches it first: a sibling test of this
+    // process that cuts a close with no subscriber would leave this test's cut unsaid.
+    let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let journal = Arc::new(Mutex::new(Vec::new()));
     let services: Vec<Box<dyn Service>> = vec![Box::new(Hooks {
         name: "plane",
