@@ -281,9 +281,10 @@ enum Source {
         chain: Option<PathBuf>,
         key: Arc<permguard_host::credential::HeldKey>,
     },
-    /// The X.509-SVID the Workload API gives (`req1-iam-community.md` CLI, SDKs).
+    /// The X.509-SVID the Workload API gives (`req1-iam-community.md` CLI, SDKs), read from the
+    /// one reader this process keeps for its socket and SPIFFE ID.
     #[cfg(feature = "grpc")]
-    Workload(crate::workload_api::WorkloadApi),
+    Workload(Arc<crate::workload_api::WorkloadApi>),
 }
 
 /// A certificate, its intermediates' file when there is one, and its key: what `credential.cert`,
@@ -373,10 +374,13 @@ impl CertificateCredential {
         }
     }
 
-    /// The X.509-SVID the Workload API at `socket` gives, the one of `id` when it gives several.
+    /// The X.509-SVID the Workload API at `socket` gives, the one of `id` when it gives several:
+    /// read from the reader this process shares for that socket and SPIFFE ID, which renews it in
+    /// the background ([`crate::workload_api::WorkloadApi::shared`]).
     #[cfg(feature = "grpc")]
     pub fn svid(socket: &str, id: Option<&str>) -> Result<Self, String> {
-        crate::workload_api::WorkloadApi::new(socket, id).map(|api| Self::of(Source::Workload(api)))
+        crate::workload_api::WorkloadApi::shared(socket, id)
+            .map(|api| Self::of(Source::Workload(api)))
     }
 
     /// This credential, asked a token as `identifier`, the Permguard ID its holder knows it proves:

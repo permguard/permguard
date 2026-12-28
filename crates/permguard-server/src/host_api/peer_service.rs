@@ -62,24 +62,14 @@ pub fn served(spaces: &PeerApiSpaces) -> Result<Credentials> {
                 },
             },
             Source::Svid { socket, id } => {
-                let api = Arc::new(
-                    permguard_client::workload_api::WorkloadApi::new(socket, Some(id))
-                        .map_err(anyhow::Error::msg)?,
-                );
+                // The reader this process shares for the space's socket and SPIFFE ID, with its
+                // first-contact proofs and its outbound connections: renewed in the background, so
+                // a handshake reads the SVID held and never waits on the agent.
+                let api = permguard_client::workload_api::WorkloadApi::shared(socket, Some(id))
+                    .map_err(anyhow::Error::msg)?;
                 Served::Svid {
                     spiffe_id: id.clone(),
-                    // Read off the runtime's threads: the Workload API's client runs one of its
-                    // own when it reads the socket, which it does once the SVID held is due.
-                    read: Arc::new(move || {
-                        let api = Arc::clone(&api);
-                        std::thread::scope(|scope| {
-                            scope
-                                .spawn(move || api.fetch())
-                                .join()
-                                .unwrap_or_else(|_| Err("the read stopped unexpectedly".into()))
-                        })
-                        .map(|(chain, key)| (chain, key.to_vec()))
-                    }),
+                    read: Arc::new(move || api.fetch().map(|(chain, key)| (chain, key.to_vec()))),
                 }
             }
         };

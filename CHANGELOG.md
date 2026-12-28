@@ -70,6 +70,12 @@ is cut.
   A fetch the egress rules refuse, or whose answer its checks refuse when it is kept, such as a bundle holding another source's CA, a bundle whose `spiffe_sequence` goes back or a CRL no anchor of its source signed, keeps the slower schedule even with nothing held: trying again soon changes neither.
   An answer the platform could not store, its state unavailable or not committing, is a failure, asked again from 1 s.
   A failure of the platform's egress proxy is not one of those: it is asked again from 1 s too.
+- **A Host proved by an X.509-SVID keeps serving the SVID it holds while the SPIRE agent does not renew it, until the SVID's `not_after`, and no TLS handshake, first-contact proof or outbound connection waits on the agent any more.**
+  Before, each of the three asked the agent itself once the SVID was past half its validity, the handshake under a lock held across the ask for up to 10 s, and a proof or a connection failed when the ask failed although the SVID held was still valid.
+  A Host now reads each space's SVID once, per Workload API socket and SPIFFE ID, and keeps the Workload API's `FetchX509SVID` stream open in the background, taking each SVID the agent pushes on it; when the stream fails it is opened again after 1 s, doubling up to 30 s, and the first failure while an SVID is held is logged once at `warn`, `client.svid_renewal_failed`, with when the SVID held ends.
+  A handshake reads only the SVID of the space whose name the caller asks, so one space's agent never holds another's handshake.
+  Past its `not_after`, with no new SVID, the space shows no credential on the Peer API, logged once as `transport.credential_unshown`, and its proofs and outbound connections fail, as before for an expired certificate; before, the handshake still showed the expired SVID.
+  The first SVID is still waited for 30 s at start, and the stream ends with the last of its readers, as when a Host stops.
 
 ## [0.4.2] - 2026-12-27
 

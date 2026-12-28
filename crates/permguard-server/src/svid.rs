@@ -7,7 +7,7 @@
 //!
 //! | Read                      | From                                                                  |
 //! | ------------------------- | --------------------------------------------------------------------- |
-//! | the SVID                  | the Workload API at the space's socket, the SPIFFE ID the space names, held until half its validity |
+//! | the SVID                  | the Workload API at the space's socket, the SPIFFE ID the space names, the reader this process shares with the handshake and the outbound connections, renewed in the background |
 //! | the published Identity Sources | the Authority Plane the platform record names, or, with none held, the one the Platform Plane's document names, each proved under `platform.anchor` |
 
 use std::collections::HashMap;
@@ -19,8 +19,9 @@ use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_runtime::composition::Published;
 
-/// The client library's reads of SVIDs and published Identity Sources, each Workload API kept once
-/// per socket and SPIFFE ID, so an SVID is read again only when it is due.
+/// The client library's reads of SVIDs and published Identity Sources: each Workload API the one
+/// this process shares for its socket and SPIFFE ID ([`WorkloadApi::shared`]), kept for the life of
+/// this reader so its renewal runs between two reads.
 #[derive(Default)]
 pub struct SvidReader {
     apis: Mutex<HashMap<(String, String), Arc<WorkloadApi>>>,
@@ -32,7 +33,7 @@ impl SvidReader {
         if let Some(api) = apis.get(&(socket.to_owned(), id.to_owned())) {
             return Ok(Arc::clone(api));
         }
-        let api = Arc::new(WorkloadApi::new(socket, Some(id))?);
+        let api = WorkloadApi::shared(socket, Some(id))?;
         apis.insert((socket.to_owned(), id.to_owned()), Arc::clone(&api));
         Ok(api)
     }
