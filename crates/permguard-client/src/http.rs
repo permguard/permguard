@@ -480,6 +480,10 @@ impl Client {
             .flatten();
         let address = endpoint.authority();
         let tcp = connect(endpoint, &address, self.timeout)?;
+        tcp.set_write_timeout(Some(self.timeout))
+            .map_err(|source| Error::Transport { source })?;
+        tcp.set_read_timeout(Some(self.timeout))
+            .map_err(|source| Error::Transport { source })?;
         // From here one deadline bounds the whole exchange on this connection (req5 P3).
         let tcp = Deadlined {
             tcp,
@@ -656,7 +660,10 @@ impl Deadlined {
 impl Read for Deadlined {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let left = self.left()?;
-        self.tcp.set_read_timeout(Some(left))?;
+        // A connection its peer has reset refuses the option itself on macOS (EINVAL): the read
+        // then says what happened to the connection, the failure to report, within the bound
+        // set before, never longer than the whole timeout.
+        let _ = self.tcp.set_read_timeout(Some(left));
         self.tcp.read(buffer)
     }
 }
@@ -664,7 +671,8 @@ impl Read for Deadlined {
 impl Write for Deadlined {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let left = self.left()?;
-        self.tcp.set_write_timeout(Some(left))?;
+        // As for a read: the write says what happened to a connection that refuses the option.
+        let _ = self.tcp.set_write_timeout(Some(left));
         self.tcp.write(bytes)
     }
 
