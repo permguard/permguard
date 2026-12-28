@@ -1436,7 +1436,7 @@ pub const MAX_MEMBERSHIP_APPRAISAL_MAX_BINDING: Duration = Duration::from_secs(3
 /// The least of the budget the drain must leave: sealing the trail, releasing the store and the
 /// volume lock are not instant, and a drain that left nothing would leave them to the orchestrator's
 /// kill.
-const MIN_SHUTDOWN_RELEASE: Duration = Duration::from_secs(1);
+pub const MIN_SHUTDOWN_RELEASE: Duration = Duration::from_secs(1);
 
 /// Where a deployment that says nothing keeps everything.
 ///

@@ -507,7 +507,8 @@ fn signal(signal: &str, pid: u32) {
 /// req5 P2: a graceful stop with an Audit Plane that never answers. The Host is ready and ships
 /// to the shared Planes; that process is then frozen, so the Audit Plane accepts a connection and
 /// never answers. Asked to stop, the Host is not ready at once, while its close still waits on
-/// the Audit Plane; the close is cut at the time the drain does not use, said in the log, and the
+/// the Audit Plane; the close is cut at the time the drain and the release do not use, said in
+/// the log, and the
 /// process is gone within `shutdown.timeout` of the stop.
 #[cfg(unix)]
 #[test]
@@ -539,8 +540,8 @@ fn a_stop_is_not_held_by_an_audit_plane_that_never_answers() {
     configure_shared(&shared_dir, ports);
     let shared = start(&shared_dir, true);
     attach_permissions(&shared_dir, ports);
-    // A budget of 8 s, the drain 4 s of it: the close gets the 4 s the drain does not use, and
-    // the call it gave up on, bounded at 10 s, must not hold the exit past the budget.
+    // A budget of 8 s, the drain 4 s of it, the release's reserve 1 s: the close gets the 3 s
+    // left, and the call it gave up on, bounded at 10 s, must not hold the exit past the budget.
     configure_control(
         &control_dir,
         ports,
@@ -600,8 +601,8 @@ fn a_stop_is_not_held_by_an_audit_plane_that_never_answers() {
          after {exited:?}):\n{log}"
     );
     assert!(
-        exited >= Duration::from_secs(4) && exited < Duration::from_secs(9),
-        "gone past the close's 4 s and within `shutdown.timeout`, 8 s, and a second to exit: \
+        exited >= Duration::from_secs(3) && exited < Duration::from_secs(9),
+        "gone past the close's 3 s and within `shutdown.timeout`, 8 s, and a second to exit: \
          {exited:?}"
     );
     signal("-CONT", shared.0.id());

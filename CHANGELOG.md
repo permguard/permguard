@@ -88,9 +88,10 @@ is cut.
 
 ### Fixed
 
-- **A Host asked to stop is not ready at once, and a shared Audit Plane that does not answer no longer holds the stop: what the stop says to it is cut at the time the drain does not use, `shutdown.timeout` less `shutdown.drain_timeout`.**
+- **A Host asked to stop is not ready at once, and a shared Audit Plane that does not answer no longer holds the stop: what the stop says to it is cut at the time the drain and the release do not use, `shutdown.timeout` less `shutdown.drain_timeout` less one second.**
   Before, readiness stayed true, and the `shutdown.timeout` clock did not start, until this boot's `audit.ship` sessions had been ended at the Audit Plane, which waited with no bound; an orchestrator then killed the process past its grace, with nothing drained.
   The cut is logged at `warn`, `server.closing_cut`, and the drain goes on within its own budget; the sessions end at their tokens' expiry, as after a crash.
+  The release that seals the trail and frees the store always keeps at least the one second `shutdown.timeout` must leave past `shutdown.drain_timeout`, so a slow close and a drain that uses all its time do not make the stop incomplete.
   A delivery to a shared Audit or Inventory Plane runs as blocking work, off the async workers, and the process exits within its budget without waiting for a call the stop gave up on.
 - **A synchronous call's timeout bounds the whole exchange, the answer included: a peer that sends one byte every few seconds fails the call at its deadline, as a timeout, instead of keeping it open for hours.**
   Each address it resolves to still gets the whole timeout to connect.

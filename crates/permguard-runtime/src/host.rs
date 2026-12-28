@@ -21,9 +21,9 @@
 //!    keep serving for `shutdown.deregister_delay`, the time an orchestrator takes to remove the
 //!    endpoint, and the Planes enter Draining only after it;
 //! 2. what the stop says to other processes, such as ending this boot's sessions at a shared Plane,
-//!    is said next, while the Planes still serve, within the time the drain does not use
-//!    (`shutdown.timeout` less `shutdown.drain_timeout`); past it the stop goes on and logs
-//!    `server.closing_cut` (req5 P2);
+//!    is said next, while the Planes still serve, within the time the drain and the release do not
+//!    use (`shutdown.timeout` less `shutdown.drain_timeout` less the release's reserve of one
+//!    second); past it the stop goes on and logs `server.closing_cut` (req5 P2);
 //! 3. every service stops its intake, in reverse order and without waiting, so no listener still
 //!    accepts while another drains (WP-2.7);
 //! 4. every service drains what it has in flight, in reverse order, within `shutdown.drain_timeout`;
@@ -425,23 +425,29 @@ impl ServerHost for DefaultServerHost {
             // stop; the drain gets `drain_timeout` of it, the release the rest (WP-2.7).
             let started = Instant::now();
             let deadline = started + context.config().shutdown_timeout();
-            // What the stop says to other processes first, while the Planes still serve, within
-            // the time the drain does not use; past it the stop goes on and says so (req5 P2).
+            // Three parts share the budget and never exceed it (req5 P2): what the stop says to
+            // other processes first, while the Planes still serve; the drain; and the release,
+            // which seals the trail and frees the store and always keeps the least the
+            // configuration guarantees it, `MIN_SHUTDOWN_RELEASE`. The close gets the time the
+            // drain does not use less that reserve; past it the stop goes on and says so.
+            let release = permguard_core::config::MIN_SHUTDOWN_RELEASE;
             let closing_bound = context
                 .config()
                 .shutdown_timeout()
-                .saturating_sub(context.config().shutdown_drain_timeout());
+                .saturating_sub(context.config().shutdown_drain_timeout())
+                .saturating_sub(release);
             if within(started + closing_bound, closing).await.is_none() {
                 warn!(
                     event.name = "server.closing_cut",
                     component = COMPONENT,
                     bound_ms = u64::try_from(closing_bound.as_millis()).unwrap_or(u64::MAX),
                     "what the stop says to other processes did not finish within the time the \
-                     drain does not use: the stop goes on without it"
+                     drain and the release do not use: the stop goes on without it"
                 );
             }
-            let drain_deadline =
-                (Instant::now() + context.config().shutdown_drain_timeout()).min(deadline);
+            // The drain gets its whole `drain_timeout` from here, and the release its reserve.
+            let drain_deadline = (Instant::now() + context.config().shutdown_drain_timeout())
+                .min(deadline.checked_sub(release).unwrap_or(started));
             // The listeners keep serving while an orchestrator removes the endpoint: readiness
             // false is what it reads, and intake closed before it has would refuse what it still
             // routes. So the Planes keep accepting work through the delay and enter Draining

@@ -522,8 +522,9 @@ impl std::io::Write for Captured {
 
 /// req5 P2: the stop signal and what the stop then says to other processes are apart. Readiness
 /// goes false as soon as the stop is asked, while a close to a peer that never answers still
-/// waits; that close is cut at the time the drain does not use, the cut said in the log, and the
-/// stop goes on to drain, the whole run within `shutdown.timeout` of the stop.
+/// waits; that close is cut at the time the drain and the release's reserve do not use, the cut
+/// said in the log, and the stop goes on to drain, the whole run within `shutdown.timeout` of the
+/// stop.
 #[tokio::test(start_paused = true)]
 async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_within_the_budget() {
     let captured = Captured::default();
@@ -594,9 +595,9 @@ async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_wit
         "readiness is false before the close waits on anyone"
     );
     assert!(
-        took >= Duration::from_secs(3) && took <= Duration::from_secs(5),
-        "the close cut at the time the drain does not use, 5s - 2s, and the run within \
-         `shutdown.timeout`: {took:?}"
+        took >= Duration::from_secs(2) && took <= Duration::from_secs(5),
+        "the close cut at the time the drain and the release do not use, 5s - 2s - 1s, and the \
+         run within `shutdown.timeout`: {took:?}"
     );
     let journal = journal.lock().unwrap().clone();
     assert!(
@@ -606,7 +607,68 @@ async fn readiness_goes_false_at_the_stop_and_a_close_that_never_ends_is_cut_wit
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(
         log.lines()
-            .any(|line| line.contains("server.closing_cut") && line.contains("bound_ms=3000")),
+            .any(|line| line.contains("server.closing_cut") && line.contains("bound_ms=2000")),
         "the cut is said: {log}"
+    );
+}
+
+/// A drain that takes all the time it is given, finishing just inside its deadline.
+struct Unhurried;
+
+impl Service for Unhurried {
+    fn name(&self) -> &'static str {
+        "unhurried"
+    }
+
+    fn start<'a>(&'a self, _context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
+        ready(Ok(()))
+    }
+
+    fn drain<'a>(
+        &'a self,
+        _context: &'a ServerContext<'a>,
+        deadline: std::time::Instant,
+    ) -> BoxFuture<'a, Result<Drained>> {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        Box::pin(async move {
+            tokio::time::sleep(left.saturating_sub(Duration::from_millis(10))).await;
+            Ok(Drained::Complete)
+        })
+    }
+
+    /// The release's own work: most of the reserve it is left.
+    fn stop<'a>(&'a self, _context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            Ok(())
+        })
+    }
+}
+
+/// req5 P2: the close, the drain and the release share `shutdown.timeout` and never exceed it. A
+/// close that never ends and a drain that uses all its time still leave the release its reserve,
+/// one second: the run ends clean within the budget, never incomplete for the split alone.
+#[tokio::test(start_paused = true)]
+async fn a_close_that_never_ends_and_a_full_drain_still_leave_the_release_its_time() {
+    let services: Vec<Box<dyn Service>> = vec![Box::new(Unhurried)];
+    let config = config("2s", "5s");
+    let storage = MemoryStorage::new();
+    let audit = RecordingAuditSink::new();
+    let context =
+        ServerContext::new(identity(), &config, &storage, &audit).with_services(&services);
+    let asked = tokio::time::Instant::now();
+    let outcome = DefaultServerHost::new()
+        .run_closing(
+            &context,
+            Box::pin(std::future::ready(())),
+            Box::pin(std::future::pending::<()>()),
+        )
+        .await;
+    let took = asked.elapsed();
+
+    outcome.expect("the run ends clean: the release kept its time");
+    assert!(
+        took <= Duration::from_secs(5),
+        "within `shutdown.timeout`: {took:?}"
     );
 }
