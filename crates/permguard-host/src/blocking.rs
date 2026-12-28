@@ -401,13 +401,7 @@ impl Refused {
     pub fn refusal(self, component: &'static str) -> ApiError {
         match self {
             Self::AtCapacity(held) => {
-                tracing::warn!(
-                    event.name = "surface.shed",
-                    component = component,
-                    pool = held.pool.unwrap_or(held.work),
-                    "refused a request: the surface's store pool is running as many calls as \
-                     it is allowed to"
-                );
+                shed(component, held.pool.unwrap_or(held.work));
                 ApiError::new(
                     ErrorClass::Unavailable,
                     codes::common::UNAVAILABLE,
@@ -423,6 +417,52 @@ impl Refused {
             .with_internal(why),
         }
     }
+}
+
+/// Says a request a pool refused as the surface says its own (req5 P9): once when the pool starts
+/// refusing, `surface.shed`, and once when it stops, `surface.shed_ended` with how many it refused;
+/// each refusal is counted in the pool's `refused` metric.
+fn shed(component: &'static str, pool: &'static str) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+
+    use permguard_core::shedding::{Ended, Episode};
+
+    // One episode a pool, a pool being one a surface and process.
+    static EPISODES: OnceLock<Mutex<HashMap<&'static str, Arc<Episode>>>> = OnceLock::new();
+    let episode = Arc::clone(
+        EPISODES
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(pool)
+            .or_default(),
+    );
+    // The end is said on a thread of its own: to the subscriber the start was said to.
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    episode.shed(
+        || {
+            tracing::warn!(
+                event.name = "surface.shed",
+                component = component,
+                pool = pool,
+                "refusing requests: the surface's store pool is running as many calls as it is \
+                 allowed to; said again once it stops refusing"
+            );
+        },
+        move |ended: Ended| {
+            tracing::dispatcher::with_default(&dispatch, || {
+                tracing::info!(
+                    event.name = "surface.shed_ended",
+                    component = component,
+                    pool = pool,
+                    shed = ended.shed,
+                    lasted_ms = u64::try_from(ended.lasted.as_millis()).unwrap_or(u64::MAX),
+                    "the surface's store pool stopped refusing requests"
+                );
+            });
+        },
+    );
 }
 
 /// The plane is doing as much blocking work as it is allowed to.
@@ -1100,6 +1140,71 @@ mod tests {
         drop(release);
         occupied.await.expect("joins").expect("it ran");
         assert!(pool.run(&[], || ()).await.is_ok(), "the slot came back");
+    }
+
+    /// req5 P9: a pool that refuses a flood says so once when it starts refusing and once when it
+    /// stops, with how many it refused, never once a request.
+    #[test]
+    fn a_pool_s_flood_is_said_at_its_start_and_at_its_end_with_its_count() {
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("not poisoned")
+                    .extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Captured::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let text = || String::from_utf8_lossy(&logs.0.lock().expect("not poisoned")).into_owned();
+
+        let full = AtCapacity {
+            capacity: 1,
+            queue: 0,
+            work: "blocking",
+            pool: Some("flooded-pool"),
+            timed_out: false,
+        };
+        for _ in 0..500 {
+            let error = Refused::AtCapacity(full).refusal("test");
+            assert_eq!(error.http_status(), 503, "each request is still refused");
+        }
+        let deadline = std::time::Instant::now() + permguard_core::shedding::QUIET * 10;
+        while !text().contains("surface.shed_ended") && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let text = text();
+        let lines = |name: &str| {
+            text.lines()
+                .filter(|line| line.contains(&format!("event.name=\"{name}\"")))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let (started, ended) = (lines("surface.shed"), lines("surface.shed_ended"));
+        assert_eq!(started.len(), 1, "said once at its start: {text}");
+        assert!(
+            started[0].contains("pool=\"flooded-pool\""),
+            "{}",
+            started[0]
+        );
+        assert_eq!(ended.len(), 1, "said once at its end: {text}");
+        assert!(
+            ended[0].contains("shed=500"),
+            "with its count: {}",
+            ended[0]
+        );
     }
 
     /// req5 P8: a surface's store call behind a slow store holds a thread of the surface's pool,

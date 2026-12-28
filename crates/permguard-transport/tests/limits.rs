@@ -1422,3 +1422,96 @@ async fn test_one_address_holding_the_whole_budget_still_reaches_the_probes_by_d
     );
     drop(held);
 }
+
+/// What a test's subscriber is given, as text.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("not poisoned")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect("not poisoned")).into_owned()
+    }
+}
+
+/// req5 P9: a flood of requests past the bound is said once when the surface starts refusing and
+/// once when it stops, with how many it refused, never once a request.
+#[tokio::test(flavor = "current_thread")]
+async fn test_a_flood_is_logged_once_at_its_start_and_once_at_its_end_with_its_count() {
+    let logs = Captured::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let entered = Arc::new(Tally::default());
+    let release = Arc::new(Notify::new());
+    let router = router().route("/held", holding(Arc::clone(&entered), Arc::clone(&release)));
+    let surface = Surface::listener("flooded", "127.0.0.1:0", router)
+        .limits(Limits::default().with_concurrent_requests(1))
+        .start()
+        .await
+        .expect("the listener binds");
+    let address = surface.address();
+    let held = tokio::spawn(exchange(
+        address,
+        b"GET /held HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    ));
+    entered.reached(1, "the request holding the slot").await;
+
+    const FLOOD: usize = 200;
+    for _ in 0..FLOOD {
+        let answer = exchange(
+            address,
+            b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(status(&answer).contains("503"), "shed: {answer}");
+    }
+    release.notify_one();
+    held.await.expect("the held exchange ends");
+
+    // The end is said once the surface has refused nothing for the quiet time.
+    let deadline = std::time::Instant::now() + permguard_core::shedding::QUIET * 10;
+    while !logs.text().contains("surface.shed_ended") && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let text = logs.text();
+    let started: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("\"surface.shed\""))
+        .collect();
+    let ended: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("\"surface.shed_ended\""))
+        .collect();
+    assert_eq!(started.len(), 1, "said once at its start: {text}");
+    assert!(started[0].contains("surface=\"flooded\""), "{}", started[0]);
+    assert!(started[0].contains("bound=\"requests\""), "{}", started[0]);
+    assert_eq!(ended.len(), 1, "said once at its end: {text}");
+    assert!(
+        ended[0].contains(&format!("shed={FLOOD}")),
+        "with its count: {}",
+        ended[0]
+    );
+    surface
+        .stop(Duration::from_secs(1))
+        .await
+        .expect("the listener stops");
+}

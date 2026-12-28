@@ -340,8 +340,15 @@ impl<'a> Listener<'a> {
             // every route of the router, and a per-application limit would give each route a
             // bound of its own — a surface of ten routes would hold ten times the requests it
             // was configured for.
+            // Said once when the surface starts shedding and once when it stops, with the count
+            // (req5 P9); each request shed is counted in the surface's metrics by its 503.
+            let shedding = permguard_core::shedding::Episode::new();
             let overload = ServiceBuilder::new()
-                .layer(HandleErrorLayer::new(overloaded))
+                .layer(HandleErrorLayer::new(
+                    move |grpc: crate::gate::SpeaksGrpc, error: BoxError| {
+                        overloaded(surface, std::sync::Arc::clone(&shedding), grpc, error)
+                    },
+                ))
                 .layer(LoadShedLayer::new())
                 .layer(GlobalConcurrencyLimitLayer::new(
                     limits.concurrent_requests() as usize,
@@ -414,6 +421,7 @@ impl<'a> Listener<'a> {
             // The request bytes in flight (BUG-0056), outside of which are the probes and the
             // streaming routes, as they are outside the request budget.
             let budget = crate::inflight::Budget::new(
+                surface,
                 limits.inflight_body_bytes(),
                 limits.body_bytes(),
                 streaming
@@ -865,14 +873,21 @@ fn panicked(payload: Box<dyn std::any::Any + Send + 'static>) -> http::Response<
 /// that recovers and one that turns into a retry storm against an endpoint the client thinks is
 /// faulty. Typed, in the caller's protocol (TS-4, P5): class `unavailable` and the generic code,
 /// like every refusal, over HTTP and over gRPC alike.
+///
+/// Said once when the surface starts shedding and once when it stops, with how many it shed
+/// (req5 P9): one warning a request filled the log's queue under a flood, which then dropped every
+/// other record.
 async fn overloaded(
+    surface: &'static str,
+    shedding: Arc<permguard_core::shedding::Episode>,
     crate::gate::SpeaksGrpc(grpc): crate::gate::SpeaksGrpc,
     _error: BoxError,
 ) -> axum::response::Response {
-    tracing::warn!(
-        event.name = "surface.shed",
-        component = "transport",
-        "refused a request: the surface is already serving as many as it is allowed to"
+    crate::shed(
+        &shedding,
+        surface,
+        "requests",
+        "refusing requests: the surface is already serving as many as it is allowed to",
     );
 
     crate::gate::unavailable(permguard_core::limits::OVERLOADED, grpc)

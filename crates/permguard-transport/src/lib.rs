@@ -51,6 +51,7 @@ mod material;
 mod measure;
 mod reload;
 mod request;
+mod shed;
 mod surface;
 
 pub use actor::{ActorLayer, ActorOf, actor_of};
@@ -68,4 +69,5 @@ pub use measure::{ACCEPTED, CERTIFICATE_EXPIRY, CONNECTIONS, LATENCY, REFUSED, R
 pub use permguard_tls::{CIPHER_SUITES, provider};
 pub use reload::{Reloaded, reload_all};
 pub use request::RequestId;
+pub(crate) use shed::shed;
 pub use surface::{Listener, Surface, bound_body};

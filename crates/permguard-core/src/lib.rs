@@ -64,6 +64,7 @@ pub mod resolve;
 pub mod secrets;
 pub mod security;
 pub mod server;
+pub mod shedding;
 pub mod stages;
 pub mod statement_bound;
 pub mod storage;

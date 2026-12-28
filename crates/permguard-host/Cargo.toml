@@ -73,6 +73,8 @@ rcgen.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 # The Platform Plane's configuration the platform record's tests publish from (`platform`).
 serde_norway.workspace = true
+# What a pool's refusals say, read back as text (`blocking`).
+tracing-subscriber.workspace = true
 
 # TS-9: what token verification adds to a decision, against its budget.
 [[bench]]
