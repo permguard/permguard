@@ -83,6 +83,22 @@ fail() {
     exit 1
 }
 
+# A timing objective of bench/slo.json not met (`11-architecture-deployment-conformance.md`, Compose
+# and labs): it fails the lab where the objectives bind, LAB_TIMING=binding, the default and Linux's;
+# with LAB_TIMING=measured, the macOS runner's, whose engine runs nested in a virtual machine on a
+# shared host, it is said in the log and, in GitHub Actions, as a warning on the run, and the lab
+# goes on.
+objective_missed() {
+    case "${LAB_TIMING:-binding}" in
+    binding) fail "$*" ;;
+    measured)
+        log "measured, not binding on this runner (LAB_TIMING=measured): $*"
+        [ -z "${GITHUB_ACTIONS:-}" ] || printf '::warning title=A timing objective, measured only::%s\n' "$*"
+        ;;
+    *) fail "LAB_TIMING is binding or measured, not ${LAB_TIMING}" ;;
+    esac
+}
+
 # Runs a step once per lab: a marker under the lab's state, written when the step succeeded.
 once() {
     local marker="${state}/$1.done"
@@ -1622,7 +1638,7 @@ assert_freshness() { # service, zone, ledger
     worst="$(tail -n 1 "${out}.sorted")"
     log "evidence freshness ${service} → the Control Plane: p50 ${p50} ms, p95 ${p95} ms, worst ${worst} ms over ${count} samples${objective:+; objective ${objective} ms}"
     [ -z "${objective}" ] || [ "${worst}" -le "${objective}" ] ||
-        fail "the worst sample, ${worst} ms, passes the ${objective} ms objective"
+        objective_missed "evidence freshness ${service}: the worst sample, ${worst} ms, passes the ${objective} ms objective"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -2307,7 +2323,8 @@ assert_latency() {
     p50="$(awk -v n="${count}" 'NR == int(n * 0.50) + 1 { printf "%.1f", $1 * 1000 }' "${state}/latency.sorted")"
     p99="$(awk -v n="${count}" 'NR == int(n * 0.99) + 1 { printf "%.1f", $1 * 1000 }' "${state}/latency.sorted")"
     log "${count} decisions on data-plane-a with lab-client's token, decision log required: p50 ${p50} ms, p99 ${p99} ms; objective p99 ${objective} ms"
-    awk -v p="${p99}" -v o="${objective}" 'BEGIN { exit !(p <= o) }' || fail "p99 ${p99} ms passes the ${objective} ms objective"
+    awk -v p="${p99}" -v o="${objective}" 'BEGIN { exit !(p <= o) }' ||
+        objective_missed "evaluation latency on data-plane-a: p99 ${p99} ms passes the ${objective} ms objective"
 }
 
 assert_tokens_rotation() { assert_tokens_key_rotation data-plane-a data-plane-b; }
