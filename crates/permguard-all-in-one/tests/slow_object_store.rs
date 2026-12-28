@@ -30,6 +30,8 @@
 //! surface that shares the workers is the Authority Plane's. The test needs both servers, as
 //! `permguard_host_postgres::testing` and `permguard_s3::testing` say.
 
+// Unix only, as the test always was: the whole target, so nothing of it is left unused elsewhere.
+#![cfg(unix)]
 #![allow(clippy::expect_used)]
 
 mod support;
@@ -316,7 +318,6 @@ fn files(dir: &Path) -> Vec<String> {
     found
 }
 
-#[cfg(unix)]
 #[test]
 fn p1_a_slow_bucket_holds_the_store_pool_and_sheds_past_it_on_postgresql_and_s3() {
     let test = "p1_a_slow_bucket_holds_the_store_pool_and_sheds_past_it_on_postgresql_and_s3";
