@@ -82,7 +82,60 @@ impl App {
 
     /// Parses the command line and runs what it resolved to, mapping the outcome to an exit code.
     pub async fn run(self) -> ExitCode {
-        let action = match self.parse().action() {
+        let action = self.parsed_action();
+
+        let ran = match self.drained(&action).await {
+            Some(drained) => drained,
+            None => match self.config_for(&action) {
+                Ok(config) => self.run_configured(&action, &config).await,
+                Err(error) => Err(error),
+            },
+        };
+        self.exit_code(ran)
+    }
+
+    /// [`App::run`] on a Tokio runtime of its own, built once the configuration is read: its
+    /// blocking threads are [`Config::runtime_blocking_threads`], so every pool the process can
+    /// hold runs at once without waiting on another (D-004). A process's entry point calls it
+    /// before any runtime exists; a program that runs one of its own calls [`App::run`].
+    pub fn run_on_own_runtime(self) -> ExitCode {
+        let action = self.parsed_action();
+        // `drain` reads no configuration: the runtime nothing sizes serves it.
+        let configured = match &action {
+            Action::Named(Command::Drain { .. }) => None,
+            _ => match self.config_for(&action) {
+                Ok(config) => Some(config),
+                Err(error) => return self.exit_code(Err(error)),
+            },
+        };
+        let threads = configured.as_ref().map_or(
+            permguard_core::config::RUNTIME_BLOCKING_THREADS,
+            Config::runtime_blocking_threads,
+        );
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .max_blocking_threads(threads)
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                return self.exit_code(
+                    Err(error).context(format!("starting a runtime of {threads} blocking threads")),
+                );
+            }
+        };
+        let ran = runtime.block_on(async {
+            match &configured {
+                Some(config) => self.run_configured(&action, config).await,
+                None => self.drained(&action).await.unwrap_or(Ok(())),
+            }
+        });
+        self.exit_code(ran)
+    }
+
+    /// The action the command line resolved to, exiting the process on a usage error.
+    fn parsed_action(&self) -> Action {
+        match self.parse().action() {
             Some(action) => action,
             None => Cli::command()
                 .error(
@@ -90,9 +143,12 @@ impl App {
                     "a configuration file is required to start the server",
                 )
                 .exit(),
-        };
+        }
+    }
 
-        match self.run_action(&action).await {
+    /// The exit status of a run, its error said on standard error first.
+    fn exit_code(&self, ran: Result<()>) -> ExitCode {
+        match ran {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{}: {error:#}", self.identity().binary_name());
@@ -102,39 +158,46 @@ impl App {
         }
     }
 
-    /// Builds the config, installs the log subscriber it asks for, then runs the action.
+    /// Runs `drain`, which is a signal and nothing else: no configuration to read, no log pipeline
+    /// to start, so nothing in the container's environment can stop a `preStop` hook from asking.
+    /// `None` for any other action.
+    async fn drained(&self, action: &Action) -> Option<Result<()>> {
+        let Action::Named(Command::Drain { pid, wait }) = action else {
+            return None;
+        };
+        let mut out = io::stdout();
+        Some(
+            async {
+                crate::prestop::drain(*pid, std::time::Duration::from_secs(*wait), &mut out)
+                    .await?;
+                out.flush().context("flushing standard output")
+            }
+            .await,
+        )
+    }
+
+    /// Installs the log subscriber `config` asks for, then runs the action.
     ///
     /// Installing a subscriber is a process-global effect, so it happens here and only here: this is
     /// the path a process takes exactly once. [`App::dispatch`] deliberately does not do it, because a
     /// test or a downstream command may take that path more than once in the same process.
-    async fn run_action(&self, action: &Action) -> Result<()> {
-        // `drain` is a signal and nothing else: no configuration to read, no log pipeline to start,
-        // so nothing in the container's environment can stop a `preStop` hook from asking.
-        if let Action::Named(Command::Drain { pid, wait }) = action {
-            let mut out = io::stdout();
-            crate::prestop::drain(*pid, std::time::Duration::from_secs(*wait), &mut out).await?;
-            out.flush().context("flushing standard output")?;
-            return Ok(());
-        }
-        let config = self.config_for(action)?;
-
+    async fn run_configured(&self, action: &Action, config: &Config) -> Result<()> {
         // The collector's headers are a secret reference, resolved here, once, from the store the
         // configuration names (`req4-egress-proxy-otlp-tls.md` Part 1, Headers); a build that
         // composed its own store resolves them from it.
         let store = if config.otel_enabled() && config.otel_headers_ref().is_some() {
-            self.composition.secrets_for(&config)?
+            self.composition.secrets_for(config)?
         } else {
             None
         };
         // Held for the whole run: dropping it flushes and shuts down the
         // OTLP pipeline, when one was turned on.
-        let _telemetry =
-            logging::install(&config, store.as_deref().or(self.composition.secrets()))?;
+        let _telemetry = logging::install(config, store.as_deref().or(self.composition.secrets()))?;
         logging::count_drops_into(self.metrics().clone());
 
         let mut out = io::stdout();
 
-        self.execute(action, &config, &mut out).await?;
+        self.execute(action, config, &mut out).await?;
         out.flush().context("flushing standard output")?;
 
         Ok(())

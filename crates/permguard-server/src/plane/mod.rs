@@ -783,6 +783,17 @@ impl PlaneServer {
             .await
     }
 
+    /// [`PlaneServer::run`] on a runtime of its own, built once the configuration is read and sized
+    /// from it ([`crate::App::run_on_own_runtime`]): what a Permguard binary's entry point calls,
+    /// before any runtime exists.
+    #[cfg(all(feature = "cli", feature = "signals", feature = "authority-refresh"))]
+    pub fn run_on_own_runtime(self) -> ExitCode {
+        self.compose()
+            .with_process_signals()
+            .with_authority_client()
+            .run_on_own_runtime()
+    }
+
     /// Composes the server these Planes are served by, and returns it: the kit, with every
     /// registered Plane's declaration, checks, background services and listeners, the Host
     /// listener and the default implementations a configuration names. It owns no process: the

@@ -200,7 +200,9 @@ pub enum Store {
 }
 
 impl Store {
-    const ALL: [Self; 6] = [
+    /// Every kind, as many as a server's runtime is sized for
+    /// ([`permguard_core::config::STORE_POOL_KINDS`]).
+    const ALL: [Self; permguard_core::config::STORE_POOL_KINDS] = [
         Self::ControlPlane,
         Self::AuthorityPlane,
         Self::AuditPlane,
@@ -248,7 +250,8 @@ impl Store {
 }
 
 /// The process's store pools, one per surface, made at the first composition that asks.
-static STORES: [OnceLock<Blocking>; 6] = [const { OnceLock::new() }; 6];
+static STORES: [OnceLock<Blocking>; permguard_core::config::STORE_POOL_KINDS] =
+    [const { OnceLock::new() }; permguard_core::config::STORE_POOL_KINDS];
 
 /// The process's pool for `store`: `max_blocking` slots, no queue, each piece of work bounded by
 /// `limits.request_timeout` for its statements. One per process, however many spaces of a kind
@@ -1155,5 +1158,142 @@ mod tests {
 
         drop(release);
         occupied.await.expect("joins").expect("it ran");
+    }
+
+    /// A configuration of `max_blocking` and evaluation slots, every other value its default.
+    fn sized(max_blocking: usize, evaluation: usize) -> permguard_core::Config {
+        use permguard_core::config::{
+            BuildSettings, Layers, SETTING_EVALUATION_CONCURRENCY, SETTING_MAX_BLOCKING,
+        };
+        permguard_core::Config::from_layers(
+            BuildSettings::new("0.0.0-test", "2022", "Nitro Agility S.r.l."),
+            Vec::<String>::new(),
+            Layers::new().with_environment([
+                (SETTING_MAX_BLOCKING.to_owned(), max_blocking.to_string()),
+                (
+                    SETTING_EVALUATION_CONCURRENCY.to_owned(),
+                    evaluation.to_string(),
+                ),
+            ]),
+        )
+        .expect("a configuration")
+    }
+
+    /// Every pool a server can hold, sized as `config` asks: the Data Plane's three and each
+    /// surface's store pool.
+    fn every_pool(config: &permguard_core::Config) -> Vec<Blocking> {
+        let mut pools = vec![
+            Blocking::new(config.max_blocking(), Metrics::none()),
+            Blocking::evidence(config.max_blocking(), Metrics::none()),
+            Blocking::evaluation(config.evaluation_concurrency(), 0, Metrics::none()),
+        ];
+        pools.extend(
+            Store::ALL
+                .into_iter()
+                .map(|store| Blocking::store(store, config.max_blocking(), Metrics::none())),
+        );
+        pools
+    }
+
+    /// D-004: a server with the default configuration, every Plane and both APIs of an all-in-one
+    /// served, gets a runtime that lends every one of its pools a thread at once and keeps its
+    /// reserve beside them; so does one whose `max_blocking` alone is past the old fixed 512.
+    #[test]
+    fn a_servers_runtime_lends_every_pool_it_can_hold_a_thread_at_once() {
+        for config in [
+            permguard_core::Config::default(),
+            sized(64, 8),
+            sized(128, 8),
+        ] {
+            let pools: usize = every_pool(&config).iter().map(Blocking::capacity).sum();
+            assert_eq!(pools, config.pool_threads(), "every pool is counted");
+            assert!(
+                config.runtime_blocking_threads()
+                    >= pools + permguard_core::config::RUNTIME_BLOCKING_RESERVE,
+                "{} threads for {pools} slots",
+                config.runtime_blocking_threads()
+            );
+            assert!(
+                config.runtime_blocking_threads()
+                    >= permguard_core::config::RUNTIME_BLOCKING_THREADS
+            );
+        }
+        assert!(
+            sized(128, 8).runtime_blocking_threads() > 512,
+            "past the old fixed ceiling"
+        );
+    }
+
+    /// How many slots of every pool `config` sizes start their work at once on a runtime of
+    /// `threads` blocking threads, each slot held until all that can have started.
+    fn started_at_once(config: &permguard_core::Config, threads: usize) -> (usize, usize) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(threads)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let pools = every_pool(config);
+            let slots: usize = pools.iter().map(Blocking::capacity).sum();
+            let started = Arc::new(AtomicUsize::new(0));
+            let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let mut held = Vec::new();
+            for pool in &pools {
+                for _ in 0..pool.capacity() {
+                    let (pool, started, gate) =
+                        (pool.clone(), Arc::clone(&started), Arc::clone(&gate));
+                    held.push(tokio::spawn(async move {
+                        pool.run(&[], move || {
+                            started.fetch_add(1, Ordering::AcqRel);
+                            let (open, opened) = &*gate;
+                            let mut open = open.lock().expect("the gate");
+                            while !*open {
+                                open = opened.wait(open).expect("the gate");
+                            }
+                        })
+                        .await
+                    }));
+                }
+            }
+            // Every slot is taken at once: each pool counts its work in flight, started or not.
+            for _ in 0..400 {
+                if pools.iter().all(|pool| pool.in_flight() == pool.capacity())
+                    && started.load(Ordering::Acquire) >= slots.min(threads)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            // A slot whose work did not start by now waits on the runtime, unseen by its pool.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let seen = started.load(Ordering::Acquire);
+            let (open, opened) = &*gate;
+            *open.lock().expect("the gate") = true;
+            opened.notify_all();
+            for work in held {
+                work.await.expect("joins").expect("it ran");
+            }
+            (seen, slots)
+        })
+    }
+
+    /// D-004: on a runtime of [`permguard_core::Config::pool_threads`] blocking threads, every slot
+    /// of every pool runs at once; one thread fewer, and a slot its pool counts as running waits
+    /// on the runtime instead, invisibly: the ceiling is exactly what the pools ask.
+    #[test]
+    fn every_pool_runs_at_once_on_the_threads_its_configuration_asks_for() {
+        let config = sized(2, 1);
+        let threads = config.pool_threads();
+        let (started, slots) = started_at_once(&config, threads);
+        assert_eq!(slots, threads);
+        assert_eq!(started, slots, "every slot of every pool ran at once");
+
+        let (started, slots) = started_at_once(&config, threads - 1);
+        assert_eq!(
+            started,
+            slots - 1,
+            "one thread short, one slot waits on the runtime"
+        );
     }
 }

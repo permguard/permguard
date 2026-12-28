@@ -19,8 +19,8 @@ fn main() -> ExitCode {
     serve()
 }
 
-#[tokio::main]
-async fn serve() -> ExitCode {
+// The runtime is built once the configuration is read, sized for every pool it asks for.
+fn serve() -> ExitCode {
     let identity = ProductIdentity::new(
         BINARY_NAME,
         PRODUCT_NAME,
@@ -64,6 +64,5 @@ async fn serve() -> ExitCode {
             permguard_inventory_plane_server::module(),
             addresses_for_plane("inventory").expect("inventory plane addresses are known"),
         )
-        .run()
-        .await
+        .run_on_own_runtime()
 }
