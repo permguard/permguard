@@ -1387,6 +1387,20 @@ pub mod testing {
             self.certify_names(&[uri], dns, usage, key)
         }
 
+        /// A credential for `uri`, signed by this CA, for client authentication, its serial
+        /// number the big-endian `serial`.
+        pub fn issue_serial(&self, uri: &str, serial: &[u8]) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+            let certificate = self.certify_serial(
+                &[uri],
+                &[],
+                &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+                &key,
+                Some(rcgen::SerialNumber::from_slice(serial)),
+            );
+            (certificate, key)
+        }
+
         fn certify_names(
             &self,
             uris: &[&str],
@@ -1394,7 +1408,19 @@ pub mod testing {
             usage: &[rcgen::ExtendedKeyUsagePurpose],
             key: &rcgen::KeyPair,
         ) -> Vec<u8> {
+            self.certify_serial(uris, dns, usage, key, None)
+        }
+
+        fn certify_serial(
+            &self,
+            uris: &[&str],
+            dns: &[&str],
+            usage: &[rcgen::ExtendedKeyUsagePurpose],
+            key: &rcgen::KeyPair,
+            serial: Option<rcgen::SerialNumber>,
+        ) -> Vec<u8> {
             let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+            params.serial_number = serial;
             params
                 .distinguished_name
                 .push(rcgen::DnType::CommonName, "workload");

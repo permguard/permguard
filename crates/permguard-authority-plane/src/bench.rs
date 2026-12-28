@@ -1414,6 +1414,51 @@ fn a_workload_gets_a_token_bound_to_its_certificate() {
     ));
 }
 
+/// req5 P3: a certificate whose serial number is longer than RFC 5280 allows a CA to make it, 20
+/// octets and DER's sign octet, gets no token, so no key a revocation lists names a serial longer
+/// than a page of revocations is bounded by; one of 20 octets with its sign octet gets one.
+#[test]
+fn a_certificate_whose_serial_is_longer_than_rfc_5280_allows_gets_no_token() {
+    let bench = bench("serial");
+    bench.seed(identity(
+        DP,
+        &[(
+            CP,
+            &[&format!(
+                "data-plane-member@plane/control/tenant/platform/profile/native/zone/{ZONE}/*"
+            )],
+        )],
+    ));
+    let asked = |serial: &[u8]| {
+        let (certificate, _) = bench.ca.issue_serial(DP, serial);
+        TokenRequest {
+            grant_type: CLIENT_CREDENTIALS.to_owned(),
+            client_id: DP.to_owned(),
+            resource: Some(CP.to_owned()),
+            chain: vec![certificate],
+            ..TokenRequest::default()
+        }
+    };
+    // Twenty octets, the first with its high bit set: DER writes a sign octet before them.
+    let token = bench.issue(&asked(&[0xff; 20])).expect("issued");
+    assert_eq!(token["sub"], DP);
+    let recorded = bench.tokens.live_tokens(0).expect("read");
+    let serial = recorded
+        .first()
+        .and_then(|token| token.serial.clone())
+        .expect("the serial is kept");
+    assert_eq!(serial, format!("00{}", "ff".repeat(20)));
+    assert_eq!(
+        serial.len(),
+        permguard_authority_contract::revocations::SERIAL_LONGEST
+    );
+    // Twenty-one octets and the sign octet: refused.
+    assert!(matches!(
+        bench.issue(&asked(&[0xff; 21])),
+        Err(TokenRefusal::InvalidClient)
+    ));
+}
+
 /// `req1-iam-community.md` Register the CA as an Identity Source (States, Checked at `/token`): a
 /// certificate is proved by an `active` source of its kind whose anchor it chains to; a disabled
 /// source proves nothing and no other source stands in for it; a tenant's workload, an automated

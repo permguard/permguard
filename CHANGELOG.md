@@ -84,7 +84,9 @@ is cut.
   Before, each IPv6 address counted alone, so one host holding a /64 could open the per-peer cap from as many addresses as it liked; IPv4 addresses still count one by one.
   An exemption is still read against the peer's own address, and `transport.peer_saturated` names the group counted as `peer.counted_as`.
 - **The answer to a Host's background calls, the revocations watch of a coordinating Plane, the registration and audit-ship pass and the deliveries to a shared Audit or Inventory Plane, is refused past 1 MiB, as malformed, where 64 MiB was read before; every other call keeps its 64 MiB.**
-  The revocations watch asks its pages 250 revocations at a time, where it asked 1000, so a page of identifiers as long as an identifier may be still fits.
+  The revocations watch asks its pages 250 revocations at a time, where it asked 1000, so a page of revocations each as long as one may be still fits.
+- **The token endpoint refuses, `invalid_client`, a certificate whose serial number is longer than the 20 octets RFC 5280 allows a CA to make it, beside the sign octet DER may put before them, from an X.509 or a SPIFFE Identity Source.**
+  A key a revocation denies is listed with its certificate's serial, so this bounds how long a revocation, and a page of them, may be.
 
 ### Fixed
 

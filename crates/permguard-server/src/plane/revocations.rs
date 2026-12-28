@@ -47,9 +47,20 @@ pub const DEGRADED: permguard_core::Metric = permguard_core::Metric::gauge(
 /// The capability a coordinating Plane reports degraded meanwhile.
 pub const CAPABILITY: &str = "revocations";
 
-/// The most revocations one page asks for: a page of Hosts whose identifiers are as long as an
-/// identifier may be, 2 KiB, still fits the 1 MiB a background answer may carry (req5 P3).
+/// The most revocations one page asks for: a page of revocations each as long as the contract
+/// bounds every member of one, with its answer's head, still fits the 1 MiB a background answer
+/// may carry (req5 P3).
 const PAGE: usize = 250;
+
+/// What the answer's status line and headers may take of the 1 MiB beside the page: the Authority
+/// Plane writes them in a few hundred bytes.
+const ANSWER_HEAD: usize = 16 * 1024;
+
+const _: () = assert!(
+    permguard_authority_contract::revocations::page_longest(PAGE) + ANSWER_HEAD
+        <= permguard_client::MAX_BACKGROUND_RESPONSE_BYTES as usize,
+    "a page of revocations fits the answer of a background exchange"
+);
 
 /// The Authority Plane, as a coordinator reports a revoked Host's keys to it, with its own token
 /// (`key-reporter@plane/authority`): `POST /authority/v1/revocations/keys`, until acknowledged.
@@ -471,7 +482,8 @@ mod tests {
                 "permguard://acme.com/global/eu-west-1/platform/authority-plane",
             )
             .expect("an identifier"),
-            client: permguard_client::http::Client::new(
+            // The client `Registrants::authority` makes, over plain HTTP.
+            client: permguard_client::http::Client::background(
                 Duration::from_secs(5),
                 permguard_client::tls::TlsOptions::default(),
                 false,
@@ -480,6 +492,56 @@ mod tests {
             endpoint: permguard_client::Endpoint::parse(&format!("http://127.0.0.1:{port}"))
                 .expect("an endpoint"),
         }
+    }
+
+    /// `count` revocations, each with every member as long as the contract bounds it: more than
+    /// any one carries, a key's read by its thumbprint alone.
+    fn longest(count: usize) -> String {
+        use permguard_authority_contract::revocations as contract;
+        let view = |index: usize| {
+            serde_json::json!({
+                "revoked": "key",
+                "identifier": "a".repeat(contract::IDENTIFIER_LONGEST),
+                "thumbprint": format!("{index:0width$}", width = contract::THUMBPRINT_LONGEST),
+                "identity_source": "s".repeat(contract::IDENTITY_SOURCE_LONGEST),
+                "serial": "f".repeat(contract::SERIAL_LONGEST),
+                "revoked_at": "9".repeat(contract::REVOKED_AT_LONGEST),
+            })
+            .to_string()
+        };
+        (0..count).map(view).collect::<Vec<_>>().join(",")
+    }
+
+    /// req5 P3: a page of the 250 revocations the watch asks for, each as long as one may be, and
+    /// the longest next page token, is read whole through the background client's 1 MiB.
+    #[test]
+    fn a_page_of_the_longest_revocations_is_read_through_the_background_client() {
+        let token = format!(
+            "host/{}",
+            "a".repeat(permguard_authority_contract::revocations::IDENTIFIER_LONGEST)
+        );
+        let first = format!(
+            r#"{{"revision":{},"revocations":[{}],"next_page_token":"{token}"}}"#,
+            u64::MAX,
+            longest(PAGE)
+        );
+        assert!(
+            first.len() <= permguard_authority_contract::revocations::page_longest(PAGE),
+            "{} bytes",
+            first.len()
+        );
+        let authority = authority_answering(vec![first, page("", "")]);
+        let revoked = read(&authority).expect("read whole");
+        assert_eq!(revoked.keys.len(), PAGE);
+    }
+
+    /// req5 P3: a page past the 1 MiB a background answer carries fails the read: the Plane
+    /// degrades rather than read an answer of any size.
+    #[test]
+    fn a_page_past_one_mib_fails_the_read() {
+        let authority = authority_answering(vec![page(&longest(2 * PAGE), "")]);
+        let failed = read(&authority).expect_err("refused past its bound");
+        assert!(failed.contains("exceeds 1048576 bytes"), "{failed}");
     }
 
     fn page(items: &str, next: &str) -> String {
