@@ -239,6 +239,8 @@ None of it needs SPIFFE: an `x509` source of a private CA or of an organisation'
 
 A fetch that fails, its answer refused, unreachable or past its bounds, or what it read not kept, touches its own source only: the material it holds serves until its bound, then no token is issued under it.
 The source keeps the failure, `fetch_failed`, its address, why and since when it failed for that reason, naming no other tenant's source and no credential; `get` answers it from every instance of the Authority Plane.
+Its reason, and that of a create or an update whose JWKS was not read, names the address the source gives and what failed: refused by the egress rules, not resolved, no connection, no answer in time, its TLS, its status, what it answered, or the platform's egress.
+It never names the operator's egress proxy or an address a name resolved to: the warning `authority.fetch_failed` says those, in the log.
 It is recorded once for each reason, so a fetch failing again on its schedule writes nothing, and the next fetch of that address kept, or its material read again unchanged, clears it.
 `permguard_authority_fetch_failures_total` counts every failed fetch by `material`, `bundle`, `crl`, `discovery` or `jwks`, and the log says each as `authority.fetch_failed`.
 

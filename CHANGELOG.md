@@ -50,6 +50,11 @@ is cut.
 
 ### Changed
 
+- **The reason a tenant reads of a failed fetch of trust material, in `fetch_failed` and in a create's or an update's `jwks.not_fetched`, names the address its source gives and what failed, by its kind, and never the operator's egress proxy or an address a name resolved to (SEC-072).**
+  Before, it said the proxy's URL, the addresses the Host resolved and tried, each with its error, and the range the egress rules refused, such as `10.20.0.7 is private (RFC 1918)`: the operator's network, told to a tenant.
+  A reason now says one of: refused by the egress rules, with which rule; its host was not resolved; no address of its host accepted a connection; no complete answer within 10s; its TLS, with what the handshake or the source's `tls.anchor` says; the status it answered; its answer, with why it is refused; or the platform's egress, which failed, refused it, or reached no address of its host.
+  What the destination itself answered, its status, its TLS and why its answer is refused, is said whole, as before.
+  The warning `authority.fetch_failed` carries all of it for the operator, the proxy, its answers and the addresses tried, as `error`, beside the tenant's `reason`, and a create's or an update's fetch of a JWKS that fails now says it too.
 - **Under the `regulated` profile a Host refuses to start when it exports traces to a plain `http://` collector whose host is not a loopback address or `localhost`: the control `otel.tls_beyond_loopback`.**
   `production` and `development` accept such a collector as before, for a deployment that runs one without TLS; `otel.tls` beside an `http://` endpoint is refused in every profile, since it would be ignored.
 
